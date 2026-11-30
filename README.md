@@ -19,3 +19,9 @@ quarto render        # output in _book/
 
 Executed results are frozen in `_freeze/` (`execute: freeze: auto`), so the site
 can be published without re-running the code.
+
+## License
+
+- Text, figures and the cover: [CC BY 4.0](LICENSE)
+  (Creative Commons Attribution 4.0 International).
+- Code (code cells in the chapters, `tools/`, `cover/make_cover.py`): [MIT](LICENSE-CODE).
