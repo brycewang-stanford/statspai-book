@@ -44,12 +44,14 @@ def main() -> None:
     s.append(f'<text x="140" y="250" font-family="{SANS}" font-size="34" '
              f'letter-spacing="9" font-weight="700" fill="{VERM}">STATSPAI</text>')
     s.append(f'<rect x="140" y="285" width="120" height="6" fill="{VERM}"/>')
-    for i, line in enumerate(["Causal Inference", "and Econometrics", "with StatsPAI"]):
+    for i, line in enumerate(["Causal Inference", "and Econometrics", "with Python (StatsPAI)"]):
         s.append(f'<text x="132" y="{470 + i * 140}" font-family="{SANS}" '
                  f'font-size="128" font-weight="800" letter-spacing="-3" '
                  f'fill="{INK}">{line}</text>')
     s.append(f'<text x="140" y="880" font-family="{SANS}" font-size="54" '
-             f'font-weight="300" fill="{INK}">One import, every design</text>')
+             f'font-weight="300" fill="{INK}">'
+             f'<tspan fill="{VERM}" font-weight="400">Agent-native</tspan>'
+             f'<tspan dx="22" fill="{MUTED}">·</tspan><tspan dx="22">One import, every design</tspan></text>')
 
     # plot: zero line, treatment line, CI bars, points
     s.append(f'<line x1="{X0}" y1="{py(0):.1f}" x2="{X1}" y2="{py(0):.1f}" '
@@ -89,8 +91,11 @@ def main() -> None:
     s.append(f'<text x="182" y="2231" font-family="{MONO}" font-size="38" fill="{CREAM}">'
              f'<tspan fill="#ef8a73">import</tspan> statspai <tspan fill="#ef8a73">as</tspan> sp'
              f'</text>')
-    s.append(f'<text x="1460" y="2231" text-anchor="end" font-family="{SANS}" '
-             f'font-size="44" font-weight="600" fill="{INK}">Biaoyue (Bryce) Wang</text>')
+    # authors, stacked and right-aligned beside the code pill
+    for i, name in enumerate(["Bryce Wang", "Scott Rozelle"]):
+        s.append(f'<text x="1460" y="{2203 + i * 58}" text-anchor="end" '
+                 f'font-family="{SANS}" font-size="44" font-weight="600" '
+                 f'fill="{INK}">{name}</text>')
     s.append("</svg>")
 
     svg = HERE / "cover.svg"
