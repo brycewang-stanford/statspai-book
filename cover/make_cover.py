@@ -8,6 +8,7 @@ jump after it. The numbers are illustrative, not from any dataset.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -25,7 +26,9 @@ TAGLINE = ("One import, every design", "Checked against Stata and R")
 AUTHORS = ["Bryce Wang", "Scott Rozelle"]
 PROMPT = "Did the policy work? Check the design, then estimate."
 TRACE = ["detect_design", "preflight ✓", "callaway_santanna", "honest_did ✓"]
-AGENTS = "Claude Code · Codex"     # plain-text names only, no logos
+# (logo file in cover/logos, fill colour or None to keep the file's own, name)
+AGENTS = [("claude.svg", None, "Claude Code"), ("openai.svg", CREAM, "Codex")]
+LOGO = 150          # logo height on the cover, px
 
 PANEL_TOP = 1010
 
@@ -35,7 +38,7 @@ EST = {-6: 0.04, -5: -0.06, -4: 0.03, -3: -0.02, -2: 0.05, -1: 0.0,
 HALF = {k: (0.0 if k == -1 else 0.13 + 0.025 * abs(k)) for k in EST}
 
 # plot box
-X0, X1, Y0, Y1 = 170, 1430, 1440, 2010      # Y0 top, Y1 bottom
+X0, X1, Y0, Y1 = 170, 1430, 1600, 2040      # Y0 top, Y1 bottom
 VMIN, VMAX = -0.35, 1.55
 
 
@@ -64,14 +67,29 @@ def header(s: list[str]) -> None:
              f'<tspan dx="18">·</tspan><tspan dx="18">{b}</tspan></text>')
 
 
+def logo(fname: str, x: float, y: float, size: float, fill: str | None) -> str:
+    """Place a 24x24-viewBox logo file as a nested <svg>, optionally recoloured."""
+    src = (HERE / "logos" / fname).read_text(encoding="utf-8")
+    body = src[src.index(">", src.index("<svg")) + 1: src.rindex("</svg>")]
+    body = re.sub(r"<title>.*?</title>", "", body)
+    if fill:
+        body = re.sub(r'\sfill="[^"]*"', "", body).replace("<path", f'<path fill="{fill}"')
+    return (f'<svg x="{x}" y="{y}" width="{size}" height="{size}" viewBox="0 0 24 24">'
+            f'{body}</svg>')
+
+
 def console(s: list[str]) -> None:
     s.append(f'<rect x="0" y="{PANEL_TOP}" width="{W}" height="{H - PANEL_TOP}" fill="{INK}"/>')
-    # which agents the session stands for
-    s.append(f'<text x="150" y="1072" font-family="{MONO}" font-size="26" '
-             f'letter-spacing="1" fill="{DIM}">{AGENTS}</text>')
+    # the agents the session stands for: official marks, large
+    x, top = 150, 1080
+    for fname, fill, name in AGENTS:
+        s.append(logo(fname, x, top, LOGO, fill))
+        s.append(f'<text x="{x + LOGO + 34}" y="{top + LOGO / 2 + 24:.0f}" font-family="{SANS}" '
+                 f'font-size="68" font-weight="700" letter-spacing="-1" fill="{CREAM}">{name}</text>')
+        x += 690
     # prompt bubble
-    s.append(f'<rect x="140" y="1100" width="1320" height="104" rx="52" fill="{PANEL2}"/>')
-    s.append(f'<text x="190" y="1166" font-family="{SANS}" font-size="38" fill="{CREAM}">'
+    s.append(f'<rect x="140" y="1300" width="1320" height="104" rx="52" fill="{PANEL2}"/>')
+    s.append(f'<text x="190" y="1366" font-family="{SANS}" font-size="38" fill="{CREAM}">'
              f'<tspan fill="{VERM_L}" font-weight="700">›</tspan>'
              f'<tspan dx="20">{PROMPT}</tspan></text>')
     # agent trace: tool calls joined by arrows
@@ -83,7 +101,7 @@ def console(s: list[str]) -> None:
             parts.append('<tspan>')
         parts.append(step.replace("✓", f'</tspan><tspan fill="{VERM_L}">✓</tspan><tspan>')
                      + '</tspan>')
-    s.append(f'<text x="190" y="1290" font-family="{MONO}" font-size="28" '
+    s.append(f'<text x="190" y="1478" font-family="{MONO}" font-size="28" '
              f'fill="#c9ccd4">{"".join(parts)}</text>')
 
 
