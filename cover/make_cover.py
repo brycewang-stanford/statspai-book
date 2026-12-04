@@ -25,6 +25,7 @@ TAGLINE = ("One import, every design", "Checked against Stata and R")
 AUTHORS = ["Bryce Wang", "Scott Rozelle"]
 PROMPT = "Did the policy work? Check the design, then estimate."
 TRACE = ["detect_design", "preflight ✓", "callaway_santanna", "honest_did ✓"]
+AGENTS = "Claude Code · Codex"     # plain-text names only, no logos
 
 PANEL_TOP = 1010
 
@@ -65,6 +66,9 @@ def header(s: list[str]) -> None:
 
 def console(s: list[str]) -> None:
     s.append(f'<rect x="0" y="{PANEL_TOP}" width="{W}" height="{H - PANEL_TOP}" fill="{INK}"/>')
+    # which agents the session stands for
+    s.append(f'<text x="150" y="1072" font-family="{MONO}" font-size="26" '
+             f'letter-spacing="1" fill="{DIM}">{AGENTS}</text>')
     # prompt bubble
     s.append(f'<rect x="140" y="1100" width="1320" height="104" rx="52" fill="{PANEL2}"/>')
     s.append(f'<text x="190" y="1166" font-family="{SANS}" font-size="38" fill="{CREAM}">'
