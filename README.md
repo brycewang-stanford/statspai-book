@@ -1,4 +1,6 @@
-# Causal Inference and Econometrics with Python (StatsPAI)
+# Causal Inference with AI Agents
+
+*Empirical Analysis in Python with StatsPAI*
 
 Source of the online book, built with [Quarto](https://quarto.org/).
 Work in progress: the table of contents is in place and the chapters are stubs.
