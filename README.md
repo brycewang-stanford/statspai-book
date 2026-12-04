@@ -1,5 +1,7 @@
 # Causal Inference with AI Agents
 
+**English** | [简体中文](README.zh-CN.md)
+
 *Empirical Analysis in Python with StatsPAI*
 
 Source of the online book, built with [Quarto](https://quarto.org/).
