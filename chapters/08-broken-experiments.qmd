@@ -29,6 +29,11 @@ plt.rcParams.update({
 })
 ```
 
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, pnorm, qnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
 ## The question: does learning your HIV status change behaviour?
 
 The incentive in Thornton (2008) was a means to an end. The question behind
@@ -73,6 +78,26 @@ Three variables now play three different parts.
 
 As in @sec-randomized-experiments we work first in Rumphi, where everyone
 had the same chance of an incentive, and bring in Balaka afterwards.
+
+@fig-encouragement draws the design. A coin decides $Z$. The offer pushes
+people towards $D$ but does not settle it; each person decides. Whatever
+makes a person decide, such as worry about their health or the distance to
+the centre, may also change how many condoms they buy, which is why people
+who learned their status cannot simply be compared with people who did not.
+The dashed arrow is a path the design needs to be absent: an effect of the
+offer on purchases that does not pass through learning one's status.
+
+```{mermaid}
+%%| label: fig-encouragement
+%%| fig-cap: "An encouragement design. Only the offer is randomized. The treatment is chosen, and the things that drive the choice may also drive the outcome. The dashed arrow must be absent for the offer to be used as an instrument."
+flowchart LR
+  C([coin]) --> Z["Z: offered an incentive"]
+  Z --> D["D: learned HIV status"]
+  D --> Y["Y: condoms bought"]
+  U(["health worries, distance, curiosity"]) --> D
+  U --> Y
+  Z -. "ruled out by exclusion" .-> Y
+```
 
 ## The design: an encouragement that not everyone takes up
 
@@ -131,6 +156,68 @@ The offer changed the behaviour of 43 per cent of people. Whatever the
 experiment can say about the effect of learning one's status, it says about
 them.
 
+### How the shares are read off the two arms
+
+The calculation rests on one fact: randomization gives the two arms the
+same mix of types. Take the arm with no incentive. Compliers and
+never-takers do not collect without money, so everyone who collects there
+is an always-taker. That is 38 per cent. Take the arm with an incentive.
+Always-takers and compliers both collect when paid, so everyone who does
+not is a never-taker. That is 19 per cent. The same 38 per cent of
+always-takers are present in the incentive arm, hidden among the 81 per
+cent who collected. What remains of the 81 after taking away 38 is the
+compliers. @fig-takeup shows the subtraction.
+
+```{python}
+#| label: fig-takeup
+#| fig-cap: "Take-up in the two arms in Rumphi, among people followed up. The arms hold the same mix of types. Collectors in the arm with no incentive are the always-takers; non-collectors in the arm with one are the never-takers; the gap between the arms is the compliers."
+#| fig-alt: "Two horizontal bars. Without an incentive 38 per cent learned their status; with one, 81 per cent did. Dotted lines at the two shares divide the axis into always-takers, compliers and never-takers."
+#| fig-height: 2.9
+fig, ax = plt.subplots(figsize=(7, 2.9))
+for row, (arm, share, colour) in enumerate([("no incentive", p0, ORANGE),
+                                            ("incentive", p1, BLUE)]):
+    ax.barh(row, share, color=colour, edgecolor="white", lw=2)
+    ax.barh(row, 1 - share, left=share, color=colour, alpha=0.22,
+            edgecolor="white", lw=2)
+    ax.text(share / 2, row, f"learned status\n{share:.2f}", ha="center",
+            va="center", color="white", fontsize=8.5)
+    ax.text((1 + share) / 2, row, f"did not\n{1 - share:.2f}", ha="center",
+            va="center", color=INK, fontsize=8.5)
+for edge in (p0, p1):
+    ax.plot([edge, edge], [-0.45, 1.75], color=INK, lw=1, ls=":")
+for centre, name, share in [(p0 / 2, "always-takers", p0),
+                            ((p0 + p1) / 2, "compliers", p1 - p0),
+                            ((1 + p1) / 2, "never-takers", 1 - p1)]:
+    ax.text(centre, 1.95, f"{name}\n{share:.2f}", ha="center", va="center",
+            fontsize=9, color=INK)
+ax.set_yticks([0, 1])
+ax.set_yticklabels(["no incentive", "incentive"])
+ax.set_ylim(-0.5, 2.3)
+ax.set_xlim(0, 1)
+ax.set_xlabel("share of the arm")
+ax.spines["left"].set_visible(False)
+ax.tick_params(left=False)
+fig.tight_layout()
+plt.show()
+```
+
+The shares are known. The people are not. Someone in the incentive arm who
+collected their result is an always-taker or a complier, and nothing in the
+data says which.
+
+```{python}
+#| label: who-is-who
+print(f"of those who collected with an incentive, always-takers: {p0 / p1:.3f}")
+print(f"                                          compliers    : {(p1 - p0) / p1:.3f}")
+```
+
+Monotonicity is what made the subtraction legitimate. If there were
+defiers, the people who collect without an incentive would be always-takers
+and defiers together, and the gap between the arms would be the share of
+compliers *minus* the share of defiers. A gap of 43 points could then mean
+43 per cent compliers and no defiers, or 50 per cent compliers and 7 per
+cent defiers. The data cannot tell these apart. The assumption does.
+
 ## Doing it by hand: intention-to-treat, the Wald ratio and the complier average effect
 
 ### Three comparisons, one of them wrong
@@ -176,6 +263,222 @@ treatment.
 not. This throws the randomization away. The two groups chose their
 treatment, and they differ in whatever made them choose.
 
+### Why dividing works: ten people
+
+The argument for the Wald ratio is short, and it is easier to believe with
+the people in front of us. Take ten: three always-takers, four compliers
+and three never-takers. For each we write down both potential treatments
+and both potential outcomes: the condoms they would buy without learning
+their status, $Y(0)$, and after learning it, $Y(1)$. No dataset has these
+four columns. We have them because we invented the people.
+
+```{python}
+#| label: ten-people
+ten = pd.DataFrame({
+    "type": ["always"] * 3 + ["complier"] * 4 + ["never"] * 3,
+    "D(0)": [1, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+    "D(1)": [1, 1, 1, 1, 1, 1, 1, 0, 0, 0],
+    "Y(0)": [3, 2, 4, 1, 0, 1, 2, 0, 1, 0],
+    "Y(1)": [3, 2, 5, 2, 1, 3, 2, 3, 1, 3],
+}, index=pd.RangeIndex(1, 11, name="person"))
+ten["bought if not offered"] = np.where(ten["D(0)"] == 1, ten["Y(1)"], ten["Y(0)"])
+ten["bought if offered"] = np.where(ten["D(1)"] == 1, ten["Y(1)"], ten["Y(0)"])
+ten["effect of the offer"] = ten["bought if offered"] - ten["bought if not offered"]
+ten
+```
+
+The last three columns follow from the first five. A person who is not
+offered an incentive does $D(0)$ and buys accordingly; offered one, the
+person does $D(1)$. For always-takers and never-takers the two purchases
+are the same number, because the offer does not change what they do. The
+effect of the offer on them is zero. That zero is the exclusion
+restriction, written out row by row. Person 8 would buy three more condoms
+after learning their status, but no offer gets person 8 to the centre, so
+the experiment never sees it.
+
+```{python}
+#| label: ten-sums
+ten_itt = ten["effect of the offer"].mean()
+ten_first = (ten["D(1)"] - ten["D(0)"]).mean()
+ten_effect = ten["Y(1)"] - ten["Y(0)"]
+
+print(f"average bought if nobody is offered : {ten['bought if not offered'].mean():.1f}")
+print(f"average bought if everyone is offered: {ten['bought if offered'].mean():.1f}")
+print(f"ITT on condoms bought                : {ten_itt:.1f}")
+print(f"ITT on learning status (first stage) : {ten_first:.1f}")
+print(f"Wald ratio                           : {ten_itt / ten_first:.2f}")
+print()
+print("average effect of learning one's status, by type:")
+print(ten_effect.groupby(ten["type"]).mean().round(2).to_string())
+print(f"all ten people: {ten_effect.mean():.2f}")
+```
+
+The offer adds four condoms in total: one each from persons 4 and 5, two
+from person 6, none from person 7. Spread over all ten people that is 0.4
+per person, the ITT. Spread over the four people who produced it, it is 1.0
+per person. The Wald ratio does the second division. It does not need to
+know who the four are. It needs their number, and the first stage supplies
+it: seven in ten learn their status when offered and three in ten when not,
+so four in ten are compliers. @fig-dilution shows the two averages.
+
+```{python}
+#| label: fig-dilution
+#| fig-cap: "The effect of the offer on each of the ten people. It is zero for always-takers and never-takers. The ITT averages the four condoms over all ten people; the complier average effect averages them over the four compliers."
+#| fig-alt: "Bar chart with one bar per person. Persons 4, 5 and 6 have bars of height 1, 1 and 2; the other seven are at zero. A dashed line at 0.4 spans all ten people and a solid line at 1.0 spans the four compliers."
+#| fig-height: 3.1
+fig, ax = plt.subplots(figsize=(7, 3.1))
+type_colour = {"always": MUTED, "complier": BLUE, "never": "#c9c9c9"}
+ax.bar(ten.index, ten["effect of the offer"], width=0.62,
+       color=ten["type"].map(type_colour))
+zero = ten["effect of the offer"] == 0
+ax.scatter(ten.index[zero], np.zeros(zero.sum()), marker="_", s=420, lw=3,
+           color=ten["type"][zero].map(type_colour), zorder=3)
+ax.plot([0.55, 10.45], [ten_itt, ten_itt], color=ORANGE, lw=1.8, ls="--")
+ax.text(0.55, ten_itt + 0.07, "ITT: 4 / 10 = 0.4",
+        ha="left", color=ORANGE, fontsize=9)
+ax.plot([3.55, 7.45], [1.0, 1.0], color=INK, lw=1.8)
+ax.text(7.6, 1.0, "complier average effect:\n4 condoms over 4 compliers = 1.0",
+        va="center", color=INK, fontsize=9)
+for centre, name in [(2, "always-takers"), (5.5, "compliers"), (9, "never-takers")]:
+    ax.text(centre, 2.2, name, ha="center", fontsize=9, color=INK)
+for edge in (3.5, 7.5):
+    ax.axvline(edge, color="#bbbbbb", lw=0.8, ls=":")
+ax.set_xticks(ten.index)
+ax.set_xlim(0.4, 10.6)
+ax.set_ylim(-0.12, 2.4)
+ax.set_ylabel("effect of the offer\n(condoms bought)")
+ax.set_xlabel("person")
+fig.tight_layout()
+plt.show()
+```
+
+In general, write $\pi_a$, $\pi_c$ and $\pi_n$ for the shares of the three
+types. The ITT is an average over the three, and two of them contribute
+nothing:
+
+$$
+\text{ITT}_Y \;=\; \pi_a \times 0 \;+\; \pi_n \times 0 \;+\; \pi_c \times \text{CACE},
+\qquad
+\text{ITT}_D \;=\; \pi_c .
+$$
+
+Dividing the first by the second leaves the CACE. Read aloud: the ratio is
+the offer's effect on the outcome, per person whose treatment the offer
+changed.
+
+The ratio is the average effect among the four compliers. It is not the
+average among all ten, which is 1.1 here, because the never-takers in this
+example would respond more than anyone. The experiment holds no information
+about that. A real experiment also offers the incentive to a random half
+only, and so estimates the two averages with sampling error, which the
+example leaves out.
+
+### When the offer has an effect of its own
+
+Suppose exclusion fails. The voucher money buys half a condom for everyone
+who is offered it, whether or not they learn their status. Every row of the
+table gains 0.5 under the offer.
+
+```{python}
+#| label: ten-exclusion
+direct = 0.5
+ten_itt_direct = (ten["effect of the offer"] + direct).mean()
+print(f"ITT with a direct effect of {direct}: {ten_itt_direct:.2f}")
+print(f"first stage                    : {ten_first:.2f}")
+print(f"Wald ratio                     : {ten_itt_direct / ten_first:.2f}")
+print(f"true complier effect           : {ten_effect[ten['type'] == 'complier'].mean():.2f}")
+```
+
+The first stage has not moved. The ITT has, and the ratio credits the
+whole of it to the four compliers, including the half condom that went to
+each of the six people whose treatment did not change. With a direct effect
+$\delta$ of the offer on everyone,
+
+$$
+\text{Wald ratio} \;=\; \frac{\pi_c \times \text{CACE} + \delta}{\pi_c}
+\;=\; \text{CACE} + \frac{\delta}{\pi_c} .
+$$
+
+The bias is the direct effect divided by the share of compliers. A small
+direct effect becomes a large bias when few people comply. In Rumphi the
+share of compliers is 0.43, so the bias is 2.3 times any direct effect.
+
+```{python}
+#| label: exclusion-rumphi
+for delta in (-0.05, 0.0, 0.05):
+    print(f"direct effect of the offer {delta:+.2f}  ->  "
+          f"effect among compliers {(itt_y - delta) / itt_d:+.3f}")
+```
+
+If the cash itself changed purchases by a twentieth of a condom per person
+offered, in either direction, the estimate for compliers would move by
+0.12. Nothing in the data can test for this. Exclusion is argued for, not
+estimated.
+
+::: {.interactive}
+**Try it: where the ITT comes from.** The width of each block is a type's
+share of the population and its height is the effect of the offer on that
+type.
+
+The area of the blocks is the ITT, drawn as the dashed line: the same
+area spread over everyone. The Wald ratio divides the ITT by the width of
+the complier block. The starting values are those of the simulation in the
+next subsection. Raise the direct effect of the offer from zero: all three
+blocks move by the same amount and the Wald ratio moves away from the
+complier effect. Then shrink the complier block and watch the same direct effect do
+more damage.
+
+```{ojs}
+//| echo: false
+viewof cace_at = Inputs.range([0, 0.5], {value: 0.35, step: 0.05, label: "Always-takers"})
+viewof cace_nt = Inputs.range([0, 0.45], {value: 0.2, step: 0.05, label: "Never-takers"})
+viewof cace_tau = Inputs.range([-2, 2], {value: 1, step: 0.1, label: "Complier effect"})
+viewof cace_delta = Inputs.range([-0.5, 0.5], {value: 0, step: 0.05, label: "Direct effect of the offer"})
+```
+
+```{ojs}
+//| echo: false
+cace_pc = 1 - cace_at - cace_nt
+cace_itt = cace_pc * cace_tau + cace_delta
+cace_wald = cace_itt / cace_pc
+cace_blocks = [
+  {type: "always-takers", x1: 0, x2: cace_at, h: cace_delta},
+  {type: "compliers", x1: cace_at, x2: cace_at + cace_pc, h: cace_tau + cace_delta},
+  {type: "never-takers", x1: cace_at + cace_pc, x2: 1, h: cace_delta}
+]
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 310, marginLeft: 55, marginTop: 44,
+  x: {domain: [0, 1], label: "share of the population →"},
+  y: {domain: [-2.6, 2.6], label: "↑ effect of the offer on condoms bought", grid: true},
+  marks: [
+    Plot.rect(cace_blocks, {x1: "x1", x2: "x2", y1: 0, y2: "h",
+      fill: d => d.type === "compliers" ? BLUE : MUTED, fillOpacity: 0.85, inset: 1}),
+    Plot.ruleY([0]),
+    Plot.ruleY([cace_itt], {stroke: ORANGE, strokeWidth: 2, strokeDasharray: "6,4"}),
+    Plot.text([cace_itt], {x: () => 1, y: d => d, text: d => `ITT ${d.toFixed(2)}`,
+      textAnchor: "end", dy: -9, fill: ORANGE, fontWeight: "bold"}),
+    Plot.text(cace_blocks.filter(d => d.x2 - d.x1 > 0.07), {
+      x: d => (d.x1 + d.x2) / 2, y: () => 2.6,
+      text: d => `${d.type}\n${(d.x2 - d.x1).toFixed(2)}`, dy: -18, lineAnchor: "middle"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>first stage (share of compliers)</small><b>${cace_pc.toFixed(2)}</b></div>
+<div><small>ITT (area of the blocks)</small><b>${cace_itt.toFixed(3)}</b></div>
+<div><small>Wald ratio</small><b>${cace_wald.toFixed(3)}</b></div>
+<div><small>true complier effect</small><b>${cace_tau.toFixed(3)}</b></div>
+</div>`
+```
+:::
+
 ### What each comparison gets, when the truth is known
 
 In the real data we cannot say which number is right. In a simulation we
@@ -218,6 +521,102 @@ did what they were assigned to do, is 1.7. Both compare groups with
 different mixes of types. Those who learned their status include all the
 always-takers, who buy more in any case.
 
+@fig-comparisons puts the five numbers on one axis.
+
+```{python}
+#| label: fig-comparisons
+#| fig-cap: "Four comparisons in the simulated experiment against the true effect of learning one's status. The Wald ratio is on the truth. The ITT is below it because it answers a question about the offer. The two comparisons by treatment received are far above it."
+#| fig-alt: "Horizontal bar chart. Wald ratio about 1.0, ITT about 0.46, as-treated about 1.97, per-protocol about 1.69. A dashed vertical line marks the true effect of 1.0."
+#| fig-height: 2.7
+fig, ax = plt.subplots(figsize=(7, 2.7))
+shown = comparisons.iloc[1:][::-1]
+bar_colours = [ORANGE, ORANGE, MUTED, BLUE]
+ax.barh(range(len(shown)), shown.to_numpy(), color=bar_colours, height=0.62)
+for i, value in enumerate(shown):
+    ax.text(value + 0.03, i, f"{value:.2f}", va="center", color=INK, fontsize=9)
+ax.axvline(1.0, color=INK, lw=1.2, ls="--")
+ax.text(0.97, len(shown) - 0.42, "truth: 1.0", ha="right", color=INK, fontsize=9)
+ax.set_yticks(range(len(shown)))
+ax.set_yticklabels(shown.index)
+ax.set_ylim(-0.6, len(shown) - 0.2)
+ax.set_xlim(0, 2.3)
+ax.set_xlabel("estimate (condoms bought)")
+fig.tight_layout()
+plt.show()
+```
+
+The two biases can be worked out from who is in each group. The next cell
+tabulates the mix of types on each side of three comparisons, and the
+average number of condoms each side would buy before any effect of
+learning one's status.
+
+```{python}
+#| label: who-compared
+sides = {
+    "ITT": [("offered", sim.z == 1), ("not offered", sim.z == 0)],
+    "as-treated": [("learned", sim.d == 1), ("did not learn", sim.d == 0)],
+    "per-protocol": [("offered and learned", (sim.z == 1) & (sim.d == 1)),
+                     ("not offered, did not learn", (sim.z == 0) & (sim.d == 0))],
+}
+mix = pd.DataFrame({
+    (name, side): sim.kind[mask].value_counts(normalize=True)
+    for name, pair in sides.items() for side, mask in pair
+}).T.fillna(0)[["always", "complier", "never"]]
+mix["baseline purchases"] = [baseline[mask.to_numpy()].mean()
+                             for pair in sides.values() for _, mask in pair]
+mix.round(2)
+```
+
+```{python}
+#| label: baseline-gaps
+for name in sides:
+    one, other = mix.loc[name, "baseline purchases"]
+    print(f"{name:<13} gap in baseline purchases: {one - other:.2f}")
+```
+
+```{python}
+#| label: fig-who-compared
+#| fig-cap: "Who is compared with whom. The ITT sets two groups with the same mix of types against each other. The as-treated and per-protocol comparisons set a group full of always-takers against a group with none."
+#| fig-alt: "Three pairs of stacked horizontal bars showing shares of always-takers, compliers and never-takers. In the ITT pair the bars are identical. In the as-treated and per-protocol pairs the first bar has always-takers and no never-takers and the second has never-takers and no always-takers."
+#| fig-height: 4.3
+fig, axes = plt.subplots(3, 1, figsize=(7, 4.3), sharex=True)
+for ax, name in zip(axes, sides):
+    block = mix.loc[name]
+    for row, side in enumerate(block.index[::-1]):
+        left = 0
+        for k, colour in zip(["always", "complier", "never"], [MUTED, BLUE, "#c9c9c9"]):
+            width = block.loc[side, k]
+            ax.barh(row, width, left=left, color=colour, edgecolor="white", lw=2)
+            if width > 0.08:
+                label = {"always": "always-takers", "complier": "compliers",
+                         "never": "never-takers"}[k]
+                gap = " " if width > 0.3 else "\n"
+                ax.text(left + width / 2, row, f"{label}{gap}{width:.2f}", ha="center",
+                        va="center", fontsize=8.5,
+                        color="white" if k != "never" else INK)
+            left += width
+    ax.set_yticks([0, 1])
+    ax.set_yticklabels(block.index[::-1])
+    ax.set_title(name, loc="left", fontsize=10, color=INK)
+    ax.set_xlim(0, 1)
+    ax.spines["left"].set_visible(False)
+    ax.tick_params(left=False)
+axes[-1].set_xlabel("share of the group")
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-who-compared the two sides of the ITT hold the same mix, 35, 45 and
+20 per cent. That is what randomization delivers, and it is why their
+baseline purchases agree. The as-treated comparison sets a group that is 61
+per cent always-takers against a group with none. Before anyone learns
+anything the first group buys 1.53 condoms and the second 0.57, a gap of
+0.97. Add the true effect of 1 and we have the 1.97 in the table. The
+per-protocol comparison sets always-takers and compliers against compliers
+and never-takers. Its baseline gap is 0.68, and its estimate is 1.69. In
+both cases the excess over the truth is the difference between the kinds
+of people, and none of it is an effect.
+
 @fig-types shows why the Wald ratio works. In each arm the people who
 learned their status and those who did not are mixtures of types, and the
 mixtures differ between the arms by exactly the compliers.
@@ -248,12 +647,205 @@ fig.tight_layout()
 plt.show()
 ```
 
+### When the first stage is small
+
+The Wald ratio divides by the first stage, and two things follow when the
+first stage is small. The ITT in the numerator is small as well, close to
+the size of its own sampling error. And the first stage is itself an
+estimate: when it is near zero, a little noise changes it by a large
+proportion, or changes its sign, and the ratio goes with it.
+
+We run an experiment on 500 people 2,000 times, in two versions. In both, a
+quarter of the people are always-takers, purchases follow the model of the
+simulation above, and the true effect is 1. In the first version 45 per
+cent of people are compliers. In the second, 5 per cent are.
+
+```{python}
+#| label: weak-sim
+rng_weak = np.random.default_rng(404)
+
+def wald_draws(share_compliers, experiments=2_000, size=500):
+    """Wald ratio and first-stage F in repeated experiments of 500 people."""
+    u = rng_weak.uniform(size=(experiments, size))
+    zz = rng_weak.binomial(1, 0.5, (experiments, size))
+    always = u < 0.25
+    complier = (u >= 0.25) & (u < 0.25 + share_compliers)
+    dd = (always | (complier & (zz == 1))).astype(float)
+    yy = (np.select([always, complier], [2.0, 0.8], 0.3) + dd
+          + rng_weak.normal(0, 1, (experiments, size)))
+    n1 = zz.sum(axis=1)
+    n0 = size - n1
+    d1, d0 = (dd * zz).sum(axis=1) / n1, (dd * (1 - zz)).sum(axis=1) / n0
+    itt_draws = (yy * zz).sum(axis=1) / n1 - (yy * (1 - zz)).sum(axis=1) / n0
+    f_stat = (d1 - d0) ** 2 / (d1 * (1 - d1) / n1 + d0 * (1 - d0) / n0)
+    with np.errstate(divide="ignore"):       # a first stage of exactly zero
+        ratio = itt_draws / (d1 - d0)        # gives an infinite ratio
+    return ratio, f_stat
+
+weak = {}
+rows = {}
+for share in (0.45, 0.05):
+    ratio, f_stat = wald_draws(share)
+    weak[share] = ratio
+    rows[f"{share:.0%} compliers"] = {
+        "median Wald ratio": np.median(ratio),
+        "2.5th percentile": np.percentile(ratio, 2.5),
+        "97.5th percentile": np.percentile(ratio, 97.5),
+        "share within 0.5 of the truth": np.mean(np.abs(ratio - 1) < 0.5),
+        "share with the wrong sign": np.mean(ratio < 0),
+        "median first-stage F": np.median(f_stat),
+    }
+pd.DataFrame(rows).round(2)
+```
+
+```{python}
+#| label: fig-weak
+#| fig-cap: "The Wald ratio in 2,000 repeated experiments of 500 people, with a strong first stage and a weak one. The true effect is 1 in both. Estimates beyond the axis are stacked in the end bars."
+#| fig-alt: "Two histograms on the same horizontal axis from minus 6 to 8. With 45 per cent compliers the estimates form a narrow peak around 1. With 5 per cent compliers they spread across the whole axis, with tall bars at both ends where estimates beyond the axis are collected."
+#| fig-height: 3
+fig, axes = plt.subplots(1, 2, figsize=(7, 3), sharex=True)
+edges = np.arange(-6, 8.01, 0.25)
+for ax, share in zip(axes, (0.45, 0.05)):
+    ax.hist(np.clip(weak[share], -5.99, 7.99), bins=edges, color=BLUE)
+    ax.axvline(1.0, color=ORANGE, lw=1.5)
+    ax.set_title(f"{share:.0%} compliers", loc="left", fontsize=10, color=INK)
+    ax.set_xlabel("Wald ratio in one experiment")
+axes[0].set_ylabel("experiments out of 2,000")
+axes[0].text(1.25, axes[0].get_ylim()[1] * 0.93, "truth: 1.0", color=ORANGE, fontsize=9)
+fig.tight_layout()
+plt.show()
+```
+
+With 45 per cent compliers the estimates sit in a narrow peak around the
+truth: 95 per cent of them fall between 0.48 and 1.42. With 5 per cent
+compliers the same experiment is nearly useless. Only 18 per cent of the
+estimates are within half a condom of the truth, 27 per cent have the wrong
+sign, and the middle 95 per cent run from $-19.9$ to $14.3$. In some of
+these experiments the estimated first stage is negative, and the ratio then
+reverses the sign of whatever the ITT happens to be. The estimates are not
+centred on the truth either: their median is 1.38.
+
+The distribution with the weak first stage is not a wide bell. It has a
+peak and very long tails, because dividing by a number that can be close to
+zero has no upper limit. A standard error and a normal interval describe it
+badly. This is the problem of **weak instruments**. The usual gauge is the
+F statistic of the first stage, which is the squared t statistic of the
+offer in a regression of the treatment on the offer. Its median is 129 in
+the strong version and 1.7 in the weak one; a common rule of thumb asks
+for more than 10. @sec-instrumental-variables returns to it.
+
+::: {.interactive}
+**Try it: one experiment after another with a weak first stage.** Each
+press of Play adds experiments of 500 people to the histogram, up to 300,
+with the same model as @fig-weak.
+
+The slider sets the share of compliers;
+the same 300 samples of people are reused at every setting, so only the
+share changes. Start at 0.05, then move the slider towards 0.45 and watch
+the histogram close in on the orange line at the true effect of 1.
+Estimates beyond the axis are stacked in the end bars, and the vertical
+scale is compressed so that low bars stay visible.
+
+```{ojs}
+//| echo: false
+viewof wk_pc = Inputs.range([0.02, 0.5], {value: 0.05, step: 0.01, label: "Share of compliers"})
+viewof wk_k = scrubber(d3.range(1, 301), {label: "Experiments", delay: 40, initial: 199})
+```
+
+```{ojs}
+//| echo: false
+wk_base = {
+  const r = rng(808);
+  const out = [];
+  for (let e = 0; e < 300; e++) {
+    const u = new Float64Array(500), z = new Uint8Array(500), eps = new Float64Array(500);
+    for (let i = 0; i < 500; i++) {
+      u[i] = r.uniform();
+      z[i] = r.bernoulli(0.5);
+      eps[i] = r.normal(0, 1);
+    }
+    out.push({u, z, eps});
+  }
+  return out;
+}
+wk_est = wk_base.map(({u, z, eps}) => {
+  let n1 = 0, n0 = 0, y1 = 0, y0 = 0, d1 = 0, d0 = 0;
+  for (let i = 0; i < 500; i++) {
+    const always = u[i] < 0.25;
+    const complier = !always && u[i] < 0.25 + wk_pc;
+    const d = always || (complier && z[i] === 1) ? 1 : 0;
+    const y = (always ? 2.0 : complier ? 0.8 : 0.3) + d + eps[i];
+    if (z[i] === 1) { n1++; y1 += y; d1 += d; } else { n0++; y0 += y; d0 += d; }
+  }
+  const q1 = d1 / n1, q0 = d0 / n0;
+  const wald = (y1 / n1 - y0 / n0) / (q1 - q0);
+  const f = (q1 - q0) ** 2 / (q1 * (1 - q1) / n1 + q0 * (1 - q0) / n0);
+  return {wald, f, shown: Math.max(-5.99, Math.min(7.99, wald))};
+}).filter(d => !Number.isNaN(d.shown))
+wk_now = wk_est.slice(0, wk_k)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 50,
+  x: {domain: [-6, 8], label: "Wald ratio in one experiment →"},
+  y: {type: "sqrt", domain: [0, 220], ticks: [0, 5, 20, 50, 100, 200], label: "↑ experiments (square-root scale)"},
+  marks: [
+    Plot.rectY(wk_now, Plot.binX({y: "count"}, {x: "shown", thresholds: d3.range(-6, 8.01, 0.5), fill: BLUE, clip: true})),
+    Plot.ruleX([1], {stroke: ORANGE, strokeWidth: 2}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>experiments shown</small><b>${wk_now.length}</b></div>
+<div><small>median Wald ratio</small><b>${d3.median(wk_now, d => d.wald).toFixed(2)}</b></div>
+<div><small>within 0.5 of the truth</small><b>${(100 * d3.mean(wk_now, d => Math.abs(d.wald - 1) < 0.5 ? 1 : 0)).toFixed(0)}%</b></div>
+<div><small>wrong sign</small><b>${(100 * d3.mean(wk_now, d => d.wald < 0 ? 1 : 0)).toFixed(0)}%</b></div>
+<div><small>median first-stage F</small><b>${d3.median(wk_now, d => d.f).toFixed(1)}</b></div>
+</div>`
+```
+:::
+
+Thornton's first stage is far from this danger. Its trouble is the other
+ingredient, a noisy outcome, as the next section shows.
+
 ## In StatsPAI and in Stata: sp.ivreg and sp.lee_bounds; ivregress and leebounds
 
 ### The complier average effect
 
 The Wald ratio is two-stage least squares with one binary instrument and no
 covariates. The regression form gives a standard error.
+
+The name describes the calculation. The first stage regresses the treatment
+on the instrument and keeps the fitted values. With one binary instrument
+the fitted value is the share of a person's arm who learned their status,
+so each person's treatment is replaced by one of two numbers. These fitted
+values vary between people only because of the coin. The second stage
+regresses the outcome on them.
+
+```{python}
+#| label: two-stage
+stage1 = sp.regress("got ~ any", followed)
+fitted = stage1.params["Intercept"] + stage1.params["any"] * followed["any"]
+print("fitted values of the first stage:",
+      ", ".join(f"{v:.3f}" for v in sorted(fitted.unique())))
+
+stage2 = sp.regress("numcond ~ fitted", followed.assign(fitted=fitted))
+print(f"second-stage slope: {stage2.params['fitted']:.7f}")
+print(f"Wald ratio        : {itt_y / itt_d:.7f}")
+```
+
+The slope is the Wald ratio. The fitted values differ between the arms by
+the first stage and the average outcomes differ by the ITT, and a slope
+through two points is the rise over the run. The standard error printed by
+a second stage run in this way would be wrong, because it treats the fitted
+values as if they were data. `sp.ivreg` and `ivregress` compute the right
+one.
 
 ::: {.panel-tabset}
 
@@ -311,6 +903,29 @@ interval includes zero, a fall of a whole condom and a rise of a third of
 one. The
 first stage is strong, with an F statistic of 147, so the width comes from
 the outcome, which is noisy, and from the division by 0.43.
+
+The standard error can be checked by hand to a good approximation. The ITT
+is a difference in means and has the standard error of
+@sec-randomized-experiments. Dividing the ITT by the first stage divides
+its standard error by the same number, if we ignore the small uncertainty
+in the first stage itself.
+
+```{python}
+#| label: se-by-hand
+se_itt = np.sqrt(y[z == 1].var(ddof=1) / (z == 1).sum()
+                 + y[z == 0].var(ddof=1) / (z == 0).sum())
+print(f"standard error of the ITT          : {se_itt:.4f}")
+print(f"divided by the first stage         : {se_itt / itt_d:.4f}")
+print(f"standard error from sp.ivreg       : {iv.std_errors['got']:.4f}")
+print(f"ITT / its standard error           : {itt_y / se_itt:.2f}")
+print(f"CACE / its standard error          : {iv.params['got'] / iv.std_errors['got']:.2f}")
+```
+
+The interval for compliers is the interval for the offer stretched by
+$1 / 0.43 = 2.3$. The ratio of estimate to standard error is almost the
+same for both. The complier effect is not stronger evidence than the ITT. It is the
+same evidence on another scale, the scale of the people whose treatment
+changed.
 
 Balaka can be added with a district indicator, which keeps the comparison
 within districts.
@@ -382,6 +997,92 @@ incentive, and the other arm does not contain their counterparts. If those
 extra people buy fewer condoms than average, or more, the comparison is
 biased, and no covariate adjustment can be shown to fix it.
 
+Losing people is not always harmful, and a simulation separates the cases.
+Take 200,000 people, half of them offered an incentive. People differ in
+how many condoms they buy anyway, and the offer raises purchases by 0.5 for
+everyone. We lose people in four ways, and each time compare the arms among
+those who remain.
+
+```{python}
+#| label: attrition-sim
+from scipy.stats import norm
+
+rng_att = np.random.default_rng(808)
+m = 200_000
+a_offer = rng_att.binomial(1, 0.5, m)
+a_taste = rng_att.normal(0, 1, m)              # what a person buys anyway
+a_y = 1.0 + a_taste + 0.5 * a_offer + rng_att.normal(0, 1, m)
+a_coin = rng_att.uniform(size=m)
+
+stay = {
+    "nobody lost":
+        np.ones(m, dtype=bool),
+    "lost at random, 25% in both arms":
+        a_coin < 0.75,
+    "low buyers lost, 25% in both arms":
+        a_taste > norm.ppf(0.25),
+    "incentive keeps 10% more, at random":
+        a_coin < 0.70 + 0.10 * a_offer,
+    "incentive keeps 10% more, low buyers":
+        a_taste > np.where(a_offer == 1, norm.ppf(0.20), norm.ppf(0.30)),
+}
+attrition_cases = pd.DataFrame({
+    name: {
+        "followed up, no incentive": keep[a_offer == 0].mean(),
+        "followed up, incentive": keep[a_offer == 1].mean(),
+        "difference in means": a_y[keep & (a_offer == 1)].mean()
+                               - a_y[keep & (a_offer == 0)].mean(),
+    } for name, keep in stay.items()
+}).T
+attrition_cases.round(3)
+```
+
+```{python}
+#| label: fig-attrition-cases
+#| fig-cap: "The difference in means among people followed up, under five patterns of loss. The true effect of the offer is 0.5 for everyone. Only the last pattern biases the comparison, and its follow-up rates are the same as those of the pattern above it."
+#| fig-alt: "Horizontal bar chart of five estimates. Four are within 0.01 of 0.5, on a dashed line marking the truth. The fifth, where the incentive keeps extra low buyers, is well below it."
+#| fig-height: 2.9
+fig, ax = plt.subplots(figsize=(7, 2.9))
+estimates = attrition_cases["difference in means"][::-1]
+ax.barh(range(5), estimates.to_numpy(), height=0.62,
+        color=[ORANGE] + [BLUE] * 4)
+for i, value in enumerate(estimates):
+    ax.text(value + 0.008, i, f"{value:.2f}", va="center", color=INK, fontsize=9)
+ax.axvline(0.5, color=INK, lw=1.2, ls="--")
+ax.text(0.49, 4.52, "truth: 0.5", ha="right", color=INK, fontsize=9)
+ax.set_yticks(range(5))
+ax.set_yticklabels(estimates.index)
+ax.set_ylim(-0.6, 4.85)
+ax.set_xlim(0, 0.62)
+ax.set_xlabel("difference in means among those followed up")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-attrition-cases shows three patterns of loss that do no harm and one
+that does.
+
+- **Lost at random.** The people who remain are a random sample of each
+  arm. The estimate is unbiased and only less precise.
+- **Loss depends on the person, not on the arm.** Low buyers disappear, but
+  by the same rule in both arms, so the people who remain are still two
+  randomized groups. The estimate is the effect among people who stay. Here
+  it is 0.49, the truth up to sampling error, because we gave everyone the
+  same effect; if low buyers responded differently, the answer would be
+  correct for the stayers and silent about the rest.
+- **The incentive keeps extra people who are like everyone else.** The
+  rates differ and the estimate does not move. Unequal attrition is a
+  warning, not a bias in itself.
+- **The incentive keeps extra people who are low buyers.** Now the
+  incentive arm contains a block of low buyers with no counterpart in the
+  other arm, and the estimate falls to 0.35.
+
+The last two patterns have the same follow-up rates, 70 and 80 per cent,
+and would give the same result in any test of differential attrition. The
+record of who was followed up cannot tell them apart. That is the reason
+for bounds: we stop guessing which pattern holds and ask what every pattern
+consistent with the rates would imply.
+
 Lee (2009) gives a way to bound the damage under one assumption:
 the incentive never makes anyone *less* likely to be followed up. Then the
 incentive arm holds too many people by a known proportion. Trim that
@@ -441,6 +1142,184 @@ no condoms, so many observations are tied at the trimming point; the
 default of `sp.lee_bounds` handles ties differently and gives an upper
 bound of $-0.143$.
 
+**The trimming, step by step.** The procedure is short enough to do by
+hand, and doing it shows what the bounds are.
+
+1. *Count the extra people.* In Rumphi 79.9 per cent of the incentive arm
+   were followed up and 70.1 per cent of the other arm. If the incentive
+   only ever adds people to the follow-up, then of every 79.9 people
+   observed in the incentive arm, 70.1 would have been observed anyway and
+   9.8 are there because of the incentive. The extra people are
+   $9.8 / 79.9 = 12.3$ per cent of the observed incentive arm, about 62 of
+   its 502 people.
+2. *Admit that we cannot tell who they are.* Nothing marks the 62.
+3. *Take the two extreme guesses.* If the extra people are the 62 who
+   bought the most, removing them leaves the lowest mean the remaining
+   people could have. If they are the 62 who bought the least, removing
+   them leaves the highest. Any other guess gives a mean in between.
+4. *Compare each trimmed mean with the other arm*, which is left alone.
+
+```{python}
+#| label: lee-by-hand
+def trimmed_mean(values, share, side):
+    """Mean after removing a share of the observations from one end."""
+    v = np.sort(values)
+    if side == "top":
+        v = v[::-1]
+    people = share * len(v)                  # need not be a whole number
+    weight = np.ones(len(v))
+    weight[:int(people)] = 0
+    weight[int(people)] = 1 - (people - int(people))
+    return np.average(v, weights=weight)
+
+kept1 = ru.loc[ru["any"] == 1, "followed"].mean()
+kept0 = ru.loc[ru["any"] == 0, "followed"].mean()
+trim = (kept1 - kept0) / kept1
+y_incentive = followed.loc[followed["any"] == 1, "numcond"].to_numpy()
+y_none_mean = followed.loc[followed["any"] == 0, "numcond"].mean()
+
+print(f"share to trim: {trim:.4f}, or {trim * len(y_incentive):.1f} of {len(y_incentive)} people")
+print(f"lower bound, trimming the top   : "
+      f"{trimmed_mean(y_incentive, trim, 'top') - y_none_mean:.4f}")
+print(f"upper bound, trimming the bottom: "
+      f"{trimmed_mean(y_incentive, trim, 'bottom') - y_none_mean:.4f}")
+print(f"people in the incentive arm who bought any condoms: {(y_incentive > 0).sum()}")
+print(f"mean in the arm with no incentive: {y_none_mean:.4f}")
+```
+
+These are the bounds of `sp.lee_bounds` and `leebounds`. The share to trim
+is not a whole number of people, so the last person removed is given a
+fractional weight; that is what "exact" trimming means.
+
+The real data make the lower bound easy to read. Only 50 of the 502 people
+in the incentive arm bought any condoms. Trimming 61.7 people from the top
+removes every one of them, so the trimmed mean is zero and the lower bound
+is minus the mean of the other arm. It is the case in which every buyer in
+the incentive arm is someone who would not have been found without the
+incentive. The upper bound removes 61.7 people who bought nothing.
+
+With a continuous outcome the picture is easier to see. @fig-lee-trim
+applies the same steps to the last pattern of the attrition simulation,
+where the incentive keeps extra low buyers and the true effect is 0.5.
+
+```{python}
+#| label: fig-lee-trim
+#| fig-cap: "Lee bounds as trimming, in the simulation where the incentive keeps extra low buyers. Both panels show the outcomes observed in the incentive arm. Removing the top 12.8 per cent gives the lower bound; removing the bottom 12.8 per cent gives the upper bound. The mean of the other arm is the same in both."
+#| fig-alt: "Two histograms of the same bell-shaped distribution. In the left panel the right tail is grey and the mean of the remaining blue part is just above the orange line for the arm with no incentive. In the right panel the left tail is grey and the blue mean is further to the right of the orange line."
+#| fig-height: 3.2
+keep_low = stay["incentive keeps 10% more, low buyers"]
+sim_y1 = a_y[keep_low & (a_offer == 1)]
+sim_y0_mean = a_y[keep_low & (a_offer == 0)].mean()
+sim_trim = 1 - keep_low[a_offer == 0].mean() / keep_low[a_offer == 1].mean()
+sim_bounds = {side: trimmed_mean(sim_y1, sim_trim, side) - sim_y0_mean
+              for side in ("top", "bottom")}
+
+fig, axes = plt.subplots(1, 2, figsize=(7, 3.2), sharex=True, sharey=True)
+edges = np.linspace(-4, 7, 56)
+panels = [("top", "Remove the top: lower bound", sim_y1 <= np.quantile(sim_y1, 1 - sim_trim)),
+          ("bottom", "Remove the bottom: upper bound", sim_y1 >= np.quantile(sim_y1, sim_trim))]
+for ax, (side, title, kept) in zip(axes, panels):
+    ax.hist([sim_y1[kept], sim_y1[~kept]], bins=edges, stacked=True,
+            color=[BLUE, "#c9c9c9"])
+    trimmed = sim_y1[kept].mean()
+    top = ax.get_ylim()[1]
+    ax.axvline(sim_y0_mean, color=ORANGE, lw=1.6)
+    ax.axvline(trimmed, color=INK, lw=1.6, ls="--")
+    ax.set_title(f"{title} {sim_bounds[side]:.2f}", loc="left", fontsize=10, color=INK)
+    ax.set_xlabel("condoms bought (simulated)")
+axes[0].set_ylabel("people followed up,\nincentive arm")
+axes[0].text(-4.3, top * 0.95, "orange: mean,\nno incentive\n\ndashed:\ntrimmed mean",
+             fontsize=8, color=INK, va="top")
+axes[0].set_xlim(-4.5, 7.5)
+axes[0].text(4.1, top * 0.25, "removed", fontsize=8.5, color=MUTED)
+axes[1].text(-3.6, top * 0.25, "removed", fontsize=8.5, color=MUTED)
+fig.tight_layout()
+plt.show()
+
+print(f"share trimmed: {sim_trim:.3f}")
+print(f"difference in means among those followed up: {sim_y1.mean() - sim_y0_mean:.3f}")
+print(f"bounds: {sim_bounds['top']:.3f} to {sim_bounds['bottom']:.3f}   (truth 0.5)")
+```
+
+The comparison of the people followed up gave 0.35. The bounds run from
+0.04 to 0.64 and contain the truth. They do not say where in that range it
+is. In this simulation it is in the upper part, because the extra people
+really are low buyers, but the analyst does not know that.
+
+What the assumption buys is the count. If the incentive only adds people,
+the extra people are all in one arm and their share is known from the two
+follow-up rates. If the incentive brought some people in and drove others
+away, each arm would hold people the other lacks, in unknown numbers, and
+there would be nothing definite to trim. The bounds also change the
+question. They are for people who would be followed up under either
+assignment, which is the only group whose outcomes can be observed in both
+arms.
+
+::: {.interactive}
+**Try it: more differential attrition, wider bounds.** The histogram is a
+fixed set of 600 outcomes observed in an incentive arm; the orange line is
+the mean of the other arm, 70 per cent of which was followed up.
+
+The slider sets the follow-up rate in the incentive arm, and with it the share
+that must be trimmed. Green is what is removed for the upper bound, grey
+what is removed for the lower bound. At equal rates nothing is trimmed and
+the bounds meet at the difference in means. The starting value, 80 per
+cent, is close to Rumphi.
+
+```{ojs}
+//| echo: false
+viewof lee_r1 = Inputs.range([0.7, 0.95], {value: 0.8, step: 0.01, label: "Followed up, incentive arm"})
+```
+
+```{ojs}
+//| echo: false
+lee_y = {
+  const r = rng(2009);
+  return d3.range(600).map(() => r.normal(1.5, 1)).sort(d3.ascending);
+}
+lee_c = 1.0
+lee_p = (lee_r1 - 0.7) / lee_r1
+lee_k = Math.round(lee_p * 600)
+lee_parts = lee_y.map((y, i) => ({y, part: i < lee_k ? "removed for the upper bound" : i >= 600 - lee_k ? "removed for the lower bound" : "kept for both"}))
+lee_m_lo = mean(lee_y.slice(0, 600 - lee_k))
+lee_m_hi = mean(lee_y.slice(lee_k))
+lee_m_all = mean(lee_y)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 50,
+  x: {domain: [-2, 5], label: "outcome in the incentive arm →"},
+  y: {domain: [0, 80], label: "↑ people"},
+  color: {domain: ["removed for the upper bound", "kept for both", "removed for the lower bound"], range: [GREEN, BLUE, MUTED], legend: true},
+  marks: [
+    Plot.rectY(lee_parts, Plot.binX({y: "count"}, {x: "y", fill: "part", thresholds: d3.range(-2, 5.01, 0.25), clip: true})),
+    Plot.ruleY([0]),
+    Plot.ruleX([lee_c], {stroke: ORANGE, strokeWidth: 2.5}),
+    Plot.ruleX([lee_m_lo, lee_m_hi], {strokeWidth: 1.5, strokeDasharray: "5,4"}),
+    Plot.text([lee_c], {x: d => d, y: () => 80, text: () => "mean, other arm", textAnchor: "end", dx: -6, dy: 8, fill: ORANGE}),
+    Plot.text([lee_m_hi], {x: d => d, y: () => 80, text: () => "trimmed means", textAnchor: "start", dx: 6, dy: 8})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>share trimmed</small><b>${(100 * lee_p).toFixed(1)}%</b></div>
+<div><small>difference in means</small><b>${(lee_m_all - lee_c).toFixed(3)}</b></div>
+<div><small>lower bound</small><b>${(lee_m_lo - lee_c).toFixed(3)}</b></div>
+<div><small>upper bound</small><b>${(lee_m_hi - lee_c).toFixed(3)}</b></div>
+<div><small>width</small><b>${(lee_m_hi - lee_m_lo).toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+The width grows roughly in proportion to the share trimmed. A
+gap of ten points in follow-up already leaves the sign of a modest effect
+in doubt, which is the situation in Rumphi.
+
 ### Interference
 
 The third failure is that one person's treatment affects another's outcome.
@@ -476,6 +1355,99 @@ villages, so that the share is randomized on purpose.
 @sec-cluster-block-power covered the simpler remedy: assign whole villages,
 so that spillovers within a village become part of the effect.
 
+A simulation shows what such a **two-stage design**, also called a
+randomized saturation design, recovers. There are 400 villages of 40
+people. The first stage assigns each village a share to be treated: none, a
+quarter, a half or three quarters. The second stage picks that share of
+people at random within the village. A person's chance of collecting a
+result is 20 per cent, plus 40 points for their own incentive, plus 20
+points times the share of their village with an incentive.
+
+```{python}
+#| label: saturation-sim
+rng_sat = np.random.default_rng(909)
+n_villages, village_size = 400, 40
+share_treated = rng_sat.permutation(np.repeat([0.0, 0.25, 0.5, 0.75], n_villages // 4))
+
+order = rng_sat.uniform(size=(n_villages, village_size)).argsort(axis=1)
+own = (order < (share_treated * village_size)[:, None]).astype(int)
+chance = 0.20 + 0.40 * own + 0.20 * share_treated[:, None]
+collected = rng_sat.binomial(1, chance)
+
+villages = pd.DataFrame({
+    "village": np.repeat(np.arange(n_villages), village_size),
+    "share treated": np.repeat(share_treated, village_size),
+    "own incentive": own.ravel(),
+    "collected": collected.ravel(),
+})
+cells = (villages.groupby(["share treated", "own incentive"])["collected"].mean()
+         .unstack().rename(columns={0: "no incentive", 1: "incentive"}))
+cells["difference"] = cells["incentive"] - cells["no incentive"]
+cells.round(3)
+```
+
+```{python}
+#| label: fig-saturation
+#| fig-cap: "A two-stage design in a simulation with a known spillover. The gap between the lines at a given share is the direct effect of a person's own incentive. The rise of the lower line from its starting point is the spillover onto people with no incentive."
+#| fig-alt: "Two rising lines against the share of the village treated. The lower line, people with no incentive, starts near 0.20 in villages where nobody is treated and rises to about 0.34. The upper line, people with an incentive, runs about 0.40 above it from a share of 0.25 to 0.75."
+#| fig-height: 3.2
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.plot(cells.index, cells["no incentive"], "o-", color=ORANGE, lw=2)
+ax.plot(cells.index, cells["incentive"], "o-", color=BLUE, lw=2)
+ax.text(0.77, cells["incentive"].iloc[-1], "own incentive", color=BLUE, va="center")
+ax.text(0.77, cells["no incentive"].iloc[-1], "no incentive", color=ORANGE, va="center")
+pure = cells["no incentive"].iloc[0]
+ax.axhline(pure, color=MUTED, lw=1, ls=":")
+ax.text(0.25, pure - 0.045, "villages with nobody treated", color=MUTED, fontsize=9)
+ax.annotate("", xy=(0.5, cells.loc[0.5, "incentive"]), xytext=(0.5, cells.loc[0.5, "no incentive"]),
+            arrowprops=dict(arrowstyle="<->", color=INK))
+ax.text(0.515, cells.loc[0.5, ["incentive", "no incentive"]].mean(), "direct effect",
+        color=INK, fontsize=9, va="center")
+ax.annotate("", xy=(0.75, cells.loc[0.75, "no incentive"]), xytext=(0.75, pure),
+            arrowprops=dict(arrowstyle="<->", color=INK))
+ax.text(0.735, (cells.loc[0.75, "no incentive"] + pure) / 2, "spillover", color=INK,
+        fontsize=9, va="center", ha="right")
+ax.set_xticks([0, 0.25, 0.5, 0.75])
+ax.set_xlim(-0.04, 0.95)
+ax.set_ylim(0, 0.85)
+ax.set_xlabel("share of the village offered an incentive")
+ax.set_ylabel("share who collected")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-saturation has two things to read. The vertical gap between the lines
+is the direct effect of a person's own incentive, about 40 points at every
+share. The rise of the lower line is the spillover: people with no
+incentive collect more often the more of their neighbours have one. The
+villages where nobody is treated anchor the picture. Without them there is
+no group that the programme has not touched.
+
+Now suppose the experiment had randomized individuals in every village at
+one share, three quarters, and compared people with and without an
+incentive.
+
+```{python}
+#| label: saturation-contrasts
+at75 = cells.loc[0.75]
+print(f"individual comparison within villages at 75%   : {at75['difference']:.2f}")
+print(f"spillover: no incentive at 75% vs untouched     : {at75['no incentive'] - pure:.2f}")
+print(f"total: own incentive at 75% vs untouched        : {at75['incentive'] - pure:.2f}")
+
+village_rate = 0.75 * at75["incentive"] + 0.25 * at75["no incentive"]
+print(f"change in a village's collection rate, actual   : {village_rate - pure:.2f}")
+print(f"change predicted from the individual comparison : {0.75 * at75['difference']:.2f}")
+```
+
+The individual comparison is a valid estimate of the direct effect at that
+share. It is not the effect of the programme. Its comparison group has
+already been moved by the programme, by 14 points, so the difference
+between treated and untreated people leaves the spillover out. Someone who
+multiplied it by three quarters to predict what the programme does to a
+village would say 30 points. The villages changed by 44. When spillovers run the other way, as when a job programme helps
+its participants to vacancies that others would have filled, the same
+calculation overstates the benefit.
+
 ## Asking the agent, and where agents go wrong: per-protocol comparisons and dropped attriters
 
 Three errors recur, and each one quietly replaces a randomized comparison
@@ -501,6 +1473,26 @@ randomized will not notice that a quarter of the sample is gone, or that
 it went unevenly. Ask for a table of sample sizes at each stage, by arm:
 randomized, received treatment, followed up, analysed. Medical journals
 require this table, as the CONSORT flow diagram, for that reason.
+
+For Rumphi the table is four numbers per arm.
+
+```{python}
+#| label: flow
+flow = pd.DataFrame({
+    "randomized": ru.groupby("any").size(),
+    "learned status": ru.groupby("any")["got"].sum(),
+    "followed up": ru.groupby("any")["followed"].sum(),
+    "analysed": followed.groupby("any").size(),
+})
+flow.index = ["no incentive", "incentive"]
+flow["share followed up"] = (flow["followed up"] / flow["randomized"]).round(3)
+flow
+```
+
+Both failures of this chapter are visible in it before any model is run.
+The second column is not 0 and 100 per cent of the first, which is
+noncompliance. The third is smaller than the first by different
+proportions in the two arms, which is differential attrition.
 
 A fourth point is about reporting. An agent that correctly runs 2SLS will
 often describe the result as "the effect of learning one's status". It is

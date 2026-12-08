@@ -26,12 +26,29 @@ plt.rcParams.update({
 })
 ```
 
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
 ## Potential outcomes and the individual effect nobody observes
 
 Keep the job training course of @sec-causal-questions, and let the outcome be
 whether a worker is employed a year later: $Y = 1$ if employed, $0$ if not.
 Each worker has two potential outcomes, $Y(1)$ with the course and $Y(0)$
-without it. With a binary outcome there are only four kinds of worker.
+without it.
+
+::: {.callout-note title="Intuition"}
+Think of each worker as holding two sealed envelopes. One says what happens
+to them a year from now if they take the course, the other what happens if
+they do not. Both envelopes are written before anyone decides anything.
+Assigning the course opens one envelope and destroys the other. The effect of
+the course on that worker is the difference between the two envelopes, and no
+study of any kind opens both.
+:::
+
+With a binary outcome each envelope holds a 0 or a 1, so there are only four
+kinds of worker.
 
 | Type | $Y(0)$ | $Y(1)$ | Effect $Y(1) - Y(0)$ |
 |---|---|---|---|
@@ -64,31 +81,134 @@ pd.crosstab(pd.Series(kind, name="type"),
             normalize="columns").round(3)
 ```
 
-A worker's type is never observed. A trained worker who is employed is
+The simulation knows both potential outcomes of every worker. A study does
+not. @fig-science-table takes the first sixteen workers and shows the two
+views. On the left is the full table, which only the simulation has. On the
+right is what a study records after half of them take the course: for each
+worker one potential outcome is seen and the other is gone.
+
+```{python}
+#| label: fig-science-table
+#| fig-cap: "Sixteen workers. Left: both potential outcomes, which only a simulation knows. Right: what a study sees after eight of them take the course."
+#| fig-alt: "Two grids with sixteen rows and two columns, Y(0) and Y(1). In the left grid every cell is filled, dark for employed and pale for not employed, and each row is labelled with the worker's type. In the right grid one cell in every row is hatched grey and marked with a question mark: Y(0) for the eight trained workers and Y(1) for the eight untrained workers."
+show = 16
+d_show = np.random.default_rng(7).permutation(np.repeat([1, 0], show // 2))
+
+fig, axes = plt.subplots(1, 2, figsize=(7, 4.6))
+for ax, observed in zip(axes, (False, True)):
+    for i in range(show):
+        for j, value in enumerate((y0[i], y1[i])):
+            hidden = observed and (j != d_show[i])
+            ax.add_patch(plt.Rectangle(
+                (j, show - 1 - i), 0.94, 0.9,
+                facecolor="#eeeeee" if hidden else (BLUE if value else "#dbe9fb"),
+                hatch="///" if hidden else None, edgecolor="white"))
+            ax.text(j + 0.47, show - 1 - i + 0.45, "?" if hidden else str(value),
+                    ha="center", va="center", fontsize=9,
+                    color=MUTED if hidden else ("white" if value else INK))
+        label = ("took the course" if d_show[i] else "did not") if observed else kind[i]
+        ax.text(2.1, show - 1 - i + 0.45, label, va="center", fontsize=8.5,
+                color=MUTED)
+    ax.set_xlim(0, 3.6)
+    ax.set_ylim(0, show)
+    ax.set_xticks([0.47, 1.47], ["$Y(0)$", "$Y(1)$"])
+    ax.xaxis.tick_top()
+    ax.tick_params(length=0)
+    ax.set_yticks([])
+    for side in ax.spines.values():
+        side.set_visible(False)
+axes[0].set_title("What exists", loc="left", fontsize=10, color=INK, pad=22)
+axes[1].set_title("What a study sees", loc="left", fontsize=10, color=INK, pad=22)
+fig.tight_layout()
+plt.show()
+```
+
+Read the right-hand grid row by row. A trained worker who is employed is
 either "always employed" or "helped", and nothing in the data says which. An
-untrained worker who is employed is "always employed" or "hurt". This is the
-fundamental problem of causal inference again: one potential outcome per
-person is missing, so individual effects are not identified, even in a
-perfect experiment.
+untrained worker who is employed is "always employed" or "hurt". A worker's
+type is never observed. This is the fundamental problem of causal inference
+again: one potential outcome per person is missing, so individual effects are
+not identified, even in a perfect experiment.
+
+Causal inference is therefore a missing-data problem with a peculiar
+pattern: exactly half the table is missing, and never both halves of the same
+row. No amount of data fills in a row. What data can do is fill in a
+*column*. If the workers whose $Y(1)$ we see are a fair sample of all
+workers, the average of the $Y(1)$ cells we see estimates the average of the
+whole $Y(1)$ column, and the same for $Y(0)$. The rest of this chapter is
+about which averages can be recovered this way, and when the sample of cells
+we see is fair.
+
+### What an experiment cannot tell us: the shares of the four types
 
 The four shares themselves are not identified either. An experiment tells us
 the share with $Y(1) = 1$ and the share with $Y(0) = 1$. The first is
-"always" plus "helped", the second is "always" plus "hurt". A course that
-helps 20 per cent and hurts nobody gives the same two numbers as a course
-that helps 30 per cent and hurts 10 per cent. Claims about how many people
-were helped need more than an experiment provides.
+"always" plus "helped", the second is "always" plus "hurt". Two numbers
+cannot pin down four shares that are tied only by summing to one.
+
+```{python}
+#| label: fig-types-not-identified
+#| fig-cap: "Two populations with different mixes of the four types and the same two employment rates. An experiment cannot tell them apart."
+#| fig-alt: "Two pairs of stacked bars. In course A, 40 per cent are always employed, 20 per cent helped, nobody hurt and 40 per cent never employed. In course B, 30 per cent are always employed, 30 per cent helped, 10 per cent hurt and 30 per cent never employed. In both, the bar for employment without the course reaches 0.40 and the bar for employment with the course reaches 0.60."
+courses = {"Course A: helps 20%, hurts nobody":
+               {"always": 0.40, "helped": 0.20, "hurt": 0.00, "never": 0.40},
+           "Course B: helps 30%, hurts 10%":
+               {"always": 0.30, "helped": 0.30, "hurt": 0.10, "never": 0.30}}
+shade = {"always": INK, "helped": BLUE, "hurt": ORANGE}
+
+fig, axes = plt.subplots(1, 2, figsize=(7, 3.3), sharey=True)
+for ax, (title, mix) in zip(axes, courses.items()):
+    for pos, parts in enumerate((("always", "hurt"), ("always", "helped"))):
+        bottom = 0
+        for part in parts:
+            ax.bar(pos, mix[part], bottom=bottom, width=0.55, color=shade[part],
+                   edgecolor="white")
+            if mix[part] > 0:
+                ax.text(pos, bottom + mix[part] / 2, f"{part}\n{mix[part]:.0%}",
+                        ha="center", va="center", color="white", fontsize=8.5)
+            bottom += mix[part]
+        ax.text(pos, bottom + 0.02, f"{bottom:.2f}", ha="center", color=INK)
+    ax.set_xticks([0, 1], ["employed\nwithout the course",
+                           "employed\nwith the course"])
+    ax.set_title(title, loc="left", fontsize=10, color=INK)
+    ax.set_ylim(0, 0.75)
+axes[0].set_ylabel("Share of the population")
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-types-not-identified, course A helps 20 per cent of workers and hurts
+nobody. Course B helps 30 per cent and hurts 10 per cent. In both, 40 per
+cent are employed without the course and 60 per cent with it, so an
+experiment of any size returns the same two numbers for both. The average
+effect is 20 points either way. A statement such as "the course helped one
+worker in five" is true of course A and false of course B, and it needs more
+than an experiment provides: for example, the assumption that the course
+hurts nobody.
 
 ## Average effects: ATE, ATT and conditional effects
 
-Averages are identified. The **average treatment effect** is the mean of the
-individual effects over a population:
+Averages are identified. The reason is a piece of arithmetic: the average of
+differences is the difference of averages. The mean of $Y(1) - Y(0)$ over a
+population needs both cells of every row. The mean of $Y(1)$ minus the mean
+of $Y(0)$ is the same number, and each of those two means is the average of
+one column, which a fair sample of that column can estimate. Take the sixteen
+workers of @fig-science-table: summing the sixteen individual effects and
+dividing by sixteen gives the same answer as subtracting the share of 1s in
+the $Y(0)$ column from the share of 1s in the $Y(1)$ column.
+
+The **average treatment effect** is the mean of the individual effects over a
+population:
 
 $$
 \text{ATE} = E[Y(1) - Y(0)] = \Pr[Y(1) = 1] - \Pr[Y(0) = 1].
 $$
 
-For a binary outcome it is a difference between two risks: the share employed
-if everyone took the course, minus the share employed if nobody did.
+In words: the share employed if everyone took the course, minus the share
+employed if nobody did. For a binary outcome it is a difference between two
+risks. In terms of the four types it is the share helped minus the share
+hurt, since the other two types contribute zero. We know from the last
+section that the two shares are not identified. Their difference is.
 
 ```{python}
 #| label: ate
@@ -111,10 +231,45 @@ pd.DataFrame({
 
 The course raises employment by about 10 points among the short-term
 unemployed and by about 30 points among the long-term unemployed. The ATE of
-20 points is their average, because the two groups are the same size. When an
-effect differs across subgroups, epidemiologists say $X$ is an *effect
-modifier* and economists speak of *heterogeneous effects*.
-@sec-heterogeneous-effects is about estimating them.
+20 points is their average, because the two groups are the same size:
+$0.5 \times 0.10 + 0.5 \times 0.30 = 0.20$. When an effect differs across
+subgroups, epidemiologists say $X$ is an *effect modifier* and economists
+speak of *heterogeneous effects*. @sec-heterogeneous-effects is about
+estimating them.
+
+```{python}
+#| label: fig-ate-cate
+#| fig-cap: "Employment rates with and without the course, in each group and in the whole population. Each gap is an average effect."
+#| fig-alt: "Three pairs of bars. Short-term unemployed: 0.50 without the course and 0.60 with it, a gap of 0.10. Long-term unemployed: 0.20 without and 0.50 with, a gap of 0.30. Everyone: 0.35 without and 0.55 with, a gap of 0.20."
+panels = {"short-term\nunemployed": x == 0, "long-term\nunemployed": x == 1,
+          "everyone": np.ones(n, dtype=bool)}
+
+fig, ax = plt.subplots(figsize=(7, 3.4))
+for slot, (name, rows) in enumerate(panels.items()):
+    pos = 1.5 * slot
+    without, with_course = y0[rows].mean(), y1[rows].mean()
+    ax.bar(pos - 0.19, without, width=0.36, color=ORANGE)
+    ax.bar(pos + 0.19, with_course, width=0.36, color=BLUE)
+    ax.plot([pos + 0.45, pos + 0.45], [without, with_course], color=INK,
+            linewidth=1.2, marker="_", markersize=7)
+    ax.text(pos + 0.5, (without + with_course) / 2,
+            f"+{with_course - without:.2f}", va="center", color=INK)
+ax.text(-0.19, y0[x == 0].mean() + 0.015, "without\nthe course", ha="center",
+        color=ORANGE, fontsize=8.5)
+ax.text(0.19, y1[x == 0].mean() + 0.015, "with\nthe course", ha="center",
+        color=BLUE, fontsize=8.5)
+ax.set_xticks([0, 1.5, 3], list(panels))
+ax.set_xlim(-0.6, 4.0)
+ax.set_ylim(0, 0.8)
+ax.set_ylabel("Share employed after a year")
+fig.tight_layout()
+plt.show()
+```
+
+Every bar in @fig-ate-cate is the mean of one column of the full table over
+some set of rows, and every gap is an average effect for those rows. The
+three gaps answer three different questions, and none of them is "the"
+effect of the course.
 
 The **average treatment effect on the treated**, the ATT, averages over the
 people who were in fact treated:
@@ -126,9 +281,26 @@ $$
 The ATE answers "what if everyone were treated, against nobody?". The ATT
 answers "what did the treatment do for those who got it?". The second is the
 natural question for a programme that people join by choice, where nobody
-proposes to enrol everyone. The two differ whenever effects are heterogeneous
-and the treated are not a random subset of the population. That depends on
-how treatment was assigned, which is the subject of the section after next.
+proposes to enrol everyone. Its mirror image is the **average treatment
+effect on the untreated**, the ATU, $E[Y(1) - Y(0) \mid D = 0]$: what the
+treatment would do for those who did not get it. It is the question for a
+policy that would extend the programme to people now outside it.
+
+The ATT is again a weighted average of the group effects, with the make-up of
+the treated as weights. Suppose four in five of the workers on the course are
+long-term unemployed. Then
+
+$$
+\text{ATT} = 0.2 \times 0.10 + 0.8 \times 0.30 = 0.26 ,
+$$
+
+against an ATE of 0.20 for the same course in the same population. Nothing
+about the course changed, only the set of people averaged over. The ATE, the
+ATT and the ATU coincide in two cases: when the effect is the same for
+everyone, or when the treated are a random subset of the population. They
+differ whenever effects are heterogeneous and treatment is related to the
+size of the effect. That depends on how treatment was assigned, which is the
+subject of the section after next.
 
 An estimand is one of these quantities together with the population it
 refers to. "The effect of training" is not an estimand. "The difference in
@@ -138,7 +310,15 @@ course, against none of them" is.
 ## Effect measures: risk difference, risk ratio and odds ratio
 
 Two risks can be compared in more than one way. Write $p_1 = \Pr[Y(1) = 1]$
-and $p_0 = \Pr[Y(0) = 1]$.
+and $p_0 = \Pr[Y(0) = 1]$. "Risk" is the epidemiologist's word for the
+probability of an outcome, used whether the outcome is bad or, as here, good.
+
+Three of the measures below are built from risks. The fourth is built from
+**odds**. The odds of an outcome are the probability that it happens divided
+by the probability that it does not, $p / (1 - p)$. A risk of 0.75 is odds of
+3, read "three to one": three people with the outcome for each one without. A
+risk of 0.5 is odds of 1, and a risk of 0.1 is odds of 0.11. Odds and risks
+are nearly equal when the risk is small and move far apart as it grows.
 
 | Measure | Formula | No effect |
 |---|---|---|
@@ -165,11 +345,84 @@ reciprocal: five workers must take the course for one more to be employed.
 The risk ratio says the employment rate is 1.57 times as high. The odds ratio
 is what a logistic regression reports.
 
+The interactive figure below draws the two risks as a hundred workers each
+and recomputes the four measures as the risks change.
+
+::: {.interactive}
+**Try it: one pair of risks, four measures.** Set the employment rate without
+the course and with it. Start from the defaults, which are the two rates of
+our population. Then set 1 per cent against 2 per cent, and 40 per cent
+against 60 per cent, and compare the risk ratio with the risk difference.
+
+```{ojs}
+//| echo: false
+viewof em_p0 = Inputs.range([0.01, 0.99], {value: 0.35, step: 0.01, label: "Employed without the course"})
+viewof em_p1 = Inputs.range([0.01, 0.99], {value: 0.55, step: 0.01, label: "Employed with the course"})
+```
+
+```{ojs}
+//| echo: false
+em_people = d3.range(200).map(i => {
+  const arm = i < 100 ? "Without the course" : "With the course";
+  const k = i % 100;
+  const employed = k < Math.round(100 * (i < 100 ? em_p0 : em_p1));
+  return {arm, col: k % 20, row: Math.floor(k / 20), employed};
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 170,
+  marginLeft: 10,
+  fx: {domain: ["Without the course", "With the course"], label: null, padding: 0.08},
+  x: {axis: null, domain: d3.range(20)},
+  y: {axis: null, domain: d3.range(5)},
+  marks: [
+    Plot.dot(em_people, {
+      fx: "arm", x: "col", y: "row", r: 5.5,
+      fill: d => d.employed ? (d.arm === "With the course" ? BLUE : ORANGE) : "none",
+      stroke: d => d.employed ? "none" : MUTED
+    })
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>risk difference</small><b>${(em_p1 - em_p0).toFixed(2)}</b></div>
+  <div><small>risk ratio</small><b>${(em_p1 / em_p0).toFixed(2)}</b></div>
+  <div><small>odds ratio</small><b>${((em_p1 / (1 - em_p1)) / (em_p0 / (1 - em_p0))).toFixed(2)}</b></div>
+  <div><small>number needed to treat</small><b>${em_p1 === em_p0 ? "∞" : (1 / Math.abs(em_p1 - em_p0)).toFixed(1)}</b></div>
+</div>`
+```
+
+Filled circles are employed workers, out of a hundred. The risk difference
+counts the extra filled circles on the right. The risk ratio divides one
+count of filled circles by the other. The odds ratio divides the ratio of
+filled to empty on the right by the same ratio on the left.
+:::
+
 The measures can disagree about where an effect is larger. A course that
 raises employment from 1 per cent to 2 per cent and one that raises it from
 40 to 60 per cent have risk ratios of 2 and 1.5 and risk differences of 1 and
-20 points. Whether an effect "varies" across groups depends on the scale, so
-a statement about effect modification should name the scale.
+20 points. The first course doubles the employment rate and finds a job for
+one worker in a hundred. The second raises the rate by half and finds jobs
+for twenty. Whether an effect "varies" across groups depends on the scale, so
+a statement about effect modification should name the scale. In our
+population the course has a larger risk difference among the long-term
+unemployed, 0.30 against 0.10, and also a larger risk ratio, 2.5 against 1.2.
+It need not come out that way: a course that moved one group from 0.10 to
+0.20 and another from 0.50 to 0.70 would have the larger ratio in the first
+group and the larger difference in the second.
+
+Each scale has its use. Decisions about money and people run on the risk
+difference, because benefits are counted in people: the number of extra
+workers employed is the risk difference times the number trained. Ratios
+travel better as descriptions of how strong a cause is, and a ratio alone
+says nothing about how many people are affected. A risk ratio of 2 is one
+extra case in a million when the baseline risk is one in a million.
 
 ### The odds ratio is not a risk ratio
 
@@ -219,7 +472,62 @@ The risk difference is 0.3 in each group and 0.3 overall. The risk ratio
 overall lies between the two group values. The odds ratio is 4 in each group
 and 3.45 overall. Nothing is confounded here: these are true risks under
 treatment and no treatment. The odds ratio for the whole population is not an
-average of the odds ratios in its parts.
+average of the odds ratios in its parts. A measure whose population value is
+a weighted average of its subgroup values is called **collapsible**. The risk
+difference and the risk ratio are collapsible. The odds ratio is not.
+
+@fig-collapsibility shows why. Plot the risk without the course across and
+the risk with it up, so that each group is a point. Pooling two groups of
+equal size averages their two risks, which puts the pooled population at the
+midpoint of the straight segment between the two points. All the pairs of
+risks with a risk difference of 0.3 lie on a straight line, so the midpoint
+of two points on that line is on it too. All the pairs with an odds ratio of
+4 lie on a curve. The straight segment between two points of a curve leaves
+the curve, and its midpoint lands on a different curve, the one for an odds
+ratio of 3.45.
+
+```{python}
+#| label: fig-collapsibility
+#| fig-cap: "Each point is a pair of risks. Pooling two groups moves along the straight segment between them. That stays on a line of constant risk difference and leaves a curve of constant odds ratio."
+#| fig-alt: "A plot with the risk without the course on the horizontal axis, from 0.1 to 0.6, and the risk with the course on the vertical axis, from 0.4 to 0.9. A curve marks all pairs with an odds ratio of 4 and a dashed straight line marks all pairs with a risk difference of 0.3. Group A at 0.2 and 0.5 and group B at 0.5 and 0.8 lie on both. The pooled population at 0.35 and 0.65 lies on the straight line and below the curve, on a second, dotted curve for an odds ratio of 3.45."
+grid = np.linspace(0.05, 0.65, 300)
+curve = lambda odds_ratio: odds_ratio * grid / (1 + (odds_ratio - 1) * grid)
+pooled_odds_ratio = (0.65 / 0.35) / (0.35 / 0.65)
+
+fig, ax = plt.subplots(figsize=(5.2, 4.6))
+ax.plot(grid, curve(4), color=BLUE, linewidth=2)
+ax.plot(grid, curve(pooled_odds_ratio), color=BLUE, linewidth=1.2,
+        linestyle=":")
+ax.plot(grid, grid + 0.3, color=ORANGE, linewidth=1.5, linestyle="--")
+ax.scatter([0.2, 0.5], [0.5, 0.8], color=INK, zorder=3)
+ax.scatter([0.35], [0.65], color="white", edgecolor=INK, linewidth=1.5,
+           zorder=3)
+leader = {"arrowstyle": "-", "color": MUTED, "linewidth": 0.8}
+ax.annotate("group A", (0.2, 0.5), xytext=(-10, 6), textcoords="offset points",
+            ha="right", color=INK)
+ax.annotate("group B", (0.5, 0.8), xytext=(-10, 6), textcoords="offset points",
+            ha="right", color=INK)
+ax.annotate("both groups together:\nthe midpoint", (0.356, 0.644),
+            xytext=(0.40, 0.56), color=INK, arrowprops=leader)
+ax.annotate("odds ratio = 4", (0.31, curve(4)[np.searchsorted(grid, 0.31)]),
+            xytext=(0.15, 0.74), color=BLUE, arrowprops=leader)
+ax.annotate(f"odds ratio = {pooled_odds_ratio:.2f}",
+            (0.45, curve(pooled_odds_ratio)[np.searchsorted(grid, 0.45)]),
+            xytext=(0.46, 0.66), color=BLUE, arrowprops=leader)
+ax.annotate("risk difference = 0.3", (0.14, 0.44), xytext=(0.2, 0.42),
+            color=ORANGE, arrowprops=leader)
+ax.set_xlabel("Risk without the course")
+ax.set_ylabel("Risk with the course")
+ax.set_xlim(0.1, 0.6)
+ax.set_ylim(0.4, 0.9)
+ax.set_aspect("equal")
+fig.tight_layout()
+plt.show()
+```
+
+The gap between the pooled odds ratio and the group odds ratios grows with
+the groups' baseline risks move apart, and vanishes when the outcome is
+rare, where the curve is nearly straight.
 
 This matters in practice. A logistic regression that adds a covariate changes
 the odds ratio on treatment even in a randomized experiment, where the
@@ -231,16 +539,32 @@ predictions, which @sec-outcome-regression shows.
 
 ## The assignment mechanism
 
-The assignment mechanism is the rule that decides who is treated. Formally it
-is the probability of treatment for each person, which may depend on
-covariates and, in the worst case, on the potential outcomes themselves:
+So far nothing has been said about who takes the course. The potential
+outcomes, the four types and every estimand above are properties of the
+population alone. Data arrive only when someone is treated and someone is
+not, and which cells of the table we then see is decided by the **assignment
+mechanism**, the rule that decides who is treated.
+
+In terms of @fig-science-table, the assignment mechanism chooses which cell
+to hide in each row. Whether the cells left visible in the $Y(1)$ column are
+a fair sample of that column depends entirely on how it chooses. If it
+chooses without looking at the envelopes, they are. If it tends to open the
+$Y(1)$ envelope of workers whose $Y(1)$ is 1, they are not, and the visible
+cells flatter the course.
+
+Formally the assignment mechanism is the probability of treatment for each
+person, which may depend on covariates and, in the worst case, on the
+potential outcomes themselves:
 
 $$
 \Pr[D = 1 \mid X, Y(0), Y(1)].
 $$
 
-Imbens and Rubin organise all of causal inference by this rule, and we follow
-them.
+Read it as a question: once we know a person's covariates $X$, does knowing
+their potential outcomes tell us anything more about whether they are
+treated? If the answer is no, $Y(0)$ and $Y(1)$ drop out of the expression,
+and treatment is as good as random among people with the same $X$. Imbens and
+Rubin organise all of causal inference by this rule, and we follow them.
 
 | Mechanism | Treatment probability | Who knows it | Example |
 |---|---|---|---|
@@ -263,6 +587,58 @@ p_gain = pd.Series(kind).map(
     {"helped": 0.8, "always": 0.7, "never": 0.3, "hurt": 0.2}).to_numpy()
 d_gain = rng.binomial(1, p_gain)                         # depends on the type
 ```
+
+Before computing any effect, look at who ends up in each group.
+@fig-composition shows the mix of the four types among the trained and the
+untrained under each mechanism. A study never sees this picture, because it
+never sees types.
+
+```{python}
+#| label: fig-composition
+#| fig-cap: "The four types among trained and untrained workers under three assignment mechanisms. Only the coin gives two groups that both look like the population."
+#| fig-alt: "Seven horizontal stacked bars showing the shares of always employed, helped, hurt and never employed workers. The bar for the whole population and the two bars under complete randomization are the same. Under randomization given x the trained group has more helped and never employed workers and fewer always employed. Under assignment that depends on the type the trained group is mostly always employed and helped, and the untrained group is mostly never employed."
+order = ["always", "helped", "hurt", "never"]
+tone = {"always": INK, "helped": BLUE, "hurt": ORANGE, "never": "#c9ced6"}
+rows = [("whole population", np.ones(n, dtype=bool))]
+for name, d in (("coin", d_coin), ("given x", d_strat), ("on type", d_gain)):
+    rows += [(f"{name}: trained", d == 1), (f"{name}: untrained", d == 0)]
+
+fig, ax = plt.subplots(figsize=(7, 3.6))
+positions = [0, 1.4, 2.2, 3.6, 4.4, 5.8, 6.6]
+for pos, (name, members) in zip(positions, rows):
+    left = 0
+    for part in order:
+        share = (kind[members] == part).mean()
+        ax.barh(pos, share, left=left, height=0.7, color=tone[part],
+                edgecolor="white")
+        if share > 0.07:
+            ax.text(left + share / 2, pos, f"{share:.0%}", ha="center",
+                    va="center", fontsize=8.5,
+                    color=INK if part == "never" else "white")
+        left += share
+left = 0
+for part in order:
+    share = (kind == part).mean()
+    ax.text(left + share / 2, -0.75, part, ha="center", fontsize=8.5,
+            color=MUTED if part == "never" else tone[part])
+    left += share
+ax.set_yticks(positions, [name for name, _ in rows])
+ax.invert_yaxis()
+ax.set_xlim(0, 1)
+ax.set_xticks([])
+ax.tick_params(length=0)
+for side in ("left", "bottom"):
+    ax.spines[side].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+Under the coin, the trained and the untrained are each a small copy of the
+population. Their $Y(1)$ columns have the same average and so do their $Y(0)$
+columns, which is why seeing $Y(1)$ in one group and $Y(0)$ in the other is
+enough. Under the other two mechanisms the two groups are different mixes of
+people, and a comparison between them mixes the effect of the course with the
+difference between the people.
 
 For each assignment we compute the difference in observed employment rates
 between trained and untrained workers, and beside it the ATE, the ATT and the
@@ -318,13 +694,50 @@ print("Weighted by the treated:   ", round((within * share_treated).sum(), 3))
 ```
 
 Within each group the comparison is fair, because within each group a coin
-decided. Averaging the two within-group differences with the population
-shares as weights gives the ATE. Averaging them with the shares among the
-treated gives the ATT. The choice of weights is the choice of estimand. This
-calculation is called *standardization*, and with it we have the first
-observational method of the book: @sec-outcome-regression and
-@sec-propensity-score do the same thing when $X$ has too many values to
-tabulate.
+decided: among the long-term unemployed, the trained and the untrained are
+both small copies of the long-term unemployed. Averaging the two within-group
+differences with the population shares as weights gives the ATE. Averaging
+them with the shares among the treated gives the ATT.
+
+```{python}
+#| label: fig-weights
+#| fig-cap: "The same two within-group differences, averaged with two sets of weights. Circle areas are the weights; the triangle is the weighted average."
+#| fig-alt: "Two number lines running from 0.05 to 0.35. On each, circles sit at the within-group differences, about 0.10 for the short-term unemployed and 0.30 for the long-term unemployed. On the first line the circles are the same size and a triangle marks their average at 0.20, the ATE. On the second line the circle at 0.30 is four times the area of the circle at 0.10 and the triangle is at 0.26, the ATT."
+fig, ax = plt.subplots(figsize=(7, 3.0))
+for level, (name, weights) in enumerate(
+        (("weights: shares of the population, giving the ATE", share_population),
+         ("weights: shares of the treated, giving the ATT", share_treated))):
+    height = 2.3 * (1 - level)
+    average = (within * weights).sum()
+    ax.plot([0.05, 0.35], [height, height], color="#bbbbbb", linewidth=1)
+    ax.scatter(within, [height, height], s=2400 * weights, color=BLUE,
+               alpha=0.85, zorder=2)
+    for v in (0, 1):
+        ax.text(within[v], height, f"{weights[v]:.0%}", ha="center",
+                va="center", color="white", fontsize=8.5, zorder=3)
+    ax.scatter([average], [height - 0.22], marker="^", color=INK, zorder=3)
+    ax.text(average, height - 0.36, f"{average:.2f}", ha="center", va="top",
+            color=INK)
+    ax.text(0.05, height + 0.42, name, color=INK, fontsize=9)
+ax.text(within[0], 3.0, "short-term\nunemployed", ha="center", color=MUTED,
+        fontsize=8.5)
+ax.text(within[1], 3.0, "long-term\nunemployed", ha="center", color=MUTED,
+        fontsize=8.5)
+ax.set_ylim(-0.75, 3.5)
+ax.set_xlim(0.03, 0.37)
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("Difference in employment rates, trained minus untrained, within a group")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-weights is the whole calculation. The two circles do not move between
+the two lines. Only their sizes change, and the average follows the larger
+circle. The choice of weights is the choice of estimand. This calculation is
+called *standardization*, and with it we have the first observational method
+of the book: @sec-outcome-regression and @sec-propensity-score do the same
+thing when $X$ has too many values to tabulate.
 
 Under the third mechanism, workers enrol more often if they would be employed
 after the course: 80 per cent of the "helped" and 70 per cent of the "always
@@ -347,6 +760,111 @@ Within each group the treated still differ from the untreated in their
 potential outcomes, because enrolment depends on the worker's type and the
 type is not in the data.
 
+### Bias is not noise
+
+Each number above comes from one assignment of 200,000 workers, so chance
+plays almost no part in it. A study has a few hundred or a few thousand
+people, and its estimate would have come out differently had the coins fallen
+differently. Two things can then separate an estimate from the truth. **Noise**
+is the scatter of the estimate from one assignment to the next. **Bias** is
+the distance between the centre of that scatter and the truth. A larger
+study reduces noise and does nothing about bias.
+
+::: {.interactive}
+**Try it: the same 400 workers, assigned again and again.** The figure fixes
+400 workers with their potential outcomes, drawn with the type shares of this
+chapter. Each step assigns the course afresh under the chosen mechanism and
+adds the difference in employment rates between trained and untrained to the
+histogram. Press Play under each mechanism in turn. Watch where the histogram
+settles relative to the vertical line at the true average effect.
+
+```{ojs}
+//| echo: false
+viewof am_mech = Inputs.radio(
+  ["Completely randomized", "Randomized given x", "Depends on the type"],
+  {value: "Completely randomized", label: "Assignment"})
+viewof am_k = scrubber(d3.range(1, 401), {label: "Assignments", delay: 40, initial: 119})
+```
+
+```{ojs}
+//| echo: false
+am_pop = {
+  const r = rng(340);
+  const shares = [[0.45, 0.15, 0.05, 0.35], [0.18, 0.32, 0.02, 0.48]];
+  const types = ["always", "helped", "hurt", "never"];
+  return d3.range(400).map(() => {
+    const x = r.bernoulli(0.5);
+    const u = r.uniform();
+    let c = 0, kind = "never";
+    for (let j = 0; j < 4; j++) { c += shares[x][j]; if (u < c) { kind = types[j]; break; } }
+    return {
+      x, kind,
+      y0: kind === "always" || kind === "hurt" ? 1 : 0,
+      y1: kind === "always" || kind === "helped" ? 1 : 0
+    };
+  });
+}
+am_ate = mean(am_pop.map(w => w.y1 - w.y0))
+am_draws = {
+  const prob = {
+    "Completely randomized": w => 0.5,
+    "Randomized given x": w => (w.x === 1 ? 0.8 : 0.2),
+    "Depends on the type": w => ({helped: 0.8, always: 0.7, never: 0.3, hurt: 0.2})[w.kind]
+  };
+  const out = {};
+  Object.keys(prob).forEach((name, m) => {
+    const r = rng(100 + m);
+    out[name] = d3.range(400).map(() => {
+      let s1 = 0, n1 = 0, s0 = 0, n0 = 0;
+      for (const w of am_pop) {
+        if (r.bernoulli(prob[name](w))) { s1 += w.y1; n1 += 1; } else { s0 += w.y0; n0 += 1; }
+      }
+      return s1 / n1 - s0 / n0;
+    });
+  });
+  return out;
+}
+am_seen = am_draws[am_mech].slice(0, am_k)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280,
+  marginLeft: 46,
+  x: {domain: [-0.2, 0.7], label: "Difference in employment rates, trained minus untrained"},
+  y: {domain: [0, 100], label: "Assignments"},
+  marks: [
+    Plot.rectY(am_seen, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-0.2, 0.71, 0.02), fill: BLUE, fillOpacity: 0.8})),
+    Plot.ruleX([am_ate], {strokeWidth: 2}),
+    Plot.text([am_ate], {x: d => d, frameAnchor: "top", dy: 2, dx: -6, textAnchor: "end", text: () => "true ATE"}),
+    Plot.ruleX([am_seen[am_seen.length - 1]], {stroke: ORANGE, strokeWidth: 2, strokeDasharray: "4 3"}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>true ATE in these 400 workers</small><b>${am_ate.toFixed(3)}</b></div>
+  <div><small>latest assignment (dashed)</small><b>${am_seen[am_seen.length - 1].toFixed(3)}</b></div>
+  <div><small>mean of ${am_k} assignments</small><b>${mean(am_seen).toFixed(3)}</b></div>
+  <div><small>standard deviation</small><b>${am_k > 1 ? sd(am_seen).toFixed(3) : "–"}</b></div>
+</div>`
+```
+:::
+
+Under complete randomization single assignments miss the true effect, some
+by ten points or more, and their average is on it. The estimator is noisy
+and unbiased. Under the other two mechanisms the histogram is about as
+narrow and it is centred somewhere else: near 0.08 when the probability
+depends on `x`, near 0.5 when it depends on the type. Running such a study
+many times, or on many more workers, gives a more and more precise estimate
+of the wrong number. The spread of the histogram is what a standard error
+measures, and @sec-randomized-experiments computes it. Nothing in the data
+measures the distance from the centre to the line.
+
 ## Selection bias: why a comparison of means can mislead
 
 @sec-causal-questions split the difference in means into the effect on the
@@ -364,6 +882,34 @@ Selection bias is a difference in baselines: the treated would have had
 different outcomes without treatment. Heterogeneity bias is a difference in
 gains: the treated respond to treatment differently.
 
+The identity takes two steps, and each is a matter of adding and subtracting
+one quantity. The treated show us $Y(1)$ and the untreated show us $Y(0)$, so
+the difference in means is $E[Y(1) \mid D=1] - E[Y(0) \mid D=0]$. Add and
+subtract $E[Y(0) \mid D=1]$, the employment rate the treated would have had
+without the course:
+
+$$
+\underbrace{E[Y(1) \mid D=1] - E[Y(0) \mid D=1]}_{\text{ATT}}
++ \underbrace{E[Y(0) \mid D=1] - E[Y(0) \mid D=0]}_{\text{selection bias}} .
+$$
+
+This is the two-term version of @sec-causal-questions. The quantity we added
+and subtracted is a counterfactual, the average of cells that are hidden for
+every treated worker, which is why neither term can be computed from data.
+The second step replaces the ATT by the ATE. The population is a share $\pi$
+of treated and $1 - \pi$ of untreated, so
+$\text{ATE} = \pi\,\text{ATT} + (1 - \pi)\,\text{ATU}$, and rearranging gives
+$\text{ATT} = \text{ATE} + (1 - \pi)(\text{ATT} - \text{ATU})$. Substituting
+gives the three terms.
+
+A small case fixes ideas. Ten workers, five trained. Without the course,
+three of the five trained would be employed and one of the five untrained:
+selection bias is $0.6 - 0.2 = 0.4$. The course would find a job for one more
+of the trained and for two of the untrained: the ATT is 0.2, the ATU is 0.4,
+the ATE is 0.3, and heterogeneity bias is $0.5 \times (0.2 - 0.4) = -0.1$.
+The data show four of the five trained employed and one of the five
+untrained, a difference of 0.6, and $0.3 + 0.4 - 0.1 = 0.6$.
+
 ```{python}
 #| label: three-terms
 def decompose(d):
@@ -380,6 +926,43 @@ pd.DataFrame([decompose(d_coin), decompose(d_strat), decompose(d_gain)],
              index=mechanisms.index).round(3)
 ```
 
+```{python}
+#| label: fig-decomposition
+#| fig-cap: "From the average effect to the difference in means, one bias term at a time, under each assignment mechanism."
+#| fig-alt: "Three waterfall charts. Under complete randomization the bar starts at an ATE of 0.20, the two bias steps are close to zero, and the difference in means is 0.20. Under randomization given x a large downward step for selection bias and a smaller upward step for heterogeneity bias leave a difference in means of about 0.08. Under assignment that depends on the type two upward steps take the difference in means to about 0.49."
+fig, axes = plt.subplots(1, 3, figsize=(7, 3.3), sharey=True)
+for ax, (name, d) in zip(axes, (("completely randomized", d_coin),
+                                ("randomized given x", d_strat),
+                                ("depends on the type", d_gain))):
+    parts = decompose(d)
+    start = parts["ATE"]
+    middle = start + parts["selection bias"]
+    ax.bar(0, start, color=INK, width=0.6)
+    ax.bar(1, parts["selection bias"], bottom=start, color=ORANGE, width=0.6)
+    ax.bar(2, parts["heterogeneity bias"], bottom=middle, color=ORANGE,
+           width=0.6, alpha=0.55)
+    ax.bar(3, parts["sum"], color=BLUE, width=0.6)
+    for left, level in ((0, start), (1, middle), (2, parts["sum"])):
+        ax.plot([left + 0.3, left + 0.7], [level, level], color=MUTED,
+                linewidth=0.8)
+    for pos, value, top in ((0, start, start), (1, parts["selection bias"],
+                            max(start, middle)), (2, parts["heterogeneity bias"],
+                            max(middle, parts["sum"])), (3, parts["sum"],
+                            parts["sum"])):
+        value = round(value, 2) + 0.0
+        ax.text(pos, top + 0.012, f"{value:+.2f}" if pos in (1, 2)
+                else f"{value:.2f}", ha="center", fontsize=8.5, color=INK)
+    ax.axhline(0, color="#bbbbbb", linewidth=0.8)
+    ax.set_xticks(range(4), ["ATE", "selec-\ntion\nbias", "hetero-\ngeneity\nbias",
+                             "differ-\nence in\nmeans"], fontsize=8)
+    ax.set_title(name, loc="left", fontsize=9.5, color=INK)
+axes[0].set_ylim(0, 0.56)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-decomposition draws each row of the table as a walk from the ATE to the
+difference in means.
 The last column reproduces the difference in means of the earlier table.
 Under complete randomization both bias terms are close to zero. Under
 randomization given `x`, selection bias is large and negative, because the
@@ -426,6 +1009,74 @@ direction: the unvaccinated are protected by the vaccinated. With
 interference each person has more than two potential outcomes, one for every
 pattern of treatment among the others.
 
+A simulation shows how far a clean experiment can then be from the policy
+question. Take a labour market with 20,000 workers and 8,000 jobs. Employers
+hire the 8,000 workers with the highest scores. A worker's score is their
+ability plus one point if they took the course. The course does not create
+jobs. It moves a worker up the queue. We randomize the course to a share of
+the workers, from one in ten to nine in ten.
+
+```{python}
+#| label: interference
+rng_jobs = np.random.default_rng(404)
+workers, jobs = 20_000, 8_000
+ability = rng_jobs.normal(size=workers)
+
+def labour_market(share_trained):
+    trained = rng_jobs.random(workers) < share_trained
+    score = ability + 1.0 * trained
+    hired = np.zeros(workers, dtype=bool)
+    hired[np.argsort(-score)[:jobs]] = True
+    return {"share trained": share_trained,
+            "employed, trained": hired[trained].mean(),
+            "employed, untrained": hired[~trained].mean(),
+            "employed, everyone": hired.mean()}
+
+market = pd.DataFrame([labour_market(s) for s in np.arange(0.1, 0.91, 0.2)])
+market["difference in means"] = (market["employed, trained"]
+                                 - market["employed, untrained"])
+market.round(3)
+```
+
+```{python}
+#| label: fig-interference
+#| fig-cap: "A labour market with a fixed number of jobs. Trained workers are employed more often than untrained workers at every share trained, and total employment never moves."
+#| fig-alt: "A line chart with the share of workers trained on the horizontal axis. The employment rate of trained workers falls from about 0.73 to about 0.43 as the share trained rises from 0.1 to 0.9. The employment rate of untrained workers falls from about 0.36 to about 0.11. A flat dashed line at 0.40 shows the employment rate of all workers."
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.plot(market["share trained"], market["employed, trained"], color=BLUE,
+        linewidth=2, marker="o")
+ax.plot(market["share trained"], market["employed, untrained"], color=ORANGE,
+        linewidth=2, marker="o")
+ax.plot(market["share trained"], market["employed, everyone"], color=INK,
+        linewidth=1.2, linestyle="--")
+last = market.iloc[-1]
+ax.annotate("trained", (0.9, last["employed, trained"]), xytext=(8, 0),
+            textcoords="offset points", va="center", color=BLUE)
+ax.annotate("untrained", (0.9, last["employed, untrained"]), xytext=(8, 0),
+            textcoords="offset points", va="center", color=ORANGE)
+ax.annotate("everyone", (0.1, 0.4), xytext=(0, 5), textcoords="offset points",
+            color=INK)
+ax.set_xlabel("Share of workers trained")
+ax.set_ylabel("Share employed")
+ax.set_xlim(0.05, 1.05)
+ax.set_ylim(0, 0.9)
+fig.tight_layout()
+plt.show()
+```
+
+Every one of these experiments is perfectly randomized, and in every one the
+trained are employed far more often than the untrained. The difference in
+means is between 0.3 and 0.4 throughout. The effect of training everyone
+against training nobody is zero by construction: 8,000 people are employed
+either way. Both lines in @fig-interference slope down. An untrained worker's
+chance of a job falls as more of the others are trained, which is
+interference, and so does a trained worker's. The difference in means
+measures something real, the advantage of being trained over not being
+trained in a market where a given share of the others are trained. It is not
+the answer to "what would happen to employment if we trained everyone", and
+no analysis of an experiment that randomizes individuals within one market
+can turn it into that answer.
+
 Consistency and no interference together are often called the *stable unit
 treatment value assumption*, or SUTVA. An experiment can violate all three
 and still be perfectly randomized. Design can help: randomizing whole labour
@@ -452,9 +1103,39 @@ table
 ```
 
 Of 2,211 people offered an incentive, 1,745 collected their result. Of 623
-offered none, 211 did. Epidemiology writes such a table with the four counts
+offered none, 211 did.
+
+```{python}
+#| label: fig-thornton-risks
+#| fig-cap: "Share who collected their HIV test result, by whether they were offered an incentive, with 95% confidence intervals. Thornton (2008)."
+#| fig-alt: "Two bars. Without an incentive 34 per cent collected their result. With an incentive 79 per cent did. A bracket between the bars marks the risk difference of 45 points."
+share = table["collected"] / table.sum(axis=1)
+half_width = 1.96 * np.sqrt(share * (1 - share) / table.sum(axis=1))
+
+fig, ax = plt.subplots(figsize=(5.2, 3.2))
+ax.bar([0, 1], share, yerr=half_width, color=[ORANGE, BLUE], width=0.55,
+       error_kw={"ecolor": INK, "capsize": 3, "linewidth": 1})
+for pos, value in enumerate(share):
+    ax.text(pos, value / 2, f"{value:.0%}", ha="center", color="white",
+            fontsize=12)
+ax.plot([1.45, 1.45], share, color=INK, linewidth=1.2, marker="_",
+        markersize=7)
+ax.text(1.5, share.mean(), f"risk difference\n{share.iloc[1] - share.iloc[0]:.2f}",
+        va="center", color=INK)
+ax.set_xticks([0, 1], ["no incentive\n(623 people)", "incentive\n(2,211 people)"])
+ax.set_xlim(-0.5, 2.3)
+ax.set_ylim(0, 1)
+ax.set_ylabel("Share who collected their result")
+fig.tight_layout()
+plt.show()
+```
+
+Epidemiology writes such a table with the four counts
 $a$, $b$, $c$, $d$: treated with and without the outcome, then untreated with
-and without it.
+and without it. The risk among the treated is $a / (a + b)$ and among the
+untreated $c / (c + d)$, and every measure of the last section is a function
+of those two fractions. The odds ratio has a shortcut, $ad / bc$, the
+"cross-product ratio": $(1745 \times 412) / (466 \times 211) = 7.31$.
 
 ::: {.panel-tabset}
 

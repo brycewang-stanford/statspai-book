@@ -4,12 +4,28 @@ This chapter runs one regression three times: in Python with StatsPAI, in
 Stata, and by asking a coding agent. The three runs give the same numbers to
 ten decimal places. The chapter shows how to read each output, sets out how
 the rest of the book presents Stata code, and ends with what the regression
-does not tell us.
+does not tell us. It is also the first regression in the book, so along the
+way it shows what ordinary least squares computes, what the controls do, and
+what a standard error measures.
 
 ```{python}
 #| label: setup
+import numpy as np
 import pandas as pd
+import matplotlib.pyplot as plt
 import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, pnorm, qnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
 ```
 
 ## The question: returns to schooling
@@ -43,7 +59,238 @@ The men have 13.3 years of schooling on average. We regress the log wage on
 schooling, experience and its square, and the three indicators. The last two
 variables, on college proximity, are not used until @sec-instrumental-variables.
 
+Before running it we say what a regression computes.
+
+### A line through five men
+
+Take five men with 8, 10, 12, 14 and 16 years of schooling and log wages of
+5.9, 6.0, 6.3, 6.2 and 6.6. These numbers are made up so that the arithmetic
+can be done by hand. We want one line, $\text{log wage} = a + b \times
+\text{schooling}$, that describes how the wage changes with schooling.
+
+No line passes through all five points. For any line we can compute each
+man's **residual**, the gap between his log wage and the height of the line
+at his schooling. **Ordinary least squares**, OLS, picks the line for which
+the sum of the squared residuals is as small as possible. For one regressor
+the answer has a closed form:
+
+$$
+b = \frac{\sum_i (x_i - \bar{x})(y_i - \bar{y})}{\sum_i (x_i - \bar{x})^2},
+\qquad a = \bar{y} - b\,\bar{x}.
+$$
+
+The slope is the co-movement of schooling and wages around their means,
+divided by the spread of schooling around its mean. The intercept is set so
+that the line passes through the point of means.
+
+For the five men, mean schooling is 12 and the mean log wage is 6.2. The
+deviations of schooling from its mean are $-4, -2, 0, 2, 4$, and those of the
+log wage are $-0.3, -0.2, 0.1, 0, 0.4$. The products sum to
+$1.2 + 0.4 + 0 + 0 + 1.6 = 3.2$, the squared schooling deviations sum to
+$16 + 4 + 0 + 4 + 16 = 40$, and $b = 3.2 / 40 = 0.08$. The intercept is
+$6.2 - 0.08 \times 12 = 5.24$. The code checks the arithmetic.
+
+```{python}
+#| label: five-men
+five = pd.DataFrame({"educ": [8, 10, 12, 14, 16],
+                     "lwage": [5.9, 6.0, 6.3, 6.2, 6.6]})
+dx = five["educ"] - five["educ"].mean()
+dy = five["lwage"] - five["lwage"].mean()
+b5 = (dx * dy).sum() / (dx ** 2).sum()
+a5 = five["lwage"].mean() - b5 * five["educ"].mean()
+five["fitted"] = a5 + b5 * five["educ"]
+five["residual"] = five["lwage"] - five["fitted"]
+print(f"slope {b5:.3f}, intercept {a5:.3f}, "
+      f"sum of squared residuals {(five['residual'] ** 2).sum():.4f}")
+five.round(3)
+```
+
+```{python}
+#| label: fig-five-men
+#| echo: false
+#| fig-cap: "The least-squares line through five made-up men. The vertical segments are the residuals. OLS chooses the line that makes the sum of their squares smallest."
+#| fig-alt: "Scatter plot of five points, log wage against years of schooling, with an upward-sloping fitted line. A vertical segment joins each point to the line and is labelled with the residual: 0.02, minus 0.04, 0.10, minus 0.16 and 0.08."
+fig, ax = plt.subplots(figsize=(7, 3.6))
+xs5 = np.array([7, 17])
+ax.plot(xs5, a5 + b5 * xs5, color=INK, lw=1.6)
+for _, r in five.iterrows():
+    ax.plot([r["educ"]] * 2, [r["fitted"], r["lwage"]], color=ORANGE, lw=2)
+    ax.annotate(f"{r['residual']:+.2f}", (r["educ"], (r["fitted"] + r["lwage"]) / 2),
+                xytext=(-7 if r["residual"] > 0 else 7, 0), textcoords="offset points",
+                color=ORANGE, va="center", fontsize=9,
+                ha="right" if r["residual"] > 0 else "left")
+ax.scatter(five["educ"], five["lwage"], color=BLUE, s=55, zorder=3)
+ax.annotate(f"fitted line: {a5:.2f} + {b5:.2f} x schooling", (13, a5 + b5 * 13),
+            xytext=(-190, 62), textcoords="offset points", color=INK, fontsize=9,
+            arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.8))
+ax.set_xlabel("Years of schooling")
+ax.set_ylabel("Log wage")
+ax.set_xticks([8, 10, 12, 14, 16])
+ax.set_ylim(5.75, 6.75)
+plt.tight_layout()
+plt.show()
+```
+
+In @fig-five-men the residuals are the orange segments. They sum to zero, and
+the sum of their squares is 0.044. Any other line gives a larger sum. The
+slope of 0.08 says that along this line a man with one more year of schooling
+has a log wage 0.08 higher.
+
+### The same line through 3,010 men
+
+With one regressor that takes few values, there is a second way to see what
+the slope is. Compute the mean log wage at each number of years of schooling
+and draw the line through those means.
+
+```{python}
+#| label: fig-binned-means
+#| fig-cap: "Mean log wage at each year of schooling in the Card data, with the least-squares line from the regression of log wage on schooling alone. The area of a dot is proportional to the number of men."
+#| fig-alt: "Scatter plot of mean log wage against years of schooling from 1 to 18. The dots rise from about 5.4 to about 6.6. The largest dot is at 12 years. A straight fitted line passes close to the large dots from 9 to 18 years and far from the few small dots below 5 years."
+line = np.polyfit(df["educ"], df["lwage"], 1)          # slope, intercept
+by_year = df.groupby("educ")["lwage"].agg(["mean", "size"]).reset_index()
+
+fig, ax = plt.subplots(figsize=(7, 3.8))
+ax.scatter(by_year["educ"], by_year["mean"], s=by_year["size"] * 0.45 + 6,
+           color=BLUE, alpha=0.75, zorder=3)
+grid = np.array([1, 18])
+ax.plot(grid, line[1] + line[0] * grid, color=INK, lw=1.6)
+ax.annotate(f"slope {line[0]:.3f}", (5, line[1] + line[0] * 5),
+            xytext=(0, 14), textcoords="offset points", color=INK, ha="right")
+ax.annotate("992 men with 12 years", (12, by_year.loc[by_year["educ"] == 12, "mean"].iloc[0]),
+            xytext=(-110, 34), textcoords="offset points", color=BLUE, fontsize=9,
+            arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.8))
+ax.set_xlabel("Years of schooling")
+ax.set_ylabel("Mean log wage")
+ax.set_xticks(range(2, 19, 2))
+plt.tight_layout()
+plt.show()
+```
+
+@fig-binned-means shows that the means rise with schooling, and that between
+9 and 18 years, where almost all the men are, a straight line follows them
+closely. The slope is 0.052. Read it as a comparison of averages: men one
+year of schooling apart differ in their average log wage by 0.052. The
+handful of men with fewer than five years sit far from the line and barely
+move it, because OLS weights each man equally and there are nine of them.
+
+A regression coefficient is a summary of how group averages differ. Nothing
+in the computation refers to what would happen to one man's wage if his
+schooling changed. The last section of the chapter returns to this.
+
+### Least squares as a minimum
+
+The interactive figure below shows the minimization. It uses a random sample
+of 60 men from the Card data, so that single residuals can be seen.
+
+```{python}
+#| label: ls-sample
+ls_df = df.sample(60, random_state=8)[["educ", "lwage"]]
+ls_slope, ls_const = np.polyfit(ls_df["educ"], ls_df["lwage"], 1)
+flat = ((ls_df["lwage"] - 6.3) ** 2).sum()
+best = ((ls_df["lwage"] - ls_const - ls_slope * ls_df["educ"]) ** 2).sum()
+print(f"least-squares slope in the sample:   {ls_slope:.3f}")
+print(f"height of that line at 12 years:     {ls_const + 12 * ls_slope:.2f}")
+print(f"sum of squares, flat line at 6.30:   {flat:.2f}")
+print(f"sum of squares, least-squares line:  {best:.2f}")
+ojs_define(ls_sample={"educ": ls_df["educ"].tolist(),
+                      "lwage": ls_df["lwage"].round(4).tolist()})
+```
+
+::: {.interactive}
+**Try it: find the least-squares line.** The two sliders set the slope of the
+solid line and its height at 12 years of schooling. The orange segments are
+the residuals of your line, and the lower panel plots the sum of their
+squares against the slope, at the height you chose. The dashed green line is
+the OLS line. Move the sliders until the readout cannot be made smaller.
+
+```{ojs}
+//| echo: false
+viewof ls_b = Inputs.range([-0.15, 0.25], {value: 0, step: 0.001, label: "Slope"})
+viewof ls_h = Inputs.range([5.8, 6.8], {value: 6.3, step: 0.01, label: "Height at 12 years"})
+```
+
+```{ojs}
+//| echo: false
+ls_pts = ls_sample.educ.map((x, i) => ({x, y: ls_sample.lwage[i]}))
+ls_fit = {
+  const mx = mean(ls_pts.map(d => d.x)), my = mean(ls_pts.map(d => d.y));
+  const b = d3.sum(ls_pts, d => (d.x - mx) * (d.y - my)) / d3.sum(ls_pts, d => (d.x - mx) ** 2);
+  return {b, h: my + b * (12 - mx)};
+}
+ls_ssr = (b, h) => d3.sum(ls_pts, d => (d.y - h - b * (d.x - 12)) ** 2)
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>your slope</small><b>${ls_b.toFixed(3)}</b></div>
+<div><small>your sum of squared residuals</small><b>${ls_ssr(ls_b, ls_h).toFixed(2)}</b></div>
+<div><small>OLS slope</small><b>${ls_fit.b.toFixed(3)}</b></div>
+<div><small>OLS sum of squared residuals</small><b>${ls_ssr(ls_fit.b, ls_fit.h).toFixed(2)}</b></div>
+</div>`
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 50,
+  x: {domain: [7, 19], label: "Years of schooling"},
+  y: {domain: [5.2, 7.6], label: "Log wage"},
+  marks: [
+    Plot.link(ls_pts, {x1: "x", x2: "x", y1: "y", y2: d => ls_h + ls_b * (d.x - 12),
+                       stroke: ORANGE, strokeOpacity: 0.75, clip: true}),
+    Plot.line([7, 19].map(x => ({x, y: ls_fit.h + ls_fit.b * (x - 12)})),
+              {x: "x", y: "y", stroke: GREEN, strokeDasharray: "5 4", strokeWidth: 1.5, clip: true}),
+    Plot.line([7, 19].map(x => ({x, y: ls_h + ls_b * (x - 12)})),
+              {x: "x", y: "y", strokeWidth: 2, clip: true}),
+    Plot.dot(ls_pts, {x: "x", y: "y", fill: BLUE, r: 3.2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 200, marginLeft: 50,
+  x: {domain: [-0.15, 0.25], label: "Slope"},
+  y: {domain: [10, 32], label: "Sum of squared residuals"},
+  marks: [
+    Plot.ruleY([ls_ssr(ls_fit.b, ls_fit.h)], {stroke: GREEN, strokeDasharray: "5 4"}),
+    Plot.line(d3.range(-0.15, 0.2501, 0.004).map(b => ({b, s: ls_ssr(b, ls_h)})),
+              {x: "b", y: "s", stroke: MUTED, strokeWidth: 1.5, clip: true}),
+    Plot.dot([{b: ls_b, s: ls_ssr(ls_b, ls_h)}], {x: "b", y: "s", fill: ORANGE, r: 6, clip: true})
+  ]
+})
+```
+:::
+
+The figure opens with a flat line at 6.30, which says that schooling tells
+us nothing about wages. Its sum of squared residuals is 12.16. Tilting the
+line to the least-squares slope of 0.054 and setting its height at 12 years
+to 6.27 brings the sum down to 10.85, and no setting of the sliders goes
+lower. The curve in the lower panel is a parabola in the slope, so there is
+one minimum and OLS finds it by solving an equation, without searching. The
+slope in this sample of 60 is not 0.052. A different 60 men would give a
+different slope again, and that variation is what a standard error measures.
+We come to it below.
+
 ## In StatsPAI: sp.regress
+
+With several regressors the idea is the same. OLS chooses the intercept and
+one coefficient per regressor so that the sum of squared residuals is as
+small as possible:
+
+$$
+\min_{b_0, b_1, \ldots, b_6} \; \sum_{i=1}^{n}
+\bigl(\text{lwage}_i - b_0 - b_1\,\text{educ}_i - b_2\,\text{exper}_i -
+\cdots - b_6\,\text{smsa}_i\bigr)^2 .
+$$
+
+Read aloud: predict each man's log wage from a weighted sum of his
+characteristics, and choose the weights that make the squared prediction
+errors add up to the least. The fitted object is no longer a line on a page,
+but each coefficient is still a slope, and a later subsection shows how to
+draw it.
 
 `sp.regress` takes a formula and a data frame.
 
@@ -89,6 +336,422 @@ prints.
 short = sp.regress("lwage ~ educ", data=df, robust="hc1")
 sp.regtable(short, ols)
 ```
+
+Column (1) is the line of @fig-binned-means. Column (2) is the regression
+with controls. The next three subsections read the printout of column (2)
+one number at a time, explain why the coefficient on schooling changed
+between the columns, and say what the standard error is a standard deviation
+of.
+
+### Reading the printout
+
+Each row of the coefficient table has six numbers. We recompute the ones in
+the `educ` row from the first two.
+
+```{python}
+#| label: by-hand
+from scipy import stats
+
+b, se = ols.params["educ"], ols.std_errors["educ"]
+dof = ols.df_resid
+t_stat = b / se
+t_crit = stats.t.ppf(0.975, dof)
+print(f"t-statistic   b / se              = {t_stat:.2f}")
+print(f"critical value of t({dof})         = {t_crit:.4f}")
+print(f"95% interval  b -/+ {t_crit:.2f} x se       = "
+      f"[{b - t_crit * se:.4f}, {b + t_crit * se:.4f}]")
+print(f"p-value       2 x Pr[t > {t_stat:.2f}]     = {2 * stats.t.sf(t_stat, dof):.1e}")
+print(f"R-squared     1 - SSR / SST       = "
+      f"{1 - (ols.residuals() ** 2).sum() / ((df['lwage'] - df['lwage'].mean()) ** 2).sum():.4f}")
+```
+
+| Entry | Value for `educ` | What it says |
+|---|---|---|
+| Coefficient | 0.0740 | Among men alike in the other regressors, those with one more year of schooling have a log wage 0.074 higher on average. |
+| Std. Error | 0.0036 | How much the coefficient would vary from one sample of 3,010 men to another. |
+| t-statistic | 20.32 | The coefficient is 20 standard errors away from zero. |
+| P>\|t\| | 0.0000 | If the true coefficient were zero, a t-statistic this far from zero would almost never occur by chance. |
+| [0.025, 0.975] | 0.0669 to 0.0812 | The 95 per cent confidence interval: the coefficient, give or take 1.96 standard errors. |
+| Observations | 3010 | The number of rows used. Rows with a missing value in any variable are dropped, so check it against the data. |
+| R-squared | 0.2905 | The six regressors account for 29 per cent of the variance of the log wage. |
+
+```{python}
+#| label: fig-reading-estimate
+#| echo: false
+#| fig-cap: "The `educ` row of the printout on a number line. The dot is the coefficient, the thick bar is one standard error either side, and the thin bar is the 95 per cent confidence interval. The ticks count standard errors from zero."
+#| fig-alt: "A horizontal number line from 0 to 0.09. Small ticks one standard error apart run from zero to a dot at 0.074. A thick bar around the dot spans 0.070 to 0.078 and a thin bar spans 0.067 to 0.081. A label says the dot is 20.3 standard errors from zero."
+fig, ax = plt.subplots(figsize=(7, 2.1))
+ax.axhline(0, color="#bbbbbb", lw=1)
+ticks = np.arange(0, b, se)
+ax.vlines(ticks, -0.12, 0.12, color=MUTED, lw=0.8)
+ax.plot([b - t_crit * se, b + t_crit * se], [0, 0], color=BLUE, lw=1.6)
+ax.plot([b - se, b + se], [0, 0], color=BLUE, lw=5, solid_capstyle="butt")
+ax.scatter([b], [0], color=INK, s=45, zorder=4)
+ax.axvline(0, color=ORANGE, lw=1.4)
+ax.text(0.001, 0.62, "zero: no association", color=ORANGE, fontsize=9)
+ax.text(b, 0.62, f"coefficient {b:.3f}", color=INK, ha="center", fontsize=9)
+ax.text(b, -0.72, f"95% interval {b - t_crit * se:.3f} to {b + t_crit * se:.3f}",
+        color=BLUE, ha="center", fontsize=9)
+ax.text(b / 2, -0.72, f"{t_stat:.1f} standard errors", color=MUTED,
+        ha="center", fontsize=9)
+ax.set_ylim(-1, 1)
+ax.set_xlim(-0.003, 0.09)
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("Coefficient on educ")
+plt.tight_layout()
+plt.show()
+```
+
+@fig-reading-estimate puts the row on a number line. The t-statistic is the
+distance from zero counted in standard errors, and the p-value turns that
+distance into a probability. The confidence interval is the more useful
+summary: it gives the range of slopes that the data do not rule out, in the
+units of the coefficient. The p-value and the interval both describe
+sampling variation only. A small p-value says the association is not an
+accident of which men were surveyed. It says nothing about whether the
+association is causal.
+
+R-squared is often over-read. A value of 0.29 means that most of the
+variation in wages is among men with the same schooling, experience, race
+and residence. It is a statement about prediction. A regression can have a
+low R-squared and a precisely estimated coefficient, as this one does.
+
+**Log points and per cent.** The outcome is a logarithm, so a coefficient is
+a difference in logs, called a difference in **log points** when multiplied
+by 100. A difference in logs of $b$ is a ratio of wages of $e^{b}$, which is
+a change of $100\,(e^{b} - 1)$ per cent.
+
+```{python}
+#| label: log-points
+pct = pd.DataFrame({"coefficient": ols.params.drop(["Intercept", "exper", "expersq"])})
+pct["log points"] = 100 * pct["coefficient"]
+pct["per cent"] = 100 * (np.exp(pct["coefficient"]) - 1)
+peak = -ols.params["exper"] / (2 * ols.params["expersq"])
+print(f"experience at which the fitted profile peaks: {peak:.1f} years")
+pct.round(3)
+```
+
+```{python}
+#| label: fig-log-points
+#| echo: false
+#| fig-cap: "The per cent difference in wages implied by a difference in log wages. The straight line reads log points as per cent. The curve is exact. The four dots are coefficients from the regression."
+#| fig-alt: "Line chart with the coefficient on the horizontal axis from minus 0.3 to 0.3 and the per cent difference in wages on the vertical axis. A dashed straight line and a solid curve touch at zero and separate as the coefficient moves away from zero, with the curve above the line. Dots on the curve mark the coefficients on black, south, educ and smsa."
+fig, ax = plt.subplots(figsize=(7, 3.6))
+bb = np.linspace(-0.3, 0.3, 200)
+ax.plot(bb, 100 * bb, color=MUTED, lw=1.2, ls="--")
+ax.plot(bb, 100 * (np.exp(bb) - 1), color=BLUE, lw=1.8)
+offsets = {"educ": (-8, 12), "black": (8, -12), "south": (8, -12), "smsa": (-8, 12)}
+for name, row in pct.iterrows():
+    ax.scatter([row["coefficient"]], [row["per cent"]], color=INK, s=28, zorder=4)
+    ox, oy = offsets[name]
+    ax.annotate(f"{name}: {row['per cent']:+.1f}%", (row["coefficient"], row["per cent"]),
+                xytext=(ox, oy), textcoords="offset points", fontsize=9, color=INK,
+                ha="right" if ox < 0 else "left", va="center")
+ax.text(-0.27, -34, "log points read as per cent", color=MUTED, fontsize=9, ha="left")
+ax.text(-0.3, -20.5, "exact", color=BLUE, fontsize=9, ha="left")
+ax.set_ylim(-37, 38)
+ax.axhline(0, color="#dddddd", lw=0.8, zorder=0)
+ax.axvline(0, color="#dddddd", lw=0.8, zorder=0)
+ax.set_xlabel("Coefficient (difference in log wage)")
+ax.set_ylabel("Difference in wage, per cent")
+plt.tight_layout()
+plt.show()
+```
+
+For a small coefficient the two readings are close: 7.4 log points for
+schooling is 7.7 per cent. @fig-log-points shows them separating as the
+coefficient grows. The coefficient on `black` is $-19.0$ log points, which is
+a wage 17.3 per cent lower, and the coefficient on `smsa` of 16.1 log points
+is 17.5 per cent higher. This book reads small log differences as per cent,
+as the paragraph under the printout did, and converts when the coefficient is
+larger than about 0.1 in absolute value.
+
+Experience enters with a square, so its two coefficients are read together.
+The log wage rises with experience at a decreasing rate and the fitted
+profile peaks at $0.0836 / (2 \times 0.00224)$, about 19 years.
+
+### What the controls do
+
+The coefficient on schooling is 0.052 without controls and 0.074 with them.
+"Controlling for" experience, race and residence is often described as
+comparing men who are alike in those respects. The **Frisch-Waugh-Lovell
+theorem** (Frisch and Waugh 1933; Lovell 1963) says exactly what OLS does,
+in three steps.
+
+1. Regress the log wage on the controls alone and keep the residuals. A
+   man's residual is the part of his log wage that the controls do not
+   predict.
+2. Regress schooling on the same controls and keep the residuals. A man's
+   residual is how much more or less schooling he has than the controls
+   predict for him.
+3. Regress the first set of residuals on the second.
+
+The slope in step 3 is the coefficient on schooling in the full regression.
+It is the same number to machine precision.
+
+```{python}
+#| label: fwl
+controls = "exper + expersq + black + south + smsa"
+resid = pd.DataFrame({
+    "lwage_resid": sp.regress(f"lwage ~ {controls}", data=df).residuals(),
+    "educ_resid": sp.regress(f"educ ~ {controls}", data=df).residuals(),
+})
+fwl = sp.regress("lwage_resid ~ educ_resid", data=resid)
+print(f"slope of residual on residual: {fwl.params['educ_resid']:.10f}")
+print(f"coefficient on educ, full fit: {ols.params['educ']:.10f}")
+print(f"SD of educ: {df['educ'].std():.2f}   "
+      f"SD of educ after removing the controls: {resid['educ_resid'].std():.2f}")
+```
+
+```{python}
+#| label: fig-fwl
+#| fig-cap: "The multiple-regression coefficient as a slope. Each grey dot is one man: the part of his log wage not predicted by the controls, against the part of his schooling not predicted by the controls. The blue dots are means within 20 equal-sized groups, and the line has slope 0.074."
+#| fig-alt: "Scatter plot of residual log wage against residual years of schooling for 3,010 men, a wide grey cloud. Twenty blue dots, the means of groups ordered by residual schooling, lie close to an upward-sloping straight line through the origin."
+resid["bin"] = pd.qcut(resid["educ_resid"], 20, labels=False)
+bins = resid.groupby("bin")[["educ_resid", "lwage_resid"]].mean()
+
+fig, ax = plt.subplots(figsize=(7, 3.8))
+ax.scatter(resid["educ_resid"], resid["lwage_resid"], s=5, color=MUTED, alpha=0.18,
+           linewidths=0)
+grid = np.array([-6.5, 5.5])
+ax.plot(grid, fwl.params["educ_resid"] * grid, color=INK, lw=1.6)
+ax.scatter(bins["educ_resid"], bins["lwage_resid"], color=BLUE, s=34, zorder=3)
+ax.annotate(f"slope {fwl.params['educ_resid']:.3f}", (4.3, fwl.params["educ_resid"] * 4.3),
+            xytext=(0, 24), textcoords="offset points", ha="center", color=INK)
+ax.set_xlabel("Schooling not predicted by the controls (years)")
+ax.set_ylabel("Log wage not predicted by the controls")
+ax.set_ylim(-1.3, 1.3)
+plt.tight_layout()
+plt.show()
+```
+
+@fig-fwl is the picture that @fig-binned-means was for the regression without
+controls. On the horizontal axis a man is at $+2$ if he has two more years
+of schooling than other men with his experience, race and residence. The
+coefficient of 0.074 compares the wages of men who differ in that sense. The
+grey cloud is wide, which is the R-squared of 0.29 again, and the group means
+in blue lie on a line.
+
+Two things follow. First, the coefficient uses only the variation in
+schooling that the controls leave over. The standard deviation of schooling
+is 2.68 years and the standard deviation of its residual is 1.95 years. A
+control that predicted schooling perfectly would leave nothing to compare.
+Second, a control changes the coefficient on schooling only if it is related
+to both schooling and wages.
+
+::: {.callout-note title="Intuition"}
+Suppose the only control were `south`. Step 1 subtracts from each man's log
+wage the mean log wage of his region, and step 2 subtracts from his
+schooling the mean schooling of his region. Step 3 then compares men with
+their neighbours: is a man with more schooling than is usual in his region
+paid more than is usual in his region? Differences between the regions have
+been removed from both variables and cannot contribute to the slope.
+:::
+
+The second point can be made exact. The gap between the coefficient without
+controls and the coefficient with them is a sum with one term per control:
+the control's coefficient in the full regression, times the slope of that
+control on schooling.
+
+```{python}
+#| label: short-long
+gap = pd.DataFrame({
+    "coefficient in full fit": ols.params[["exper", "expersq", "black", "south", "smsa"]],
+})
+gap["slope on educ"] = [np.polyfit(df["educ"], df[k], 1)[0] for k in gap.index]
+gap["contribution"] = gap["coefficient in full fit"] * gap["slope on educ"]
+print(gap.round(4))
+print(f"\nsum of contributions:        {gap['contribution'].sum():.4f}")
+print(f"short minus long coefficient: {short.params['educ'] - ols.params['educ']:.4f}")
+```
+
+```{python}
+#| label: fig-short-long
+#| echo: false
+#| fig-cap: "Why the coefficient on schooling rises from 0.052 to 0.074 when the controls are added. Each bar is the part of the gap due to one control: its coefficient times its slope on schooling. The two experience terms are added together."
+#| fig-alt: "Horizontal bar chart with four bars. Experience has a bar of about minus 0.040. Black, south and smsa have small positive bars of about 0.008, 0.005 and 0.005. A label gives the total, minus 0.022."
+parts = pd.Series({
+    "experience\n(exper + expersq)": gap.loc[["exper", "expersq"], "contribution"].sum(),
+    "black": gap.loc["black", "contribution"],
+    "south": gap.loc["south", "contribution"],
+    "smsa": gap.loc["smsa", "contribution"],
+})[::-1]
+fig, ax = plt.subplots(figsize=(7, 2.9))
+ax.barh(parts.index, parts.values, color=[BLUE if v > 0 else ORANGE for v in parts.values],
+        height=0.6)
+for i, v in enumerate(parts.values):
+    ax.text(v + (0.001 if v > 0 else -0.001), i, f"{v:+.3f}", va="center",
+            ha="left" if v > 0 else "right", fontsize=9, color=INK)
+ax.axvline(0, color="#bbbbbb", lw=1)
+ax.set_xlim(-0.05, 0.02)
+ax.text(-0.049, 0.4, f"total: {parts.sum():+.3f} = 0.052 - 0.074", fontsize=9, color=INK)
+ax.set_xlabel("Contribution to (coefficient without controls) - (coefficient with controls)")
+plt.tight_layout()
+plt.show()
+```
+
+@fig-short-long shows where the difference of $-0.022$ comes from. Almost
+all of it is experience. Potential experience is age minus schooling minus
+six, so in a sample of men of similar age, those with more schooling have
+less experience: about one year less per year of schooling. More
+experience goes with a higher wage. The regression without controls therefore compares
+well-schooled men who are short of experience with less-schooled men who
+have more of it, and understates the schooling slope by 0.040. Race and
+residence work the other way: men with more schooling are less often Black,
+less often Southern and more often urban, and each of these goes with a
+higher wage, so leaving them out overstates the slope by 0.018 in total.
+
+This is the **omitted variable formula**. It will matter in the last section
+of the chapter, where the variable left out is one we do not have.
+
+### What the standard error measures
+
+The 3,010 men are a sample. Another sample from the same population would
+give a slightly different coefficient. The **standard error** is an estimate
+of the standard deviation of the coefficient across such samples.
+
+We cannot survey the population again, but we can imitate doing so. The
+**bootstrap** (Efron 1979) draws 3,010 men from our 3,010 with replacement,
+so that some men appear twice and some not at all, refits the regression,
+and repeats. The spread of the coefficients across resamples is an estimate
+of the same standard deviation.
+
+```{python}
+#| label: bootstrap
+X = np.column_stack([np.ones(len(df)),
+                     df[["educ", "exper", "expersq", "black", "south", "smsa"]].to_numpy()])
+y = df["lwage"].to_numpy()
+
+boot_rng = np.random.default_rng(303)
+boot = np.empty(600)
+for r in range(600):
+    rows = boot_rng.integers(0, len(df), len(df))       # resample men with replacement
+    boot[r] = np.linalg.lstsq(X[rows], y[rows], rcond=None)[0][1]
+
+classical = sp.regress("lwage ~ educ + exper + expersq + black + south + smsa", data=df)
+se_table = pd.Series({
+    "SD of 600 bootstrap coefficients": boot.std(ddof=1),
+    "robust (HC1) standard error": ols.std_errors["educ"],
+    "classical standard error": classical.std_errors["educ"],
+}, name="educ")
+print(se_table.round(5))
+print(f"\nfirst three resamples: {boot[:3].round(4)}")
+print(f"range of the 600:      {boot.min():.4f} to {boot.max():.4f}")
+ojs_define(bs_draws=boot.round(5).tolist(),
+           bs_info={"b": float(ols.params["educ"]), "robust": float(ols.std_errors["educ"]),
+                    "classical": float(classical.std_errors["educ"])})
+```
+
+```{python}
+#| label: fig-bootstrap
+#| echo: false
+#| fig-cap: "The coefficient on schooling in 600 bootstrap resamples of the Card data. The curve is a normal distribution centred on the full-sample coefficient with the robust standard error as its standard deviation."
+#| fig-alt: "Histogram of 600 bootstrap coefficients, bell-shaped, centred near 0.074 and running from about 0.061 to 0.086. A smooth normal curve with standard deviation 0.0036 follows the bars. A horizontal bar under the peak marks one robust standard error either side of the estimate."
+fig, ax = plt.subplots(figsize=(7, 3.5))
+edges = np.arange(0.060, 0.0881, 0.001)
+ax.hist(boot, bins=edges, color=BLUE, alpha=0.8, edgecolor="white", linewidth=0.5)
+zz = np.linspace(0.060, 0.088, 300)
+ax.plot(zz, len(boot) * 0.001 * stats.norm.pdf(zz, b, se), color=INK, lw=1.5)
+ax.plot([b - se, b + se], [4, 4], color=ORANGE, lw=4, solid_capstyle="butt")
+ax.annotate("coefficient -/+ one robust\nstandard error", (b + se, 4), xytext=(0.0815, 44),
+            color=ORANGE, fontsize=9, va="center",
+            arrowprops=dict(arrowstyle="-", color=ORANGE, lw=0.8))
+ax.set_xlabel("Coefficient on educ in a resample")
+ax.set_ylabel("Resamples")
+plt.tight_layout()
+plt.show()
+```
+
+In @fig-bootstrap the 600 coefficients pile up around 0.074, and their
+standard deviation is 0.00356. The robust standard error on the printout is
+0.00364. The printout got to nearly the same number from a formula applied
+to the one sample we have, without resampling. That is what a standard error
+is for: it reports the width of this histogram without our having to draw
+it.
+
+::: {.interactive}
+**Try it: one resample after another.** Each step adds the coefficient on
+schooling from one more bootstrap resample, in the order the code above drew
+them. The orange line is the latest one. Press Play and watch the standard
+deviation of the estimates settle near the standard error on the printout.
+
+```{ojs}
+//| echo: false
+viewof bs_k = scrubber(d3.range(1, bs_draws.length + 1), {label: "Resamples", delay: 40, initial: 199})
+```
+
+```{ojs}
+//| echo: false
+bs_seen = bs_draws.slice(0, bs_k)
+html`<div class="book-readout">
+<div><small>latest coefficient</small><b>${bs_seen[bs_k - 1].toFixed(4)}</b></div>
+<div><small>SD of the resampled coefficients</small><b>${bs_k > 1 ? sd(bs_seen).toFixed(5) : "–"}</b></div>
+<div><small>robust standard error</small><b>${bs_info.robust.toFixed(5)}</b></div>
+<div><small>classical standard error</small><b>${bs_info.classical.toFixed(5)}</b></div>
+</div>`
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280, marginLeft: 50,
+  x: {domain: [0.060, 0.088], label: "Coefficient on educ in a resample"},
+  y: {domain: [0, 85], label: "Resamples"},
+  marks: [
+    Plot.rectY(bs_seen, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(0.060, 0.0881, 0.001),
+                                                   fill: BLUE, fillOpacity: 0.8, inset: 0.5})),
+    Plot.line(d3.range(0.060, 0.08801, 0.0002).map(x => ({x, y: bs_k * 0.001 *
+                Math.exp(-0.5 * ((x - bs_info.b) / bs_info.robust) ** 2) / (bs_info.robust * Math.sqrt(2 * Math.PI))})),
+              {x: "x", y: "y", stroke: MUTED, strokeWidth: 1.5}),
+    Plot.ruleX([bs_seen[bs_k - 1]], {stroke: ORANGE, strokeWidth: 2}),
+    Plot.ruleY([0])
+  ]
+})
+```
+:::
+
+The grey curve in the interactive figure is the normal distribution implied
+by the printout, scaled to the number of resamples shown. Drag the slider back to the
+first few dozen resamples: the histogram is ragged and the standard
+deviation jumps about. By 600 it has settled at 0.00356.
+
+**Robust and classical.** The two formulas differ in what they assume about
+the residuals. The classical formula assumes that the spread of wages around
+the regression is the same at every value of the regressors, called
+**homoskedasticity**, and estimates that one spread from all the residuals.
+The robust formula lets each man's squared residual stand in for the spread
+at his values of the regressors, and so remains valid when the spread
+varies. Neither changes the coefficients. They are two ways of estimating
+the width of the same histogram.
+
+```{python}
+#| label: fig-resid-spread
+#| echo: false
+#| fig-cap: "The standard deviation of the residuals at each year of schooling from 8 to 18. The classical standard error assumes that this is a flat line at the dashed value."
+#| fig-alt: "Dot plot of the standard deviation of regression residuals by years of schooling from 8 to 18. The dots lie between about 0.33 and 0.43 around a dashed horizontal line at 0.37, with no clear trend."
+spread = (pd.DataFrame({"educ": df["educ"], "resid": ols.residuals()})
+          .query("educ >= 8").groupby("educ")["resid"].std())
+rmse = np.sqrt((ols.residuals() ** 2).sum() / ols.df_resid)
+fig, ax = plt.subplots(figsize=(7, 3))
+ax.axhline(rmse, color=MUTED, lw=1.2, ls="--")
+ax.text(18.3, rmse + 0.006, f"all men: {rmse:.3f}", color=MUTED, fontsize=9, ha="right")
+ax.scatter(spread.index, spread.values, color=BLUE, s=40, zorder=3)
+ax.set_ylim(0.25, 0.5)
+ax.set_xticks(range(8, 19))
+ax.set_xlabel("Years of schooling")
+ax.set_ylabel("SD of residuals")
+plt.tight_layout()
+plt.show()
+```
+
+@fig-resid-spread shows why the two standard errors are close here, 0.00364
+against 0.00351. The spread of the residuals varies a little from one level
+of schooling to the next and has no trend. When the spread does change
+systematically with a regressor, the classical formula can be far off in
+either direction and the robust one is not. Since we rarely know in advance,
+this book uses robust standard errors by default, and clustered ones when
+the observations come in groups.
 
 ## In Stata: regress
 
@@ -146,6 +809,20 @@ The two printouts are laid out differently and contain the same things.
 | Observations | `ols.nobs` | `e(N)` |
 | R-squared | `ols.r2` | `e(r2)` |
 | Reference distribution | t with 3,003 degrees of freedom | t with 3,003 degrees of freedom |
+
+The header of the Stata output has two entries that the reading above did
+not cover. `F(6, 3003)` tests the hypothesis that all six slope coefficients
+are zero, and StatsPAI prints the same statistic, 217.74, under its
+diagnostics. `Root MSE` is the standard deviation of the residuals, with the
+sum of squares divided by the degrees of freedom, 3,003, in place of the
+number of observations. It says that a typical man's log wage is about 0.37
+away from what the regression predicts for him. StatsPAI does not print it,
+and it takes one line to compute.
+
+```{python}
+#| label: root-mse
+print(f"Root MSE: {np.sqrt((ols.residuals() ** 2).sum() / ols.df_resid):.5f}")
+```
 
 To compare the numbers at more digits than the printout shows, we asked Stata
 to display each coefficient and standard error to twelve decimal places:
@@ -278,10 +955,27 @@ the agent's job is to choose the call. What you check is therefore small. Is
 this the right function? Are these the right arguments? The transcript
 answers both.
 
+```{mermaid}
+%%| label: fig-three-routes
+%%| fig-cap: "Three routes to one estimate. The Python call and the agent's tool call run the same StatsPAI function. Stata is a separate implementation of the same estimator."
+flowchart LR
+  A["Python cell<br/>sp.regress(...)"] --> F["StatsPAI<br/>sp.regress"]
+  B["Agent"] --> C["MCP tool call<br/>regress"] --> F
+  D["Stata<br/>regress ..., vce(robust)"] --> G["Stata's own<br/>OLS code"]
+  F --> E["educ: 0.0740<br/>se 0.0036"]
+  G --> E
+```
+
+@fig-three-routes shows why the three numbers agree and what each agreement
+is evidence of. The agent's number equals the Python number because it is
+the Python number: the tool wraps `sp.regress`. The Stata number is an
+independent check, because different code computed it.
+
 The reply has several fields that exist to make checking easy.
 
 - **`replay`** is the line of Python that reproduces the result. You can run
-  it yourself, and it is what goes into a replication package.
+  it yourself, and it is what goes into a replication package. We run it
+  below, with `data` set to the data frame of this chapter.
 - **`sample`** says how many rows went in and how many were used. A model
   that silently dropped a third of the data shows up here.
 - **`provenance`** records the function, the StatsPAI version and a hash of
@@ -292,6 +986,16 @@ The reply has several fields that exist to make checking easy.
   was asked for the coefficient on schooling, but the tool was given a
   regression with six regressors and no statement of which one is the
   treatment. It did not guess. It left `estimate` empty and said why.
+
+```{python}
+#| label: replay
+data = df
+replayed = sp.regress(data=data, formula='lwage ~ educ + exper + expersq + black + south + smsa', robust='hc1')
+print("coefficient in the agent's reply:", 0.07400899420057876)
+print("coefficient from the replay line:", replayed.params["educ"])
+print("standard error in the reply:     ", 0.003642033530509053)
+print("standard error from the replay:  ", replayed.std_errors["educ"])
+```
 
 That last behaviour is deliberate. A regression has coefficients; it has an
 effect only once someone has said what the treatment is, what the comparison
@@ -353,6 +1057,122 @@ is in the regression. In the language of @sec-causal-questions, there are
 open backdoor paths from schooling to wages, and the 0.074 mixes the effect
 of schooling with the selection of who gets it.
 
+```{python}
+#| label: fig-ability-dag
+#| echo: false
+#| fig-cap: "Ability as an omitted variable. Ability affects both schooling and wages and is not in the data, so the regression cannot hold it fixed. The coefficient on schooling picks up the solid arrow and the path through the dashed ones."
+#| fig-alt: "Diagram with three nodes. A solid arrow runs from Schooling to Wage. A node labelled Ability, not measured, drawn with a dashed outline, sits above them with dashed arrows to both Schooling and Wage."
+fig, ax = plt.subplots(figsize=(7, 2.7))
+nodes = {"Schooling": (0.18, 0.2), "Wage": (0.82, 0.2), "Ability\n(not measured)": (0.5, 0.82)}
+for name, (nx, ny) in nodes.items():
+    hidden = name.startswith("Ability")
+    ax.text(nx, ny, name, ha="center", va="center", fontsize=10,
+            color=ORANGE if hidden else INK,
+            bbox=dict(boxstyle="round,pad=0.5", fc="white",
+                      ec=ORANGE if hidden else INK, ls="--" if hidden else "-", lw=1.2))
+arrow = dict(arrowstyle="-|>", lw=1.5, shrinkA=0, shrinkB=0, mutation_scale=14)
+ax.annotate("", xy=(0.74, 0.2), xytext=(0.28, 0.2), arrowprops=dict(color=BLUE, **arrow))
+ax.annotate("", xy=(0.2, 0.3), xytext=(0.41, 0.72),
+            arrowprops=dict(color=ORANGE, ls="--", **arrow))
+ax.annotate("", xy=(0.8, 0.3), xytext=(0.59, 0.72),
+            arrowprops=dict(color=ORANGE, ls="--", **arrow))
+ax.text(0.51, 0.25, "the effect we want", ha="center", color=BLUE, fontsize=9)
+ax.set_xlim(0, 1)
+ax.set_ylim(0, 1)
+ax.axis("off")
+plt.tight_layout()
+plt.show()
+```
+
+@fig-ability-dag draws the simplest version of the problem. The omitted
+variable formula of @fig-short-long applies to ability exactly as it applied
+to experience: leaving ability out shifts the coefficient on schooling by
+the effect of ability on wages, times the slope of ability on schooling.
+For experience we could compute both factors. For ability we can compute
+neither, because it is not in the data. We do not know the size of the
+shift, or with certainty its sign.
+
+The interactive figure below shows the formula at work in a simulated
+population where we set both factors ourselves. It is not the Card data. In
+it, a year of schooling raises the log wage by exactly 0.06 for everyone.
+
+::: {.interactive}
+**Try it: an omitted variable moves the coefficient.** 600 simulated people
+have an ability score with mean 0 and standard deviation 1. The first slider
+sets how many years of schooling one unit of ability adds. The second sets
+how much one unit of ability adds to the log wage directly. The solid line
+is the regression of log wage on schooling alone, and the dashed green line
+has the true slope of 0.06.
+
+```{ojs}
+//| echo: false
+viewof ov_a = Inputs.range([0, 2], {value: 1.5, step: 0.1, label: "Ability → schooling"})
+viewof ov_g = Inputs.range([-0.2, 0.2], {value: 0.15, step: 0.01, label: "Ability → log wage"})
+```
+
+```{ojs}
+//| echo: false
+ov_base = {
+  const r = rng(19);
+  return d3.range(600).map(() => ({a: r.normal(), e1: r.normal(), e2: r.normal()}));
+}
+ov_pts = ov_base.map(d => {
+  const s = 13 + ov_a * d.a + 2 * d.e1;
+  return {a: d.a, s, y: 5.4 + 0.06 * s + ov_g * d.a + 0.3 * d.e2,
+          group: d.a > 0 ? "ability above average" : "ability below average"};
+})
+ov_est = {
+  const ms = mean(ov_pts.map(d => d.s)), my = mean(ov_pts.map(d => d.y)), ma = mean(ov_pts.map(d => d.a));
+  const Sss = d3.sum(ov_pts, d => (d.s - ms) ** 2), Saa = d3.sum(ov_pts, d => (d.a - ma) ** 2);
+  const Ssa = d3.sum(ov_pts, d => (d.s - ms) * (d.a - ma));
+  const Ssy = d3.sum(ov_pts, d => (d.s - ms) * (d.y - my)), Say = d3.sum(ov_pts, d => (d.a - ma) * (d.y - my));
+  const det = Sss * Saa - Ssa * Ssa;
+  return {ms, my, short: Ssy / Sss,
+          long: (Saa * Ssy - Ssa * Say) / det,
+          gamma: (Sss * Say - Ssa * Ssy) / det,
+          delta: Ssa / Sss};
+}
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>true effect of schooling</small><b>0.060</b></div>
+<div><small>coefficient, ability left out</small><b>${ov_est.short.toFixed(3)}</b></div>
+<div><small>coefficient, ability included</small><b>${ov_est.long.toFixed(3)}</b></div>
+<div><small>ability coefficient × slope of ability on schooling</small><b>${(ov_est.gamma * ov_est.delta).toFixed(3)}</b></div>
+</div>`
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 320, marginLeft: 50,
+  x: {domain: [5, 21], label: "Years of schooling"},
+  y: {domain: [4.9, 7.6], label: "Log wage"},
+  color: {domain: ["ability above average", "ability below average"], range: [BLUE, ORANGE], legend: true},
+  marks: [
+    Plot.dot(ov_pts, {x: "s", y: "y", fill: "group", r: 2, fillOpacity: 0.6, clip: true}),
+    Plot.line([5, 21].map(x => ({x, y: ov_est.my + 0.06 * (x - ov_est.ms)})),
+              {x: "x", y: "y", stroke: GREEN, strokeDasharray: "5 4", strokeWidth: 1.8, clip: true}),
+    Plot.line([5, 21].map(x => ({x, y: ov_est.my + ov_est.short * (x - ov_est.ms)})),
+              {x: "x", y: "y", strokeWidth: 2, clip: true})
+  ]
+})
+```
+:::
+
+At the opening settings, people of higher ability get more schooling and are
+paid more at any level of schooling. The blue dots sit to the upper right of
+the orange ones, the solid line is steeper than the dashed one, and the
+regression without ability reports 0.098 where the truth is 0.06. The last
+number in the readout is the omitted variable formula, and it equals the gap
+between the two coefficients. Set either slider to zero and the gap shrinks
+to the sampling noise of 600 people: a variable that is unrelated to
+schooling, or unrelated to wages, can be left out without harm. Make the second slider negative and the regression
+understates the effect. In the simulation we can put ability into the regression,
+and the coefficient on schooling is then 0.061. In the Card data we cannot.
+
 **The benchmark.** There is no experiment to compare with, which is why this
 question has been studied for decades with other designs. Card's own answer
 was an instrument: growing up near a college changes how much schooling a man
@@ -365,6 +1185,15 @@ the lottery was run, and builds the tools there.
 
 ## Summary
 
+- OLS chooses the coefficients that make the sum of squared residuals
+  smallest. A coefficient is a difference in average outcomes between people
+  one unit apart in a regressor, among people alike in the other regressors.
+- The coefficient on schooling in a regression with controls is the slope of
+  the leftover part of the log wage on the leftover part of schooling, after
+  the controls have been removed from both.
+- A standard error estimates how much the coefficient would vary across
+  samples. The bootstrap shows that variation directly, and on the Card data
+  it agrees with the robust standard error.
 - `sp.regress("y ~ x", data=df, robust="hc1")` and Stata's
   `regress y x, vce(robust)` are the same estimator. On the Card data they
   agree to the last digit Stata displays.

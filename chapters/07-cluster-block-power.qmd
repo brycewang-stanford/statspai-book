@@ -27,6 +27,11 @@ plt.rcParams.update({
 })
 ```
 
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, pnorm, qnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
 ## The question: how many villages does the trial need?
 
 A ministry wants to test a village health-worker programme. The outcome is
@@ -35,6 +40,11 @@ serves a whole village, and families talk to each other, so the village is
 the unit that can be assigned. The team can survey about 25 children per
 village. Past programmes of this kind moved the score by about a quarter of
 a standard deviation. The budget covers 40 villages.
+
+The team wants to know its **power**: the probability that the trial finds
+a statistically significant effect, if the programme works as well as the
+earlier ones did. A trial with low power is likely to end with a wide
+confidence interval around zero and no answer.
 
 A first calculation treats the 1,000 children as 1,000 independent
 observations.
@@ -72,6 +82,62 @@ in degrees of freedom.
 **Matched pairs.** Blocks of two. Pair the villages that are most alike,
 then toss a coin within each pair.
 
+@fig-designs shows one draw from each design for twelve villages, placed
+along a line by a baseline score. Under complete randomization any six
+villages can be treated, and in this draw the two villages with the lowest
+baseline are both treated: the mean baseline of the treated is well below
+that of the controls. With blocks of
+four, two villages are treated in each third of the line. With pairs, one
+is treated in each pair of neighbours. The number at the right of each row
+is the difference in mean baseline between the arms. It is what a design
+with blocks or pairs keeps small.
+
+```{python}
+#| label: fig-designs
+#| fig-cap: "One draw from each of three designs for the same twelve villages, placed by their baseline score. Blue villages get the programme, orange do not. The grey bands are the blocks and pairs inside which the coin was tossed."
+#| fig-alt: "Three rows of twelve dots along a baseline axis. In the first row, complete randomization, the two leftmost dots are both blue. In the second row, three grey bands each contain two blue and two orange dots. In the third row, six narrow bands each contain one blue and one orange dot. The baseline gap between arms is printed at the right of each row and is largest in the first."
+#| fig-height: 3.0
+def draw_three_designs(seed=9):
+    gen = np.random.default_rng(seed)
+    base = np.sort(gen.normal(0, 1, 12))
+    complete_arm = np.zeros(12, bool)
+    complete_arm[gen.choice(12, 6, replace=False)] = True
+    block_arm = np.zeros(12, bool)
+    for start in range(0, 12, 4):                     # two of each four
+        block_arm[start + gen.choice(4, 2, replace=False)] = True
+    pair_arm = np.zeros(12, bool)
+    for start in range(0, 12, 2):                     # one of each two
+        pair_arm[start + gen.integers(0, 2)] = True
+    return base, [("complete randomization", complete_arm, 12),
+                  ("blocks of four", block_arm, 4),
+                  ("matched pairs", pair_arm, 2)]
+
+
+base12, designs12 = draw_three_designs()
+edges = np.concatenate([[base12[0] - 0.15], (base12[:-1] + base12[1:]) / 2,
+                        [base12[-1] + 0.15]])
+fig, ax = plt.subplots(figsize=(7, 3.0))
+for row, (name, arm, width) in enumerate(designs12):
+    level = 2 - row
+    for start in range(0, 12, width):
+        if width < 12:
+            ax.fill_between([edges[start] + 0.02, edges[start + width] - 0.02],
+                            level - 0.22, level + 0.22, color="#e9ebef", lw=0)
+    ax.scatter(base12, np.full(12, level), s=70, zorder=3,
+               color=np.where(arm, BLUE, ORANGE))
+    ax.text(edges[0], level + 0.33, name, fontsize=9, color=INK)
+    gap = base12[arm].mean() - base12[~arm].mean()
+    ax.text(edges[-1] + 0.1, level, f"gap {gap:+.2f}", fontsize=9, color=INK,
+            va="center")
+ax.set_ylim(-0.4, 2.6)
+ax.set_xlim(edges[0] - 0.05, edges[-1] + 0.75)
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("baseline score of the village")
+fig.tight_layout()
+plt.show()
+```
+
 The first is forced on the experimenter and costs precision. The other two
 are chosen and buy some of it back. They combine: a trial can pair villages
 and then assign one village of each pair.
@@ -97,12 +163,89 @@ Ten of the twenty villages in each region are treated, by construction.
 ### Why clusters cost precision
 
 Children in the same village share water, a clinic and a harvest. Their
-outcomes are correlated. The **intraclass correlation**, $\rho$, is the
+outcomes are correlated.
+
+Two extreme villages show what the correlation does. In the first, every
+child has the same score: the well is contaminated and all 25 children are
+stunted alike. Measuring one child gives the village's score, and the other
+24 measurements repeat it. The village supplies one observation. In the
+second, a child's score has nothing to do with where she lives, and 25
+children are 25 observations. Real villages lie between the two, and one
+number says where.
+
+The **intraclass correlation**, $\rho$, is the
 share of the outcome's variance that lies between villages:
 
 $$
 \rho = \frac{\sigma^2_{\text{between}}}{\sigma^2_{\text{between}} + \sigma^2_{\text{within}}} .
 $$
+
+It is one in the first village and zero in the second. It is also the
+correlation between the scores of two children drawn from the same village.
+@fig-icc draws the same 200 children twice. The child-level and
+village-level draws are identical in the two panels; only the share of the
+variance given to the village differs. On the left the village means, the
+blue bars, hardly differ, and they differ only because each is an average
+of 25 noisy children. On the right the villages sit at different levels
+and the children of a village move with it.
+
+```{python}
+#| label: fig-icc
+#| fig-cap: "Growth scores of 25 children in each of eight villages, with a low and a high intraclass correlation. Bars are village means. The total variance is one in both panels."
+#| fig-alt: "Two panels of eight columns of grey dots, one column per village, with a blue bar at each village mean. In the left panel, intraclass correlation 0.02, the bars are all close to zero. In the right panel, intraclass correlation 0.40, the bars range from about minus one to plus one and each column of dots is shifted with its bar."
+#| fig-height: 3.3
+def village_scores(icc_value, z_village, z_child):
+    return np.sqrt(icc_value) * z_village[:, None] + np.sqrt(1 - icc_value) * z_child
+
+
+gen_icc = np.random.default_rng(31)
+z_village = gen_icc.normal(0, 1, 8)
+z_child = gen_icc.normal(0, 1, (8, 25))
+jitter = gen_icc.uniform(-0.22, 0.22, (8, 25))
+
+fig, axes = plt.subplots(1, 2, figsize=(7, 3.3), sharey=True)
+for ax, icc_value in zip(axes, [0.02, 0.40]):
+    scores = village_scores(icc_value, z_village, z_child)
+    ax.scatter(np.arange(1, 9)[:, None] + jitter, scores, s=7, color=MUTED,
+               alpha=0.55, lw=0)
+    ax.hlines(scores.mean(1), np.arange(1, 9) - 0.36, np.arange(1, 9) + 0.36,
+              color=BLUE, lw=2.5, zorder=3)
+    ax.set_title(f"intraclass correlation {icc_value:.2f}\n"
+                 f"SD of the village means: {scores.mean(1).std(ddof=1):.2f}",
+                 fontsize=9, color=INK)
+    ax.set_xticks(range(1, 9))
+    ax.set_xlabel("village")
+    ax.set_ylim(-3.2, 3.2)
+axes[0].set_ylabel("growth score")
+fig.tight_layout()
+plt.show()
+```
+
+The village mean is what a cluster-randomized trial compares, so its
+variance is what matters. A village mean is the village's own level plus
+the average of its children's deviations from that level. The level has
+variance $\rho\sigma^2$. The average of $m$ deviations has variance
+$(1-\rho)\sigma^2/m$. Surveying more children shrinks the second part and
+does nothing to the first, because all the children share it.
+
+```{python}
+#| label: village-mean
+between_part = 0.10                               # variance of the village level
+within_part = (1 - 0.10) / 25                     # variance of the average of 25 deviations
+print(f"village level                 : {between_part:.3f}")
+print(f"average of 25 child deviations: {within_part:.3f}")
+print(f"variance of a village mean    : {between_part + within_part:.3f}")
+print(f"mean of 25 independent children: {1 / 25:.3f}")
+print(f"ratio                         : {(between_part + within_part) * 25:.1f}")
+```
+
+With $\sigma^2 = 1$, $\rho = 0.10$ and 25 children the variance of a
+village mean is $0.10 + 0.90/25 = 0.136$. The mean of 25 independent
+children has variance $1/25 = 0.04$. The ratio is 3.4. Nearly three
+quarters of the variance of the village mean is the village level, which
+no number of children reduces.
+
+The same ratio appears in the trial as a whole.
 
 With $J$ villages of $m$ children each, half the villages treated and
 outcome variance $\sigma^2$, the variance of the difference in means is
@@ -132,12 +275,157 @@ An intraclass correlation of 0.10 sounds small. With 25 children per
 village it multiplies the variance by 3.4. The 1,000 children carry the
 information of 294 independent ones.
 
+A village of 25 children therefore counts as $25/3.4$, about 7 independent
+children. The table gives that number for other village sizes and other
+values of $\rho$.
+
+```{python}
+#| label: effective-size
+sizes = [5, 10, 25, 50, 100, 1000]
+pd.DataFrame({f"rho = {r:.2f}": [size_ / (1 + (size_ - 1) * r) for size_ in sizes]
+              for r in (0.02, 0.10, 0.30)},
+             index=pd.Index(sizes, name="children surveyed")).round(1)
+```
+
+Each column levels off at $1/\rho$. With $\rho = 0.10$ a village is never
+worth more than ten independent children, however many are surveyed. The
+first 10 children deliver more than half of that, and the step from 100
+to 1,000 adds less than one.
+
+::: {.callout-note title="Intuition"}
+A pollster who interviews 25 members of one family has not interviewed 25
+voters. After the second or third interview the answers stop being news.
+The design effect counts how much of each further interview is news.
+:::
+
+### What the standard error is a standard deviation of
+
+A standard error is the standard deviation of the estimate over
+repetitions of the experiment, and an experiment can be repeated on a
+computer. We draw 1,000 children in 40 villages with $\rho = 0.10$ and a
+programme that does nothing. We assign them once child by child and once
+village by village, and record the difference in means each time. Then we
+do it again, 4,000 times.
+
+```{python}
+#| label: fig-sampling-se
+#| fig-cap: "The difference in means in 4,000 simulated trials of a programme with no effect, on the same 1,000 children. The standard error of each design is the standard deviation of its histogram. Dotted lines are the critical values of a test that assumes the narrow histogram."
+#| fig-alt: "Two overlaid histograms centred at zero. The blue one, children assigned individually, is narrow, with standard deviation about 0.06. The orange one, villages assigned, is nearly twice as wide, with standard deviation about 0.12. Two dotted vertical lines at plus and minus 0.124 enclose almost all of the blue histogram and leave a visible part of the orange one outside."
+#| fig-height: 3.3
+def repeat_trials(reps=4000, seed=71):
+    gen = np.random.default_rng(seed)
+    y = (gen.normal(0, np.sqrt(rho), (reps, J, 1))
+         + gen.normal(0, np.sqrt(1 - rho), (reps, J, m)))
+    # villages assigned: 20 random villages of the 40 in each repetition
+    village_arm = gen.random((reps, J)).argsort(1) < J // 2
+    means = y.mean(2)
+    by_village = ((means * village_arm).sum(1) - (means * ~village_arm).sum(1)) / (J // 2)
+    # children assigned: 500 random children of the 1,000
+    flat = y.reshape(reps, -1)
+    child_arm = gen.random(flat.shape).argsort(1) < J * m // 2
+    by_child = ((flat * child_arm).sum(1) - (flat * ~child_arm).sum(1)) / (J * m // 2)
+    return by_child, by_village
+
+
+by_child, by_village = repeat_trials()
+narrow_cut = stats.norm.ppf(0.975) * se_individual
+outside = (np.abs(by_village) > narrow_cut).mean()
+print(f"children assigned: SD of the estimates {by_child.std():.4f}, formula {se_individual:.4f}")
+print(f"villages assigned: SD of the estimates {by_village.std():.4f}, formula {se_cluster:.4f}")
+print(f"village-assigned estimates beyond +/-{narrow_cut:.3f}: {outside:.3f}")
+
+fig, ax = plt.subplots(figsize=(7, 3.3))
+bins = np.linspace(-0.45, 0.45, 61)
+ax.hist(by_village, bins=bins, color=ORANGE, alpha=0.55)
+ax.hist(by_child, bins=bins, color=BLUE, alpha=0.6)
+for cut in (-narrow_cut, narrow_cut):
+    ax.axvline(cut, color=INK, lw=1, ls=":")
+ax.text(0.05, 0.93, f"children assigned\nSD {by_child.std():.3f}", color=BLUE,
+        fontsize=9, transform=ax.transAxes, va="top")
+ax.text(0.76, 0.5, f"villages assigned\nSD {by_village.std():.3f}", color=ORANGE,
+        fontsize=9, transform=ax.transAxes, va="top")
+ax.set_xlabel("difference in means, true effect zero")
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+The two standard deviations in @fig-sampling-se match the formula. The
+data are the same 1,000 children in both histograms. Only the assignment
+differs, and so does the spread: the level of the randomization, not the
+number of rows, sets the standard error. The dotted lines mark the
+critical values a test would use if it believed the narrow histogram.
+About 29 per cent of the village-assigned estimates fall outside them, though
+the programme does nothing. We meet that number again below.
+
 ### Power and the minimum detectable effect
 
 The estimate is roughly normal around the true effect $\tau$ with the
 standard error above. We reject the hypothesis of no effect when the
 estimate is more than 1.96 standard errors from zero. Power is the
 probability of that event.
+
+Two bell curves are involved, and @fig-power-curves draws them. If the
+programme does nothing, the estimates of repeated trials scatter around
+zero. If it has effect $\tau$, they scatter around $\tau$ with the same
+spread. The test draws a line, the **critical value**, at 1.96 standard
+errors from zero, here at 0.229. Only 2.5 per cent of the first curve lies
+beyond it on each side: that is the 5 per cent false-positive rate the
+test is allowed. Power is the share of the *second* curve beyond the line.
+In the left panel the second curve is centred at 0.25, barely past the
+line, so little more than half of it lies beyond.
+
+```{python}
+#| label: fig-power-curves
+#| fig-cap: "Sampling distributions of the estimate with 40 villages, under no effect (orange) and under a true effect (blue). Power is the shaded share of the blue curve beyond the critical value. Left: the expected effect. Right: the minimum detectable effect, which sits 1.96 + 0.84 standard errors from zero."
+#| fig-alt: "Two panels, each with an orange normal curve centred at zero and a blue normal curve to its right, and a dashed vertical line at the critical value 0.229. In the left panel the blue curve is centred at 0.25 and 57 per cent of it, shaded, lies right of the line. In the right panel the blue curve is centred at 0.327 and 80 per cent is shaded; two brackets under the axis mark 1.96 standard errors from zero to the line and 0.84 standard errors from the line to the centre of the blue curve."
+#| fig-height: 3.5
+def power_panel(ax, effect, se):
+    grid = np.linspace(-0.45, 0.8, 600)
+    cut = stats.norm.ppf(0.975) * se
+    null_curve = stats.norm.pdf(grid, 0, se)
+    alt_curve = stats.norm.pdf(grid, effect, se)
+    ax.plot(grid, null_curve, color=ORANGE, lw=2)
+    ax.plot(grid, alt_curve, color=BLUE, lw=2)
+    ax.fill_between(grid, alt_curve, where=grid >= cut, color=BLUE, alpha=0.3, lw=0)
+    ax.fill_between(grid, null_curve, where=grid >= cut, color=ORANGE, alpha=0.6, lw=0)
+    ax.fill_between(grid, null_curve, where=grid <= -cut, color=ORANGE, alpha=0.6, lw=0)
+    ax.axvline(cut, color=INK, lw=1, ls="--")
+    top = null_curve.max()
+    ax.text(-0.43, top * 0.97, "no effect", color=ORANGE, fontsize=9)
+    ax.text(effect + 0.16, top * 0.97, f"effect {effect:.3f}", color=BLUE, fontsize=9)
+    share = 1 - stats.norm.cdf(cut, effect, se)
+    ax.text(effect + 0.17, top * 0.45, f"power\n{share:.0%}", color=BLUE, fontsize=10)
+    ax.set_ylim(-top * 0.3, top * 1.08)
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+    ax.set_xlabel("estimated effect, SD")
+    return cut, top
+
+
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.5), sharey=True)
+cut, top = power_panel(axes[0], 0.25, se_cluster)
+axes[0].text(cut - 0.02, -top * 0.12, f"critical value {cut:.3f}", fontsize=8,
+             color=INK, ha="right")
+mde_cluster = (stats.norm.ppf(0.975) + stats.norm.ppf(0.80)) * se_cluster
+cut, top = power_panel(axes[1], mde_cluster, se_cluster)
+for left, right in ((0, cut), (cut, mde_cluster)):
+    axes[1].annotate("", xy=(right, -top * 0.1), xytext=(left, -top * 0.1),
+                     arrowprops=dict(arrowstyle="<->", color=INK, lw=0.9,
+                                     shrinkA=0, shrinkB=0))
+axes[1].text(cut / 2, -top * 0.24, "1.96 se", fontsize=8, color=INK, ha="center")
+axes[1].text(mde_cluster + 0.02, -top * 0.1, "0.84 se", fontsize=8, color=INK,
+             va="center")
+fig.tight_layout()
+plt.show()
+```
+
+The calculation is one line. The blue curve is normal with mean $\tau$ and
+standard deviation $\operatorname{se}$, so the share of it beyond
+$1.96 \operatorname{se}$ is $\Phi(\tau/\operatorname{se} - 1.96)$. The
+second term in the function below is the share beyond the line on the
+other side, which is negligible unless the effect is close to zero.
 
 ```{python}
 #| label: power-by-hand
@@ -170,6 +458,83 @@ print(f"MDE, villages assigned: {multiplier * se_cluster:.4f}")
 
 With 40 villages the trial can reliably detect an effect of 0.33 standard
 deviations or more. The effect it expects is 0.25.
+
+The multiplier 2.8 can be read off the right panel of @fig-power-curves.
+For power to be 80 per cent, the blue curve has to sit far enough to the
+right that only 20 per cent of it is left behind the critical value. A
+normal curve has 20 per cent of its area more than 0.84 standard
+deviations below its centre. So the centre must be 0.84 standard errors
+beyond the line, and the line is 1.96 standard errors from zero: 1.96 +
+0.84 = 2.80. An effect of exactly 1.96 standard errors has power of only
+50 per cent, because half of the estimates fall short of it.
+
+Two consequences are worth carrying around. A design is described well by
+its standard error alone: multiply by 2.8 for the effect it can detect.
+And an estimate that is just significant, at two standard errors, comes
+from a study that would have missed an effect of that size about half the
+time.
+
+::: {.interactive}
+**Try it: power from two curves.** The orange curve is the estimate under
+no effect, the blue curve under the true effect, and the shaded blue area
+is power.
+
+The sliders set the true effect, the number of independent children (half
+of them treated) and the standard deviation of the outcome; the standard
+error is $2\sigma/\sqrt{n}$. The opening values are the naive calculation
+for 1,000 children. Set the number of children to 294, the effective
+sample size of our villages, and power falls to 57 per cent. Then move the
+effect to the minimum detectable effect in the readout and power settles
+at 80 per cent.
+
+```{ojs}
+//| echo: false
+viewof pw_effect = Inputs.range([0, 0.6], {value: 0.25, step: 0.01, label: "True effect"})
+viewof pw_n = Inputs.range([50, 2000], {value: 1000, step: 2, label: "Children"})
+viewof pw_sd = Inputs.range([0.5, 2], {value: 1, step: 0.05, label: "Outcome SD"})
+```
+
+```{ojs}
+//| echo: false
+pw_se = 2 * pw_sd / Math.sqrt(pw_n)
+pw_crit = 1.959964 * pw_se
+pw_power = pnorm(pw_effect / pw_se - 1.959964) + pnorm(-pw_effect / pw_se - 1.959964)
+pw_grid = d3.range(-0.6, 1.0001, 0.002)
+pw_dens = (x, centre) => Math.exp(-0.5 * ((x - centre) / pw_se) ** 2)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 20,
+  x: {domain: [-0.6, 1.0], label: "estimated effect, in the units of the outcome"},
+  y: {domain: [0, 1.12], axis: null},
+  marks: [
+    Plot.areaY(pw_grid.filter(x => x >= pw_crit), {x: x => x, y: x => pw_dens(x, pw_effect), fill: BLUE, fillOpacity: 0.35}),
+    Plot.areaY(pw_grid.filter(x => x <= -pw_crit), {x: x => x, y: x => pw_dens(x, pw_effect), fill: BLUE, fillOpacity: 0.35}),
+    Plot.areaY(pw_grid.filter(x => x >= pw_crit), {x: x => x, y: x => pw_dens(x, 0), fill: ORANGE, fillOpacity: 0.55}),
+    Plot.areaY(pw_grid.filter(x => x <= -pw_crit), {x: x => x, y: x => pw_dens(x, 0), fill: ORANGE, fillOpacity: 0.55}),
+    Plot.line(pw_grid, {x: x => x, y: x => pw_dens(x, 0), stroke: ORANGE, strokeWidth: 2}),
+    Plot.line(pw_grid, {x: x => x, y: x => pw_dens(x, pw_effect), stroke: BLUE, strokeWidth: 2}),
+    Plot.ruleX([-pw_crit, pw_crit].filter(x => Math.abs(x) <= 1), {strokeDasharray: "4,3"}),
+    Plot.ruleY([0]),
+    Plot.text(["no effect"], {frameAnchor: "top-left", dx: 6, fill: ORANGE, fontSize: 12}),
+    Plot.text(["true effect"], {frameAnchor: "top-right", dx: -6, fill: BLUE, fontSize: 12})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>standard error</small><b>${pw_se.toFixed(4)}</b></div>
+<div><small>critical value (dashed)</small><b>±${pw_crit.toFixed(3)}</b></div>
+<div><small>power</small><b>${(100 * pw_power).toFixed(1)}%</b></div>
+<div><small>minimum detectable effect, 2.8 × se</small><b>${(2.801585 * pw_se).toFixed(3)}</b></div>
+</div>`
+```
+:::
 
 ### More villages or more children?
 
@@ -211,6 +576,74 @@ Going from 25 to 100 children per village, four times the survey cost,
 lowers the MDE from 0.33 to 0.29. Going from 40 to 70 villages lowers it to
 0.25. The design needs about 70 villages, and no number of children in 40
 villages will do.
+
+::: {.interactive}
+**Try it: villages, children and the intraclass correlation.** The blue
+curve is the minimum detectable effect against the number of villages, and
+the dot is the design the sliders describe.
+
+The dashed grey curve is the same number of children assigned
+individually. The dotted curve is the limit for villages of unlimited
+size. The horizontal line is the expected effect, 0.25. Raise the children
+per village and the dot stops at the dotted curve. Raise the villages and
+it keeps falling. Set the intraclass correlation to zero and the blue
+curve drops onto the dashed one: with no correlation, assigning villages
+costs nothing.
+
+```{ojs}
+//| echo: false
+viewof de_J = Inputs.range([10, 160], {value: 40, step: 2, label: "Villages"})
+viewof de_m = Inputs.range([2, 100], {value: 25, step: 1, label: "Village size"})
+viewof de_rho = Inputs.range([0, 0.4], {value: 0.1, step: 0.01, label: "Intraclass corr."})
+```
+
+```{ojs}
+//| echo: false
+de_mult = 1.959964 + 0.841621
+de_deff = 1 + (de_m - 1) * de_rho
+de_se = Math.sqrt(4 * de_deff / (de_J * de_m))
+de_power = pnorm(0.25 / de_se - 1.959964) + pnorm(-0.25 / de_se - 1.959964)
+de_curve = d3.range(10, 161, 2).map(J => ({
+  J,
+  mde: de_mult * Math.sqrt(4 * de_deff / (J * de_m)),
+  floor: de_mult * Math.sqrt(4 * de_rho / J),
+  indiv: de_mult * Math.sqrt(4 / (J * de_m))
+}))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  x: {domain: [10, 160], label: "number of villages"},
+  y: {domain: [0, 0.8], label: "minimum detectable effect, SD"},
+  marks: [
+    Plot.ruleY([0.25], {stroke: MUTED}),
+    Plot.line(de_curve, {x: "J", y: "indiv", stroke: MUTED, strokeDasharray: "6,4", clip: true}),
+    Plot.line(de_curve, {x: "J", y: "floor", strokeDasharray: "1,4", strokeWidth: 2, clip: true}),
+    Plot.line(de_curve, {x: "J", y: "mde", stroke: BLUE, strokeWidth: 2.5, clip: true}),
+    Plot.dot([{J: de_J, mde: Math.min(0.8, de_mult * de_se)}], {x: "J", y: "mde", fill: BLUE, r: 6}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>design effect</small><b>${de_deff.toFixed(2)}</b></div>
+<div><small>effective sample size</small><b>${Math.round(de_J * de_m / de_deff)} of ${de_J * de_m}</b></div>
+<div><small>standard error</small><b>${de_se.toFixed(4)}</b></div>
+<div><small>minimum detectable effect</small><b>${(de_mult * de_se).toFixed(3)}</b></div>
+<div><small>power for an effect of 0.25</small><b>${(100 * de_power).toFixed(1)}%</b></div>
+</div>`
+```
+:::
+
+The opening values of the interactive figure are our design: a design
+effect of 3.4, 294 effective children, a minimum detectable effect of
+0.327 and power of 57.3 per cent.
 
 ### Checking the formula against a simulation
 
@@ -271,6 +704,41 @@ reason: it rejects too often whether or not there is an effect.
 
 ### What blocking buys
 
+Four villages are enough to see the mechanism. Without the programme their
+mean growth scores would be 1, 2, 9 and 10: two poor villages and two
+better-off ones. Suppose the programme does nothing, so that any estimate
+other than zero is produced by the assignment alone. Two villages are
+treated. We list every assignment under two designs: any two of the four,
+and one from each pair of similar villages.
+
+```{python}
+#| label: blocking-by-hand
+from itertools import combinations, product
+
+four = np.array([1, 2, 9, 10])
+
+
+def estimate_four(treated_villages):
+    chosen = np.isin(four, treated_villages)
+    return four[chosen].mean() - four[~chosen].mean()
+
+
+any_two = {pick: estimate_four(pick) for pick in combinations(four.tolist(), 2)}
+one_per_pair = {pick: estimate_four(pick) for pick in product([1, 2], [9, 10])}
+print("any two of four :", {k: float(v) for k, v in any_two.items()})
+print("one from each pair:", {k: float(v) for k, v in one_per_pair.items()})
+print(f"SD of the estimate: {np.std(list(any_two.values())):.2f} "
+      f"and {np.std(list(one_per_pair.values())):.2f}")
+```
+
+Complete randomization has six assignments. Four of them give an estimate
+of $-1$, 0, 0 or $+1$. The other two treat both poor villages or both
+better-off ones, and give $-8$ and $+8$. Pairing allows exactly the first
+four. It changes no village and no outcome. It removes the unlucky draws
+from the hat, and the standard deviation of the estimate falls from 4.65
+to 0.71. The estimate is unbiased under both designs: each list averages
+to zero.
+
 Suppose each village has a baseline score from an earlier survey, and that
 it predicts the outcome. We compare two designs on the same 40 villages:
 complete randomization of villages, and matched pairs formed by sorting
@@ -308,6 +776,157 @@ sampling noise that pairing cannot remove, and the cut is then nearer a
 quarter, as the matched-pair trial analysed below shows. The gain is the share of between-village variance that the
 blocking variable explains. A blocking variable unrelated to the outcome
 gains nothing and loses a few degrees of freedom.
+
+The design between the two is blocking: sort the villages on the baseline,
+cut them into four blocks of ten, and treat five in each. @fig-blocking-dist
+puts the three randomization distributions side by side.
+
+```{python}
+#| label: fig-blocking-dist
+#| fig-cap: "The estimate over 5,000 assignments of the same 40 villages under three designs. The true effect is 0.25 in every one. Blocking and pairing remove the assignments that put the villages with high baseline scores in one arm."
+#| fig-alt: "Three histograms stacked on a common axis, each centred at the true effect 0.25, marked by a vertical line. The top one, complete randomization, is the widest, running from about 0 to 0.5. The middle one, four blocks of ten, is narrower. The bottom one, twenty matched pairs, is a little narrower still. The standard deviation of each is printed beside it."
+#| fig-height: 4.2
+def blocked_estimates(n_blocks, reps=5000, seed=404):
+    gen = np.random.default_rng(seed)
+    members = order.reshape(n_blocks, -1)            # villages sorted on the baseline
+    half = members.shape[1] // 2
+    out = np.empty(reps)
+    for r in range(reps):
+        picks = gen.random(members.shape).argsort(1)
+        treated_ids = np.take_along_axis(members, picks[:, :half], 1).ravel()
+        control_ids = np.take_along_axis(members, picks[:, half:], 1).ravel()
+        out[r] = village_y1[treated_ids].mean() - village_y0[control_ids].mean()
+    return out
+
+
+blocked = blocked_estimates(4)
+explained = np.corrcoef(baseline, village_y0)[0, 1] ** 2
+print(f"true SE, four blocks of ten: {blocked.std():.4f}")
+print(f"share of the variance of village means explained by the baseline: {explained:.2f}")
+print(f"variance under pairs / variance under complete randomization: "
+      f"{np.var(paired) / np.var(complete):.2f}")
+
+fig, axes = plt.subplots(3, 1, figsize=(7, 4.2), sharex=True, sharey=True)
+bins = np.linspace(-0.15, 0.65, 65)
+for ax, (name, draws_, colour_) in zip(axes, [
+        ("complete randomization", complete, MUTED),
+        ("four blocks of ten", blocked, ORANGE),
+        ("twenty matched pairs", paired, BLUE)]):
+    ax.hist(draws_, bins=bins, color=colour_, alpha=0.8)
+    ax.axvline(0.25, color=INK, lw=1)
+    ax.text(0.01, 0.75, f"{name}\nSD {np.std(draws_):.3f}", transform=ax.transAxes,
+            fontsize=9, color=INK)
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+axes[-1].set_xlabel("estimate (true effect 0.25)")
+fig.tight_layout()
+plt.show()
+```
+
+All three histograms are centred on the true effect. The design changes
+the spread only. Four blocks already take most of the gain, and pairs
+take a little more. The baseline explains 58 per cent of the
+variance of the village means, and the variance of the estimate under
+pairs is 43 per cent of the variance under complete randomization:
+pairing removes about the share of the variance that the baseline
+explains.
+
+::: {.interactive}
+**Try it: the draws that pairing forbids.** Each step is one new
+assignment of the same 40 villages, by complete randomization on the left
+and within matched pairs on the right.
+
+The upper panels place the villages by baseline score and observed village
+mean, coloured by arm, with a vertical line at the mean baseline of each
+arm. Under complete randomization the two lines drift apart and the
+estimate drifts with them. Under pairs they stay almost on top of each
+other. The lower panels collect the estimates so far; the dark line is the
+current one and the green line is the true effect, 0.25.
+
+```{ojs}
+//| echo: false
+viewof bl_k = scrubber(d3.range(1, 401), {label: "Assignments", delay: 100, initial: 149})
+```
+
+```{ojs}
+//| echo: false
+bl_designs = ["complete randomization", "matched pairs"]
+bl_draws = {
+  const r = rng(11);
+  const order = d3.range(40).sort((i, j) => bl_base[i] - bl_base[j]);
+  const out = [];
+  for (let k = 0; k < 400; k++) {
+    const complete = r.choose(40, 20);
+    const pairs = new Array(40).fill(0);
+    for (let q = 0; q < 20; q++) pairs[order[2 * q + r.bernoulli(0.5)]] = 1;
+    out.push([complete, pairs]);
+  }
+  return out;
+}
+bl_stat = (arm) => {
+  const t = d3.range(40).filter(i => arm[i] === 1);
+  const c = d3.range(40).filter(i => arm[i] === 0);
+  return {
+    est: mean(t.map(i => bl_y0[i] + 0.25)) - mean(c.map(i => bl_y0[i])),
+    baseT: mean(t.map(i => bl_base[i])),
+    baseC: mean(c.map(i => bl_base[i]))
+  };
+}
+bl_stats = bl_draws.map(d => d.map(bl_stat))
+bl_now = bl_stats[bl_k - 1]
+bl_points = bl_designs.flatMap((design, d) => d3.range(40).map(i => ({
+  design,
+  base: bl_base[i],
+  y: bl_y0[i] + (bl_draws[bl_k - 1][d][i] === 1 ? 0.25 : 0),
+  arm: bl_draws[bl_k - 1][d][i]
+})))
+bl_sofar = bl_designs.flatMap((design, d) => bl_stats.slice(0, bl_k).map(s => ({design, est: s[d].est})))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 250,
+  marginLeft: 50,
+  fx: {domain: bl_designs, label: null},
+  x: {domain: [-2.8, 2.8], label: "baseline score of the village"},
+  y: {domain: [-1.2, 1.4], label: "observed village mean"},
+  marks: [
+    Plot.frame({strokeOpacity: 0.2}),
+    Plot.ruleX(bl_designs.map((design, d) => ({design, x: bl_now[d].baseC})), {fx: "design", x: "x", stroke: ORANGE, strokeWidth: 2}),
+    Plot.ruleX(bl_designs.map((design, d) => ({design, x: bl_now[d].baseT})), {fx: "design", x: "x", stroke: BLUE, strokeWidth: 2}),
+    Plot.dot(bl_points, {fx: "design", x: "base", y: "y", fill: d => d.arm === 1 ? BLUE : ORANGE, r: 4})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 220,
+  marginLeft: 50,
+  fx: {domain: bl_designs, label: null},
+  x: {domain: [-0.15, 0.65], label: "estimate"},
+  y: {domain: [0, 60], label: "assignments so far"},
+  marks: [
+    Plot.frame({strokeOpacity: 0.2}),
+    Plot.rectY(bl_sofar, Plot.binX({y: "count"}, {fx: "design", x: "est", thresholds: d3.range(-0.15, 0.6501, 0.025), fill: MUTED})),
+    Plot.ruleX([0.25], {stroke: GREEN, strokeWidth: 2}),
+    Plot.ruleX(bl_designs.map((design, d) => ({design, x: bl_now[d].est})), {fx: "design", x: "x", strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>baseline gap between arms, complete</small><b>${(bl_now[0].baseT - bl_now[0].baseC).toFixed(3)}</b></div>
+<div><small>baseline gap, pairs</small><b>${(bl_now[1].baseT - bl_now[1].baseC).toFixed(3)}</b></div>
+<div><small>SD of estimates so far, complete</small><b>${bl_k > 1 ? sd(bl_stats.slice(0, bl_k).map(s => s[0].est)).toFixed(3) : "–"}</b></div>
+<div><small>SD of estimates so far, pairs</small><b>${bl_k > 1 ? sd(bl_stats.slice(0, bl_k).map(s => s[1].est)).toFixed(3) : "–"}</b></div>
+</div>`
+```
+:::
 
 ## In StatsPAI and in Stata: sp.power_rct and sp.wild_cluster_bootstrap; power and boottest
 
@@ -409,6 +1028,28 @@ The interval runs from 0.05 to 0.16, from a full trial of 1,000 children. A
 pilot in eight villages would say much less. Compute power over a range of
 plausible values of $\rho$, not at one.
 
+The estimate comes from comparing two variances. If villages did not
+matter, the 40 village means would differ only through the noise of
+averaging 25 children, and $m$ times the variance of the village means
+would equal the variance among children of the same village. The excess
+is the between-village variance.
+
+```{python}
+#| label: icc-by-hand
+by_village_y = trial.groupby("cluster_id")["y"]
+between_ms = 25 * by_village_y.mean().var(ddof=1)     # m x variance of village means
+within_ms = by_village_y.var(ddof=1).mean()           # variance within villages
+icc_hand = (between_ms - within_ms) / (between_ms + (25 - 1) * within_ms)
+print(f"25 x variance of village means: {between_ms:.3f}")
+print(f"variance within villages      : {within_ms:.3f}")
+print(f"intraclass correlation        : {icc_hand:.5f}")
+```
+
+Twenty-five times the variance of the village means is 3.79, against
+0.95 within villages. With no village effect the two would be about
+equal. The formula turns the gap into the estimate that `sp.loneway` and
+Stata report.
+
 ### Analysing the trial
 
 ::: {.panel-tabset}
@@ -471,6 +1112,45 @@ warning. `sp.difference_in_means(cluster=)` uses the CR2 variance, which
 corrects the downward bias of the usual clustered standard error when
 clusters are few, with matching degrees of freedom.
 
+The two standard errors differ in one step. Both start from the
+residuals, each child's score minus the mean of her arm. The unclustered
+formula squares the 1,000 residuals and adds them up, as if each were a
+separate piece of information. The clustered formula first adds the
+residuals within each village and then squares the 40 totals. If the
+children of a village err in the same direction, their residuals do not
+cancel, the totals are large, and the standard error is large. With equal
+village sizes the total of a village is 25 times the residual of its
+mean, so the calculation needs only the 40 village means.
+
+```{python}
+#| label: cr-by-hand
+def clustered(village_means, arm, size):
+    """Difference in means and its clustered (CR1) standard error.
+    `village_means` has one column per village; rows are data sets."""
+    G = len(arm)
+    n_obs = G * size
+    k1, k0 = arm.sum(), (1 - arm).sum()
+    mean1 = (village_means * arm).sum(-1) / k1
+    mean0 = (village_means * (1 - arm)).sum(-1) / k0
+    resid = village_means - np.where(arm == 1, mean1[..., None], mean0[..., None])
+    # village total of residuals, over the number of children in its arm
+    piece = resid * (arm / k1 - (1 - arm) / k0)
+    variance = (piece**2).sum(-1) * G / (G - 1) * (n_obs - 1) / (n_obs - 2)
+    return mean1 - mean0, np.sqrt(variance)
+
+
+trial_villages = trial.groupby("cluster_id").agg(y=("y", "mean"),
+                                                 arm=("treatment", "first"))
+est_hand, se_hand = clustered(trial_villages["y"].to_numpy()[None, :],
+                              trial_villages["arm"].to_numpy(), 25)
+print(f"by hand from 40 village means: estimate {est_hand[0]:.4f}, "
+      f"clustered se {se_hand[0]:.4f}")
+```
+
+The 40 village means reproduce the estimate and the clustered standard
+error of both programs. The factor $G/(G-1)$ and the one beside it are
+small-sample corrections, and they are what "CR1" refers to.
+
 ### Few clusters
 
 With 40 villages the clustered standard error is reliable. With 10 it is
@@ -523,6 +1203,314 @@ the bootstrap and 210 ways to choose the six treated villages, so both functions
 and return exact p-values. The Stata block is shown without output: the
 copy of `boottest` on the machine that built this book was compiled for a
 later Stata release and would not run under Stata 18.
+
+### Why ten villages are too few
+
+The clustered standard error is computed from the village totals, so with
+ten villages it is an estimate made from ten numbers. Two things follow.
+It is noisy: in some trials it comes out well below the true standard
+error, and the t statistic is then large by accident. And it leans
+downward: residuals are measured from each arm's own mean, which is closer
+to that arm's villages than the truth is. We simulate 10,000 trials with
+no effect and compare the clustered standard error of each with the true
+one, which the formula gives.
+
+```{python}
+#| label: fig-se-of-se
+#| fig-cap: "The clustered standard error in 10,000 simulated trials, as a ratio to the true standard error. With 40 villages it is close to the truth in almost every trial. With 10 it is often far too small."
+#| fig-alt: "Two overlaid histograms of the ratio of the estimated to the true standard error, with a vertical line at one. The blue histogram, 40 villages, is concentrated between about 0.8 and 1.2. The orange histogram, 10 villages, is much wider, from about 0.4 to 1.7, with a large part of its area below 0.8."
+#| fig-height: 3.2
+def se_ratio(n_villages, gen, reps=10_000):
+    arm = (np.arange(n_villages) < n_villages // 2).astype(float)
+    true_se = np.sqrt(4 * (rho + (1 - rho) / m) / n_villages)
+    means = gen.normal(0, np.sqrt(rho + (1 - rho) / m), (reps, n_villages))
+    return clustered(means, arm, m)[1] / true_se
+
+
+gen_se = np.random.default_rng(88)
+ratio40, ratio10 = se_ratio(40, gen_se), se_ratio(10, gen_se)
+for name, ratio in (("40 villages", ratio40), ("10 villages", ratio10)):
+    print(f"{name}: clustered se below 80% of the true se in "
+          f"{(ratio < 0.8).mean():.3f} of trials")
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+bins = np.linspace(0.2, 2.0, 73)
+ax.hist(ratio10, bins=bins, color=ORANGE, alpha=0.6, density=True)
+ax.hist(ratio40, bins=bins, color=BLUE, alpha=0.6, density=True)
+ax.axvline(1, color=INK, lw=1)
+ax.text(1.17, 3.0, "40 villages", color=BLUE, fontsize=9)
+ax.text(1.42, 0.9, "10 villages", color=ORANGE, fontsize=9)
+ax.set_xlabel("clustered standard error / true standard error")
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-se-of-se the standard error from 40 villages falls more than 20
+per cent short of the truth in 5 per cent of trials. From 10 villages it
+does so in 31 per cent. A t statistic
+divides by this number. When the divisor is too small the statistic is too
+large, and the table of the t distribution, which assumes a better-behaved
+divisor, understates how often that happens.
+
+### What the wild cluster bootstrap does
+
+The wild cluster bootstrap does not look the t statistic up in a table.
+It builds the table from the villages at hand, in four steps.
+
+1. **Impose the null.** If the programme does nothing, treated and control
+   villages come from one distribution. Fit the model without the
+   treatment: each child's residual is her score minus the overall mean.
+2. **Flip whole villages.** Toss a coin for each village. On heads keep its
+   residuals; on tails multiply all of them by $-1$. Add the residuals back
+   to the overall mean to make a new data set. The villages keep their
+   arms, their sizes and the correlation among their children. Only the
+   direction in which each village departs from the mean is redrawn, which
+   is what "no effect" leaves to chance.
+3. **Recompute.** Estimate the effect and its clustered standard error on
+   the new data, and form the t statistic $t^*$ exactly as for the real
+   data.
+4. **Repeat and count.** The p-value is the share of sign patterns whose
+   $|t^*|$ exceeds the $|t|$ of the real data.
+
+Each $t^*$ has a noisy divisor of its own, made from the same ten
+villages, so the reference distribution carries the defect that the table
+ignores. Flipping children one at a time would be a different procedure:
+it would break the correlation within villages and reproduce the
+unclustered error.
+
+With ten villages there are $2^{10} = 1{,}024$ patterns, and we can go
+through all of them. With equal village sizes the ten village means are
+again enough.
+
+```{python}
+#| label: wild-by-hand
+small_villages = small.groupby("cluster_id").agg(y=("y", "mean"),
+                                                 arm=("treatment", "first"))
+means10 = small_villages["y"].to_numpy()
+arm10 = small_villages["arm"].to_numpy()
+
+est10, se10 = clustered(means10[None, :], arm10, 25)
+t_obs = est10[0] / se10[0]
+
+signs = np.array(list(product([-1.0, 1.0], repeat=10)))        # 1,024 patterns
+centre = means10.mean()                                        # step 1
+flipped = centre + signs * (means10 - centre)                  # step 2
+est_star, se_star = clustered(flipped, arm10, 25)              # step 3
+t_star = est_star / se_star
+same_data = np.abs(signs.sum(1)) == 10       # all kept or all flipped: t* = +/- t
+beyond = (np.abs(t_star) > abs(t_obs)) & ~same_data            # step 4
+print(f"t statistic of the trial: {t_obs:.3f}")
+print(f"patterns with |t*| beyond it: {beyond.sum()} of {len(signs)}")
+print(f"wild cluster bootstrap p-value: {beyond.mean():.3f}")
+print(f"share of |t*| above the t(9) critical value {stats.t.ppf(0.975, 9):.2f}: "
+      f"{(np.abs(t_star) > stats.t.ppf(0.975, 9)).mean():.3f}")
+```
+
+The count reproduces the p-value of `sp.wild_cluster_bootstrap`, 0.131.
+@fig-wild shows why it is larger than the 0.098 from the table. The
+histogram of the 1,024 values of $t^*$ has more weight in its tails than
+the t distribution with 9 degrees of freedom. The table expects 5 per cent
+of statistics beyond its critical value of 2.26. In these ten villages,
+four of them controls, 8 per cent are.
+
+```{python}
+#| label: fig-wild
+#| fig-cap: "The 1,024 bootstrap t statistics for the ten-village trial, with the t distribution with 9 degrees of freedom (line). Bars beyond the trial's own statistic, 1.85 in absolute value, are blue; their share is the bootstrap p-value."
+#| fig-alt: "A histogram of bootstrap t statistics, symmetric about zero, running from about minus seven to plus seven. A smooth curve, the t distribution with nine degrees of freedom, follows the histogram in the middle and lies below it in the tails. Dashed vertical lines at plus and minus 1.85 mark the observed statistic; the bars outside them are blue and the bars inside are grey."
+#| fig-height: 3.2
+fig, ax = plt.subplots(figsize=(7, 3.2))
+bins = np.arange(-7, 7.01, 0.25)
+ax.hist(t_star[np.abs(t_star) <= abs(t_obs)], bins=bins, color=MUTED, alpha=0.7)
+ax.hist(t_star[np.abs(t_star) > abs(t_obs)], bins=bins, color=BLUE, alpha=0.85)
+grid = np.linspace(-7, 7, 400)
+ax.plot(grid, stats.t.pdf(grid, 9) * len(t_star) * 0.25, color=INK, lw=1.2)
+for cut in (-t_obs, t_obs):
+    ax.axvline(cut, color=INK, lw=1, ls="--")
+ax.text(t_obs + 0.15, 78, f"observed t = {t_obs:.2f}", fontsize=9, color=INK)
+ax.text(3.2, 22, f"{beyond.sum()} of 1,024\npatterns beyond", fontsize=9, color=BLUE)
+ax.text(-6.9, 60, "t distribution,\n9 degrees of freedom", fontsize=9, color=INK)
+ax.set_xlabel("bootstrap t statistic")
+ax.set_ylabel("sign patterns")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: ojs-data
+#| echo: false
+ojs_define(
+    bl_base=[round(float(v), 4) for v in baseline],
+    bl_y0=[round(float(v), 4) for v in village_y0],
+    wb_y=[round(float(v), 5) for v in means10],
+    wb_a=[int(v) for v in arm10],
+)
+```
+
+::: {.interactive}
+**Try it: flipping villages.** Each step applies one more of the 1,024
+sign patterns to the ten villages, recomputes the t statistic and adds it
+to the histogram.
+
+The upper bars are the villages' mean residuals from the overall mean
+after the flip, blue for programme villages and orange for the others; the
+dark marks show where each bar was in the real data. In the histogram,
+statistics beyond the dashed lines, the trial's own, are blue. Run it to
+the end and the blue share is the p-value above, 134 of 1,024.
+
+```{ojs}
+//| echo: false
+viewof wb_k = scrubber(d3.range(1, 1025), {label: "Sign patterns", delay: 40, initial: 39})
+```
+
+```{ojs}
+//| echo: false
+wb_t = (y) => {
+  const G = 10, size = 25, N = G * size;
+  const k1 = d3.sum(wb_a), k0 = G - k1;
+  const m1 = d3.sum(y.filter((v, g) => wb_a[g] === 1)) / k1;
+  const m0 = d3.sum(y.filter((v, g) => wb_a[g] === 0)) / k0;
+  const ss = d3.sum(y.map((v, g) => wb_a[g] === 1 ? ((v - m1) / k1) ** 2 : ((v - m0) / k0) ** 2));
+  return (m1 - m0) / Math.sqrt(ss * G / (G - 1) * (N - 1) / (N - 2));
+}
+wb_centre = mean(wb_y)
+wb_resid = wb_y.map(v => v - wb_centre)
+wb_tobs = wb_t(wb_y)
+wb_patterns = rng(5).shuffle(d3.range(1024)).map(b => d3.range(10).map(g => ((b >> g) & 1) ? 1 : -1))
+wb_all = wb_patterns.map(w => {
+  const t = wb_t(w.map((s, g) => wb_centre + s * wb_resid[g]));
+  const same = Math.abs(d3.sum(w)) === 10;
+  return {t, beyond: !same && Math.abs(t) > Math.abs(wb_tobs) ? "beyond" : "inside"};
+})
+wb_now = wb_patterns[wb_k - 1]
+wb_count = wb_all.slice(0, wb_k).filter(d => d.beyond === "beyond").length
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 200,
+  marginLeft: 50,
+  x: {domain: d3.range(1, 11), label: "village"},
+  y: {domain: [-0.8, 0.8], label: "residual of the village mean"},
+  marks: [
+    Plot.barY(d3.range(10), {x: g => g + 1, y: g => wb_now[g] * wb_resid[g], fill: g => wb_a[g] === 1 ? BLUE : ORANGE}),
+    Plot.tickY(d3.range(10), {x: g => g + 1, y: g => wb_resid[g], strokeWidth: 2}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 240,
+  marginLeft: 50,
+  x: {domain: [-7, 7], label: "bootstrap t statistic"},
+  y: {domain: [0, 105], label: "sign patterns so far"},
+  color: {domain: ["inside", "beyond"], range: [MUTED, BLUE]},
+  marks: [
+    Plot.rectY(wb_all.slice(0, wb_k), Plot.binX({y: "count"}, {x: "t", fill: "beyond", thresholds: d3.range(-7, 7.001, 0.25)})),
+    Plot.ruleX([-wb_tobs, wb_tobs], {strokeDasharray: "4,3"}),
+    Plot.ruleX([wb_all[wb_k - 1].t], {strokeWidth: 2}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>t statistic of the trial</small><b>${wb_tobs.toFixed(3)}</b></div>
+<div><small>t* of this pattern (solid line)</small><b>${wb_all[wb_k - 1].t.toFixed(3)}</b></div>
+<div><small>patterns beyond, so far</small><b>${wb_count} of ${wb_k}</b></div>
+<div><small>share</small><b>${(wb_count / wb_k).toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+### How often each method is wrong
+
+One trial cannot show which p-value to believe. A simulation can. We
+generate trials with no effect, 25 children per village and $\rho = 0.10$,
+and count how often each method rejects at the 5 per cent level: the
+clustered standard error with the t table, as `regress` uses it, and the
+wild cluster bootstrap. We do it for 8 to 40 villages, once with half the
+villages treated and once with a quarter treated.
+
+```{python}
+#| label: fig-few-clusters
+#| fig-cap: "False-positive rate of a nominal 5 per cent test in simulated cluster-randomized trials with no effect, by number of villages. Left: half the villages treated. Right: a quarter treated."
+#| fig-alt: "Two panels with the number of villages, 8 to 40, on the horizontal axis and the rejection rate on the vertical axis, and a horizontal line at 5 per cent. In the left panel both the clustered standard error and the wild cluster bootstrap start at 6 to 7 per cent with 8 villages and are close to 5 per cent from 20 villages on. In the right panel the clustered standard error starts near 14 per cent and is still near 7 per cent at 40 villages, while the wild bootstrap stays between 4 and 6.5 per cent."
+#| fig-height: 3.4
+def null_rejections(n_villages, n_treated, gen, reps=3000, boot=999):
+    """Rejection rates under no effect: clustered se with the t table,
+    and the wild cluster bootstrap."""
+    arm = (np.arange(n_villages) < n_treated).astype(float)
+    means = gen.normal(0, np.sqrt(rho + (1 - rho) / m), (reps, n_villages))
+    est_, se_ = clustered(means, arm, m)
+    t_ = est_ / se_
+    reject_table = np.abs(t_) > stats.t.ppf(0.975, n_villages - 1)
+
+    all_patterns = 2**n_villages <= boot
+    if all_patterns:
+        flips = np.array(list(product([-1.0, 1.0], repeat=n_villages)))
+    reject_boot = np.zeros(reps, bool)
+    for r in range(reps):
+        if not all_patterns:
+            flips = gen.choice([-1.0, 1.0], (boot, n_villages))
+        mid = means[r].mean()
+        e_star, s_star = clustered(mid + flips * (means[r] - mid), arm, m)
+        exceed = np.abs(e_star / s_star) > abs(t_[r])
+        exceed &= np.abs(flips.sum(1)) < n_villages
+        reject_boot[r] = exceed.mean() < 0.05
+    return reject_table.mean(), reject_boot.mean()
+
+
+gen_few = np.random.default_rng(606)
+village_counts = [8, 12, 16, 20, 24, 32, 40]
+few = {}
+for label, share in (("half treated", 0.5), ("a quarter treated", 0.25)):
+    few[label] = pd.DataFrame(
+        [null_rejections(n, int(n * share), gen_few) for n in village_counts],
+        index=pd.Index(village_counts, name="villages"),
+        columns=["clustered se", "wild bootstrap"])
+print(pd.concat(few, axis=1).round(3))
+
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.4), sharey=True)
+for ax, (label, table) in zip(axes, few.items()):
+    ax.axhline(0.05, color=MUTED, lw=0.8)
+    ax.plot(table.index, table["clustered se"], color=ORANGE, marker="o", ms=4, lw=1.8)
+    ax.plot(table.index, table["wild bootstrap"], color=BLUE, marker="o", ms=4, lw=1.8)
+    ax.set_title(label, fontsize=9, color=INK)
+    ax.set_xlabel("number of villages")
+    ax.set_xticks(village_counts)
+    ax.set_ylim(0, 0.16)
+axes[0].set_ylabel("false-positive rate")
+axes[0].text(39.5, 0.056, "nominal 5%", color=MUTED, fontsize=8, ha="right")
+axes[1].text(14, 0.118, "clustered se, t table", color=ORANGE, fontsize=9)
+axes[1].text(14, 0.022, "wild cluster bootstrap", color=BLUE, fontsize=9)
+fig.tight_layout()
+plt.show()
+```
+
+With half the villages treated, the left panel of @fig-few-clusters, the
+two methods differ little. Both reject a true null in 6 to 7 per cent of
+trials with 8 villages and are close to 5 per cent from 20 villages on. In
+a balanced design the t table with $G - 1$ degrees of freedom does most of
+the repair. With a quarter of the villages treated, the clustered standard
+error rejects in 14 per cent of trials with 8 villages and 9 per cent with
+20, and is still near 7 per cent with 40. The wild cluster bootstrap stays
+between 4 and 6.5 per cent throughout. With two treated villages out of
+eight it rejects too rarely, which costs power and produces no false
+findings. Each rate comes from 3,000 trials and is uncertain by about half
+a percentage point.
+
+The count that matters is the number of clusters in the smaller arm. The
+mean of the treated arm and its variance are estimated from the treated
+villages alone, and ten of them among forty are still few. This is the
+usual position of a study of a policy adopted by a handful of states.
 
 ### Matched pairs
 
@@ -579,6 +1567,63 @@ Heteroskedasticity-robust is not cluster-robust. The simulation above put a
 number on it: with a true effect of zero, the unclustered analysis found a
 significant effect in about three trials out of ten.
 
+@fig-false-positive shows how the error grows. The lines are the formula:
+a test that uses the unclustered standard error works with a standard
+error too small by the square root of the design effect, so it rejects a
+true null with probability $2\,\Phi(-1.96/\sqrt{\text{design effect}})$.
+The dots are simulated trials with 40 villages of 25 children. At
+$\rho = 0.10$ the rate is 29 per cent, the share of the wide histogram
+that fell outside the dotted lines in @fig-sampling-se.
+
+```{python}
+#| label: fig-false-positive
+#| fig-cap: "False-positive rate of a nominal 5 per cent test that ignores the villages, by intraclass correlation and village size. Lines: formula. Dots: simulated trials with 40 villages of 25 children and no effect."
+#| fig-alt: "Three rising curves of the false-positive rate against the intraclass correlation from 0 to 0.3, all starting at 5 per cent. With 10 children per village the rate reaches about 31 per cent, with 25 about 50 per cent, with 100 about 72 per cent. Dots from a simulation lie on the middle curve. A horizontal line marks the nominal 5 per cent."
+#| fig-height: 3.4
+def unit_level_rejection(icc_value, gen, reps=4000):
+    y = (gen.normal(0, np.sqrt(icc_value), (reps, J, 1))
+         + gen.normal(0, np.sqrt(1 - icc_value), (reps, J, m)))
+    treated_y = y[:, :J // 2].reshape(reps, -1)
+    control_y = y[:, J // 2:].reshape(reps, -1)
+    diff = treated_y.mean(1) - control_y.mean(1)
+    se_unit = np.sqrt(treated_y.var(1, ddof=1) / treated_y.shape[1]
+                      + control_y.var(1, ddof=1) / control_y.shape[1])
+    return (np.abs(diff / se_unit) > 1.96).mean()
+
+
+gen_unit = np.random.default_rng(909)
+icc_points = [0.0, 0.02, 0.05, 0.10, 0.20, 0.30]
+simulated = pd.Series([unit_level_rejection(v, gen_unit) for v in icc_points],
+                      index=pd.Index(icc_points, name="intraclass correlation"),
+                      name="false-positive rate, simulated")
+formula = 2 * stats.norm.cdf(-1.96 / np.sqrt(1 + (m - 1) * np.array(icc_points)))
+print(pd.DataFrame({"simulated": simulated, "formula": formula}).round(3))
+
+icc_grid = np.linspace(0, 0.3, 200)
+fig, ax = plt.subplots(figsize=(7, 3.4))
+for size_, colour_ in zip([10, 25, 100], [MUTED, BLUE, ORANGE]):
+    rate = 2 * stats.norm.cdf(-1.96 / np.sqrt(1 + (size_ - 1) * icc_grid))
+    ax.plot(icc_grid, rate, color=colour_, lw=2)
+    ax.text(0.304, rate[-1], f"{size_} per village", color=colour_, fontsize=9,
+            va="center")
+ax.scatter(simulated.index, simulated.values, facecolor="white", edgecolor=INK,
+           s=26, zorder=3)
+ax.axhline(0.05, color=MUTED, lw=0.8)
+ax.text(0.2, 0.065, "nominal 5%", color=MUTED, fontsize=8)
+ax.set_xlim(0, 0.37)
+ax.set_ylim(0, 0.8)
+ax.set_xlabel("intraclass correlation")
+ax.set_ylabel("false-positive rate")
+fig.tight_layout()
+plt.show()
+```
+
+An intraclass correlation of 0.02, which few would call clustering, is
+enough to double the false-positive rate with 25 children per village.
+Large clusters make it worse: the error depends on $(m-1)\rho$, so
+administrative data with thousands of rows per cluster turn a negligible
+correlation into a large one. Adding rows does not dilute the problem.
+
 The level at which to cluster is set by the design, and the rule is short:
 
 - cluster at the level at which treatment was **assigned**;
@@ -595,6 +1640,61 @@ and `sp.regress` warns on it. A treatment that varies within villages may
 still have been assigned by classroom. Write the unit of assignment in the
 project's `CLAUDE.md` or `AGENTS.md`, next to the list of baseline
 covariates from @sec-regression-in-experiments.
+
+@fig-cluster-level puts the rule and the remedies of this chapter in one
+diagram. It asks about the design, not about the data.
+
+```{python}
+#| label: fig-cluster-level
+#| fig-cap: "From the unit of randomization to the unit of clustering. Questions are in grey boxes, answers in blue."
+#| fig-alt: "A decision diagram. The top question, what was assigned to treatment, branches to groups and to individuals. Groups lead to clustering at the assigned group, then to the question whether there are fewer than about 30 groups or few of them treated: if yes, add a wild cluster bootstrap or a randomization test; if no, clustered standard errors are enough. Individuals lead to the question whether they were sampled in clusters from a larger population that the results are meant for: if yes, cluster at the sampling unit; if no, use robust standard errors without clustering. A note at the bottom says that blocks or pairs used in the randomization stay in the analysis."
+#| echo: false
+#| fig-height: 4.9
+def decision_diagram():
+    fig, ax = plt.subplots(figsize=(7, 4.9))
+    question = dict(boxstyle="round,pad=0.45", fc="#f1f2f4", ec=MUTED, lw=0.8)
+    answer = dict(boxstyle="round,pad=0.45", fc="#e3effc", ec=BLUE, lw=0.9)
+    boxes = [
+        (5.0, 9.3, "What was assigned to treatment?", question),
+        (2.5, 7.6, "Groups: villages,\nschools, markets", question),
+        (7.5, 7.6, "Individuals", question),
+        (2.5, 5.7, "Cluster at the\nassigned group", answer),
+        (2.5, 3.8, "Fewer than about 30 groups,\nor few of them treated?", question),
+        (1.05, 1.7, "Add a wild cluster\nbootstrap or a\nrandomization test", answer),
+        (3.95, 1.7, "Clustered standard\nerrors are enough", answer),
+        (7.5, 5.7, "Sampled in clusters from a\nlarger population that the\nresults are meant for?",
+         question),
+        (6.2, 3.3, "Cluster at the\nsampling unit", answer),
+        (8.8, 3.3, "Robust standard\nerrors, no clustering", answer),
+    ]
+    for x, y, text, style in boxes:
+        ax.text(x, y, text, ha="center", va="center", fontsize=8.5, color=INK,
+                bbox=style, linespacing=1.3)
+    arrows = [
+        ((4.0, 8.85), (2.9, 8.15), ""), ((6.0, 8.85), (7.3, 7.95), ""),
+        ((2.5, 7.05), (2.5, 6.3), ""), ((2.5, 5.1), (2.5, 4.4), ""),
+        ((1.9, 3.2), (1.25, 2.5), "yes"), ((3.1, 3.2), (3.8, 2.3), "no"),
+        ((7.5, 7.25), (7.5, 6.6), ""),
+        ((7.0, 4.8), (6.4, 3.9), "yes"), ((8.0, 4.8), (8.7, 3.9), "no"),
+    ]
+    for start, end, text in arrows:
+        ax.annotate("", xy=end, xytext=start,
+                    arrowprops=dict(arrowstyle="->", color=MUTED, lw=1))
+        if text:
+            side = -0.28 if text == "yes" else 0.28
+            ax.text((start[0] + end[0]) / 2 + side, (start[1] + end[1]) / 2 + 0.1,
+                    text, fontsize=8, color=MUTED, ha="center")
+    ax.text(5.0, 0.1, "Blocks or pairs used in the randomization stay in the analysis "
+            "on every branch.", ha="center", fontsize=8.5, color=INK)
+    ax.set_xlim(-0.6, 10.4)
+    ax.set_ylim(-0.3, 10)
+    ax.axis("off")
+    fig.tight_layout()
+    plt.show()
+
+
+decision_diagram()
+```
 
 ## Where this returns in observational data: clustering in panels and matched designs
 
@@ -616,6 +1716,56 @@ closer to the number of groups than to the number of rows.
 - **Power.** An observational study has a minimum detectable effect as
   well, and it is rarely computed. A null result from a study that could
   only have detected a very large effect says little.
+
+The first two items can be checked without any real law. We simulate 50
+states over 20 years. Each state's outcome is persistent: this year's
+shock is 0.8 times last year's plus news. Twelve states chosen at random
+"pass a law" in year 11 that does nothing. We estimate its effect by a
+regression with state and year effects, the difference-in-differences of
+@sec-difference-in-differences, 2,000 times.
+
+```{python}
+#| label: placebo-laws
+def placebo_laws(reps=2000, states=50, years=20, adopters=12, persistence=0.8,
+                 seed=2004):
+    gen = np.random.default_rng(seed)
+    shocks = np.empty((reps, states, years))
+    shocks[:, :, 0] = gen.normal(0, 1, (reps, states))
+    for year in range(1, years):
+        shocks[:, :, year] = (persistence * shocks[:, :, year - 1]
+                              + gen.normal(0, np.sqrt(1 - persistence**2), (reps, states)))
+    law = np.zeros((reps, states, years))
+    adopt = gen.random((reps, states)).argsort(1) < adopters
+    law[:, :, years // 2:] = adopt[:, :, None]
+
+    def two_way(x):                       # remove state and year means
+        return (x - x.mean(2, keepdims=True) - x.mean(1, keepdims=True)
+                + x.mean((1, 2), keepdims=True))
+
+    d, y = two_way(law), two_way(shocks)
+    denominator = (d**2).sum((1, 2))
+    beta = (d * y).sum((1, 2)) / denominator
+    resid = y - beta[:, None, None] * d
+    se_rows = np.sqrt((d**2 * resid**2).sum((1, 2))) / denominator
+    se_states = (np.sqrt(((d * resid).sum(2) ** 2).sum(1) * states / (states - 1))
+                 / denominator)
+    return pd.Series({
+        "robust, by row": (np.abs(beta / se_rows) > 1.96).mean(),
+        "clustered by state": (np.abs(beta / se_states)
+                               > stats.t.ppf(0.975, states - 1)).mean(),
+    }, name="share of placebo laws found significant")
+
+
+placebo_laws().round(3)
+```
+
+The law does nothing, and the regression that treats its 1,000 rows as
+independent finds it significant in 42 per cent of the simulations.
+Clustering by state brings the rate to 6 per cent. The rows of a state are
+correlated over time exactly as the children of a village are correlated
+in space, and the law, once passed, stays on: the treatment is as
+persistent as the outcome. Bertrand, Duflo and Mullainathan (2004) found
+rates of this size with placebo laws on real wage data.
 
 ## Checklist
 

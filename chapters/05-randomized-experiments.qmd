@@ -29,6 +29,11 @@ plt.rcParams.update({
 })
 ```
 
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, pnorm, qnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
 ## The question: do cash incentives make people collect their HIV test results?
 
 In 2004 a survey team in rural Malawi offered people a free HIV test.
@@ -102,10 +107,48 @@ Two ways of randomizing are worth telling apart.
   advance, and every set of $n_1$ people is equally likely to be the treated
   group.
 
+Take four people, Ana, Ben, Chi and Dev, and treat two. There are six ways
+to pick the two:
+
+| Assignment | Treated | Not treated |
+|---|---|---|
+| 1 | Ana, Ben | Chi, Dev |
+| 2 | Ana, Chi | Ben, Dev |
+| 3 | Ana, Dev | Ben, Chi |
+| 4 | Ben, Chi | Ana, Dev |
+| 5 | Ben, Dev | Ana, Chi |
+| 6 | Chi, Dev | Ana, Ben |
+
+Complete randomization picks one row, each with probability one in six.
+Each person is treated in three of the six rows, so each has the same chance
+of treatment, one half. That is true of Bernoulli randomization with a fair
+coin as well. The difference is that the coin can also treat nobody, or all
+four, and complete randomization cannot. With $n$ people and $n_1$ to be
+treated, the number of rows is the number of ways to choose $n_1$ from $n$,
+written $\binom{n}{n_1}$, and each person is treated in a share $n_1/n$ of
+them. The whole of this chapter is arithmetic on that list of rows: the
+estimate we compute is the one from the row that happened, and its
+uncertainty is how much it would have differed in the other rows.
+
 The analysis below is for complete randomization. It applies to the bag as
 well: once we take the number treated as given, 628 in Rumphi, every set of
 628 people was equally likely to be the one that drew money. That is the
 standard way to analyse a Bernoulli experiment.
+
+The list for Rumphi cannot be written down.
+
+```{python}
+#| label: count-assignments
+from math import comb
+
+n_assignments = comb(986, 628)
+print(f"ways to choose 628 people from 986: a number with "
+      f"{len(str(n_assignments))} digits")
+```
+
+That will not stop us. For a handful of people we list every row. For 986
+we draw rows at random, a few thousand of them, and that turns out to be
+enough.
 
 `sp.randomize` draws assignments under either design. We do not need it to
 analyse Thornton's data, but it is how you would assign treatment in an
@@ -131,6 +174,98 @@ the same rate as the others, had neither group been paid. The same holds for
 everything else fixed before the draw. We cannot check it for potential
 outcomes, but we can for covariates.
 
+Read the formula as a statement about two groups of people. $Y(0)$ is a
+fixed fact about each person, like their age: whether they would collect the
+result with no money on offer. Exchangeability says that the distribution of
+this fact is the same among those who drew money and those who did not, and
+likewise for $Y(1)$. The name comes from what follows: the two groups could
+be swapped, the paid called unpaid and the unpaid paid, and the comparison
+would estimate the same thing. It is a property of the procedure. In any one
+draw the two groups differ a little, by chance, and the size of that chance
+difference is what a standard error measures.
+
+In real data half of each person's potential outcomes are missing, so we
+cannot look at $Y(0)$ in both arms. In a simulation we can. We give each of
+Rumphi's 986 people a made-up pair of potential outcomes, with 30 per cent
+collecting unpaid and 75 per cent collecting when paid, and then draw 628 of
+them by lot.
+
+```{python}
+#| label: exchangeability-sim
+rng_ex = np.random.default_rng(501)
+ex_y0 = rng_ex.binomial(1, 0.30, len(ru))
+ex_y1 = np.maximum(ex_y0, rng_ex.binomial(1, 0.64, len(ru)))
+ex_a = np.zeros(len(ru), bool)
+ex_a[rng_ex.choice(len(ru), 628, replace=False)] = True
+
+ex_table = pd.DataFrame(
+    {"mean of Y(0)": [ex_y0[ex_a].mean(), ex_y0[~ex_a].mean(), ex_y0.mean()],
+     "mean of Y(1)": [ex_y1[ex_a].mean(), ex_y1[~ex_a].mean(), ex_y1.mean()]},
+    index=["drew money", "drew nothing", "all 986"]).round(3)
+ex_table
+```
+
+Within each column the first two rows are close and not equal: about four
+points apart in this draw. That gap is chance. Over repeated draws it
+averages zero, and its typical size, about three points for groups of 628
+and 358, is what the standard errors of this chapter measure. Of the four
+numbers in those rows, an experiment shows two: the mean of $Y(1)$ among
+those who drew money and the mean of $Y(0)$ among those who drew nothing.
+The other two are never seen. Exchangeability is what lets the seen number
+stand in for the unseen one in the same column, and for the whole group in
+the bottom row. The difference in means is the top-left-to-bottom-right
+comparison, $Y(1)$ among the paid against $Y(0)$ among the unpaid, and
+because of exchangeability it estimates the difference between the two
+entries of the bottom row, which is the average effect.
+
+@fig-exchangeability shows both halves. On the left are the real ages of
+the two arms in Rumphi: the two outlines nearly coincide. On the
+right are the four simulated means. Solid bars are what an experiment
+records, hollow bars what it does not.
+
+```{python}
+#| label: fig-exchangeability
+#| fig-cap: "Exchangeability. Left: the age distribution of the two arms in Rumphi, real data. Right: mean potential outcomes by arm in a simulation on the same 986 people; hollow bars are the means an experiment never observes."
+#| fig-alt: "Two panels. Left: two overlapping step histograms of age, one per arm, nearly identical. Right: four bars in two pairs; within each pair the solid and the hollow bar have similar heights, 0.32 and 0.27 for Y(0), 0.75 and 0.71 for Y(1)."
+#| fig-height: 3.3
+fig_ex, axes_ex = plt.subplots(1, 2, figsize=(9, 3.3))
+
+ax_ex = axes_ex[0]
+age_bins = np.arange(10, 85, 5)
+for arm, colour, name in [(1, BLUE, "drew money"), (0, ORANGE, "drew nothing")]:
+    ax_ex.hist(ru.loc[ru["any"] == arm, "age"], bins=age_bins, density=True,
+               histtype="step", color=colour, lw=1.8)
+ax_ex.text(48, 0.030, "drew money", color=BLUE, fontsize=9)
+ax_ex.text(48, 0.027, "drew nothing", color=ORANGE, fontsize=9)
+ax_ex.set_xlabel("age")
+ax_ex.set_ylabel("density")
+ax_ex.set_title("A covariate: observed in both arms", loc="left",
+                color=INK, fontsize=10)
+
+ax_ex = axes_ex[1]
+bar_x = [0, 1, 2.5, 3.5]
+bar_h = [ex_y0[ex_a].mean(), ex_y0[~ex_a].mean(),
+         ex_y1[ex_a].mean(), ex_y1[~ex_a].mean()]
+bar_c = [BLUE, ORANGE, BLUE, ORANGE]
+seen = [False, True, True, False]
+for bx, bh, bc, shown in zip(bar_x, bar_h, bar_c, seen):
+    ax_ex.bar(bx, bh, width=0.8, color=bc if shown else "none",
+              edgecolor=bc, lw=1.8)
+    ax_ex.text(bx, bh + 0.02, f"{bh:.3f}", ha="center", color=INK, fontsize=9)
+ax_ex.set_xticks([0.5, 3.0], ["Y(0): would collect unpaid",
+                              "Y(1): would collect if paid"])
+ax_ex.set_ylim(0, 1)
+ax_ex.set_ylabel("share")
+ax_ex.text(-0.4, 0.92, "blue: drew money   orange: drew nothing",
+           color=MUTED, fontsize=9)
+ax_ex.set_title("Potential outcomes: one of each pair observed", loc="left",
+                color=INK, fontsize=10)
+fig_ex.tight_layout()
+plt.show()
+```
+
+Back to the real data, and to all six covariates.
+
 ```{python}
 #| label: tbl-balance-rumphi
 #| tbl-cap: "Covariates by arm, Rumphi."
@@ -145,6 +280,168 @@ sp.balance_table(ru, treat="any", covariates=covs, labels=labels,
 The two arms look alike. The standardized mean differences, `SMD`, are all
 below 0.1 in absolute value. We return to how to read this table, and how
 not to, later in the chapter.
+
+### How alike should two arms be?
+
+Not identical. A **standardized mean difference** is the difference between
+the two arm means divided by the standard deviation of the covariate, so
+that age in years and distance in kilometres are on one scale. Under
+complete randomization its standard error is close to
+
+$$
+\sqrt{\frac{1}{n_1} + \frac{1}{n_0}} ,
+$$
+
+which depends on nothing but the two arm sizes. With equal arms it is
+$2/\sqrt{n}$: about 0.45 with 20 people, 0.2 with 100, 0.02 with 10,000.
+Randomization does not make the arms equal. It makes their differences
+centred on zero and small at a known rate.
+
+```{python}
+#| label: smd-scale
+smd_se = np.sqrt(1 / 628 + 1 / 358)
+print(f"standard error of a standardized difference in Rumphi: {smd_se:.3f}")
+```
+
+The largest standardized difference in @tbl-balance-rumphi is 0.092 in
+absolute value, about 1.4 of these standard errors. To see the rate at work
+we draw groups of different sizes from Rumphi, assign 64 per cent of each to
+treatment by lot, as the bag did, and record the standardized difference in
+mean age. We do this 400 times at each size.
+
+```{python}
+#| label: fig-imbalance-n
+#| fig-cap: "Chance imbalance in age under randomization, by sample size. Each dot is one randomization of a group drawn from Rumphi; the lines are two standard errors either side of zero."
+#| fig-alt: "Dots scattered vertically around zero at six sample sizes from 20 to 986. The scatter is wide at 20, from about minus 1 to 1, and narrows steadily to within about 0.13 of zero at 986, following two curved lines that converge towards zero."
+#| fig-height: 3.4
+rng_imb = np.random.default_rng(502)
+age_all = ru["age"].to_numpy()
+sizes = [20, 50, 100, 200, 500, 986]
+
+fig_imb, ax_imb = plt.subplots(figsize=(7, 3.4))
+spread = {}
+for size in sizes:
+    m1 = round(size * 628 / 986)
+    smd = np.empty(400)
+    for rep in range(400):
+        group = rng_imb.choice(age_all, size, replace=False)
+        arm = np.zeros(size, bool)
+        arm[rng_imb.choice(size, m1, replace=False)] = True
+        smd[rep] = (group[arm].mean() - group[~arm].mean()) / group.std(ddof=1)
+    spread[size] = smd.std()
+    ax_imb.scatter(size * np.exp(rng_imb.uniform(-0.08, 0.08, 400)), smd,
+                   s=5, color=BLUE, alpha=0.35, linewidths=0)
+
+grid = np.geomspace(17, 1150, 200)
+band = 2 * np.sqrt(1 / (grid * 628 / 986) + 1 / (grid * 358 / 986))
+ax_imb.plot(grid, band, color=INK, lw=1)
+ax_imb.plot(grid, -band, color=INK, lw=1)
+ax_imb.axhline(0, color=MUTED, lw=0.8)
+ax_imb.text(60, 0.66, "two standard errors", color=INK, fontsize=9)
+ax_imb.set_xscale("log")
+ax_imb.set_xticks(sizes, [str(s) for s in sizes])
+ax_imb.minorticks_off()
+ax_imb.set_xlabel("people in the experiment")
+ax_imb.set_ylabel("standardized difference in mean age")
+fig_imb.tight_layout()
+plt.show()
+
+print("SD of the standardized difference:",
+      "  ".join(f"n={k}: {v:.3f}" for k, v in spread.items()))
+```
+
+In @fig-imbalance-n every column of dots is centred on zero. That is
+exchangeability. The columns narrow as the group grows, and the dots stay
+inside the two lines about 95 times in 100. A small experiment is as
+unbiased as a large one; what it lacks is precision, because any one draw
+can leave the arms a long way apart.
+
+::: {.interactive}
+**Try it: one randomization after another.** Each dot is a person, placed at
+their age; the ages are simulated to resemble Rumphi's. Half the people are
+assigned to each arm by lot, and the thick marks are the two arm means. Step
+through the randomizations, then change the number of people. The lower
+strip collects the standardized difference from every randomization so far,
+with the current one in green and two standard errors marked by the dashed
+lines.
+
+```{ojs}
+//| echo: false
+viewof ex_n = Inputs.radio([20, 100, 1000], {label: "People", value: 100})
+viewof ex_k = scrubber(d3.range(1, 201), {label: "Randomization", delay: 300, initial: 39})
+```
+
+```{ojs}
+//| echo: false
+ex_pop = {
+  const r = rng(5);
+  const age = () => {
+    let v = r.normal(33, 13.5);
+    while (v < 15 || v > 80) v = r.normal(33, 13.5);
+    return v;
+  };
+  return d3.range(1000).map(i => ({age: age(), jit: r.uniform()}));
+}
+ex_people = ex_pop.slice(0, ex_n)
+ex_sd = sd(ex_people.map(p => p.age))
+ex_draws = d3.range(1, 201).map(k => {
+  const a = rng(9000 + 31 * k + ex_n).choose(ex_n, ex_n / 2);
+  const t = [], c = [];
+  ex_people.forEach((p, i) => (a[i] ? t : c).push(p.age));
+  return {k, a, m1: mean(t), m0: mean(c), smd: (mean(t) - mean(c)) / ex_sd};
+})
+ex_now = ex_draws[ex_k - 1]
+ex_band = 2 * 2 / Math.sqrt(ex_n)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 230,
+  marginLeft: 90,
+  x: {domain: [10, 85], label: "age"},
+  y: {domain: [-0.5, 1.5], ticks: [0, 1], tickFormat: v => (v === 1 ? "offered" : "not offered"), label: null, tickSize: 0},
+  marks: [
+    Plot.dot(ex_people.map((p, i) => ({age: p.age, y: ex_now.a[i] + (p.jit - 0.5) * 0.7, a: ex_now.a[i]})), {
+      x: "age", y: "y", r: ex_n > 500 ? 1.6 : 3.2,
+      fill: v => (v.a ? BLUE : ORANGE), fillOpacity: 0.65
+    }),
+    Plot.ruleX([{x: ex_now.m1, y1: 0.58, y2: 1.42}, {x: ex_now.m0, y1: -0.42, y2: 0.42}], {x: "x", y1: "y1", y2: "y2", strokeWidth: 3}),
+    Plot.text([{x: ex_now.m1, y: 1.47, t: "mean " + ex_now.m1.toFixed(1)}, {x: ex_now.m0, y: 0.47, t: "mean " + ex_now.m0.toFixed(1)}], {x: "x", y: "y", text: "t", dy: -2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 95,
+  marginLeft: 90,
+  x: {domain: [-1.3, 1.3], label: "difference in mean age between the arms, in standard deviations"},
+  marks: [
+    Plot.tickX(ex_draws.slice(0, ex_k), {x: "smd", stroke: MUTED, strokeOpacity: 0.55}),
+    Plot.ruleX([-ex_band, ex_band], {strokeDasharray: "4,3"}),
+    Plot.tickX([ex_now], {x: "smd", stroke: GREEN, strokeWidth: 4})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>mean age, offered</small><b>${ex_now.m1.toFixed(2)}</b></div>
+<div><small>mean age, not offered</small><b>${ex_now.m0.toFixed(2)}</b></div>
+<div><small>difference, years</small><b>${(ex_now.m1 - ex_now.m0).toFixed(2)}</b></div>
+<div><small>difference, in SDs</small><b>${ex_now.smd.toFixed(3)}</b></div>
+<div><small>two standard errors</small><b>± ${ex_band.toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+With 20 people a difference of half a standard deviation, six or seven
+years of age, is an ordinary draw. With 1,000 the two means are usually
+less than a year apart. Nothing about the people changed, only how many of them the lot
+was spread over.
 
 ## Doing it by hand: the difference in means, Neyman's variance and Fisher's randomization test
 
@@ -166,6 +463,125 @@ cent did. Over repeated draws from the bag this difference is centred on the
 average effect among the 986 people. That is what unbiased means here: no
 assumption about the outcome, only the fact that each person was equally
 likely to be in either arm.
+
+### Six people, twenty experiments
+
+The claim is about all the draws that could have happened, so we look at
+all of them in a case small enough to list. Six people, three to be offered
+money. We write down both potential outcomes for each, which no real
+dataset contains.
+
+```{python}
+#| label: six-people
+six = pd.DataFrame({"Y(0)": [0, 0, 0, 1, 0, 1],
+                    "Y(1)": [1, 1, 1, 1, 0, 0]},
+                   index=pd.Index(range(1, 7), name="person"))
+six["effect"] = six["Y(1)"] - six["Y(0)"]
+print(six.to_string())
+print(f"\naverage effect: {six['effect'].mean():.4f}")
+```
+
+Money moves persons 1 to 3 to collect, changes nothing for persons 4 and 5,
+and deters person 6. The average effect is $(1+1+1+0+0-1)/6 = 1/3$. There
+are 20 ways to choose three people from six. For each we compute what the
+experiment would have recorded: $Y(1)$ for the three chosen, $Y(0)$ for the
+others, and the difference between the two means.
+
+```{python}
+#| label: six-enumerate
+six_y0, six_y1 = six["Y(0)"].to_numpy(), six["Y(1)"].to_numpy()
+six_rows = []
+for chosen in combinations(range(6), 3):
+    arm = np.zeros(6, bool)
+    arm[list(chosen)] = True
+    treated, control = six_y1[arm], six_y0[~arm]
+    six_rows.append({
+        "offered": " ".join(str(i + 1) for i in chosen),
+        "mean, offered": treated.mean(),
+        "mean, not": control.mean(),
+        "estimate": treated.mean() - control.mean(),
+        "var_hat": treated.var(ddof=1) / 3 + control.var(ddof=1) / 3,
+    })
+six_all = pd.DataFrame(six_rows)
+print(six_all.head(6).round(3).to_string(index=False))
+print("...")
+print(f"\nmean of the 20 estimates: {six_all['estimate'].mean():.4f}")
+print(f"SD of the 20 estimates  : {six_all['estimate'].std(ddof=0):.4f}")
+```
+
+The first row can be checked by hand. Persons 1, 2 and 3 are offered money
+and all three collect, so the treated mean is 1. Persons 4, 5 and 6 are not,
+and two of them collect, so the control mean is 2/3. The estimate is 1/3.
+No single experiment has to give the right answer, and most do not: the
+estimates are 0, 1/3 or 2/3. Their mean over the 20 rows is 1/3, the average
+effect, exactly.
+
+```{python}
+#| label: fig-six-people
+#| fig-cap: "The difference in means in each of the 20 possible experiments on six people. The estimates are centred on the average effect; their standard deviation is the standard error."
+#| fig-alt: "Twenty dots stacked in three columns at estimates of 0, one third and two thirds, with six, eight and six dots. A vertical line at one third marks the average effect and a horizontal bracket spans one standard deviation, 0.258, either side of it."
+#| fig-height: 2.9
+fig_six, ax_six = plt.subplots(figsize=(7, 2.9))
+six_truth = six["effect"].mean()
+six_sd = six_all["estimate"].std(ddof=0)
+for value, group in six_all.groupby(six_all["estimate"].round(4)):
+    ax_six.scatter([value] * len(group), np.arange(1, len(group) + 1),
+                   s=130, color=BLUE)
+    ax_six.text(value, len(group) + 0.9, f"{len(group)} experiments",
+                ha="center", color=INK, fontsize=9)
+ax_six.axvline(six_truth, color=INK, lw=1, ls="--", zorder=0)
+ax_six.text(six_truth + 0.012, 11.6, "average effect, 1/3", color=INK,
+            fontsize=9, va="top")
+ax_six.annotate("", xy=(six_truth - six_sd, -0.9), xytext=(six_truth + six_sd, -0.9),
+                arrowprops=dict(arrowstyle="<->", color=ORANGE, lw=1.5))
+ax_six.text(six_truth + six_sd + 0.02, -0.9,
+            f"one SD either side: {six_sd:.3f}",
+            color=ORANGE, fontsize=9, va="center")
+ax_six.set_xlim(-0.2, 1.05)
+ax_six.set_ylim(-2, 12)
+ax_six.set_yticks([])
+ax_six.spines["left"].set_visible(False)
+ax_six.set_xticks([0, 1 / 3, 2 / 3], ["0", "1/3", "2/3"])
+ax_six.set_xlabel("difference in means")
+fig_six.tight_layout()
+plt.show()
+```
+
+@fig-six-people is the **randomization distribution** of the estimator: the
+set of values it takes over every assignment the design could have
+produced, each equally likely. Two facts about it carry the chapter. Its
+centre is the average effect, which is unbiasedness. Its spread is the
+**standard error**: a standard error is the standard deviation of this
+picture, 0.258 here.
+
+The centre is no accident of these six people. Each person is offered money
+in half of the 20 experiments, so each person's $Y(1)$ enters the treated
+mean equally often, and over all the experiments the treated mean averages
+to the mean of all six $Y(1)$. The control mean averages to the mean of all
+six $Y(0)$ in the same way. In symbols, with $n$ people of whom $n_1$ are
+treated,
+
+$$
+E[\bar Y_1] = \frac{1}{n}\sum_{i=1}^{n} Y_i(1), \qquad
+E[\bar Y_0] = \frac{1}{n}\sum_{i=1}^{n} Y_i(0), \qquad
+E[\hat\tau] = \frac{1}{n}\sum_{i=1}^{n} \{Y_i(1) - Y_i(0)\} = \tau .
+$$
+
+The expectation is over assignments, and the potential outcomes are
+constants. Read aloud: averaged over every way the lot could have fallen,
+the difference in means equals the average effect in the people who were
+randomized. Without randomization the first step fails. If people with
+$Y(1) = 1$ were more likely to be treated, their outcomes would enter the
+treated mean more often than others', and the treated mean would average to
+something above the mean of all the $Y(1)$.
+
+::: {.callout-note title="Intuition"}
+Think of a hat holding one ticket for every possible assignment, each
+ticket printed with the estimate that assignment would give. Running the
+experiment is drawing one ticket. We never see the hat, but randomization
+tells us two things about it: the tickets average to the true effect, and
+we can estimate how spread out they are.
+:::
 
 ### Neyman: how precise is the estimate?
 
@@ -193,6 +609,79 @@ se = np.sqrt(s1 / n1 + s0 / n0)
 lo, hi = tau_hat - 1.96 * se, tau_hat + 1.96 * se
 print(f"standard error: {se:.4f}   95% interval: {lo:.3f} to {hi:.3f}")
 ```
+
+Each of the three terms has a reason, and the six people show all of them.
+
+*The first two terms.* The treated mean is the mean of $n_1$ values of
+$Y(1)$, drawn from the $n$ that exist. A mean of few values moves more from
+draw to draw than a mean of many, and it moves more when the values
+themselves are spread out. So its variance grows with $S_1^2$ and shrinks
+with $n_1$. The control mean behaves the same way with $S_0^2$ and $n_0$.
+If the two arms were independent samples, the variance of the difference
+would be the sum $S_1^2/n_1 + S_0^2/n_0$ and nothing else.
+
+*The third term.* The arms are not independent. The control arm is exactly
+the people the treated arm left behind, which has two consequences. Each
+arm is a large part of a finite population, so its mean varies less than
+that of an independent sample: by the factor $1 - n_1/n$ for the treated
+mean and $1 - n_0/n$ for the control mean. And the two means move together.
+Write $S_{01}$ for the covariance of $Y(1)$ and $Y(0)$ across people. A draw
+that puts people with high $Y(1)$ in the treated arm leaves people with
+low $Y(1)$, and so, if $S_{01}$ is positive, low $Y(0)$, in the control
+arm. Then one mean is high exactly when the other is low. The three facts
+are
+
+$$
+\operatorname{Var}(\bar Y_1) = \frac{S_1^2}{n_1}\Bigl(1 - \frac{n_1}{n}\Bigr), \qquad
+\operatorname{Var}(\bar Y_0) = \frac{S_0^2}{n_0}\Bigl(1 - \frac{n_0}{n}\Bigr), \qquad
+\operatorname{Cov}(\bar Y_1, \bar Y_0) = -\frac{S_{01}}{n} ,
+$$
+
+and the variance of a difference is the two variances minus twice the
+covariance:
+
+$$
+\operatorname{Var}(\hat\tau)
+= \frac{S_1^2}{n_1} + \frac{S_0^2}{n_0} - \frac{S_1^2 + S_0^2 - 2 S_{01}}{n}
+= \frac{S_1^2}{n_1} + \frac{S_0^2}{n_0} - \frac{S_\tau^2}{n} .
+$$
+
+The last step uses the fact that the variance of a difference,
+$Y_i(1) - Y_i(0)$, is $S_1^2 + S_0^2 - 2S_{01}$. Read aloud: the variance is
+what two independent samples would give, less a correction that is zero
+when everyone has the same effect and grows as effects differ across
+people.
+
+*Why the third term cannot be estimated.* $S_1^2$ is a fact about the
+$Y(1)$ column and the treated arm is a random sample of that column, so
+$s_1^2$ estimates it. The same goes for $S_0^2$. But $S_\tau^2$ depends on
+$S_{01}$, on how the two columns line up person by person, and no person
+shows both entries. Two populations with the same columns, paired
+differently, give the same data and different variances.
+
+On the six people every piece can be computed, because we wrote both
+columns down.
+
+```{python}
+#| label: six-variance
+S1, S0 = six_y1.var(ddof=1), six_y0.var(ddof=1)
+S_tau = (six_y1 - six_y0).var(ddof=1)
+print(f"S1^2 = {S1:.4f}   S0^2 = {S0:.4f}   S_tau^2 = {S_tau:.4f}")
+print(f"formula, all three terms        : {S1 / 3 + S0 / 3 - S_tau / 6:.4f}")
+print(f"variance of the 20 estimates    : {six_all['estimate'].var(ddof=0):.4f}")
+print(f"first two terms only            : {S1 / 3 + S0 / 3:.4f}")
+print(f"Neyman's estimator, mean over 20: {six_all['var_hat'].mean():.4f}")
+```
+
+By hand: $S_1^2 = S_0^2 = 4/15$ and $S_\tau^2 = 2/3$, so the formula gives
+$4/45 + 4/45 - 1/9 = 1/15$, or 0.0667. That is the variance of the 20
+estimates in @fig-six-people, to the last digit, and its square root is the
+0.258 marked there. Neyman's estimator averages to 0.1778 over the 20
+experiments, which is the first two terms exactly. So the estimator is
+unbiased for the part it can see, and too large by the part it cannot,
+$S_\tau^2/n = 1/9$. In this population effects vary a great deal, from
+$-1$ to $1$ among six people, and the estimated variance is more than twice
+the true one.
 
 The dropped term is never negative, so the estimator is too large on
 average unless every person has the same effect. With a yes-or-no outcome
@@ -250,6 +739,210 @@ The intervals cover the truth more than 95 per cent of the time in every
 case. Neyman's interval is conservative: it promises at least the stated
 coverage, and delivers more when effects vary.
 
+The three populations are points on a line. With 736 of 986 people
+collecting when paid and 295 when not, the number deterred by money can be
+anything from 0 to 250, and for each number the formula gives the true
+standard error exactly.
+
+```{python}
+#| label: fig-neyman-pieces
+#| fig-cap: "The true standard error of the difference in means and the Neyman standard error, for every population with Rumphi's outcome rates. The populations differ in how many people money would deter, which the data cannot show."
+#| fig-alt: "A flat line at 0.030 for the Neyman standard error and a curve for the true standard error that starts at 0.025 when nobody is deterred and falls to 0.011 when 250 people are. Three points on the curve mark the populations of the table. The gap between line and curve is shaded."
+#| fig-height: 3.3
+def true_se(deterred):
+    """Exact SE of the difference in means when `deterred` people have
+    Y(0) = 1 and Y(1) = 0, holding the two outcome rates fixed."""
+    helped = k1 - (k0 - deterred)
+    tau_i = np.r_[np.ones(helped), -np.ones(deterred),
+                  np.zeros(n - helped - deterred)]
+    return np.sqrt(y1_pop.var(ddof=1) / n1 + y0_none.var(ddof=1) / n0
+                   - tau_i.var(ddof=1) / n)
+
+
+deterred_grid = np.arange(0, n - k1 + 1)
+true_curve = np.array([true_se(m) for m in deterred_grid])
+neyman_level = np.sqrt(y1_pop.var(ddof=1) / n1 + y0_none.var(ddof=1) / n0)
+
+fig_np, ax_np = plt.subplots(figsize=(7, 3.3))
+ax_np.fill_between(deterred_grid, true_curve, neyman_level, color=ORANGE,
+                   alpha=0.12, lw=0)
+ax_np.plot(deterred_grid, true_curve, color=BLUE, lw=2)
+ax_np.axhline(neyman_level, color=ORANGE, lw=2)
+marks = {"Nobody deterred": 0, "Unrelated": int((y0_indep > y1_pop).sum()),
+         "Many deterred": n - k1}
+for name, m in marks.items():
+    ax_np.scatter([m], [true_se(m)], color=BLUE, s=35, zorder=3)
+    ax_np.annotate(name, xy=(m, true_se(m)),
+                   xytext=(5, 6) if m < 200 else (-8, -13),
+                   textcoords="offset points", color=INK, fontsize=9,
+                   ha="left" if m < 200 else "right")
+ax_np.text(120, neyman_level + 0.0008, "Neyman standard error: first two terms",
+           color=ORANGE, fontsize=9)
+ax_np.text(95, 0.0165, "true standard error", color=BLUE, fontsize=9)
+ax_np.text(125, 0.0245, "the term that cannot be estimated", color=MUTED,
+           fontsize=9)
+ax_np.set_ylim(0, 0.034)
+ax_np.set_xlabel("people deterred by money")
+ax_np.set_ylabel("standard error")
+fig_np.tight_layout()
+plt.show()
+
+print("true SE by formula:",
+      "  ".join(f"{name}: {true_se(m):.4f}" for name, m in marks.items()))
+```
+
+In @fig-neyman-pieces the orange line is what Neyman's estimator aims at.
+It is flat because it uses only the two outcome rates. The blue curve is
+the standard deviation of the estimate over repeated randomizations. The
+shaded gap is the dropped term. The formula's values, 0.0252, 0.0222 and
+0.0111, agree with the simulated ones in the table to within simulation
+error. Even at the left edge the gap is not zero: with nobody deterred,
+money still moves some people and not others, so effects vary. The data
+cannot tell us where on the horizontal axis Rumphi sits, so we report the
+orange line and know that the truth is at or below it.
+
+::: {.interactive}
+**Try it: the same experiment, run again and again.** A population of 986
+people has Rumphi's outcome rates and known potential outcomes. Each
+randomization picks 628 of them by lot and computes the difference in
+means; the histogram shows where the estimates so far have fallen. The slider sets how many
+people money would deter. The green bar is two true standard errors either
+side of the true effect, from the formula; the orange bar is two Neyman
+standard errors, averaged over the randomizations so far. Set the slider to
+71 for the "unrelated" population of the table and to 250 for "many
+deterred": the histogram narrows and the orange bar does not.
+
+```{ojs}
+//| echo: false
+viewof sd_m = Inputs.range([0, sd_des.n - sd_des.k1], {label: "People deterred by money", step: 1, value: 0})
+viewof sd_k = scrubber(d3.range(1, 1001), {label: "Randomizations", delay: 30, initial: 199})
+```
+
+```{ojs}
+//| echo: false
+sd_assign = {
+  const r = rng(2026);
+  return d3.range(1000).map(() => r.choose(sd_des.n, sd_des.n1));
+}
+sd_pop = d3.range(sd_des.n).map(i => ({
+  y1: i < sd_des.k1 ? 1 : 0,
+  y0: i < sd_des.k0 - sd_m || (i >= sd_des.k1 && i < sd_des.k1 + sd_m) ? 1 : 0
+}))
+sd_truth = (sd_des.k1 - sd_des.k0) / sd_des.n
+sd_true_se = {
+  const n = sd_des.n, n1 = sd_des.n1, n0 = n - n1;
+  const p1 = sd_des.k1 / n, p0 = sd_des.k0 / n;
+  const S1 = n / (n - 1) * p1 * (1 - p1), S0 = n / (n - 1) * p0 * (1 - p0);
+  const helped = sd_des.k1 - (sd_des.k0 - sd_m);
+  const St = (helped + sd_m - n * sd_truth ** 2) / (n - 1);
+  return Math.sqrt(S1 / n1 + S0 / n0 - St / n);
+}
+sd_draws = sd_assign.map(a => {
+  const n1 = sd_des.n1, n0 = sd_des.n - n1;
+  let t = 0, c = 0;
+  for (let i = 0; i < a.length; i++) { if (a[i]) t += sd_pop[i].y1; else c += sd_pop[i].y0; }
+  const p1 = t / n1, p0 = c / n0;
+  return {est: p1 - p0, se: Math.sqrt(p1 * (1 - p1) / (n1 - 1) + p0 * (1 - p0) / (n0 - 1))};
+})
+sd_seen = sd_draws.slice(0, sd_k)
+sd_bins = d3.bin().domain([0.33, 0.565]).thresholds(d3.range(0.33, 0.5651, 0.005))(sd_seen.map(v => v.est))
+sd_ymax = 0.005 * 0.4 / sd_true_se * 1.7
+sd_neyman = mean(sd_seen.map(v => v.se))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  x: {domain: [0.33, 0.565], label: "difference in means"},
+  y: {domain: [0, sd_ymax], label: "share of randomizations so far", tickFormat: "%"},
+  marks: [
+    Plot.rectY(sd_bins, {x1: "x0", x2: "x1", y: b => b.length / sd_k, fill: BLUE, fillOpacity: 0.8, inset: 0.5, clip: true}),
+    Plot.ruleX([sd_truth], {strokeDasharray: "4,3"}),
+    Plot.ruleY([0]),
+    Plot.ruleY([{y: sd_ymax * 0.95, x1: sd_truth - 2 * sd_true_se, x2: sd_truth + 2 * sd_true_se}], {y: "y", x1: "x1", x2: "x2", stroke: GREEN, strokeWidth: 4}),
+    Plot.ruleY([{y: sd_ymax * 0.86, x1: sd_truth - 2 * sd_neyman, x2: sd_truth + 2 * sd_neyman}], {y: "y", x1: "x1", x2: "x2", stroke: ORANGE, strokeWidth: 4}),
+    Plot.text([{x: 0.333, y: sd_ymax * 0.95, t: "± 2 true SE"}, {x: 0.333, y: sd_ymax * 0.86, t: "± 2 Neyman SE"}], {x: "x", y: "y", text: "t", textAnchor: "start"}),
+    Plot.dot([sd_seen[sd_seen.length - 1]], {x: "est", y: 0, r: 6, fill: GREEN, stroke: "currentColor"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>true average effect</small><b>${sd_truth.toFixed(4)}</b></div>
+<div><small>mean of the estimates</small><b>${mean(sd_seen.map(v => v.est)).toFixed(4)}</b></div>
+<div><small>SD of the estimates</small><b>${sd_k > 1 ? sd(sd_seen.map(v => v.est)).toFixed(4) : "–"}</b></div>
+<div><small>true SE, formula</small><b>${sd_true_se.toFixed(4)}</b></div>
+<div><small>Neyman SE, average</small><b>${sd_neyman.toFixed(4)}</b></div>
+<div><small>95% intervals covering</small><b>${(100 * mean(sd_seen.map(v => +(Math.abs(v.est - sd_truth) <= 1.96 * v.se)))).toFixed(1)}%</b></div>
+</div>`
+```
+:::
+
+The green dot on the axis is the latest estimate. As the randomizations
+accumulate, the mean of the estimates settles on the true effect and their
+standard deviation settles on the formula's value. The real experiment is
+one dot from a histogram like this, and we do not know which histogram.
+
+### What a 95 per cent interval promises
+
+The interval is the estimate plus and minus 1.96 standard errors. The 1.96
+comes from the normal distribution: over repeated randomizations the
+difference in means of a large experiment is close to normal around the
+true effect, so it falls within 1.96 true standard errors of the truth in
+95 per cent of them. Whenever it does, an interval of that half-width
+around the estimate contains the truth. The promise is about the procedure
+over all the draws that could have happened. Any one interval either
+contains the true effect or does not.
+
+We run 100 randomizations in two of the populations and draw each interval.
+
+```{python}
+#| label: fig-coverage
+#| fig-cap: "One hundred 95 per cent intervals from repeated randomizations of two populations with the same outcome rates. Intervals that miss the true average effect are in orange."
+#| fig-alt: "Two rows of one hundred vertical intervals each around a horizontal line at the true effect. In the upper row, where nobody is deterred, the centres scatter widely and a few intervals miss the line. In the lower row, where many are deterred, the intervals are equally long but their centres stay close to the line and none misses."
+#| fig-height: 4.6
+rng_cov = np.random.default_rng(503)
+fig_cov, axes_cov = plt.subplots(2, 1, figsize=(7, 4.6), sharex=True, sharey=True)
+missed = {}
+for ax_cov, (name, y0_this) in zip(axes_cov, [("Nobody deterred", y0_none),
+                                             ("Many deterred", y0_many)]):
+    truth = (y1_pop - y0_this).mean()
+    miss_count = 0
+    for i in range(100):
+        arm = np.zeros(n, bool)
+        arm[rng_cov.choice(n, n1, replace=False)] = True
+        t_out, c_out = y1_pop[arm], y0_this[~arm]
+        est_i = t_out.mean() - c_out.mean()
+        se_i = np.sqrt(t_out.var(ddof=1) / n1 + c_out.var(ddof=1) / n0)
+        miss = abs(est_i - truth) > 1.96 * se_i
+        miss_count += miss
+        ax_cov.plot([i, i], [est_i - 1.96 * se_i, est_i + 1.96 * se_i],
+                    color=ORANGE if miss else MUTED, lw=2.2 if miss else 1.1)
+        ax_cov.plot([i], [est_i], ".", color=ORANGE if miss else INK, ms=3)
+    missed[name] = int(miss_count)
+    ax_cov.axhline(truth, color=BLUE, lw=1.2)
+    ax_cov.set_title(f"{name}: {miss_count} of 100 intervals miss", loc="left",
+                     color=INK, fontsize=10)
+    ax_cov.set_ylabel("difference in means")
+axes_cov[1].set_xlabel("randomization")
+fig_cov.tight_layout()
+plt.show()
+print(missed)
+```
+
+Every interval in @fig-coverage has nearly the same length, about 0.117
+from end to end, because the Neyman standard error is nearly the same in
+every draw of both populations. What differs is how far the centres wander
+from the blue line. In the upper panel they wander by a true standard error
+of 0.025 and a few intervals miss. In the lower panel they wander by 0.011
+and none comes close to missing. The interval is honest in both, and in the
+second it is much wider than it needs to be. Nothing in the data
+distinguishes the two panels.
+
 ### Fisher: did the treatment do anything?
 
 Fisher asked a narrower question and answered it exactly. Suppose the
@@ -279,7 +972,42 @@ print(f"difference in means: {obs_v:.2f}")
 ```
 
 Twelve people, eight of them offered money. Six of the eight collected their
-result, and one of the other four. There are 495 ways to choose eight people
+result, and one of the other four. The difference in means is
+$6/8 - 1/4 = 0.5$.
+
+What we know about these twelve people is half a table. For those offered
+money we saw $Y(1)$, for the others $Y(0)$, and the other entry is missing.
+The sharp null fills in every blank: if money changes nothing for anyone,
+the missing entry equals the one we saw.
+
+```{python}
+#| label: village-table
+science = pd.DataFrame({
+    "offered": dv,
+    "collected": yv,
+    "Y(0), data": np.where(dv == 0, yv.astype(str), "?"),
+    "Y(1), data": np.where(dv == 1, yv.astype(str), "?"),
+    "Y(0), sharp null": yv,
+    "Y(1), sharp null": yv,
+}, index=pd.Index(range(1, 13), name="person"))
+print(science.to_string())
+```
+
+With the table complete, the experiment can be rerun on paper. Give the
+eight vouchers to any other eight people: each person's outcome is the same
+as before, because under the null it does not depend on the voucher. Only
+the labels move.
+
+::: {.callout-note title="Intuition"}
+Write each person's outcome on a card: seven cards say "collected" and five
+say "did not". Shuffle, deal eight cards to a pile marked "offered" and four
+to a pile marked "not offered", and compute the difference between the
+piles' shares of "collected". If money does nothing, the real experiment
+was one such deal. The p-value is the share of deals that separate the
+piles by at least as much as the real one did.
+:::
+
+There are 495 ways to choose eight people
 from twelve. We compute the difference in means for each.
 
 ```{python}
@@ -300,6 +1028,117 @@ Of the 495 assignments, 110 give a difference of 0.5 or more in absolute
 value. The p-value is 110/495, or 0.22. In this one village the data are
 compatible with no effect at all. Nothing was approximated: the p-value is a
 count.
+
+The count can be done without a computer. A deal is described by how many
+of the seven "collected" cards land in the pile of eight. Six of them, as
+in the real experiment, can happen in $\binom{7}{6}\binom{5}{2} = 70$
+ways and gives 0.5. All seven can happen in 5 ways and gives 0.875. Three,
+the fewest possible, can happen in 35 ways and gives $-0.625$. Those are
+the deals at least as far from zero as the real one: $70 + 5 + 35 = 110$.
+
+```{python}
+#| label: ojs-village
+#| echo: false
+ojs_define(ri_village={"got": [int(i) for i in yv],
+                       "offered": [int(i) for i in dv]},
+           sd_des={"n": int(n), "n1": int(n1), "k1": int(k1), "k0": int(k0)})
+```
+
+::: {.interactive}
+**Try it: deal the cards.** The top row is village 142 as it happened: each
+square is a person, the number inside is 1 if they collected their result,
+and blue marks the eight who were offered money. The bottom row keeps every
+person's outcome and deals the eight blue labels again. Deal 1 is the real
+one; the other 494 follow in a shuffled order, so the last step shows every
+possible deal exactly once. The bars count the differences in means so far,
+in orange where they are at least as far from zero as the observed 0.5.
+
+```{ojs}
+//| echo: false
+viewof ri_k = scrubber(d3.range(1, 496), {label: "Deals", delay: 60, initial: 99})
+```
+
+```{ojs}
+//| echo: false
+ri_deals = {
+  const y = ri_village.got, obs = ri_village.offered, m = y.length;
+  const k = d3.sum(obs);
+  const diff = a => {
+    let t = 0, c = 0;
+    for (let i = 0; i < m; i++) { if (a[i]) t += y[i]; else c += y[i]; }
+    return t / k - c / (m - k);
+  };
+  const others = [];
+  for (let mask = 0; mask < (1 << m); mask++) {
+    const a = d3.range(m).map(i => (mask >> i) & 1);
+    if (d3.sum(a) !== k) continue;
+    if (a.every((v, i) => v === obs[i])) continue;
+    others.push({a, diff: diff(a)});
+  }
+  return [{a: obs, diff: diff(obs)}].concat(rng(142).shuffle(others));
+}
+ri_obs = ri_deals[0].diff
+ri_now = ri_deals[ri_k - 1]
+ri_seen = ri_deals.slice(0, ri_k)
+ri_extreme = ri_seen.filter(v => Math.abs(v.diff) >= Math.abs(ri_obs) - 1e-9).length
+ri_bars = d3.rollups(ri_seen, v => v.length, v => v.diff.toFixed(3)).map(([x, count]) => ({x: +x, count, extreme: Math.abs(+x) >= Math.abs(ri_obs) - 1e-9}))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 150,
+  marginLeft: 110,
+  x: {type: "band", domain: d3.range(1, 13), label: "person"},
+  y: {type: "band", domain: ["as it happened", "this deal"], label: null, tickSize: 0},
+  marks: [
+    Plot.cell(d3.range(12).flatMap(i => [
+      {i: i + 1, row: "as it happened", a: ri_village.offered[i], y: ri_village.got[i]},
+      {i: i + 1, row: "this deal", a: ri_now.a[i], y: ri_village.got[i]}
+    ]), {x: "i", y: "row", fill: v => (v.a ? BLUE : ORANGE), fillOpacity: v => (v.a ? 0.55 : 0.2), stroke: v => (v.a ? BLUE : ORANGE), inset: 4, rx: 4}),
+    Plot.text(d3.range(12).flatMap(i => [
+      {i: i + 1, row: "as it happened", y: ri_village.got[i]},
+      {i: i + 1, row: "this deal", y: ri_village.got[i]}
+    ]), {x: "i", y: "row", text: v => String(v.y), fontSize: 15, fontWeight: 600})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 250,
+  marginLeft: 50,
+  x: {domain: [-0.85, 1.05], label: "difference in means"},
+  y: {domain: [0, 225], label: "deals"},
+  marks: [
+    Plot.rectY(ri_bars, {x1: v => v.x - 0.045, x2: v => v.x + 0.045, y: "count", fill: v => (v.extreme ? ORANGE : BLUE)}),
+    Plot.text(ri_bars, {x: "x", y: "count", text: v => String(v.count), dy: -8}),
+    Plot.ruleX([ri_obs], {y1: 100, y2: 200, strokeDasharray: "4,3"}),
+    Plot.ruleY([0]),
+    Plot.text([{x: ri_obs, y: 212, t: "observed, 0.50"}], {x: "x", y: "y", text: "t"}),
+    Plot.dot([ri_now], {x: "diff", y: 0, r: 6, fill: GREEN, stroke: "currentColor"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>this deal's difference</small><b>${ri_now.diff.toFixed(3)}</b></div>
+<div><small>deals so far</small><b>${ri_k}</b></div>
+<div><small>at least as extreme</small><b>${ri_extreme}</b></div>
+<div><small>share of deals so far</small><b>${(ri_extreme / ri_k).toFixed(4)}</b></div>
+<div><small>all 495 deals</small><b>110 / 495 = 0.2222</b></div>
+</div>`
+```
+:::
+
+Part of the way through, the share of orange deals is an estimate of the
+p-value from a sample of deals, which is what a computer reports when the
+deals are too many to list. At the last step it is the p-value itself,
+0.2222. The numbers inside the squares never
+change from deal to deal; that is the sharp null at work.
 
 In the whole of Rumphi there are far too many assignments to list, so we
 draw 10,000 at random.
@@ -367,6 +1206,109 @@ as the test statistic gives a randomization test that is exact under the
 sharp null and correct in large samples for the average null as well; that
 is `stat="t"` in the function below.
 
+Six people of whom money moves three to collect and deters the other three
+have an average effect of zero, and every one of them is affected. A larger
+example shows what the tests do with such a population. We
+build 100 people whose effects average exactly zero and vary a great deal:
+the treatment raises the outcome for about half and lowers it for the
+rest. Twenty are treated. Neyman's null is true. Fisher's is false.
+
+```{python}
+#| label: two-nulls
+rng_fn = np.random.default_rng(505)
+fn_n, fn_n1 = 100, 20
+fn_y0 = rng_fn.normal(0, 1, fn_n)
+fn_effect = rng_fn.normal(0, 3, fn_n)
+fn_effect -= fn_effect.mean()                 # average effect exactly zero
+fn_y1 = fn_y0 + fn_effect
+print(f"average effect: {abs(fn_effect.mean()):.3f}   "
+      f"people with a non-zero effect: {(fn_effect != 0).sum()}   "
+      f"SD of Y(0): {fn_y0.std(ddof=1):.2f}   SD of Y(1): {fn_y1.std(ddof=1):.2f}")
+
+
+def diff_and_t(outcome, arms):
+    """Difference in means and Neyman t statistic for each row of `arms`."""
+    m1, m0 = arms.sum(1), (~arms).sum(1)
+    mean1 = (arms * outcome).sum(1) / m1
+    mean0 = (~arms * outcome).sum(1) / m0
+    var1 = (arms * (outcome - mean1[:, None]) ** 2).sum(1) / (m1 - 1)
+    var0 = (~arms * (outcome - mean0[:, None]) ** 2).sum(1) / (m0 - 1)
+    diff = mean1 - mean0
+    return diff, diff / np.sqrt(var1 / m1 + var0 / m0)
+
+
+fn_base = np.zeros(fn_n, bool)
+fn_base[:fn_n1] = True
+fn_reject = np.zeros((2000, 3), bool)
+for e in range(len(fn_reject)):
+    arm = rng_fn.permutation(fn_base)
+    observed = np.where(arm, fn_y1, fn_y0)
+    diff_obs, t_obs = diff_and_t(observed, arm[None, :])
+    shuffles = rng_fn.permuted(np.tile(fn_base, (500, 1)), axis=1)
+    diff_null, t_null = diff_and_t(observed, shuffles)
+    fn_reject[e] = [abs(t_obs[0]) > 1.96,
+                    np.mean(np.abs(diff_null) >= abs(diff_obs[0])) < 0.05,
+                    np.mean(np.abs(t_null) >= abs(t_obs[0])) < 0.05]
+
+fn_rates = pd.Series(fn_reject.mean(0), index=[
+    "Neyman: |t| > 1.96",
+    "Fisher, difference in means",
+    "Fisher, t statistic"]).round(3)
+print(fn_rates.to_string())
+```
+
+We ran the experiment 2,000 times and applied three tests at the 5 per cent
+level each time: Neyman's, using the estimate and its standard error; the
+randomization test with the difference in means as its statistic; and the
+randomization test with the t statistic.
+
+```{python}
+#| label: fig-two-nulls
+#| fig-cap: "A population in which the average effect is zero and the sharp null is false. Left: the two potential outcomes have the same mean and different spreads. Right: how often each test rejects at the 5 per cent level over 2,000 randomizations."
+#| fig-alt: "Left: two histograms centred near zero, a narrow one for Y(0) and a much wider one for Y(1). Right: three horizontal bars. The Neyman test and the randomization test with a t statistic reject about 4 per cent of the time, close to a line at 5 per cent; the randomization test with the difference in means rejects about 19 per cent of the time."
+#| fig-height: 3.2
+fig_fn, axes_fn = plt.subplots(1, 2, figsize=(9, 3.2),
+                               gridspec_kw={"width_ratios": [1, 1.15]})
+ax_fn = axes_fn[0]
+fn_bins = np.linspace(-9, 9, 28)
+ax_fn.hist(fn_y1, bins=fn_bins, color=BLUE, alpha=0.75)
+ax_fn.hist(fn_y0, bins=fn_bins, histtype="step", color=ORANGE, lw=1.8)
+ax_fn.text(-8.8, 22, "Y(0), untreated", color=ORANGE, fontsize=9)
+ax_fn.text(2.6, 9, "Y(1), treated", color=BLUE, fontsize=9)
+ax_fn.set_xlabel("potential outcome")
+ax_fn.set_ylabel("people")
+ax_fn.set_title("Same mean, different spread", loc="left", color=INK, fontsize=10)
+
+ax_fn = axes_fn[1]
+ax_fn.barh(range(3), fn_rates.values[::-1], color=[BLUE, ORANGE, BLUE], height=0.6)
+for i, rate in enumerate(fn_rates.values[::-1]):
+    ax_fn.text(max(rate, 0.05) + 0.005, i, f"{rate:.3f}", va="center",
+               color=INK, fontsize=9)
+ax_fn.axvline(0.05, color=INK, lw=1, ls="--")
+ax_fn.text(0.054, 2.42, "nominal 5 per cent", color=INK, fontsize=9)
+ax_fn.set_yticks(range(3), fn_rates.index[::-1])
+ax_fn.set_ylim(-0.5, 2.7)
+ax_fn.set_xlim(0, 0.25)
+ax_fn.set_xlabel("share of experiments rejecting")
+ax_fn.set_title("Rejections when the average effect is zero", loc="left",
+                color=INK, fontsize=10)
+fig_fn.tight_layout()
+plt.show()
+```
+
+The randomization test on the difference in means rejects in about 19 per
+cent of experiments (@fig-two-nulls, right). As a test of the sharp null
+that is no error. The sharp null is false, and the test has found one way in
+which it is false: under the null both arms would have the same spread, and
+they do not. But a reader who takes its small p-value to mean "the average
+effect is not zero" is wrong about one time in five instead of one in
+twenty. Neyman's test rejects at about its nominal rate, and so does the
+randomization test once its statistic is the t statistic, which divides by
+a standard error that allows each arm its own variance. The design matters
+too: the damage is done by the small arm having the large variance. With
+arms of equal size the three tests nearly agree. In Thornton's data both
+nulls are rejected by any of the three, and the choice does not arise.
+
 ## In StatsPAI and in Stata: sp.ttest and sp.ri_test; ttest and ritest
 
 ### The estimate and its interval
@@ -409,7 +1351,16 @@ H0: diff = 0                     Satterthwaite's degrees of freedom =  711.174
 
 The unequal-variance t test is Neyman's analysis. Its standard error,
 0.0298085, is the $\sqrt{s_1^2/n_1 + s_0^2/n_0}$ we computed by hand, and the
-two programs agree on it and on the interval, 0.389 to 0.506. Three details
+two programs agree on it and on the interval, 0.389 to 0.506. Each line
+of the output is something we have already met. The two rows give each
+arm's mean and its own standard error, 0.0242 and 0.0174; squaring those,
+adding and taking the root gives 0.0298, which is the formula again. The t
+statistic, 15.03, is the difference divided by its standard error. It says
+the estimate lies fifteen standard errors from zero, where 1.96 would have
+been enough for the interval to exclude zero. The degrees of freedom,
+711.2, come from Satterthwaite's approximation; they set the multiplier
+used for the interval, and with several hundred of them it is 1.96 to two
+decimals. Three details
 are worth knowing.
 
 - **Sign.** Stata reports control minus treated, so its difference is
@@ -486,12 +1437,39 @@ lists them all, and returns the exact 0.2222 we counted. `ritest` and
 Neither is wrong. One is a count and the other an estimate of it, and with a
 handful of units the count is available.
 
+The test statistic is an argument. `stat="t"` uses the difference in means
+divided by the Neyman standard error, the choice that
+@fig-two-nulls recommends when the arms differ in size.
+
+```{python}
+#| label: sp-ri-t
+ri_t = sp.ri_test(ru, y="got", treat="any", stat="t", n_perms=10_000, seed=2026)
+print(f"statistic: {ri_t['observed']:.3f}   p-value: {ri_t['p_value']:.4f}   "
+      f"draws: {ri_t['n_perms']:,}")
+```
+
+The statistic is the 15.03 of the t test, and again none of the 10,000
+reassignments reaches it.
+
 ### Putting the three districts together
 
 Each district is its own experiment with its own probability of treatment.
 The analysis of @sec-potential-outcomes applies: estimate within each
 district, then average with the districts' shares of the sample as weights.
 `blocks=` does this and combines the three variances.
+
+In symbols, with $\hat\tau_k$ the difference in means in district $k$ and
+$n_k$ its number of people,
+
+$$
+\hat\tau = \sum_k \frac{n_k}{n}\,\hat\tau_k , \qquad
+\widehat{\operatorname{Var}}(\hat\tau) = \sum_k \Bigl(\frac{n_k}{n}\Bigr)^2 \widehat{\operatorname{Var}}(\hat\tau_k) .
+$$
+
+The estimate is a weighted average of three experiments, and its variance
+is the weighted sum of three Neyman variances, with the weights squared.
+The variances add because the bag in one district had nothing to do with
+the bag in another.
 
 ::: {.panel-tabset}
 
@@ -545,6 +1523,11 @@ from 0.398 to 0.485. StatsPAI and Stata agree to every digit shown. In Stata
 the fully interacted regression gives the three within-district differences
 and `margins` averages them over the sample.
 
+The arithmetic can be done from the printed table:
+$0.3684 \times 0.5324 + 0.2837 \times 0.3150 + 0.3479 \times 0.4479 = 0.4413$,
+and for the standard error
+$\sqrt{0.3684^2 \times 0.0402^2 + 0.2837^2 \times 0.0451^2 + 0.3479^2 \times 0.0298^2} = 0.0222$.
+
 The comparison that ignores districts gives 0.451. That is the number in the
 table of @sec-potential-outcomes, and it is one point too high. Rumphi has
 the lowest rate of collection and the smallest share of people offered
@@ -553,6 +1536,64 @@ small here, and it need not be: it grows with the differences across
 districts in the chance of treatment and in the outcome. The pooled
 comparison estimates
 something other than the average effect, and nothing in its output says so.
+
+```{python}
+#| label: fig-districts
+#| fig-cap: "Collection rates by arm in each district and in the pooled sample. The area of each dot is proportional to the number of people; the bars under the axis show where each arm's people come from."
+#| fig-alt: "Four columns, one per district and one for the pooled sample, each with an orange dot for the share collecting among people not offered money and a blue dot above it for those offered, joined by a line labelled with the difference: 0.53 in Balaka, 0.32 in Mchinji, 0.45 in Rumphi and 0.45 pooled. Below, two stacked bars show that 57 per cent of those not offered money are from Rumphi against 28 per cent of those offered."
+#| fig-height: 4.4
+cells = df.groupby(["district", "any"])["got"].agg(["mean", "size"])
+mix = pd.crosstab(df["any"], df["district"], normalize="index")
+names = ["Balaka", "Mchinji", "Rumphi"]
+
+fig_d, (ax_d, ax_mix) = plt.subplots(
+    2, 1, figsize=(7, 4.4), gridspec_kw={"height_ratios": [3.2, 1]})
+for pos, name in enumerate(names + ["Pooled"]):
+    if name == "Pooled":
+        rate = df.groupby("any")["got"].mean()
+        size = df.groupby("any")["got"].size()
+    else:
+        rate, size = cells.loc[name, "mean"], cells.loc[name, "size"]
+    ax_d.plot([pos, pos], [rate[0], rate[1]], color=MUTED, lw=1, zorder=1)
+    ax_d.scatter([pos, pos], [rate[0], rate[1]], s=[size[0] / 4, size[1] / 4],
+                 color=[ORANGE, BLUE], zorder=2)
+    ax_d.text(pos + 0.17, (rate[0] + rate[1]) / 2, f"{rate[1] - rate[0]:.3f}",
+              color=INK, fontsize=9, va="center")
+ax_d.axvline(2.5, color="#bbbbbb", lw=0.8)
+ax_d.text(-0.42, 0.93, "offered money", color=BLUE, fontsize=9)
+ax_d.text(-0.42, 0.10, "not offered", color=ORANGE, fontsize=9)
+ax_d.set_xticks(range(4), names + ["Pooled"])
+ax_d.set_xlim(-0.5, 3.6)
+ax_d.set_ylim(0, 1)
+ax_d.set_ylabel("share collecting result")
+
+left = np.zeros(2)
+shades = {"Balaka": "#c9ccd3", "Mchinji": "#9aa0ab", "Rumphi": "#5b6270"}
+for name in names:
+    width = mix[name].to_numpy()
+    ax_mix.barh([0, 1], width, left=left, color=shades[name], height=0.62)
+    for row in (0, 1):
+        ax_mix.text(left[row] + width[row] / 2, row, f"{name} {width[row]:.0%}",
+                    ha="center", va="center", fontsize=8.5,
+                    color="white" if name == "Rumphi" else INK)
+    left += width
+ax_mix.set_yticks([0, 1], ["not offered", "offered money"])
+ax_mix.set_xlim(0, 1)
+ax_mix.set_xticks([])
+ax_mix.spines["bottom"].set_visible(False)
+ax_mix.set_title("Where each arm's people live", loc="left", color=INK, fontsize=10)
+fig_d.tight_layout()
+plt.show()
+```
+
+@fig-districts shows the mechanism. Within each district the two dots are
+a fair comparison, because the same bag served both arms. The pooled dots
+are not. Of the people not offered money, 57 per cent live in Rumphi; of
+those offered, 28 per cent do. So the pooled orange dot is mostly Rumphi,
+where few collect without money, and the pooled blue dot leans towards
+Balaka and Mchinji. The two pooled means differ partly because of money and
+partly because they describe different mixes of districts. Weighting the
+three within-district differences by district size removes the second part.
 
 Thornton's own estimate, 0.431, comes from a regression with district
 indicators and several covariates, with standard errors clustered by
@@ -620,7 +1661,69 @@ print(f"share of tables with at least one    : {reject.any(axis=1).mean():.3f}")
 ```
 
 About five per cent of the tests reject, and more than a fifth of perfectly
-randomized tables have at least one "significant" imbalance. A star in a
+randomized tables have at least one "significant" imbalance. The second
+number follows from the first. A p-value from a true null is equally likely
+to fall anywhere between 0 and 1, so it is below 0.05 one time in twenty.
+With six tests that were independent, the chance that none is below 0.05
+would be $0.95^6 = 0.74$, leaving 26 per cent of tables with at least one;
+our six covariates are related, and the simulation gives a little less.
+Balance tables in published papers often have twenty rows. We give Rumphi's
+986 people twenty covariates that are pure noise, randomize 2,000 times,
+and test each covariate each time.
+
+```{python}
+#| label: fig-balance-20
+#| fig-cap: "Balance tests on 20 noise covariates in 2,000 randomizations of 986 people. Left: the p-values are spread evenly between 0 and 1. Right: the number of covariates with p below 0.05 in each table, with the binomial distribution that chance alone predicts."
+#| fig-alt: "Left: a flat histogram of p-values with twenty bars of equal height, the first one, for p below 0.05, in orange. Right: a bar chart of the number of significant covariates per table: about 37 per cent of tables have none, 36 per cent one, 21 per cent two, and the rest three or more, close to black dots from the binomial distribution."
+#| fig-height: 3.2
+rng_bal = np.random.default_rng(504)
+noise = rng_bal.normal(size=(len(ru), 20))
+pvals = np.empty((2000, 20))
+for rep in range(len(pvals)):
+    arm = rng_bal.permutation(d)
+    pvals[rep] = stats.ttest_ind(noise[arm == 1], noise[arm == 0],
+                                 equal_var=False).pvalue
+stars = (pvals < 0.05).sum(axis=1)
+
+fig_bal, axes_bal = plt.subplots(1, 2, figsize=(9, 3.2))
+ax_bal = axes_bal[0]
+heights, edges, patches = ax_bal.hist(pvals.ravel(), bins=np.linspace(0, 1, 21),
+                                      color=BLUE)
+patches[0].set_facecolor(ORANGE)
+ax_bal.text(0.07, heights.max() * 1.06, "p < 0.05", color=ORANGE, fontsize=9)
+ax_bal.set_ylim(0, heights.max() * 1.18)
+ax_bal.set_xlabel("p-value of a balance test")
+ax_bal.set_ylabel("tests")
+ax_bal.set_title("40,000 tests of a true hypothesis", loc="left", color=INK,
+                 fontsize=10)
+
+ax_bal = axes_bal[1]
+counts_k = np.arange(0, 7)
+share_k = np.array([(stars == k).mean() for k in counts_k])
+ax_bal.bar(counts_k, share_k, color=[BLUE] + [ORANGE] * 6, width=0.7)
+ax_bal.plot(counts_k, stats.binom.pmf(counts_k, 20, 0.05), "o", color=INK, ms=4)
+ax_bal.text(3.1, 0.30, "dots: binomial(20, 0.05)", color=INK, fontsize=9)
+ax_bal.set_xlabel('covariates "significantly" unbalanced, of 20')
+ax_bal.set_ylabel("share of tables")
+ax_bal.set_title("Stars per balance table", loc="left", color=INK, fontsize=10)
+fig_bal.tight_layout()
+plt.show()
+
+print(f"share of tests with p < 0.05     : {(pvals < 0.05).mean():.3f}")
+print(f"tables with at least one         : {(stars > 0).mean():.3f}"
+      f"   (1 - 0.95^20 = {1 - 0.95 ** 20:.3f})")
+print(f"tables with two or more          : {(stars > 1).mean():.3f}")
+print(f"average number per table         : {stars.mean():.2f}")
+```
+
+The left panel of @fig-balance-20 is flat: under randomization a balance
+test's p-value is a uniform random number. The right panel counts the
+stars. About two tables in three have at least one, more than a quarter
+have two or more, and the average is one star per table, which is 20 times 0.05. A
+referee who asks why one covariate in twenty is "unbalanced at the 5 per
+cent level" is asking why a fair coin came up heads.
+
+A star in a
 balance table from a randomized experiment is expected, and its absence
 proves nothing. What a balance table can do is catch a problem in how the
 experiment was carried out: a miscoded treatment, people lost after
@@ -666,6 +1769,98 @@ $$
 $$
 
 with $X$ the district.
+
+The repair worked because unconditional exchangeability had failed in a way
+we could see. A simulation shows the failure and its consequence in a case
+where we cannot. Take the "unrelated" population of 986 people from earlier
+in the chapter, whose potential outcomes we know. Assign 628 vouchers in
+two ways. In the first a bag decides. In the second a field worker decides,
+and favours people who seem keen to know their status: those who would
+collect their result anyway, with $Y(0) = 1$, are twice as likely as the
+others to be picked each time a voucher is handed out.
+
+```{python}
+#| label: fig-selection
+#| fig-cap: "The same 986 people and the same 628 vouchers, assigned by lot or by a field worker who favours people likely to collect anyway. Left: the share with Y(0) = 1 in each arm. Right: the difference in means over 2,000 assignments of each kind."
+#| fig-alt: "Left: two pairs of bars. Under assignment by lot the share who would collect unpaid is 0.30 in both arms; under the field worker's choice it is 0.38 among those given a voucher and 0.16 among the others. Right: two histograms of the difference in means. The one for assignment by lot is centred on a dashed line at the true effect, 0.447; the one for the field worker's choice is centred near 0.59, entirely to the right of the line."
+#| fig-height: 3.3
+rng_sel = np.random.default_rng(506)
+sel_truth = (y1_pop - y0_indep).mean()
+keen = np.where(y0_indep == 1, 2.0, 1.0)
+
+
+def assign(by_lot):
+    arm = np.zeros(n, bool)
+    weights = None if by_lot else keen / keen.sum()
+    arm[rng_sel.choice(n, n1, replace=False, p=weights)] = True
+    return arm
+
+
+sel = {}
+for rule in ("by lot", "by choice"):
+    out = np.empty((2000, 3))
+    for i in range(len(out)):
+        arm = assign(rule == "by lot")
+        out[i] = [y0_indep[arm].mean(), y0_indep[~arm].mean(),
+                  y1_pop[arm].mean() - y0_indep[~arm].mean()]
+    sel[rule] = out
+
+fig_sel, axes_sel = plt.subplots(1, 2, figsize=(9, 3.3))
+ax_sel = axes_sel[0]
+for pos, rule in zip([0, 2.6], sel):
+    y0_treated, y0_control = sel[rule][:, 0].mean(), sel[rule][:, 1].mean()
+    ax_sel.bar([pos, pos + 0.9], [y0_treated, y0_control], width=0.8,
+               color=[BLUE, ORANGE])
+    for bx, bh in zip([pos, pos + 0.9], [y0_treated, y0_control]):
+        ax_sel.text(bx, bh + 0.01, f"{bh:.2f}", ha="center", color=INK, fontsize=9)
+ax_sel.set_xticks([0.45, 3.05], ["assigned by lot", "assigned by choice"])
+ax_sel.set_ylim(0, 0.5)
+ax_sel.set_ylabel("share with Y(0) = 1")
+ax_sel.text(-0.4, 0.46, "blue: given a voucher   orange: not", color=MUTED,
+            fontsize=9)
+ax_sel.set_title("Who would collect without money", loc="left", color=INK,
+                 fontsize=10)
+
+ax_sel = axes_sel[1]
+sel_bins = np.linspace(0.36, 0.66, 61)
+ax_sel.hist(sel["by lot"][:, 2], bins=sel_bins, color=BLUE)
+ax_sel.hist(sel["by choice"][:, 2], bins=sel_bins, color=MUTED)
+ax_sel.axvline(sel_truth, color=INK, lw=1, ls="--")
+top = ax_sel.get_ylim()[1]
+ax_sel.set_ylim(0, top * 1.22)
+ax_sel.text(sel_truth, top * 1.13, f"true effect, {sel_truth:.3f}", color=INK,
+            fontsize=9, ha="center")
+ax_sel.text(sel["by lot"][:, 2].mean() - 0.05, top * 0.75, "by lot",
+            color=BLUE, fontsize=9, ha="right")
+ax_sel.text(sel["by choice"][:, 2].mean() - 0.045, top * 0.75, "by choice",
+            color=MUTED, fontsize=9, ha="right")
+ax_sel.set_xlabel("difference in means")
+ax_sel.set_ylabel("assignments")
+ax_sel.set_title("What the comparison estimates", loc="left", color=INK,
+                 fontsize=10)
+fig_sel.tight_layout()
+plt.show()
+
+for rule in sel:
+    print(f"{rule:9s}: Y(0)=1 among treated {sel[rule][:, 0].mean():.3f}, "
+          f"among untreated {sel[rule][:, 1].mean():.3f}; "
+          f"mean estimate {sel[rule][:, 2].mean():.3f}, "
+          f"SD {sel[rule][:, 2].std():.3f}")
+print(f"true average effect: {sel_truth:.3f}")
+```
+
+Under the bag the share of people with $Y(0) = 1$ is the same in both arms
+(@fig-selection, left), and the estimates centre on the true effect. Under
+the field worker the untreated arm is short of people who collect unpaid,
+its mean understates what the treated would have done without money, and
+the estimates centre on 0.59 when the truth is 0.45. The histogram on the right is as
+narrow as the other. A standard error computed from such data would be
+small, the interval would be tight, and it would be tight around the wrong
+place. Standard errors measure the spread of the hat's tickets, and say
+nothing of whether the tickets average to the truth. Only knowledge of how
+treatment was assigned does that. Here the bias would vanish if we could
+compare within levels of $Y(0)$, but $Y(0)$ is not a column in anybody's
+data. The analyst needs observed covariates that do the same job.
 
 In observational data nobody drew tokens. The analyst proposes a set of
 covariates $X$ and assumes that, within levels of $X$, treatment was as good

@@ -30,6 +30,12 @@ import logging
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 ```
 
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, pnorm, qnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
 ## Association is not causation: one dataset, two answers
 
 A government offers a job training course to unemployed adults. We want to
@@ -70,6 +76,42 @@ obs = pd.DataFrame({"prior": prior, "training": chose,
                     "earnings": np.where(chose == 1, y1, y0)})
 rct = pd.DataFrame({"prior": prior, "training": coin,
                     "earnings": np.where(coin == 1, y1, y0)})
+```
+
+The two rules differ in one respect only: whether the chance of being trained
+depends on the worker. @fig-enrol-rule draws both rules. Under the first, a
+worker who earned 5 thousand dollars last year enrols with probability near
+0.8, and a worker who earned 25 thousand enrols with probability near 0.1.
+Under the second, every worker has probability 0.5. The dots are the shares
+that enrolled in our data, in bands of prior earnings 3 thousand dollars
+wide. They follow the rules.
+
+```{python}
+#| label: fig-enrol-rule
+#| fig-cap: "Two rules for who takes the course. Lines are the probabilities built into the simulation; dots are the shares trained in the data, in bands of prior earnings."
+#| fig-alt: "A falling S-shaped curve for the probability of enrolling when workers choose, from about 0.85 at low prior earnings to 0.1 at high prior earnings, and a flat line at 0.5 when a coin decides. Dots for the observed shares lie on both lines."
+GREEN = "#2a9d6f"
+band_edges = np.arange(0, 39.1, 3)
+band_mid = (band_edges[:-1] + band_edges[1:]) / 2
+band = pd.cut(prior, band_edges)
+curve_x = np.linspace(0, 39, 200)
+
+fig, ax = plt.subplots(figsize=(7, 3))
+ax.plot(curve_x, 0.1 + 0.8 / (1 + np.exp((curve_x - 12) / 3)),
+        color=INK, linewidth=2)
+ax.axhline(0.5, color=GREEN, linewidth=2)
+for assignment, colour in [(chose, INK), (coin, GREEN)]:
+    share = pd.Series(assignment).groupby(band, observed=False).mean()
+    ax.plot(band_mid, share, "o", color=colour, markersize=6,
+            markeredgecolor="white", markeredgewidth=1.5)
+ax.annotate("workers choose", (15.5, 0.42), color=INK, va="center")
+ax.annotate("a coin decides", (27, 0.56), color=GREEN, va="center")
+ax.set_ylim(0, 1)
+ax.set_xlim(0, 39)
+ax.set_xlabel("Earnings last year (thousand dollars)")
+ax.set_ylabel("Probability of being trained")
+fig.tight_layout()
+plt.show()
 ```
 
 `obs` is an observational dataset and `rct` is a randomized experiment. They
@@ -113,6 +155,28 @@ dollars more, and an interval of two standard errors around that estimate
 contains the true value of 2. The first number has the wrong sign. The course did not harm
 anyone. The trained and the untrained differed before the course started.
 
+The regression is a convenient way to subtract one mean from another. The
+means themselves are in the next table, and the subtraction can be checked by
+hand.
+
+```{python}
+#| label: group-means
+def describe(d):
+    return d.groupby("training").agg(
+        workers=("earnings", "size"),
+        mean_earnings=("earnings", "mean"),
+        mean_prior=("prior", "mean"))
+
+pd.concat({"workers choose": describe(obs),
+           "a coin decides": describe(rct)}).round(2)
+```
+
+When workers choose, the trained earn 17.20 on average and the untrained
+21.25, a difference of $-4.05$. When a coin decides, the means are 20.65 and
+18.45, a difference of 2.20. The last column holds the explanation. Under
+choice, the trained earned 10.25 in the year before the course and the
+untrained 16.93. Under the coin, the two groups earned the same.
+
 ```{python}
 #| label: fig-prior
 #| fig-cap: "Earnings in the year before the course, by who took it. Simulated data."
@@ -139,6 +203,134 @@ about 40 per cent less last year than those who do not. Prior earnings predict
 later earnings, so the untrained group would have earned more with or without
 the course. When a coin decides, the two groups have the same prior earnings,
 and the same of everything else, measured or not.
+
+### How much selection it takes
+
+The size of the error depends on how strongly prior earnings drive
+enrolment. To see this, we put a dial on the enrolment rule. Write $L$ for
+the falling curve of @fig-enrol-rule, rescaled to run from $+0.4$ to
+$-0.4$. A worker enrols with probability
+
+$$
+\Pr[\text{enrol}] = 0.5 + s \times L(\text{prior}).
+$$
+
+At $s = 1$ this is the rule we have used. At $s = 0$ it is a coin. At
+$s = -1$ the rule is reversed and high earners enrol more often. Each worker
+keeps one fixed random number across all values of $s$ and enrols when it is
+below the probability, so only the rule changes as $s$ moves, not the luck.
+
+```{python}
+#| label: selection-strength
+rng_s = np.random.default_rng(11)
+u_s = rng_s.uniform(size=n)                        # one fixed draw per worker
+tilt = 0.8 / (1 + np.exp((prior - 12) / 3)) - 0.4  # from +0.4 down to -0.4
+
+def at_strength(s):
+    d_s = (u_s < 0.5 + s * tilt).astype(int)
+    return {"strength": s,
+            "share": d_s.mean(),
+            "prior_trained": prior[d_s == 1].mean(),
+            "prior_untrained": prior[d_s == 0].mean(),
+            "bias": y0[d_s == 1].mean() - y0[d_s == 0].mean(),
+            "diff": y1[d_s == 1].mean() - y0[d_s == 0].mean()}
+
+sel = pd.DataFrame([at_strength(s) for s in np.round(np.linspace(-1, 1, 41), 2)])
+ojs_define(sel_grid=sel.to_dict("list"),
+           sel_coin=float(by_coin.params["training"]))
+sel[sel["strength"].isin([-1, -0.5, 0, 0.5, 1])].round(2)
+```
+
+In the table, `share` is the share of workers who enrol, `bias` is the
+selection bias defined in the next section, the gap between the two groups
+in what they would have earned without the course, and `diff` is the
+difference in means. With $s = 0$ the difference in means is 1.98. Each step
+of 0.5 in $s$ moves it by about 3 thousand dollars: to $-0.88$ at $s = 0.5$
+and to $-3.92$ at $s = 1$. (The $-3.92$ is not the $-4.05$ of the first
+table because the workers' random numbers are new. The rule is the same.)
+Reversing the rule reverses the error. At $s = -1$ the difference in means
+is 7.80, nearly four times the true effect, and a reader of that study would
+think the course a triumph. Selection can produce a wrong sign or a flattering exaggeration,
+and the data do not say which.
+
+::: {.interactive}
+**Try it: turn selection up and down.** The slider sets $s$. The left panel
+shows the enrolment rule. The right panel shows the difference in means that
+the rule produces in our 10,000 workers. The green line is the experiment of
+this chapter, which does not depend on $s$.
+
+```{ojs}
+//| echo: false
+viewof sel_s = Inputs.range([-1, 1], {value: 1, step: 0.05, label: "Selection strength s"})
+```
+
+```{ojs}
+//| echo: false
+sel_rows = sel_grid.strength.map((s, i) => ({
+  s,
+  diff: sel_grid.diff[i],
+  bias: sel_grid.bias[i],
+  share: sel_grid.share[i],
+  prior1: sel_grid.prior_trained[i],
+  prior0: sel_grid.prior_untrained[i]
+}))
+```
+
+```{ojs}
+//| echo: false
+sel_now = sel_rows[Math.round((sel_s + 1) * 20)]
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>prior earnings, trained</small><b>${sel_now.prior1.toFixed(1)}</b></div>
+<div><small>prior earnings, untrained</small><b>${sel_now.prior0.toFixed(1)}</b></div>
+<div><small>selection bias</small><b>${sel_now.bias.toFixed(2)}</b></div>
+<div><small>difference in means</small><b>${sel_now.diff.toFixed(2)}</b></div>
+<div><small>experiment</small><b>${sel_coin.toFixed(2)}</b></div>
+<div><small>true effect</small><b>2.00</b></div>
+</div>`
+```
+
+```{ojs}
+//| echo: false
+html`<div style="display:flex;flex-wrap:wrap;gap:10px">${Plot.plot({
+  width: 320, height: 240, marginLeft: 44,
+  x: {domain: [0, 40], label: "Earnings last year (thousand dollars)"},
+  y: {domain: [0, 1], label: "Probability of being trained"},
+  marks: [
+    Plot.ruleY([0.5], {stroke: GREEN, strokeWidth: 2}),
+    Plot.line(d3.range(0, 40.5, 0.5).map(x => ({x, p: 0.5 + sel_s * (0.8 / (1 + Math.exp((x - 12) / 3)) - 0.4)})),
+      {x: "x", y: "p", stroke: "currentColor", strokeWidth: 2.5}),
+    Plot.text([{x: 39, y: 0.5, t: "coin"}], {x: "x", y: "y", text: "t", fill: GREEN, dy: -9, textAnchor: "end"}),
+    Plot.text([{x: 39, y: 0.96, t: "workers choose"}], {x: "x", y: "y", text: "t", textAnchor: "end"})
+  ]
+})}${Plot.plot({
+  width: 320, height: 240, marginLeft: 44,
+  x: {domain: [-1, 1], label: "Selection strength s"},
+  y: {domain: [-5, 9], label: "Difference in means", grid: true},
+  marks: [
+    Plot.ruleY([2], {stroke: MUTED, strokeDasharray: "4 3"}),
+    Plot.ruleY([sel_coin], {stroke: GREEN, strokeWidth: 2}),
+    Plot.line(sel_rows, {x: "s", y: "diff", stroke: "currentColor", strokeWidth: 1.5, strokeOpacity: 0.55}),
+    Plot.ruleX([sel_now], {x: "s", y1: 2, y2: "diff", stroke: ORANGE, strokeWidth: 2}),
+    Plot.dot([sel_now], {x: "s", y: "diff", r: 6, fill: ORANGE, stroke: "currentColor"}),
+    Plot.text([{x: -0.97, y: sel_coin, t: "experiment"}], {x: "x", y: "y", text: "t", fill: GREEN, dy: 10, textAnchor: "start"}),
+    Plot.text([{x: 0.97, y: 2, t: "true effect"}], {x: "x", y: "y", text: "t", fill: MUTED, dy: -8, textAnchor: "end"})
+  ]
+})}</div>`
+```
+:::
+
+At the default, $s = 1$, the orange dot sits near $-4$ and the orange bar is
+the error, about 6 thousand dollars long. Slide to 0 and the bar shrinks to
+nothing: the curve on the left is flat, the two groups have the same prior
+earnings, and the comparison is an experiment. The line on the right is
+nearly straight, so the error is roughly proportional to the strength of
+selection. There is no threshold below which selection is harmless. At
+$s = 0.1$, a rule that an observer would struggle to tell from a coin, the
+difference in means is 1.40, already 0.6 below the true effect.
 
 The lesson is not that observational data are useless. It is that the
 difference in means answers the causal question only under an assumption
@@ -167,11 +359,110 @@ one, the counterfactual, is missing. No dataset contains an individual
 effect. This is the fundamental problem of causal inference, and it is a
 problem of missing data, not of sample size.
 
+Take the six workers printed above as a small world that can be checked by
+hand.
+
+```{python}
+#| label: six-workers
+six = table.head(6)
+six_trained = six.loc[six["training"] == 1, "observed earnings"]
+six_untrained = six.loc[six["training"] == 0, "observed earnings"]
+
+print(f"Mean of the six individual effects:   {six['effect'].mean():.2f}")
+print(f"Mean observed earnings, 2 trained:    {six_trained.mean():.2f}")
+print(f"Mean observed earnings, 4 untrained:  {six_untrained.mean():.2f}")
+print(f"Difference in means:                  "
+      f"{six_trained.mean() - six_untrained.mean():.2f}")
+```
+
+The course raises the earnings of every one of the six, by 1.94 on average.
+Two of them enrolled, the second and the fourth. A dataset holds `y1` for
+those two and `y0` for the other four, and the trained pair earns 0.65
+*less* than the untrained four. The sign is wrong in a world of six for the
+same reason as in the world of 10,000: the two who enrolled would have
+earned less than the others anyway. Their `y0` values, 12.8 and 14.6, are
+below the average `y0` of the other four.
+
+@fig-science-table draws the two tables side by side. The left one is the
+table a simulation has and no study ever will. Each row has both potential
+outcomes, so each row has an effect. The right one is what arrives as data.
+Enrolment decides which of the two cells in each row is revealed, and the
+other is blank. No row has both cells, so the effect column is blank from
+top to bottom.
+
+```{python}
+#| label: fig-science-table
+#| fig-cap: "Six workers. Left: both potential outcomes, known only because the data are simulated. Right: the same six as they appear in a dataset. Each person shows one potential outcome, and no individual effect can be computed."
+#| fig-alt: "Two tables of six workers. The left table lists earnings without the course, earnings with the course and their difference for each worker. In the right table one of the two earnings cells in every row is replaced by a shaded question mark, and the whole effect column is question marks."
+def draw_table(ax, title, columns, cells, colours, shaded):
+    ax.set_xlim(0, len(columns))
+    ax.set_ylim(len(cells) + 1.15, -0.9)
+    ax.axis("off")
+    ax.text(0, -0.55, title, fontsize=10.5, color=INK, fontweight="bold")
+    for j, name in enumerate(columns):
+        ax.text(j + 0.5, 0.5, name, ha="center", va="center", color=MUTED,
+                fontsize=9.5)
+    ax.plot([0, len(columns)], [1, 1], color="#bbbbbb", linewidth=1)
+    for i, row in enumerate(cells):
+        y = i + 1.5
+        if i == len(cells) - 1:
+            ax.plot([0, len(columns)], [i + 1, i + 1], color="#bbbbbb",
+                    linewidth=1)
+        for j, text in enumerate(row):
+            if (i, j) in shaded:
+                ax.add_patch(plt.Rectangle((j + 0.06, i + 1.08), 0.88, 0.84,
+                                           color="#e9e9ee", linewidth=0))
+            ax.text(j + 0.5, y, text, ha="center", va="center",
+                    color=colours.get((i, j), INK), fontsize=10)
+
+full, seen, seen_colour, seen_shaded = [], [], {}, set()
+for i, row in six.reset_index(drop=True).iterrows():
+    trained = row["training"] == 1
+    full.append([str(i + 1), f"{row['y0']:.1f}", f"{row['y1']:.1f}",
+                 f"{row['effect']:.1f}"])
+    seen.append([str(i + 1), "yes" if trained else "no",
+                 "?" if trained else f"{row['y0']:.1f}",
+                 f"{row['y1']:.1f}" if trained else "?", "?"])
+    seen_colour[(i, 3 if trained else 2)] = ORANGE if trained else BLUE
+    seen_colour[(i, 1)] = ORANGE if trained else BLUE
+    seen_shaded |= {(i, 2 if trained else 3), (i, 4)}
+full.append(["mean", f"{six['y0'].mean():.1f}", f"{six['y1'].mean():.1f}",
+             f"{six['effect'].mean():.1f}"])
+seen.append(["mean", "", f"{six_untrained.mean():.1f}",
+             f"{six_trained.mean():.1f}", "?"])
+seen_colour[(6, 2)], seen_colour[(6, 3)] = BLUE, ORANGE
+seen_shaded.add((6, 4))
+
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 3.5),
+                         gridspec_kw={"width_ratios": [4, 5]})
+draw_table(axes[0], "What the simulation knows",
+           ["worker", "$Y(0)$", "$Y(1)$", "effect"], full, {}, set())
+draw_table(axes[1], "What a dataset contains",
+           ["worker", "trained", "$Y(0)$", "$Y(1)$", "effect"],
+           seen, seen_colour, seen_shaded)
+fig.tight_layout()
+plt.show()
+```
+
+The bottom row of the right-hand table is all a dataset offers: a mean of
+$Y(0)$ taken over the untrained and a mean of $Y(1)$ taken over the trained.
+These are means over different people. Whether their difference says
+anything about the course depends on whether the people behind the two means
+are alike, and that is a question about how the blanks were chosen.
+
 We can still learn averages. The average treatment effect is
 
 $$
 \text{ATE} = E[Y(1) - Y(0)] = E[Y(1)] - E[Y(0)].
 $$
+
+The second equality matters more than it looks. An average of differences is
+a difference of averages, so we do not need any individual effect. We need
+two averages over the whole population: mean earnings if everyone took the
+course, and mean earnings if nobody did. In the left-hand table of
+@fig-science-table these are the two column means. The problem is now
+smaller. Each column is half blank, and we need a way to learn a column mean
+from the half that is filled in.
 
 The data give us $E[Y \mid D = 1]$, mean earnings among the trained, and
 $E[Y \mid D = 0]$, mean earnings among the untrained, where $D$ is the
@@ -207,6 +498,169 @@ selection bias is about 0.2. That remainder is chance: a different seed gives
 a different small number, and the standard error of the estimate measures how
 large such numbers tend to be.
 
+@fig-decomposition draws the decomposition. Start at the left of each panel
+with the mean earnings of the untrained, which the data show. Step to what
+the trained would have earned without the course: that step is selection
+bias, and it is a step between two groups of people with no course
+involved. Then step to what the trained did earn: that step is the effect on
+the treated, the course acting on one group of people. The data show the
+first level and the last. The middle level is the average of the blank cells
+in the $Y(0)$ column, and everything turns on where it sits. Under choice it
+is 6 below the first level. Under the coin it is level with it, so the whole
+difference in means is the effect.
+
+```{python}
+#| label: fig-decomposition
+#| fig-cap: "The difference in means as two steps. The middle level, what the trained would have earned without the course, is never observed. Under choice it lies far below the untrained mean. Under the coin it matches it."
+#| fig-alt: "Two panels, each with three horizontal levels of mean earnings joined by arrows. When workers choose, a long downward arrow labelled selection bias runs from the untrained mean to the unobserved mean of the trained without the course, and a shorter upward arrow labelled effect on the treated runs to the trained mean. When a coin decides, the first two levels nearly coincide and only the upward arrow of about 2 is visible."
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 3.6), sharey=True)
+for ax, d, title in [(axes[0], chose, "Workers choose"),
+                     (axes[1], coin, "A coin decides")]:
+    a, b, c = y0[d == 0].mean(), y0[d == 1].mean(), y1[d == 1].mean()
+    ax.plot([0, 0.8], [a, a], color=BLUE, linewidth=3)
+    ax.plot([1.2, 2.0], [b, b], color=ORANGE, linewidth=3, linestyle=(0, (2, 1.2)))
+    ax.plot([2.4, 3.2], [c, c], color=ORANGE, linewidth=3)
+    ax.plot([0.8, 3.75], [a, a], color=BLUE, linewidth=0.8, linestyle=":")
+    arrow = dict(arrowstyle="-|>", color=INK, linewidth=1.3,
+                 shrinkA=0, shrinkB=0, mutation_scale=11)
+    ax.annotate("", (1.0, b), (1.0, a), arrowprops=arrow)
+    ax.annotate("", (2.2, c), (2.2, b), arrowprops=arrow)
+    ax.annotate("", (3.6, c), (3.6, a), arrowprops={**arrow, "color": MUTED})
+    for x, level, text in [(0.4, a, f"{a:.2f}"), (1.6, b, f"{b:.2f}"),
+                           (2.8, c, f"{c:.2f}")]:
+        ax.annotate(text, (x, level), xytext=(0, 5), textcoords="offset points",
+                    ha="center", color=INK, fontsize=9)
+    if d is chose:
+        ax.annotate("selection\nbias", (1.07, (a + b) / 2 + 0.6), color=INK,
+                    fontsize=8.5, va="center")
+        ax.annotate("effect on\nthe treated", (2.27, (b + c) / 2 - 0.25),
+                    color=INK, fontsize=8.5, va="center")
+    ax.set_xticks([0.4, 1.6, 2.8, 3.6],
+                  ["untrained\n$Y(0)$\nobserved", "trained\n$Y(0)$\nnot observed",
+                   "trained\n$Y(1)$\nobserved", "difference\nin means"],
+                  fontsize=8.5)
+    ax.tick_params(axis="x", length=0)
+    ax.set_xlim(-0.2, 4.1)
+    ax.set_title(f"{title}\nselection bias {b - a:+.2f}, effect on the treated "
+                 f"{c - b:+.2f},\ndifference in means {c - a:+.2f}",
+                 fontsize=9.5, loc="left", color=INK)
+axes[0].set_ylim(14, 22.5)
+axes[0].set_ylabel("Mean earnings (thousand dollars)")
+fig.tight_layout()
+plt.show()
+```
+
+In this simulation the course has the same average effect on those who
+enrol as on those who do not, so the effect on the treated equals the ATE.
+That need not be so. @sec-potential-outcomes separates the two.
+
+### What the standard error is a standard deviation of
+
+The coin gave 2.20, not 2.00. To see what kind of error that is, toss the
+coins again. The 10,000 workers and their potential outcomes stay as they
+are. Only the assignment is redrawn, 400 times under each rule, and each
+time we compute the difference in means.
+
+```{python}
+#| label: rerandomize
+rng_r = np.random.default_rng(1)
+
+def diff_in_means(d):
+    return y1[d == 1].mean() - y0[d == 0].mean()
+
+again_coin = np.array([diff_in_means(rng_r.binomial(1, 0.5, n))
+                       for _ in range(400)])
+again_choice = np.array([diff_in_means(rng_r.binomial(1, p_enrol))
+                         for _ in range(400)])
+ojs_define(rr_coin=again_coin.tolist(), rr_choice=again_choice.tolist())
+
+pd.DataFrame({
+    "mean": [again_choice.mean(), again_coin.mean()],
+    "std. deviation": [again_choice.std(ddof=1), again_coin.std(ddof=1)],
+    "smallest": [again_choice.min(), again_coin.min()],
+    "largest": [again_choice.max(), again_coin.max()],
+}, index=["workers choose, 400 times", "a coin decides, 400 times"]).round(2)
+```
+
+The 400 experiments give 400 different answers. They are centred on 2.00,
+and their standard deviation is 0.13. That standard deviation is what a
+standard error estimates. The 0.14 reported beside our one experiment was
+computed from that experiment alone, and it is close to the spread of the
+400. Our 2.20 is one draw from this distribution, about one and a half
+standard deviations above its centre.
+
+The 400 observational studies also give 400 different answers, and they are
+no more spread out than the experiments. They are centred on $-3.95$. Not
+one of the 400 is above $-3.5$.
+
+::: {.interactive}
+**Try it: one assignment after another.** Press Play to add the 400
+re-assignments one at a time. Green bars count the estimates from coin
+tosses. Grey bars count the estimates from workers choosing. The dashed line
+is the true effect. The figure opens at 100.
+
+```{ojs}
+//| echo: false
+viewof rr_k = scrubber(d3.range(1, 401), {label: "Assignments", delay: 50, initial: 99})
+```
+
+```{ojs}
+//| echo: false
+rr_shown = ({
+  coin: rr_coin.slice(0, rr_k),
+  choice: rr_choice.slice(0, rr_k)
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>assignments so far</small><b>${rr_k}</b></div>
+<div><small>coin: latest</small><b>${rr_shown.coin[rr_k - 1].toFixed(2)}</b></div>
+<div><small>coin: mean</small><b>${mean(rr_shown.coin).toFixed(2)}</b></div>
+<div><small>coin: std. deviation</small><b>${rr_k > 1 ? sd(rr_shown.coin).toFixed(2) : "–"}</b></div>
+<div><small>choice: latest</small><b>${rr_shown.choice[rr_k - 1].toFixed(2)}</b></div>
+<div><small>choice: mean</small><b>${mean(rr_shown.choice).toFixed(2)}</b></div>
+<div><small>choice: std. deviation</small><b>${rr_k > 1 ? sd(rr_shown.choice).toFixed(2) : "–"}</b></div>
+</div>`
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 44,
+  x: {domain: [-5, 3], label: "Difference in means (thousand dollars)"},
+  y: {domain: [0, 90], label: "Number of assignments", grid: true},
+  marks: [
+    Plot.rectY(rr_shown.choice, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-5, 3.001, 0.05), fill: MUTED})),
+    Plot.rectY(rr_shown.coin, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-5, 3.001, 0.05), fill: GREEN})),
+    Plot.ruleX([2], {strokeDasharray: "4 3"}),
+    Plot.ruleX([rr_shown.coin[rr_k - 1]], {stroke: GREEN, strokeWidth: 2, y1: 0, y2: 5}),
+    Plot.ruleX([rr_shown.choice[rr_k - 1]], {stroke: "currentColor", strokeWidth: 2, y1: 0, y2: 5}),
+    Plot.ruleY([0]),
+    Plot.text([{x: -3.95, y: 86, t: "workers choose"}], {x: "x", y: "y", text: "t"}),
+    Plot.text([{x: 0.75, y: 86, t: "a coin decides"}], {x: "x", y: "y", text: "t", fill: GREEN}),
+    Plot.text([{x: 2.08, y: 78, t: "true effect"}], {x: "x", y: "y", text: "t", textAnchor: "start"})
+  ]
+})
+```
+:::
+
+Two piles build up, each about as narrow as the other. The standard error
+describes the width of a pile. It says nothing about where the pile stands.
+An observational study with 10,000 workers reports a small standard error
+and a tight confidence interval around $-4$, and both are honest descriptions
+of chance. The error of 6 is not chance and no sample size removes it. A
+million workers would make the grey pile narrower and leave it where it is.
+
+::: {.callout-note title="Intuition"}
+Think of a bathroom scale. Step on it ten times and the readings scatter a
+little: that scatter is the standard error, and averaging more readings
+shrinks it. If the scale is set 6 kilograms too low, every reading is 6
+kilograms too low, and averaging does nothing for it. Randomization is what
+zeroes the scale. Sample size only steadies the needle.
+:::
+
 Randomization removes selection bias because a coin does not know anyone's
 potential outcomes. In symbols, treatment is independent of the potential
 outcomes:
@@ -228,6 +682,202 @@ $$
 This is *conditional exchangeability*, also called *unconfoundedness* or
 *selection on observables*. It is an assumption about the world, and the data
 cannot confirm it.
+
+
+### What adjusting does: compare like with like
+
+Conditional exchangeability suggests a procedure. If enrolment is as good as
+random among workers with the same prior earnings, then among such workers
+the difference in means is an experiment's difference in means. So sort the
+workers into groups with similar prior earnings, compare trained with
+untrained inside each group, and average the within-group gaps. The groups
+are called **strata**, and the procedure is **stratification**.
+
+We cut the 10,000 workers into five strata of 2,000 by prior earnings, from
+the lowest fifth to the highest.
+
+```{python}
+#| label: strata
+def stratify(k):
+    stratum = pd.qcut(obs["prior"], k, labels=False) + 1
+    by = obs.groupby([stratum, "training"])
+    earnings, prior_mean, count = (by["earnings"].mean().unstack(),
+                                   by["prior"].mean().unstack(),
+                                   by.size().unstack())
+    out = pd.DataFrame({
+        "mean prior": obs.groupby(stratum)["prior"].mean(),
+        "n trained": count[1], "n untrained": count[0],
+        "earnings, trained": earnings[1], "earnings, untrained": earnings[0],
+        "gap": earnings[1] - earnings[0],
+        "prior gap": prior_mean[1] - prior_mean[0],
+    })
+    out.index.name = "stratum"
+    return out
+
+five = stratify(5)
+print(f"Average of the five gaps: {five['gap'].mean():.2f}")
+five.round(2)
+```
+
+Read the `gap` column. In every fifth, trained workers earn *more* than
+untrained workers with similar prior earnings, by between 1.45 and 2.00
+thousand dollars. The five gaps average 1.61. Yet across all workers the
+trained earn 4.05 less. Both are true, and the counts show how. Of the
+2,000 workers in the lowest fifth, 1,606 are trained. Of the 2,000 in the
+highest fifth, 232 are. The overall mean for the trained is mostly an
+average over low earners, and the overall mean for the untrained is mostly
+an average over high earners. The overall comparison sets the left of
+@fig-strata against the right. The stratified comparison sets each orange
+dot against the blue dot beside it.
+
+```{python}
+#| label: fig-strata
+#| fig-cap: "Mean earnings after the course in five strata of prior earnings. Within every stratum the trained earn more. Overall they earn less, because most of the trained are in the low strata and most of the untrained are in the high ones. Dot areas are proportional to the number of workers."
+#| fig-alt: "Five pairs of dots rising from left to right. In each pair the dot for trained workers is about 1.5 to 2 above the dot for untrained workers. The trained dots are large on the left and small on the right, and the untrained dots are the reverse. Two horizontal dashed lines mark the overall means: the line for the trained is below the line for the untrained."
+fig, ax = plt.subplots(figsize=(7, 3.9))
+for _, s in five.iterrows():
+    ax.plot([s["mean prior"]] * 2,
+            [s["earnings, untrained"], s["earnings, trained"]],
+            color=INK, linewidth=1.2, zorder=1)
+    ax.annotate(f"+{s['gap']:.2f}", (s["mean prior"], s["earnings, trained"]),
+                xytext=(0, 10), textcoords="offset points", ha="center",
+                color=INK, fontsize=9)
+for column, count, colour in [("earnings, untrained", "n untrained", BLUE),
+                              ("earnings, trained", "n trained", ORANGE)]:
+    ax.scatter(five["mean prior"], five[column], s=five[count] / 6,
+               color=colour, edgecolor="white", linewidth=1.2, zorder=2)
+for value, colour, text, dy in [
+        (obs.loc[obs.training == 1, "earnings"].mean(), ORANGE,
+         "all trained", -11),
+        (obs.loc[obs.training == 0, "earnings"].mean(), BLUE,
+         "all untrained", 6)]:
+    ax.axhline(value, color=colour, linewidth=1.2, linestyle="--", zorder=0)
+    ax.annotate(f"{text}: {value:.2f}", (29.6, value), xytext=(0, dy),
+                textcoords="offset points", ha="right", color=colour,
+                fontsize=9)
+ax.set_xlim(3, 30)
+ax.set_ylim(10, 32)
+ax.set_xlabel("Mean prior earnings of the stratum (thousand dollars)")
+ax.set_ylabel("Mean earnings after the course")
+fig.tight_layout()
+plt.show()
+```
+
+In general, with strata indexed by $x$, the stratified estimate is
+
+$$
+\sum_x \Big( E[Y \mid D = 1, X = x] - E[Y \mid D = 0, X = x] \Big) \Pr[X = x].
+$$
+
+In words: take the gap between trained and untrained within each stratum,
+and average the gaps with weights equal to the share of the population in
+each stratum. Our five strata each hold a fifth of the workers, so the
+weighted average is the plain average. Under conditional exchangeability
+each gap is the average effect in its stratum, and their weighted average
+is the ATE.
+
+The answer, 1.61, is much better than $-4.05$ and still short of 2. The
+last column of the table says why. Inside each fifth, the trained still
+have lower prior earnings than the untrained, by 0.2 to 0.7 thousand
+dollars and by about 0.4 on average. A fifth of the workforce is a wide
+band, and selection goes on working inside it. We built later earnings to
+rise by 0.9 for each thousand dollars of prior earnings, so a shortfall of
+0.4 in prior earnings pulls each gap down by about 0.4, from 2 to about
+1.6. Conditional exchangeability holds among workers with the
+*same* prior earnings, and a fifth only approximates "the same". Narrower
+strata approximate it better.
+
+```{python}
+#| label: strata-finer
+strata_counts = [1, 2, 3, 5, 10, 20, 50]
+finer = {k: stratify(k) for k in strata_counts}
+ojs_define(st_grid={
+    "k": [k for k in strata_counts for _ in range(k)],
+    "x": [v for k in strata_counts for v in finer[k]["mean prior"]],
+    "m1": [v for k in strata_counts for v in finer[k]["earnings, trained"]],
+    "m0": [v for k in strata_counts for v in finer[k]["earnings, untrained"]],
+    "n1": [int(v) for k in strata_counts for v in finer[k]["n trained"]],
+    "n0": [int(v) for k in strata_counts for v in finer[k]["n untrained"]],
+})
+
+pd.DataFrame({
+    "stratified estimate": [finer[k]["gap"].mean() for k in strata_counts],
+    "smallest group": [int(finer[k][["n trained", "n untrained"]].min().min())
+                       for k in strata_counts],
+}, index=pd.Index(strata_counts, name="strata")).round(2)
+```
+
+One stratum is no adjustment at all and returns $-4.05$. Two strata, the
+lower and the upper half, bring it to 0.08. Ten give 1.87,
+twenty give 1.99, fifty give 2.01. The second column is the price. With
+fifty strata the smallest group being compared has 17 workers in it, and a
+mean of 17 workers is noisy. Finer strata trade bias for noise, and with
+several confounders instead of one the groups empty out fast. The methods
+of Part IV are different ways of making this trade.
+
+::: {.interactive}
+**Try it: finer strata.** Choose the number of strata. Each dot is one
+stratum: the mean earnings of its trained workers minus the mean earnings of
+its untrained workers, the lengths of the bars in @fig-strata. The readout
+gives the stratified estimate, the average of the dots.
+
+```{ojs}
+//| echo: false
+viewof st_k = Inputs.radio([1, 2, 3, 5, 10, 20, 50], {value: 5, label: "Number of strata"})
+```
+
+```{ojs}
+//| echo: false
+st_rows = st_grid.k
+  .map((k, i) => ({k, x: st_grid.x[i], gap: st_grid.m1[i] - st_grid.m0[i], small: Math.min(st_grid.n1[i], st_grid.n0[i])}))
+  .filter(d => d.k === st_k)
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>strata</small><b>${st_k}</b></div>
+<div><small>stratified estimate</small><b>${mean(st_rows.map(d => d.gap)).toFixed(2)}</b></div>
+<div><small>smallest gap</small><b>${d3.min(st_rows, d => d.gap).toFixed(2)}</b></div>
+<div><small>largest gap</small><b>${d3.max(st_rows, d => d.gap).toFixed(2)}</b></div>
+<div><small>smallest group compared</small><b>${d3.min(st_rows, d => d.small)}</b></div>
+<div><small>true effect</small><b>2.00</b></div>
+</div>`
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 44,
+  x: {domain: [0, 40], label: "Mean prior earnings of the stratum (thousand dollars)"},
+  y: {domain: [-5, 5], label: "Trained minus untrained, within the stratum", grid: true},
+  marks: [
+    Plot.ruleY([0]),
+    Plot.ruleY([2], {stroke: MUTED, strokeDasharray: "4 3"}),
+    Plot.ruleY([mean(st_rows.map(d => d.gap))], {stroke: ORANGE, strokeWidth: 2}),
+    Plot.ruleX(st_rows, {x: "x", y1: 0, y2: "gap", stroke: "currentColor", strokeOpacity: 0.5}),
+    Plot.dot(st_rows, {x: "x", y: "gap", r: st_k > 10 ? 3.5 : 5.5, fill: BLUE}),
+    Plot.text([{x: 39.5, y: 2, t: "true effect"}], {x: "x", y: "y", text: "t", fill: MUTED, dy: -8, textAnchor: "end"}),
+    Plot.text([{x: 39.5, y: mean(st_rows.map(d => d.gap)), t: "stratified estimate"}], {x: "x", y: "y", text: "t", fill: ORANGE, dy: 10, textAnchor: "end"})
+  ]
+})
+```
+:::
+
+With one stratum there is a single dot at $-4.05$. With two, both dots are
+near zero. From ten strata on, the dots line up along 2 at every level of
+prior earnings, and the orange line, their average, settles on the dashed
+one. At fifty the dots scatter around the line. Each is now a comparison in
+which the smaller group may have fewer than 20 workers.
+
+::: {.callout-note title="Intuition"}
+Stratification treats the observational data as a stack of small
+experiments, one for each level of prior earnings, each with its own
+lopsided coin. Inside one of them the coin is unfair, landing on "trained"
+80 per cent of the time for low earners and 10 per cent for high earners,
+but it is still a coin. Pooling them without regard to which experiment a
+worker came from is what produced $-4$.
+:::
 
 ## Causal graphs: the language of computer science
 
@@ -251,6 +901,71 @@ There are two paths from `training` to `earnings`. One is the causal path
 arrow into the treatment. It carries association that is not the effect of
 training. The path is open, so the difference in means mixes the two.
 `sp.dag` reports that adjusting for `prior` closes it.
+
+@fig-paths traces the two paths. Association flows along a path the way
+water flows through a pipe, and it does not care which way the arrows
+point. Along the causal path the flow is the effect of the course, 2.
+Along the backdoor path the flow comes from the common cause: low prior
+earnings make a worker more likely to be trained and, separately, lower the
+worker's later earnings, so trained workers and low later earnings turn up
+together. That flow is the selection bias of the last section, $-6$. A
+course with no effect at all would have no causal path and would still show
+a difference in means of $-6$. The data report the sum of the two flows,
+$-4$.
+
+```{python}
+#| label: fig-paths
+#| fig-cap: "Two paths from training to earnings, and what adjustment does. The causal path carries the effect. The backdoor path through prior earnings carries the selection bias. Holding prior earnings fixed blocks the backdoor path and leaves the causal path open."
+#| fig-alt: "Three copies of a causal graph with nodes prior, training and earnings. In the first the arrow from training to earnings is highlighted. In the second the two arrows out of prior, to training and to earnings, are highlighted. In the third prior is drawn in a box, its two arrows are dashed and grey, and the arrow from training to earnings is highlighted."
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+
+FAINT = "#c9ccd3"
+nodes = {"prior": (0.5, 0.85), "training": (0.08, 0.1), "earnings": (0.92, 0.1)}
+
+def draw_graph(ax, title, note, styles, boxed=False):
+    ax.set_xlim(-0.16, 1.16)
+    ax.set_ylim(-0.32, 1.08)
+    ax.axis("off")
+    ax.set_title(title, fontsize=10, loc="left", color=INK)
+    for (a, b), (colour, width, dash) in styles.items():
+        ax.add_patch(FancyArrowPatch(
+            nodes[a], nodes[b], arrowstyle="-|>", mutation_scale=14,
+            color=colour, linewidth=width, linestyle=dash,
+            shrinkA=19, shrinkB=19))
+    for name, (x, y) in nodes.items():
+        square = boxed and name == "prior"
+        ax.add_patch(FancyBboxPatch(
+            (x - 0.16, y - 0.085), 0.32, 0.17,
+            boxstyle="square,pad=0.01" if square else "round,pad=0.01,rounding_size=0.08",
+            facecolor="white", edgecolor=INK if square else "#bbbbbb",
+            linewidth=1.6 if square else 1))
+        ax.text(x, y, name, ha="center", va="center", fontsize=9, color=INK)
+    ax.text(0.5, -0.2, note, ha="center", va="center", fontsize=9, color=MUTED)
+
+fig, axes = plt.subplots(1, 3, figsize=(7.8, 2.9))
+draw_graph(axes[0], "The causal path", "carries the effect, 2", {
+    ("prior", "training"): (FAINT, 1.2, "-"),
+    ("prior", "earnings"): (FAINT, 1.2, "-"),
+    ("training", "earnings"): (BLUE, 2.6, "-")})
+draw_graph(axes[1], "The backdoor path, open", "carries selection bias, $-6$", {
+    ("prior", "training"): (ORANGE, 2.6, "-"),
+    ("prior", "earnings"): (ORANGE, 2.6, "-"),
+    ("training", "earnings"): (FAINT, 1.2, "-")})
+draw_graph(axes[2], "Adjusted for prior", "backdoor path blocked", {
+    ("prior", "training"): (MUTED, 1.2, (0, (3, 2))),
+    ("prior", "earnings"): (MUTED, 1.2, (0, (3, 2))),
+    ("training", "earnings"): (BLUE, 2.6, "-")}, boxed=True)
+fig.tight_layout()
+plt.show()
+```
+
+Adjusting for `prior` means comparing workers with the same prior earnings,
+which is what the strata of the last section did. Among such workers prior
+earnings do not vary, and a variable that does not vary cannot make two
+other variables move together. The pipe is shut at its middle node. Graphs
+mark an adjusted variable with a box, as in the third panel. Adjustment
+leaves the arrows where they are. Prior earnings still drive enrolment. We
+have only arranged our comparison so that this no longer matters.
 
 Randomization changes the graph. If a coin decides who is trained, prior
 earnings no longer affect training, and the arrow from `prior` to `training`
@@ -298,6 +1013,80 @@ graph. In the randomized graph motivation would not matter, because the coin
 does not depend on it. This is the deepest advantage of an experiment: it
 balances what nobody measured.
 
+### What an unmeasured common cause does to the estimates
+
+To see the size of the problem, we add motivation to the simulation. Each
+worker gets a motivation score with mean 0 and standard deviation 1. A dial
+$\gamma$ sets how much it matters: a worker one unit more motivated earns
+$3\gamma$ thousand dollars more with or without the course, and is more
+likely to enrol. The effect of the course stays at 2. At $\gamma = 0$ these
+are the data of this chapter with enrolment drawn afresh. For each $\gamma$ we compute four estimates:
+unadjusted, adjusted for prior earnings, adjusted for prior earnings and
+motivation, and the experiment. The third is not available to an analyst
+who has not measured motivation. We compute it because we can.
+
+```{python}
+#| label: unmeasured
+rng_m = np.random.default_rng(5)
+motivation = rng_m.normal(0, 1, n)
+u_m = rng_m.uniform(size=n)                    # one fixed draw per worker
+
+def coef_on_training(y, d, *controls):
+    X = np.column_stack([np.ones(n), d, *controls])
+    return np.linalg.lstsq(X, y, rcond=None)[0][1]
+
+def with_motivation(gamma):
+    extra = 3 * gamma * motivation             # added to both potential outcomes
+    p = 0.1 + 0.8 / (1 + np.exp((prior - 12) / 3 - gamma * motivation))
+    d = (u_m < p).astype(int)
+    y = np.where(d == 1, y1, y0) + extra
+    y_coin = np.where(coin == 1, y1, y0) + extra
+    return {"gamma": gamma,
+            "unadjusted": coef_on_training(y, d),
+            "adjusted for prior": coef_on_training(y, d, prior),
+            "adjusted for prior and motivation":
+                coef_on_training(y, d, prior, motivation),
+            "experiment": coef_on_training(y_coin, coin)}
+
+hidden = pd.DataFrame([with_motivation(g) for g in np.linspace(0, 1, 11)])
+hidden[hidden["gamma"].round(1).isin([0, 0.5, 1])].round(2)
+```
+
+```{python}
+#| label: fig-unmeasured
+#| fig-cap: "Four estimates of the effect of the course as an unmeasured common cause, motivation, grows stronger. The true effect is 2 throughout. Adjusting for prior earnings is right only when motivation does not matter."
+#| fig-alt: "A line chart. The horizontal axis is the strength of motivation from 0 to 1. The experiment and the estimate adjusted for both prior earnings and motivation stay near 2. The estimate adjusted for prior earnings alone starts near 2 and rises steadily. The unadjusted estimate starts near minus 4 and also rises."
+fig, ax = plt.subplots(figsize=(7, 3.6))
+for column, colour, style, text, dy in [
+        ("unadjusted", INK, "-", "unadjusted", -12),
+        ("adjusted for prior", BLUE, "-", "adjusted for prior earnings", 26),
+        ("adjusted for prior and motivation", MUTED, "--",
+         "adjusted for prior earnings and motivation", -12),
+        ("experiment", GREEN, "-", "experiment", 6)]:
+    ax.plot(hidden["gamma"], hidden[column], color=colour, linewidth=2,
+            linestyle=style)
+    at = 5 if column != "experiment" else 1
+    ax.annotate(text, (hidden["gamma"][at], hidden[column][at]),
+                xytext=(0, dy), textcoords="offset points", color=colour,
+                fontsize=9, ha="left" if column == "experiment" else "center")
+ax.axhline(2, color=MUTED, linewidth=0.8, linestyle=":")
+ax.set_xlabel(r"Strength of the unmeasured common cause, $\gamma$")
+ax.set_ylabel("Estimated effect of the course")
+ax.set_xlim(0, 1)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-unmeasured plots the four. Look at the blue line, the estimate an
+analyst with prior earnings in hand would report. It starts at 1.96 and
+climbs to 2.37 at $\gamma = 0.5$ and 3.55 at $\gamma = 1$, nearly twice
+the true effect. Motivated workers enrol more and earn more, and the
+adjusted comparison credits the course with their motivation. Nothing in the
+analyst's output changes along the way: the same regression, the same
+adjustment set, a standard error as small as before. The dashed line shows
+that the method is not at fault. Given the missing variable it returns 2.
+The green line never needed it: the experiment stays between 2.0 and 2.2.
+
 ## The target trial: the language of epidemiology
 
 The third language is a protocol. Before asking what the data say,
@@ -319,6 +1108,70 @@ protocol = sp.target_trial_protocol(
 )
 print(protocol.summary())
 ```
+
+Each line answers a question that a vague study leaves open.
+
+- **Eligibility** says who the result is about. It is fixed by what is known
+  about a person at the start, never by what happens to them later.
+- **Treatment strategies** say what is being compared with what. "Training"
+  is not a strategy. "Enrol in this course at application" and "do not
+  enrol" are.
+- **Assignment** says how people end up under one strategy or the other.
+  This is the line the first two languages were about.
+- **Time zero** says when the clock starts. In a trial, eligibility is
+  checked, the strategy is assigned and follow-up begins at the same moment.
+- **Follow-up** and **outcome** say what is measured, over what period, in
+  the same way for both arms.
+- **Causal contrast** says which comparison is wanted. ITT stands for
+  *intention to treat*: compare people by the strategy they were assigned,
+  whether or not they followed it. @sec-broken-experiments explains why.
+- **Analysis plan** says how the contrast will be estimated, written before
+  the data are seen.
+
+@fig-trial-timeline lays the components of our trial along a time line.
+
+```{python}
+#| label: fig-trial-timeline
+#| fig-cap: "The target trial for the training course. Eligibility is settled before time zero, assignment happens at time zero, and both arms are followed over the same 12 months."
+#| fig-alt: "A time line in months. A shaded band before month zero is labelled eligibility. At month zero a vertical line is labelled time zero, date of application, with a coin deciding assignment. Two parallel arrows run from month 0 to month 12, one for workers who enrol and one for workers who do not. A bracket at month 12 marks the outcome, earnings over the 12 months, and the contrast between the two arms."
+fig, ax = plt.subplots(figsize=(7.6, 3.5))
+ax.axvspan(-7, 0, color="#eef0f4", linewidth=0)
+ax.axvline(0, color=INK, linewidth=1.5)
+ax.text(-3.5, 0.5, "Eligibility\nunemployed,\naged 18 to 55,\nnot in training\nlast year",
+        ha="center", va="center", color=INK, fontsize=9)
+ax.text(0.25, 1.58, "Time zero: the date of application", ha="left",
+        va="bottom", color=INK, fontsize=9.5, fontweight="bold")
+ax.text(0.25, 0.5, "Assignment:\na coin", ha="left", va="center", color=INK,
+        fontsize=9)
+for y, colour, text in [(1.05, ORANGE, "Strategy 1: enrol in the course"),
+                        (-0.05, BLUE, "Strategy 2: do not enrol")]:
+    ax.annotate("", (12, y), (0, y),
+                arrowprops=dict(arrowstyle="-|>", color=colour, linewidth=3,
+                                shrinkA=0, shrinkB=0, mutation_scale=16))
+    ax.text(6.3, y + 0.1, text, ha="center", va="bottom", color=colour,
+            fontsize=9.5)
+ax.text(6.3, 0.5, "Follow-up: 12 months", ha="center", va="center",
+        color=MUTED, fontsize=9)
+ax.plot([12.4, 12.7, 12.7, 12.4], [1.05, 1.05, -0.05, -0.05], color=INK,
+        linewidth=1.2)
+ax.text(13.0, 0.5, "Outcome\nearnings over\nthe 12 months\n\nContrast\ndifference in\nmeans between\nthe arms (ITT)",
+        ha="left", va="center", color=INK, fontsize=9)
+ax.set_xlim(-7, 17.5)
+ax.set_ylim(-0.6, 1.9)
+ax.set_yticks([])
+ax.set_xticks([-6, 0, 6, 12])
+ax.set_xlabel("Months since application")
+ax.spines["left"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+Everything to the left of time zero may be used to decide who is in the
+study and, in an emulation, what to adjust for. Nothing to the right of it
+may be. Prior earnings sit on the left, which is why adjusting for them is
+allowed. Earnings in month 3 of follow-up sit on the right. They are partly
+a result of the course, and adjusting for them would remove part of the
+effect we are trying to measure.
 
 With observational data we cannot run this trial. We *emulate* it: we go
 through the protocol line by line and say what the data offer in place of
@@ -385,6 +1238,13 @@ being trained and some chance of not being trained, and no interference,
 which says that one worker's training does not change another worker's
 earnings. @sec-potential-outcomes returns to both.
 
+Positivity can be read off @fig-enrol-rule. The enrolment probability under
+choice falls from near 0.9 to 0.1 and never reaches 0 or 1, so at
+every level of prior earnings there are trained and untrained workers to
+compare. If workers who earned more than 30 thousand dollars never enrolled,
+the strata on the right of @fig-strata would hold no orange dot, and no
+amount of data would say what the course does for high earners.
+
 ## The rule of this book: compare every estimate with an experiment
 
 The simulation gives us something that real observational studies lack: the
@@ -429,6 +1289,24 @@ effect and to the experiment. It works here because we built the data so
 that prior earnings are the only reason trained and untrained workers differ.
 With real data nobody hands you that guarantee, and without the experiment
 beside it we could not have told the first estimate from the second.
+
+The regression does what the strata of @fig-strata did, with a ruler in
+place of bins. It fits one straight line for how earnings rise with prior
+earnings and reads the effect of the course as the vertical gap between the
+line for the trained and the line for the untrained. The interactive figure
+with many strata showed a gap of about 2 at every level of prior earnings.
+The regression assumes one gap for all levels and estimates it. Its estimate of
+1.93 sits between the answers from ten and twenty strata. A straight line
+is right here because we built earnings as a straight-line function of prior
+earnings. When the true relation bends, a straight line adjusts for prior
+earnings only in part, and @sec-doubly-robust takes up estimators that do
+not rely on it.
+
+The adjusted interval in @fig-benchmark is also narrower than the
+experiment's. Prior earnings explain much of the variation in later
+earnings, and a comparison that removes that variation is less noisy. The
+experiment can use the same device, and @sec-regression-in-experiments
+shows how.
 
 This comparison is the rule of the book. For every design in later chapters,
 we do three things.

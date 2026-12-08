@@ -10,32 +10,115 @@ against it. A coding agent is for the agent sections of each chapter.
 | Run the code in this book | Python and StatsPAI | 1 |
 | Run the Stata code as well | Stata, and optionally `stata-code` | 2 |
 | Have an agent do the analysis | Claude Code or Codex, and the StatsPAI MCP server | 3 and 4 |
+| Have an agent help write the paper | The AERS skills | 4 |
 | Keep a project you can reproduce | A project layout, instructions and version control | 5 and 6 |
 
 Commands change between releases. The ones below were run with StatsPAI
-1.47.0, Claude Code 2.1 and Codex CLI 0.164. Where they differ from what you
+1.49.0, Claude Code 2.1 and Codex CLI 0.164. Where they differ from what you
 see, the tool's own `--help` is the authority.
 
+@fig-setup-architecture shows how the pieces fit once all of them are
+installed. You type a request. The coding agent, a program on your machine,
+sends it to a language model and gets back a proposal for the next action.
+The agent carries the action out in one of two ways: it works on the project
+folder directly, or it calls a tool on a server, a second program on your
+machine, which runs a StatsPAI function or Stata. Every box except the model
+is on your machine.
+
+```{python}
+#| label: setup
+#| echo: false
+import json
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+
+def dg_box(ax, x, y, w, h, text, edge=INK, face="white", size=8.5, style="-"):
+    ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0,rounding_size=0.12",
+                                fc=face, ec=edge, lw=1.2, ls=style))
+    ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", color=INK, fontsize=size)
+
+def dg_arrow(ax, p0, p1, text=None, colour=MUTED, both=False, dx=0.0, dy=0.12, ha="center"):
+    ax.annotate("", xy=p1, xytext=p0,
+                arrowprops=dict(arrowstyle="<|-|>" if both else "-|>", color=colour, lw=1.3,
+                                shrinkA=2, shrinkB=2))
+    if text:
+        ax.text((p0[0] + p1[0]) / 2 + dx, (p0[1] + p1[1]) / 2 + dy, text,
+                ha=ha, va="center", color=colour, fontsize=8)
+```
+
+```{python}
+#| label: fig-setup-architecture
+#| echo: false
+#| fig-cap: "The pieces this chapter installs and what talks to what. The agent reaches StatsPAI and Stata only through their servers, in blue, and reaches the project folder directly, in orange."
+#| fig-alt: "Box diagram. You send a prompt to the coding agent. The agent exchanges context and replies with a language model on the provider's servers, outside your machine. On your machine the agent calls tools on the StatsPAI MCP server, which runs StatsPAI functions, and on the stata-code MCP server, which runs Stata. The agent also reads, edits and runs files in the project folder directly. StatsPAI and Stata read data from the project folder."
+fig, ax = plt.subplots(figsize=(7.2, 3.9))
+ax.set_xlim(0, 10); ax.set_ylim(0, 5.3); ax.axis("off")
+
+dg_box(ax, 1.7, 0.15, 8.25, 3.9, "", edge="#bbbbbb", face="#f6f7f9", style="--")
+ax.text(9.8, 3.92, "Your machine", color=MUTED, fontsize=8.5, va="top", ha="right")
+
+dg_box(ax, 0.05, 1.95, 0.9, 0.8, "You")
+dg_box(ax, 2.1, 1.85, 1.7, 1.0, "Coding agent\nClaude Code\nor Codex", face="#e4effc", edge=BLUE)
+dg_box(ax, 1.8, 4.45, 2.3, 0.75, "Language model\nprovider's servers")
+dg_box(ax, 4.9, 2.95, 1.9, 0.7, "StatsPAI\nMCP server", edge=BLUE)
+dg_box(ax, 7.4, 2.95, 2.2, 0.7, "StatsPAI functions\nin .venv", edge=BLUE)
+dg_box(ax, 4.9, 1.85, 1.9, 0.7, "stata-code\nMCP server", edge=BLUE)
+dg_box(ax, 7.4, 1.85, 1.2, 0.7, "Stata", edge=BLUE)
+dg_box(ax, 4.9, 0.45, 4.7, 0.8, "Project folder: data, code, output", edge=ORANGE, face="#fdeee6")
+
+dg_arrow(ax, (0.95, 2.35), (2.1, 2.35), "prompt", dy=0.17)
+dg_arrow(ax, (2.95, 2.85), (2.95, 4.45), "context,\nreplies", both=True, dx=0.12, dy=-0.2, ha="left")
+dg_arrow(ax, (3.8, 2.6), (4.9, 3.3), "tool call", colour=BLUE, dx=-0.25, dy=0.2)
+dg_arrow(ax, (3.8, 2.2), (4.9, 2.2), "tool call", colour=BLUE, dy=0.15)
+dg_arrow(ax, (6.8, 3.3), (7.4, 3.3), colour=BLUE)
+dg_arrow(ax, (6.8, 2.2), (7.4, 2.2), colour=BLUE)
+dg_arrow(ax, (3.3, 1.85), (4.9, 0.85), "read, edit, run", colour=ORANGE, dx=-0.6, dy=-0.25)
+dg_arrow(ax, (8.0, 1.85), (8.0, 1.25), colour=MUTED)
+dg_arrow(ax, (9.1, 2.95), (9.1, 1.25), "read\ndata", colour=MUTED, dx=0.1, dy=0.0, ha="left")
+plt.show()
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, BLUE, ORANGE, MUTED } from "../theme/widgets.js"
+```
+
 ## A Python environment with StatsPAI
+
+An **environment** is a folder, here `.venv`, that holds a Python interpreter
+and the packages installed for it. Code run with `.venv/bin/python` sees
+those packages and no others.
+
+Without one, every project on the machine shares one set of packages, and
+upgrading StatsPAI for a new project changes the software under an old
+paper without leaving a trace in its folder.
 
 Give each project its own environment, so that the versions it was built with
 stay fixed. With [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python "statspai==1.47.0" jupyter matplotlib
+uv pip install --python .venv/bin/python "statspai==1.49.0" jupyter matplotlib
 ```
 
 With `venv` and `pip`, which come with Python:
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/python -m pip install "statspai==1.47.0" jupyter matplotlib
+.venv/bin/python -m pip install "statspai==1.49.0" jupyter matplotlib
 ```
 
 On Windows the interpreter is `.venv\Scripts\python.exe`.
 
-Pinning the version, `statspai==1.47.0`, is deliberate. An estimate in a paper
+Pinning the version, `statspai==1.49.0`, is deliberate. An estimate in a paper
 should be tied to the version of the software that produced it.
 
 Check the installation from the shell:
@@ -46,7 +129,8 @@ Check the installation from the shell:
 
 ```text
 StatsPAI doctor
-  StatsPAI        1.47.0  (installed package)
+  StatsPAI        1.49.0  (installed package)
+  location        /path/to/project/.venv/lib/python3.12/site-packages/statspai
   interpreter     /path/to/project/.venv/bin/python
   Python          3.12.11 (CPython, macOS-26.6.2-arm64-arm-64bit)
   environment     venv  sys.prefix=/path/to/project/.venv
@@ -117,6 +201,10 @@ through a batch back end.
 uv pip install --python .venv/bin/python "stata-code[mcp,kernel]"
 ```
 
+The structured form is the reason to use it. Stata's log is text laid out
+for a person. An agent that gets the stored values by name and at full
+precision compares a Stata estimate with a StatsPAI estimate as two numbers.
+
 It has three uses in this book.
 
 - **A Jupyter kernel.** `stata-code-kernel install --user` registers a kernel
@@ -150,6 +238,28 @@ claude --version
 codex --version
 ```
 
+### The loop an agent runs
+
+The language model only produces text. The agent is the program around it
+that turns text into actions. One round goes as follows.
+
+1. The agent sends the model the **context**: your request, the project
+   instructions, the descriptions of its tools, and everything read and done
+   so far in the session.
+2. The model replies with an answer for you or with one action: read this
+   file, run this command, call this tool with these arguments.
+3. The agent checks whether the action is allowed, and asks you if it is
+   not.
+4. The agent carries out the action and adds the result to the context.
+
+Then it goes back to step 1. Two consequences follow. The model knows about
+your project only what is in the context, and everything in the context goes
+to the model's provider. If the agent reads a data file, or a tool returns
+rows of it, those rows are sent. With confidential data, check what your
+data agreement allows first.
+
+### What the two agents share
+
 Both work the same way for our purposes. You start the agent in a project
 folder, and it works on the files in that folder. Both read a file of project
 instructions, both can be given tools through the Model Context Protocol
@@ -170,6 +280,153 @@ MCP is a protocol through which an agent calls tools that someone else has
 written. StatsPAI ships with an MCP server. Each tool is one StatsPAI
 function, described well enough for an agent to choose it and fill in its
 arguments: `regress`, `did`, `rdrobust`, `audit_result` and so on.
+
+Four words recur from here on. They differ in what they are and in when
+they enter the agent's context.
+
+| | What it is | When the agent sees it |
+|---|---|---|
+| **MCP server** | A program on your machine that offers tools | Its list of tools, when the session starts |
+| **Tool** | One operation a server runs on request and returns a result for | Its description at the start; its result when called |
+| **Skill** | A folder of written instructions for a kind of task; it runs nothing | A short description at the start; the full text when a task matches |
+| **Plugin** | A package that installs servers and skills in one step | Never, as such |
+
+### One tool call, step by step
+
+A tool call is two messages. The agent sends a request that names a tool and
+gives its arguments. The server runs the function and sends back a result.
+Both are JSON, a text format for nested data, and they pass between two
+processes on your machine, not over a network.
+
+We can play the agent's part by hand: the server module has a function that
+takes one request and returns the reply. The request below asks for the
+`regress` tool on six workers, three trained and three not. The table is
+small enough to send inside the request. A real request would give the path
+of a data file.
+
+```{python}
+#| label: toolcall
+from statspai.agent import mcp_server
+
+tc_request = {
+    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+    "params": {
+        "name": "regress",
+        "arguments": {
+            "formula": "earnings ~ trained",
+            "robust": "hc2",
+            "data_csv": "earnings,trained\n21,1\n25,1\n26,1\n18,0\n20,0\n19,0",
+        },
+    },
+}
+print(json.dumps(tc_request, indent=2))
+```
+
+Now the server's reply.
+
+```{python}
+#| label: toolcall-reply
+tc_reply = json.loads(mcp_server.handle_request(json.dumps(tc_request)))
+tc_out = tc_reply["result"]["structuredContent"]
+
+print("fields:", ", ".join(list(tc_out)[:9]), "...")
+print()
+for key in ["estimand", "estimate", "se", "ci", "n_obs", "replay"]:
+    print(f"{key:<9} {tc_out[key]}")
+print(f"{'data':<9} {tc_out['data_provenance']['n_rows']} rows, "
+      f"sha256 {tc_out['data_provenance']['sha256'][:12]}...")
+```
+
+The reply is data with named fields.
+
+- `estimate`, `se` and `ci` are numbers at full precision. With six rows we
+  can check them by hand. The trained workers earn 21, 25 and 26, a mean of
+  24. The others earn 18, 20 and 19, a mean of 19. The difference is 5. The
+  sample variances are 7 and 1, so the standard error of the difference is
+  $\sqrt{7/3 + 1/3} = 1.633$.
+- `replay` is the Python call that reproduces the result. It is what goes
+  into a script, and it is what you review.
+- `data_provenance`, printed as `data` above, carries a checksum of the
+  data, so an estimate can be tied to the exact table that produced it.
+
+```{python}
+#| label: toolcall-steps
+#| echo: false
+tc_est, tc_se = tc_out["estimate"], tc_out["se"]
+tc_lo, tc_hi = tc_out["ci"]
+tc_call = tc_out["replay"].split("  #")[0]
+tc_class = tc_out["result_card"]["provenance"]["result_class"].split(".")[-1]
+tc_short = {k: tc_out[k] for k in ["estimand", "estimate", "se", "ci", "n_obs", "replay"]}
+ojs_define(tc_data={
+    "step": [1, 2, 3, 4, 5, 6],
+    "from": [0, 1, 2, 3, 2, 1],
+    "to": [1, 2, 3, 2, 1, 0],
+    "label": ["prompt", "tools/call request", "Python call", "result object",
+              "structured result", "summary"],
+    "who": ["You to the agent (our wording)", "Agent to the server (the request above)",
+            "Server to StatsPAI", "StatsPAI to the server",
+            "Server to the agent (part of the reply above)",
+            "Agent to you (our wording, numbers from the reply)"],
+    "body": [
+        "Regress earnings on trained in this table, with HC2 standard errors.\n\n"
+        "earnings,trained\n21,1\n25,1\n26,1\n18,0\n20,0\n19,0",
+        json.dumps(tc_request, indent=2),
+        tc_call,
+        f"{tc_class}\n  coefficient on trained: {tc_est}\n  standard error: {tc_se}\n"
+        f"  observations: {tc_out['n_obs']}",
+        json.dumps(tc_short, indent=2),
+        f"Trained workers earn {tc_est:.1f} more on average (HC2 standard error "
+        f"{tc_se:.2f}, 95% confidence interval {tc_lo:.2f} to {tc_hi:.2f}, "
+        f"n = {tc_out['n_obs']}).\nCall: {tc_call}",
+    ],
+})
+```
+
+::: {.interactive}
+**Try it: follow one tool call.** The slider steps through the six messages
+of one call, and the panel shows the content of the highlighted one. Steps 2
+to 5 are the messages produced by the code above. Steps 1 and 6 are worded
+by us, with the numbers of the reply. The model, which sits behind the
+agent, never touches the data: it sees step 5.
+
+```{ojs}
+//| echo: false
+viewof tc_k = scrubber([1, 2, 3, 4, 5, 6], {label: "Step", delay: 1800, initial: 1})
+```
+
+```{ojs}
+//| echo: false
+tc_steps = transpose(tc_data)
+tc_lanes = ["You", "Agent", "StatsPAI MCP server", "StatsPAI"]
+tc_colour = (d) => d.step !== tc_k ? MUTED : (d.to > d.from ? BLUE : ORANGE)
+Plot.plot({
+  height: 300, marginTop: 34, marginBottom: 10, marginLeft: 50, marginRight: 50,
+  x: {domain: [-0.15, 3.15], axis: null},
+  y: {domain: [6.5, 0.3], axis: null},
+  marks: [
+    Plot.ruleX([0, 1, 2, 3], {strokeOpacity: 0.3, strokeDasharray: "3,3"}),
+    Plot.text(tc_lanes, {x: (d, i) => i, y: 0.3, text: (d) => d, dy: -16, fontWeight: 600, fontSize: 12}),
+    Plot.arrow(tc_steps, {x1: "from", x2: "to", y1: "step", y2: "step",
+      stroke: tc_colour, strokeWidth: (d) => d.step === tc_k ? 3 : 1.25, inset: 4}),
+    Plot.text(tc_steps.filter((d) => d.step !== tc_k), {x: (d) => (d.from + d.to) / 2, y: "step",
+      text: (d) => `${d.step}. ${d.label}`, dy: -10, fontSize: 11, fillOpacity: 0.7}),
+    Plot.text(tc_steps.filter((d) => d.step === tc_k), {x: (d) => (d.from + d.to) / 2, y: "step",
+      text: (d) => `${d.step}. ${d.label}`, dy: -10, fontSize: 12, fontWeight: 700})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+{
+  const tc_s = tc_steps[tc_k - 1];
+  const tc_pre = document.createElement("pre");
+  tc_pre.textContent = tc_s.body;
+  tc_pre.style.cssText = "white-space: pre-wrap; font-size: .8rem; min-height: 23em; margin: .4rem 0 0 0;";
+  return html`<div><div class="book-readout"><div><small>step ${tc_s.step}</small><b>${tc_s.who}</b></div></div>${tc_pre}</div>`;
+}
+```
+:::
 
 ### Connecting the server
 
@@ -207,6 +464,11 @@ root, which you commit:
 claude mcp add --scope project statspai -- .venv/bin/python -m statspai.agent.mcp_server
 ```
 
+Without `--scope` the entry is private to you and to this project. An
+entry in `.mcp.json` is a command that will run on the machine of anyone who
+opens the project, so Claude Code asks each person to approve a project's
+servers before it starts them.
+
 Check the connection from the shell,
 
 ```bash
@@ -216,9 +478,12 @@ Check the connection from the shell,
 ```text
 StatsPAI MCP doctor
   interpreter     /path/to/project/.venv/bin/python (Python 3.12.11)
-  StatsPAI        1.47.0
+  StatsPAI        1.49.0  /path/to/project/.venv/lib/python3.12/site-packages/statspai/__init__.py
+  install         installed package
+  ...
   client entries  1
-    - claude-code [user]: ~/.claude.json -> 1.47.0
+    - claude-code [user]: ~/.claude.json -> 1.49.0
+  ...
 OK
 ```
 
@@ -228,6 +493,53 @@ servers and their tools.
 The server offers a curated set of tools by default. `--profile core` gives a
 smaller set and `--profile full` gives every function. A smaller set leaves
 more of the agent's context for your problem.
+
+The cost can be measured, because the tool list is text. We ask the server
+for its list under each profile.
+
+```{python}
+#| label: profiles
+tc_profiles = {}
+for tc_name in ["core", "curated", "full"]:
+    _ = mcp_server.set_tool_profile(tc_name)
+    tc_list = json.loads(mcp_server.handle_request(
+        json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})))["result"]["tools"]
+    tc_profiles[tc_name] = (len(tc_list), len(json.dumps(tc_list)))
+    print(f"{tc_name:<8} {len(tc_list):>4} tools  {len(json.dumps(tc_list)):>9,} characters")
+_ = mcp_server.set_tool_profile("curated")      # back to the default
+```
+
+```{python}
+#| label: fig-setup-profiles
+#| echo: false
+#| fig-cap: "What each profile puts in the agent's context before any work starts: the number of tools and the length of their descriptions and schemas. Both axes are logarithmic."
+#| fig-alt: "Two horizontal bar charts on logarithmic axes. Left, number of tools: core 25, curated 45, full 847. Right, length of the tool list in thousands of characters: core 47, curated 88, full 2,938."
+fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.5), sharey=True)
+tc_names = ["full", "curated", "core"]
+tc_cols = [MUTED, BLUE, MUTED]
+tc_labels = ["full", "curated (default)", "core"]
+for ax, idx, title, fmt in [
+    (axes[0], 0, "Tools in the list", lambda v: f"{v:,.0f}"),
+    (axes[1], 1, "Thousand characters in the list", lambda v: f"{v:,.0f}"),
+]:
+    vals = [tc_profiles[k][idx] / (1000 if idx else 1) for k in tc_names]
+    ax.barh(tc_labels, vals, color=tc_cols, height=0.6)
+    for yy, v in enumerate(vals):
+        ax.text(v * 1.12, yy, fmt(v), va="center", color=INK)
+    ax.set_xscale("log")
+    ax.set_xlim(10, max(vals) * 4.5)
+    ax.set_title(title, fontsize=10, loc="left", color=INK)
+    ax.tick_params(axis="y", length=0)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-setup-profiles shows the result. The default list has 45 tools and
+about 88 thousand characters. The full list has 847 tools and about 2.9
+million characters, all of it sent before your first question. Nothing is
+lost with the default: among its tools are `search_functions`,
+`describe_function` and `call_function`, with which the agent finds and
+calls any other StatsPAI function.
 
 ### Letting the agent run Stata
 
@@ -254,6 +566,32 @@ the diagnostics say. It ships inside the package.
 .venv/bin/statspai skill status       # is the installed copy current?
 ```
 
+A skill is a folder of text files. The one in the package looks like this.
+
+```{python}
+#| label: skill-files
+import subprocess, sys
+from pathlib import Path
+
+sk_dir = Path(subprocess.run([sys.executable, "-m", "statspai", "skill", "path"],
+                             capture_output=True, text=True).stdout.strip())
+sk_main = (sk_dir / "SKILL.md").read_text().splitlines()
+sk_refs = sorted(q.name for q in (sk_dir / "references").glob("*.md"))
+
+print(f"SKILL.md       {len(sk_main)} lines")
+print(f"references/    {len(sk_refs)} files: {', '.join(sk_refs[:4])}, ...")
+print()
+print(sk_main[1])
+print(sk_main[2][:95] + " ...")
+```
+
+`SKILL.md` starts with a name and a description, the only part in the
+agent's context at the start of a session. When a request matches, the
+agent loads the rest, and opens a file in `references/` only when a step
+needs it. The `audit_result` tool can run an audit. It cannot make the
+agent run one. The skill is where "audit before you report" is written
+down.
+
 ### The plugin
 
 In Claude Code, a plugin installs the MCP server and the skill together. Type
@@ -267,6 +605,27 @@ these two lines in a session:
 The plugin is the quickest route. Registering the server by hand, as above,
 keeps the agent on the StatsPAI version in your project's environment, which
 is what a replication package needs.
+
+### Skills for the paper: AERS
+
+The `statspai-analysis` skill covers the analysis. Writing the paper around it
+is the job of
+[Auto-Empirical-Research-Skills (AERS)](https://github.com/brycewang-stanford/Auto-Empirical-Research-Skills),
+a collection of agent skills for empirical research. Its AER-Skills stack has
+one skill per stage of an economics paper, among them `aer-identification`,
+`aer-robustness`, `aer-tables-figures`, `aer-replication`, `aer-referee-sim`
+and `aer-rebuttal`, with `aer-workflow` choosing which one comes next. Part
+VIII and Appendix C use them. In Claude Code they install as a plugin:
+
+```text
+/plugin marketplace add brycewang-stanford/Auto-Empirical-Research-Skills
+/plugin install aer-skills@auto-empirical-research-skills
+```
+
+The same marketplace offers step-by-step analysis pipelines for Python, Stata
+and R as `empirical-analysis-python`, `empirical-analysis-stata` and
+`empirical-analysis-r`. For Codex, copy the skill folders into
+`~/.codex/skills`; the repository's `INSTALL.md` gives the steps.
 
 ## A research project layout and project instructions
 
@@ -291,6 +650,53 @@ project/
 The rule the layout encodes is that everything in `data/derived` and `output`
 can be deleted and rebuilt by running the scripts in `code` in order.
 
+@fig-setup-dataflow draws the rule. Data move in one direction, from left
+to right, and each folder between `data/raw` and `paper` is written by a
+script. Nothing is written back into `data/raw`, and nothing in `output` is
+typed by hand.
+
+```{python}
+#| label: fig-setup-dataflow
+#| echo: false
+#| fig-cap: "The direction of data through the project. Folders are orange and scripts are blue. `data/derived` and `output` are each written only by the script before them, so both can be deleted and rebuilt."
+#| fig-alt: "Row of six boxes joined by arrows from left to right: data/raw, original and read-only; the script code/01_build.py; data/derived, rebuilt by code; the script code/02_estimate.py; output, tables and figures; and paper."
+fig, ax = plt.subplots(figsize=(7.2, 1.5))
+ax.set_xlim(0, 10); ax.set_ylim(0, 1.5); ax.axis("off")
+dg_items = [("data/raw\noriginal,\nread-only", True), ("code/\n01_build.py", False),
+            ("data/derived\nrebuilt\nby code", True), ("code/\n02_estimate.py", False),
+            ("output/\ntables,\nfigures", True), ("paper/", True)]
+for dg_i, (dg_text, dg_folder) in enumerate(dg_items):
+    dg_x = 0.03 + dg_i * 1.69
+    dg_box(ax, dg_x, 0.2, 1.47, 1.1, dg_text, size=7.6,
+           edge=ORANGE if dg_folder else BLUE, face="#fdeee6" if dg_folder else "#e4effc")
+    if dg_i:
+        dg_arrow(ax, (dg_x - 0.22, 0.75), (dg_x, 0.75))
+plt.show()
+```
+
+The one-way flow is what makes an agent's work checkable. Suppose the
+agent, asked to "drop the duplicate households", opened the file in
+`data/raw` and saved it with the rows removed. The tables would still be
+produced, no script would mention the dropped rows, and the original file
+would be gone. Under the rule, the same request becomes a line of
+`01_build.py` that you can read.
+
+Each path has one job, and the agent's rights follow from it.
+
+| Path | Holds | The agent may |
+|---|---|---|
+| `data/raw/` | Data as received | Read |
+| `data/derived/` | Analysis files | Rebuild, by running a script |
+| `code/` | Scripts | Read and edit; you review the diff |
+| `output/` | Tables and figures | Rebuild, by running a script |
+| `paper/` | Text | Read and edit; you review the diff |
+| `CLAUDE.md`, `AGENTS.md`, `.mcp.json` | The agent's own configuration | Read |
+
+The last row is there because an agent that can edit its own instructions
+can remove a rule that is in its way. The table states the intent. The next
+section enforces its first row; the other rows are for the instruction file
+and for your review of each diff.
+
 Project instructions are a plain text file that the agent reads at the start
 of every session. Claude Code reads `CLAUDE.md` in the project root. Codex
 reads `AGENTS.md`. To keep one set of instructions for both, write them in
@@ -307,7 +713,7 @@ see from the files. An example for an empirical project:
 # Project: job training and earnings
 
 ## Environment
-- Python is .venv/bin/python. StatsPAI is pinned at 1.47.0; do not upgrade it.
+- Python is .venv/bin/python. StatsPAI is pinned at 1.49.0; do not upgrade it.
 - Estimate with StatsPAI functions or the statspai MCP tools. Do not write an
   estimator by hand when a StatsPAI function exists.
 
@@ -334,10 +740,28 @@ many specifications in a minute, and without such rules it will, on request,
 keep going until one of them is significant. @sec-forking-paths shows this
 happening. @sec-templates has templates.
 
+Instructions are text in the context. The model usually follows them. It is
+not forced to. A rule that must hold, such as the one about `data/raw`,
+needs a mechanism behind it, and that is the subject of the next section.
+
 ## Protecting raw data: permissions and version control
 
 An agent can delete files. Three layers of protection are worth setting up
 before it runs anything, and each takes a minute.
+
+The layers are not alternatives. Each stops some accidents and misses
+others. The table lists four accidents and what each layer does about them.
+
+| Accident | Read-only files | Agent's deny rules | Git |
+|---|---|---|---|
+| The agent edits a file in `data/raw` with its editing tool | Stopped | Stopped | Not seen, if raw data are not committed |
+| A script the agent wrote overwrites a file in `data/raw` | Stopped | Not stopped | Not seen, if raw data are not committed |
+| The agent runs `rm` on the `output` folder | Not stopped | Stopped, if typed as `rm` | Undone, for committed files |
+| The agent rewrites `code/02_estimate.py` and changes the specification | Not stopped | Not stopped; this is its job | Shown in the diff, and undone |
+
+The second row is the one people miss. A permission rule is checked when
+the agent uses its own file tools. A Python script that opens a file is a
+separate program, and only the operating system checks it.
 
 **Make the raw data read-only at the operating system.** This works whatever
 tool is running.
@@ -345,6 +769,51 @@ tool is running.
 ```bash
 chmod -R a-w data/raw
 ```
+
+The cell below shows the effect on a scratch copy of the layout. It records
+a checksum of the raw file, a short fingerprint that changes if any byte of
+the file changes, and lets a careless "cleaning" step overwrite the file,
+once without protection and once with.
+
+```{python}
+#| label: readonly-demo
+import hashlib, os, tempfile
+
+def checksum(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]
+
+def careless_clean(path):
+    rows = Path(path).read_text().splitlines()
+    Path(path).write_text("\n".join(rows[:-1]) + "\n")     # drops the last row
+
+with tempfile.TemporaryDirectory() as ro_tmp:
+    ro_raw = Path(ro_tmp) / "data" / "raw"
+    ro_raw.mkdir(parents=True)
+    ro_file = ro_raw / "earnings.csv"
+    ro_text = "earnings,trained\n21,1\n25,1\n26,1\n18,0\n20,0\n19,0\n"
+
+    ro_file.write_text(ro_text)
+    print("as received:        ", checksum(ro_file))
+    careless_clean(ro_file)
+    print("after cleaning:     ", checksum(ro_file), "  <- the original is gone")
+
+    ro_file.write_text(ro_text)                  # start again, now protected
+    os.chmod(ro_file, 0o444)
+    os.chmod(ro_raw, 0o555)                      # what chmod -R a-w does
+    for ro_label, ro_action in [("overwrite", lambda: careless_clean(ro_file)),
+                                ("delete", lambda: ro_file.unlink())]:
+        try:
+            ro_action()
+            print(f"{ro_label}: succeeded")
+        except PermissionError:
+            print(f"{ro_label}: PermissionError")
+    print("after both attempts:", checksum(ro_file))
+    os.chmod(ro_raw, 0o755)                      # so the scratch folder can be removed
+```
+
+Unprotected, the file changes and the checksum shows it. Protected, the
+overwrite and the delete both fail, and the checksum is the one we started
+with. The script stops at the line that tried to write.
 
 **Tell the agent what it may not do.** In Claude Code, permission rules live
 in `.claude/settings.json` in the project. A `deny` rule wins over any rule
@@ -366,6 +835,31 @@ is relative to the project root. The `Bash` rule is a convenience and not a
 security boundary: it stops `rm` typed directly, not every way of deleting a
 file. That is why the first layer matters.
 
+Rules come in three lists. An action that matches `deny` is refused, one
+that matches `ask` waits for your answer, and one that matches `allow` runs
+without asking. `deny` is checked first, so an `allow` rule cannot make an
+exception to it.
+
+The `allow` list matters as much, because an agent that asks before every
+tool call trains you to approve without reading. A server's tools are all
+named `mcp__` followed by the server's name, so one line allows the
+StatsPAI tools:
+
+```json
+{
+  "permissions": {
+    "allow": ["mcp__statspai"],
+    "deny": [
+      "Edit(/data/raw/**)",
+      "Bash(rm *)"
+    ]
+  }
+}
+```
+
+`.claude/settings.json` is committed, so the rules travel with the project
+and apply to every co-author's agent.
+
 Codex runs commands in a sandbox, chosen when it starts:
 
 ```bash
@@ -375,6 +869,12 @@ codex --sandbox workspace-write    # may write inside the project folder
 
 `workspace-write` is the mode for ordinary work. Neither tool should be run
 with its checks turned off in a folder that holds data you cannot replace.
+
+The two tools draw the line in different places. Claude Code's rules are
+about the agent's own actions. Codex's sandbox is about the processes the
+agent starts: under `read-only`, a script it runs cannot write a file
+either. Under `workspace-write` a script can write anywhere in the project
+folder, `data/raw` included, so the first layer is still needed.
 
 **Put the project under version control.** Git records every change to code
 and text, so anything the agent does to them can be inspected and undone.
@@ -390,6 +890,12 @@ exactly what it changed, and that diff is the first thing to read. Raw data
 usually stay out of the repository, because they are large or confidential:
 list `data/raw/` in `.gitignore` and keep a note of where the data came from
 and a checksum of each file.
+
+A committed list of checksums does for the raw data what Git does for the
+code: compute them again, and a file that differs has been changed.
+`shasum -a 256 data/raw/*` prints them on macOS and Linux. A checksum does
+not give the file back, so keep a second copy of the raw data outside the
+project folder.
 
 None of this replaces reading what the agent did. It limits the damage a
 mistake can do, and it makes the mistake visible.

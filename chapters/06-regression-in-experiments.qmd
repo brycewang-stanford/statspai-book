@@ -28,6 +28,11 @@ plt.rcParams.update({
 })
 ```
 
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, pnorm, qnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
 ## The question: does adjusting for covariates change the answer, or only the precision?
 
 Return to the job training course of @sec-causal-questions. A thousand
@@ -69,6 +74,116 @@ for name, (prior, y0, y1) in {"constant effect": constant,
           f"high earners {np.mean((y1 - y0)[~low]):.2f}")
 ```
 
+In the first population the course is worth about 2.0 thousand dollars to
+low and high earners alike. In the second the average is 1.8, made of a
+gain of 10.0 for workers below the median of prior earnings and a loss of
+6.4 for those above it.
+
+### A small case: eight workers
+
+Before the thousand, take eight workers whose numbers can be checked by
+hand. Their prior earnings run from 4 to 18. Without the course each would
+earn about 6 more than the year before, give or take 1. The course adds
+exactly 2 for everyone.
+
+```{python}
+#| label: eight-workers
+w8 = pd.DataFrame({"prior": [4, 6, 8, 10, 12, 14, 16, 18]},
+                  index=pd.Index(range(1, 9), name="worker"))
+w8["without course"] = w8["prior"] + 6 + np.array([1, -1, -1, 1, 1, -1, -1, 1])
+w8["with course"] = w8["without course"] + 2
+w8.T
+```
+
+Four of the eight take the course. Suppose the draw picks workers 5 to 8,
+the four with the highest prior earnings. The treated earn 21, 21, 23 and
+27, a mean of 23. The controls earn 11, 11, 13 and 17, a mean of 13. The
+difference in means is 10, five times the true effect of 2.
+
+Nothing went wrong with the randomization. This draw is as likely as any
+other. The treated earned 15 on average the year before and the controls
+7, a gap of 8, and each thousand of prior earnings is worth about a
+thousand a year later. So about $1 \times 8 = 8$ of the difference of 10
+was there before the course began. Subtract it and 2 is left.
+
+That subtraction is covariate adjustment. We call the gap in mean prior
+earnings between the arms the **imbalance**. The adjusted estimate is the
+difference in means minus the imbalance times the slope of later earnings
+on prior earnings. A regression of earnings on the course and prior
+earnings does the same thing, with the slope estimated from the data.
+
+Four of eight workers can be chosen in 70 ways. We compute both estimates
+for every one of them.
+
+```{python}
+#| label: eight-assignments
+from itertools import combinations
+
+w8_x = w8["prior"].to_numpy(float)
+w8_y0 = w8["without course"].to_numpy(float)
+w8_y1 = w8["with course"].to_numpy(float)
+
+w8_rows = []
+for treated in combinations(range(8), 4):
+    w8_a = np.zeros(8)
+    w8_a[list(treated)] = 1
+    w8_y = np.where(w8_a == 1, w8_y1, w8_y0)
+    diff = w8_y[w8_a == 1].mean() - w8_y[w8_a == 0].mean()
+    imbalance = w8_x[w8_a == 1].mean() - w8_x[w8_a == 0].mean()
+    coef = np.linalg.lstsq(np.column_stack([np.ones(8), w8_a, w8_x]), w8_y,
+                           rcond=None)[0]
+    w8_rows.append({"treated": "".join(str(i + 1) for i in treated),
+                    "imbalance": imbalance, "difference in means": diff,
+                    "slope": coef[2], "adjusted": coef[1]})
+w8_all = pd.DataFrame(w8_rows).set_index("treated")
+
+print(w8_all.loc[["5678", "1368", "1234"]].round(2))
+print()
+print(w8_all[["difference in means", "adjusted"]].agg(["mean", "std", "min", "max"])
+      .round(2))
+```
+
+The first row is the draw just described. The second is a balanced draw,
+workers 1, 3, 6 and 8, where the difference in means is already 2. The
+third is the mirror image of the first, with the four lowest earners
+treated: the difference in means is $-6$, as if the course did harm.
+
+Over all 70 draws both estimators average exactly 2. Neither is biased.
+They differ in spread. The difference in means ranges from $-6$ to 10. The
+adjusted estimate ranges from 0 to 4, and its standard deviation is a
+quarter as large. @fig-eight-workers plots the 70 draws against their
+imbalance.
+
+```{python}
+#| label: fig-eight-workers
+#| fig-cap: "All 70 ways of treating four of eight workers. The difference in means moves one for one with the chance imbalance in prior earnings. The adjusted estimate does not."
+#| fig-alt: "Scatter plot of 70 assignments. Horizontal axis: mean prior earnings of the treated minus that of the controls, from minus 8 to 8. Grey points, the difference in means, rise along a line from minus 6 to 10. Orange points, the adjusted estimate, stay in a flat band between 0 and 4 around the true effect of 2."
+#| fig-height: 3.6
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.axhline(2, color=INK, lw=0.8, ls="--")
+ax.scatter(w8_all["imbalance"], w8_all["difference in means"], s=34,
+           color=MUTED, alpha=0.45, linewidth=0)
+ax.scatter(w8_all["imbalance"], w8_all["adjusted"], s=34, color=ORANGE,
+           alpha=0.55, linewidth=0)
+ax.text(8.3, 10, "difference\nin means", color=MUTED, va="center", fontsize=9)
+ax.text(8.3, 3.2, "adjusted", color=ORANGE, va="center", fontsize=9)
+ax.text(8.3, 1.4, "true effect, 2", color=INK, va="center", fontsize=9)
+ax.set_xlim(-9, 11.5)
+ax.set_xticks(range(-8, 9, 4))
+ax.set_xlabel("imbalance: mean prior earnings, treated minus control")
+ax.set_ylabel("estimate")
+fig.tight_layout()
+plt.show()
+```
+
+The grey points lie along a line with slope 1. The error of the difference
+in means is almost entirely the imbalance. The orange points are flat: once
+the imbalance is subtracted, what remains is the give or take 1 in each
+worker's earnings, which no covariate predicts. The rest of the chapter is
+this picture with a thousand workers, and one complication. With eight
+workers and a straight line the slope is easy to get right. With real data
+the form of the adjustment matters.
+
 ## The design: randomization justifies the regression, not the reverse
 
 A regression is usually introduced as a model: the outcome is a linear
@@ -91,6 +206,212 @@ and covariates.
 3. **Precision.** The variance of the adjusted estimate depends on how much
    of the outcome the covariates predict, and on the form of the adjustment.
 
+### Why the coefficient on treatment does not move
+
+The eight workers showed what the regression with a covariate computes.
+For one covariate it is an identity, true in every dataset:
+
+$$
+\hat\tau_{\text{adjusted}}
+= (\bar Y_1 - \bar Y_0) - \hat\beta\,(\bar X_1 - \bar X_0) .
+$$
+
+Read aloud: the adjusted estimate is the difference in mean outcomes,
+minus the slope on the covariate times the difference in mean covariates.
+$\hat\beta$ is the coefficient on $X$ in the same regression.
+
+The second fact follows from the last factor. $X$ was fixed before the
+draw, and the draw takes no notice of it, so the treated are a random
+sample of the $X$ values in the experiment and so are the controls.
+$\bar X_1 - \bar X_0$ is positive in some draws and negative in others and
+averages zero. The correction term therefore averages close to zero whatever
+$\hat\beta$ is. The slope can come from a line that fits earnings badly. It
+can be the wrong slope. The adjusted estimate still centres on the same
+average effect as the difference in means. This is what randomization
+buys: the regression is used as arithmetic, and its model is not needed.
+
+Without randomization the argument stops at the second sentence. If workers
+choose the course, $\bar X_1 - \bar X_0$ does not average zero, the
+correction term is not noise, and whether the slope is right starts to
+matter. The last section of this chapter returns to that.
+
+### Where the precision comes from
+
+A difference in means is compared against the spread of the outcome inside
+each arm. With a constant effect and arms of $n_1$ and $n_0$ workers its
+variance is close to
+
+$$
+\operatorname{Var}(\bar Y_1 - \bar Y_0) \approx S^2 \left( \frac{1}{n_1} + \frac{1}{n_0} \right),
+$$
+
+where $S^2$ is the variance of earnings among workers in the same arm.
+Workers differ in earnings mostly because they differed the year before.
+That part of $S^2$ is known in advance and has nothing to do with the
+course. Adjustment replaces each worker's earnings by earnings minus the
+part predicted from prior earnings, and compares the arms on what is left.
+
+```{python}
+#| label: fig-residual-spread
+#| fig-cap: "One randomization of the constant-effect population, 500 workers in each arm. Left: earnings after. Right: the same earnings minus the part predicted by prior earnings. The gap between the arm means is about the same in both panels; the spread it has to be seen against is not."
+#| fig-alt: "Two panels of jittered points by arm, no course and course, on the same vertical scale. In the left panel earnings range from about 5 to 60 in both arms. In the right panel the adjusted earnings lie in a much narrower band. Horizontal bars mark the arm means, about two thousand dollars apart in both panels."
+#| fig-height: 3.8
+rng_spread = np.random.default_rng(61)
+c_prior, c_y0, c_y1 = constant
+c_a = np.zeros(len(c_prior), int)
+c_a[rng_spread.choice(len(c_prior), 500, replace=False)] = 1
+c_y = np.where(c_a == 1, c_y1, c_y0)
+c_x = c_prior - c_prior.mean()
+c_beta = np.linalg.lstsq(np.column_stack([np.ones(len(c_x)), c_a, c_x]), c_y,
+                         rcond=None)[0]
+c_resid = c_y - c_beta[2] * c_x
+
+fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.8), sharey=True)
+jitter = rng_spread.uniform(-0.28, 0.28, len(c_y))
+spread_rows = {}
+for ax, values, title in zip(
+        axes, [c_y, c_resid],
+        ["Earnings after", "Earnings after, minus the part\npredicted by prior earnings"]):
+    for arm, colour in ((0, BLUE), (1, ORANGE)):
+        v = values[c_a == arm]
+        ax.scatter(arm + jitter[c_a == arm], v, s=5, color=colour, alpha=0.3,
+                   linewidth=0)
+        ax.plot([arm - 0.36, arm + 0.36], [v.mean()] * 2, color=INK, lw=1.6)
+        ax.text(arm, 62, f"SD {v.std(ddof=1):.1f}", ha="center", color=colour,
+                fontsize=9)
+    spread_rows["adjusted" if values is c_resid else "earnings after"] = [
+        values[c_a == 1].mean() - values[c_a == 0].mean(),
+        values[c_a == 0].std(ddof=1), values[c_a == 1].std(ddof=1)]
+    ax.set_xticks([0, 1])
+    ax.set_xticklabels(["no course", "course"])
+    ax.set_xlim(-0.6, 1.6)
+    ax.set_ylim(0, 66)
+    ax.set_title(title, loc="left", color=INK, fontsize=10)
+axes[0].set_ylabel("$000")
+fig.tight_layout()
+plt.show()
+
+pd.DataFrame(spread_rows, index=["difference in arm means", "SD, no course",
+                                 "SD, course"]).T.round(2)
+```
+
+@fig-residual-spread shows one draw. The black bars are the arm means. In
+the left panel they are separated by the difference in means, and each
+sits in a cloud with a standard deviation of about 7. In the right panel
+the bars are separated by the adjusted estimate, and the clouds have a
+standard deviation of about 3. The treatment effect is the same size in
+both panels. The noise around it has been cut by more than half.
+
+The share of $S^2$ that the covariate accounts for is the $R^2$ of a
+regression of the outcome on the covariate within an arm. What is left is
+$1 - R^2$ of it, and with a constant effect
+
+$$
+\operatorname{Var}(\hat\tau_{\text{adjusted}}) \approx (1 - R^2)\,
+\operatorname{Var}(\bar Y_1 - \bar Y_0) .
+$$
+
+The variance falls by the share of the outcome that the covariate
+predicts. A covariate with $R^2 = 0.75$ halves the standard error, which is
+worth as much as four times the sample. One with $R^2 = 0.05$ lowers the
+standard error by under 3 per cent.
+
+::: {.callout-note title="Intuition"}
+To learn whether a diet works, we could weigh two groups of people at the
+end and compare. People's weights differ by tens of kilograms, and a diet
+moves them by two or three. Or we could weigh everyone at the start as
+well and compare how much each group changed. The second comparison is
+against the variation in weight *change*, which is far smaller. Covariate
+adjustment is the second comparison, with the slope on the starting value
+estimated instead of set to one.
+:::
+
+::: {.interactive}
+**Try it: how much a covariate is worth.** The slider sets the $R^2$ of
+the covariate. Watch the ratio of the two variances against $1 - R^2$.
+
+The figure randomizes 200 workers 2,000 times, 100 to each arm. Earnings
+have a standard deviation of 7 and the course adds 2 for everyone. Grey is
+the difference in means over the 2,000 draws; blue is the estimate
+adjusted for the covariate.
+
+```{ojs}
+//| echo: false
+viewof r2_R2 = Inputs.range([0, 0.95], {value: 0.8, step: 0.05, label: "R² of the covariate"})
+```
+
+```{ojs}
+//| echo: false
+r2_sim = {
+  const g = rng(606), n = 200, reps = 2000, sdY = 7, effect = 2;
+  let x = Array.from({length: n}, () => g.normal());
+  let e = Array.from({length: n}, () => g.normal());
+  const mx = mean(x), sx = sd(x);
+  x = x.map(v => (v - mx) / sx);
+  const me = mean(e);
+  const bex = d3.sum(e, (v, i) => (v - me) * x[i]) / d3.sum(x, v => v * v);
+  e = e.map((v, i) => v - me - bex * x[i]);
+  const se = sd(e);
+  e = e.map(v => v / se);
+  const y0 = x.map((v, i) => 20 + sdY * (Math.sqrt(r2_R2) * v + Math.sqrt(1 - r2_R2) * e[i]));
+  const raw = [], adj = [];
+  for (let r = 0; r < reps; r++) {
+    const a = g.choose(n, n / 2);
+    const s = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]];
+    for (let i = 0; i < n; i++) {
+      const y = y0[i] + effect * a[i], t = s[a[i]];
+      t[0] += 1; t[1] += x[i]; t[2] += y; t[3] += x[i] * y; t[4] += x[i] * x[i];
+    }
+    let sxy = 0, sxx = 0;
+    for (const t of s) {
+      sxy += t[3] - t[1] * t[2] / t[0];
+      sxx += t[4] - t[1] * t[1] / t[0];
+    }
+    const d = s[1][2] / s[1][0] - s[0][2] / s[0][0];
+    const dx = s[1][1] / s[1][0] - s[0][1] / s[0][0];
+    raw.push(d);
+    adj.push(d - (sxy / sxx) * dx);
+  }
+  return {raw, adj, seRaw: sd(raw), seAdj: sd(adj)};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290, marginLeft: 50,
+  x: {domain: [-1.5, 5.5], label: "estimate of the effect, $000"},
+  y: {domain: [0, 400], label: "randomizations"},
+  marks: [
+    Plot.rectY(r2_sim.raw, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-1.5, 5.51, 0.1), fill: MUTED, fillOpacity: 0.6})),
+    Plot.rectY(r2_sim.adj, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-1.5, 5.51, 0.1), fill: BLUE, fillOpacity: 0.6})),
+    Plot.ruleX([2], {strokeDasharray: "4,3"}),
+    Plot.ruleY([0]),
+    Plot.text([{x: -1.4, y: 380, t: "difference in means"}], {x: "x", y: "y", text: "t", fill: MUTED, textAnchor: "start", fontWeight: "bold"}),
+    Plot.text([{x: -1.4, y: 350, t: "adjusted for the covariate"}], {x: "x", y: "y", text: "t", fill: BLUE, textAnchor: "start", fontWeight: "bold"}),
+    Plot.text([{x: 2.08, y: 390, t: "true effect"}], {x: "x", y: "y", text: "t", textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>SE, difference in means</small><b>${r2_sim.seRaw.toFixed(3)}</b></div>
+<div><small>SE, adjusted</small><b>${r2_sim.seAdj.toFixed(3)}</b></div>
+<div><small>variance ratio</small><b>${((r2_sim.seAdj / r2_sim.seRaw) ** 2).toFixed(3)}</b></div>
+<div><small>1 − R²</small><b>${(1 - r2_R2).toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+Both histograms stay centred on the true effect at every setting. Only
+the width of the blue one changes. At $R^2 = 0$ the two coincide, and the
+adjusted estimate is slightly the worse of the two, because it spends a
+degree of freedom estimating a slope that is zero.
+
+### The form of the adjustment
+
 The third point needs care. Freedman (2008) showed that the usual
 regression, $Y$ on $A$ and $X$, can be *less* precise than the difference in
 means when the two arms differ in size and the effect varies with $X$, and
@@ -105,11 +426,88 @@ $$
 and use a robust standard error. In large samples the coefficient $\tau$ is
 then at least as precise as the difference in means, whatever the truth.
 
+Read aloud: earnings are a line in prior earnings with its own intercept
+and its own slope in each arm. $\beta$ is the slope among the controls,
+$\beta + \gamma$ the slope among the treated, and $\tau$ the vertical gap
+between the two lines at the point where $X$ equals its mean. The additive
+regression is this one with $\gamma$ set to zero, so the two lines are
+forced to be parallel.
+
+Each piece buys something. The interaction lets the adjustment in each arm
+use that arm's own slope, which is what removes Freedman's loss of
+precision. The centring makes $\tau$ the gap at the average worker instead
+of the gap at a worker with $X = 0$; the next section shows that the gap at
+the average is the average gap. The robust standard error is valid whether
+or not the two lines describe earnings well.
+
 So the logic runs from the design to the regression. Randomization makes
 the regression a valid way to compute an average effect. The regression
 does not make a comparison causal.
 
 ## Doing it by hand: OLS as a difference in means, and the interacted (Lin) adjustment
+
+### OLS on a treatment dummy
+
+Take the eight workers again and treat workers 2, 5, 7 and 8. Plot
+earnings against the treatment indicator, which is 0 or 1, and fit a line
+by least squares.
+
+```{python}
+#| label: fig-dummy-line
+#| fig-cap: "Eight workers, four treated. The least-squares line through a cloud at 0 and a cloud at 1 passes through the two group means, so its slope is the difference in means."
+#| fig-alt: "Earnings on the vertical axis against a treatment indicator that takes the values 0 and 1. Four blue points sit above 0 with mean 15 and four orange points above 1 with mean 21. A straight line joins the two means; its intercept is 15 and its slope is 6."
+#| fig-height: 3.4
+d8_a = np.isin(np.arange(1, 9), [2, 5, 7, 8]).astype(int)
+d8_y = np.where(d8_a == 1, w8_y1, w8_y0)
+d8_slope, d8_intercept = np.polyfit(d8_a, d8_y, 1)
+d8_m0, d8_m1 = d8_y[d8_a == 0].mean(), d8_y[d8_a == 1].mean()
+
+fig, ax = plt.subplots(figsize=(7, 3.4))
+for arm, colour in ((0, BLUE), (1, ORANGE)):
+    ax.scatter(np.full(4, arm), d8_y[d8_a == arm], s=28, color=colour, alpha=0.7)
+ax.plot([-0.15, 1.15], [d8_intercept - 0.15 * d8_slope,
+                        d8_intercept + 1.15 * d8_slope], color=INK, lw=1.4)
+ax.scatter([0, 1], [d8_m0, d8_m1], s=150, facecolor="none", edgecolor=INK,
+           linewidth=1.3, zorder=3)
+ax.plot([0, 1, 1], [d8_m0, d8_m0, d8_m1], color=MUTED, lw=0.9, ls=":")
+ax.text(-0.06, d8_m0 + 0.2, f"mean {d8_m0:.0f}", ha="right", color=BLUE, fontsize=9)
+ax.text(1.06, d8_m1 - 1.0, f"mean {d8_m1:.0f}", ha="left", color=ORANGE, fontsize=9)
+ax.text(1.03, (d8_m0 + d8_m1) / 2 - 0.6, f"slope {d8_slope:.0f}", color=INK,
+        fontsize=9)
+ax.set_xticks([0, 1])
+ax.set_xticklabels(["0: no course", "1: course"])
+ax.set_xlim(-0.5, 1.5)
+ax.set_xlabel("treatment indicator $A$")
+ax.set_ylabel("earnings after")
+fig.tight_layout()
+plt.show()
+print(f"intercept {d8_intercept:.2f}, slope {d8_slope:.2f}; "
+      f"group means {d8_m0:.2f} and {d8_m1:.2f}")
+```
+
+In @fig-dummy-line the line goes through the two open circles, the group
+means. It has to. The regression chooses an intercept $\alpha$ and a slope
+$\tau$ to make the sum of squared vertical distances as small as possible:
+
+$$
+\sum_{i:\,A_i = 0} (Y_i - \alpha)^2 \;+\; \sum_{i:\,A_i = 1} \bigl(Y_i - (\alpha + \tau)\bigr)^2 .
+$$
+
+The first sum involves only the controls and one number, $\alpha$. The
+number closest in squared distance to a set of values is their mean, so
+$\hat\alpha = \bar Y_0$. The second sum involves only the treated and the
+number $\alpha + \tau$, so $\hat\alpha + \hat\tau = \bar Y_1$. Both can be
+satisfied at once, and
+
+$$
+\hat\tau = \bar Y_1 - \bar Y_0 .
+$$
+
+A line has two free numbers and there are two groups, so the line can hit
+both means exactly. No linearity is being assumed, because between 0 and 1
+there are no data for the line to be wrong about. Here the controls
+average 15, the treated 21, and the slope is 6. One treated worker earns
+exactly 21 and sits inside the circle.
 
 ### One draw
 
@@ -138,6 +536,74 @@ one_draw = pd.DataFrame(
 print(f"true average effect: {np.mean(y1 - y0):.3f}")
 one_draw.round(3)
 ```
+
+The first row is a regression on a dummy, so it should be the difference
+in means with Neyman's standard error. The second should obey the identity
+of the previous section. We check both by hand.
+
+```{python}
+#| label: one-draw-check
+od_t = exp[exp.course == 1]
+od_c = exp[exp.course == 0]
+od_diff = od_t["earnings"].mean() - od_c["earnings"].mean()
+od_neyman = np.sqrt(od_t["earnings"].var() / len(od_t)
+                    + od_c["earnings"].var() / len(od_c))
+od_imbalance = od_t["prior"].mean() - od_c["prior"].mean()
+od_slope = additive.params["prior"]
+
+print(f"difference in means        {od_diff:.6f}   "
+      f"regression on course {unadjusted.params['course']:.6f}")
+print(f"Neyman standard error      {od_neyman:.6f}   "
+      f"HC2                  {unadjusted.std_errors['course']:.6f}")
+print(f"imbalance in prior earnings {od_imbalance:.3f}, "
+      f"common slope {od_slope:.3f}")
+print(f"difference - slope x imbalance = {od_diff - od_slope * od_imbalance:.6f}   "
+      f"additive coefficient {additive.params['course']:.6f}")
+```
+
+The regression on the dummy and the difference in means agree to the last
+digit, and so do HC2 and Neyman's formula. In this draw the treated had
+earned 0.32 thousand less than the controls the year before. The additive
+regression puts a slope of 0.64 on prior earnings, so it adds
+$0.64 \times 0.32 = 0.21$ to the difference in means and reports 2.05. The
+interacted regression reports 1.74. Against a true effect of 1.81 the
+three estimates are 1.84, 2.05 and 1.74, and one draw cannot rank them.
+Their standard errors, 0.44, 0.63 and 0.26, suggest a ranking, which the
+simulation below confirms.
+
+### What HC2 measures
+
+A standard error is an estimate of the standard deviation of the estimate
+over repeated randomizations. Neyman's formula for the difference in means
+is
+
+$$
+\widehat{\operatorname{se}} = \sqrt{\frac{s_1^2}{n_1} + \frac{s_0^2}{n_0}} ,
+$$
+
+with $s_1^2$ and $s_0^2$ the sample variances of the outcome in each arm.
+It lets the two arms have different spreads. The classical regression
+standard error does not: it pools all the residuals into one variance and
+applies it to both arms. When the arms differ in spread and in size, the
+pooled number is dominated by the larger arm and is wrong for the smaller.
+
+Robust standard errors drop the pooling. They use each unit's own squared
+residual. HC2 divides each squared residual by one minus the unit's
+**leverage**, a number between 0 and 1 that measures how much that unit
+pulls the fitted line towards itself. In a regression on a dummy the
+leverage of a unit is one over the size of its arm, and the HC2 formula
+reduces to Neyman's exactly: dividing by $1 - 1/n_a$ turns the mean
+squared residual of an arm into its sample variance $s_a^2$, with
+$n_a - 1$ in the denominator. HC1, the default behind `robust` in Stata, multiplies everything
+by $n/(n-k)$ instead, with $k$ the number of coefficients. It is close to
+HC2 in large samples and not identical.
+
+With covariates in the regression, HC2 applies the same idea to the
+residuals from the fitted lines. Those residuals are smaller than the
+deviations from the arm means, which is how the standard error learns
+about the precision that adjustment bought.
+
+### A line for each arm
 
 The interacted regression has another reading, which will matter later in
 the book. Fit one regression of earnings on prior earnings among the
@@ -192,6 +658,82 @@ axes[0].set_ylabel("earnings after, $000")
 fig.tight_layout()
 plt.show()
 ```
+
+In the left panel the data say that the orange cloud slopes down and the
+blue one slopes up, and the regression is not allowed to listen. In the
+right panel each arm has its own line. The vertical gap between the lines
+is the predicted effect of the course for a worker with those prior
+earnings. It is large and positive at the left and negative at the right.
+
+### Why the covariate is centred
+
+With two lines that are not parallel, "the gap between the lines" is not
+one number. The coefficient on the course in an interacted regression is
+the gap at the point where the covariate is zero. Which point that is
+depends on how the covariate is coded.
+
+```{python}
+#| label: fig-centring
+#| fig-cap: "The two fitted lines of @fig-lines, extended to zero. The coefficient on the course is the gap between the lines where the covariate equals zero: at nobody's prior earnings if the covariate is left as it is, at the average worker's if it is centred."
+#| fig-alt: "Two straight lines against prior earnings from 0 to 45. The blue no-course line rises and the orange course line falls, crossing near 15. A long vertical segment at prior earnings of zero marks a gap of about 23. A short vertical segment at the mean of prior earnings, about 14, marks a gap of about 1.7. Small ticks along the bottom show where the 1,000 workers are; none are at zero."
+#| fig-height: 3.6
+cen_grid = np.linspace(0, exp["prior"].max(), 50)
+cen_mean = exp["prior"].mean()
+
+
+def cen_gap(x):
+    return np.polyval(fit1, x) - np.polyval(fit0, x)
+
+
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.plot(cen_grid, np.polyval(fit0, cen_grid), color=BLUE, lw=2)
+ax.plot(cen_grid, np.polyval(fit1, cen_grid), color=ORANGE, lw=2)
+ax.plot(exp["prior"], np.full(len(exp), 1.0), "|", color=MUTED, ms=5, alpha=0.3)
+for x, label, dx, ha in ((0.0, "gap at prior = 0", 0.7, "left"),
+                         (cen_mean, "gap at the mean", 0.7, "left")):
+    ax.plot([x, x], [np.polyval(fit0, x), np.polyval(fit1, x)], color=INK, lw=1.6,
+            marker="_", ms=8)
+    ax.text(x + dx, 18.5 if x == 0 else 28.5,
+            f"{label}\n{cen_gap(x):.2f}", color=INK, fontsize=9, ha=ha, va="center")
+ax.text(cen_grid[-1], np.polyval(fit0, cen_grid[-1]) + 1.5, "no course",
+        color=BLUE, ha="right", fontsize=9)
+ax.text(cen_grid[-1], np.polyval(fit1, cen_grid[-1]) + 2.5, "course",
+        color=ORANGE, ha="right", fontsize=9)
+ax.set_xlim(-1.5, cen_grid[-1] + 1)
+ax.set_ylim(0, None)
+ax.set_xlabel("prior earnings, $000")
+ax.set_ylabel("earnings after, $000")
+fig.tight_layout()
+plt.show()
+
+uncentred = sp.regress("earnings ~ course + prior + course:prior", exp,
+                       robust="hc2")
+print(f"coefficient on course, prior not centred: {uncentred.params['course']:.3f}"
+      f"   gap at prior = 0: {cen_gap(0.0):.3f}")
+print(f"coefficient on course, prior centred    : {interacted.params['course']:.3f}"
+      f"   gap at the mean : {cen_gap(cen_mean):.3f}")
+print(f"average of the 1,000 gaps               : {cen_gap(exp['prior']).mean():.3f}")
+```
+
+Left as it is, the covariate gives a coefficient on the course of 22.9.
+That is the predicted effect of the course on a worker who earned nothing
+the year before. The ticks along the bottom of @fig-centring show where
+the workers are, and none of them is there. Centred, the covariate gives
+1.74, the gap at the mean of prior earnings.
+
+The gap at the mean is also the mean of the gaps. The gap between two
+straight lines is itself a straight line in $X$, and the average of a
+straight line over a set of points is its value at their average:
+
+$$
+\frac{1}{n} \sum_i \bigl( \hat\tau + \hat\gamma\,(X_i - \bar X) \bigr) = \hat\tau .
+$$
+
+The last line of the output confirms it: the 1,000 predicted effects, one
+per worker, average 1.74. This is why the centred coefficient estimates
+the average treatment effect and the uncentred one does not. The two
+regressions fit the same two lines. They differ only in where the gap is
+read off.
 
 ### Many draws
 
@@ -257,6 +799,120 @@ less than half its unadjusted value, and the two forms of adjustment are the
 same. No estimator is biased. This is the case people have in mind when
 they add covariates.
 
+The size of the gain is what $1 - R^2$ predicts.
+
+```{python}
+#| label: r2-check
+r2_y0 = np.corrcoef(constant[0], constant[1])[0, 1] ** 2
+r2_y1 = np.corrcoef(constant[0], constant[2])[0, 1] ** 2
+tab = results[("constant", 500)][0]
+ratio = tab.loc["interacted (Lin)", "true SE"] / tab.loc["difference in means", "true SE"]
+print(f"R-squared of prior earnings: {r2_y0:.3f} without the course, "
+      f"{r2_y1:.3f} with it")
+print(f"predicted ratio of standard errors, sqrt(1 - R2): "
+      f"{np.sqrt(1 - (r2_y0 + r2_y1) / 2):.3f}")
+print(f"ratio in the simulation: {ratio:.3f}")
+```
+
+Prior earnings account for nearly 80 per cent of the variance of later
+earnings in this population. The formula predicts an adjusted standard
+error 0.46 times the unadjusted one. The simulation gives 0.45.
+
+The eight workers showed where the noise in the difference in means comes
+from. The same thing can be watched in the thousand. We draw 300 more
+randomizations of the constant-effect population and keep, for each, the
+imbalance in prior earnings and the error of both estimates.
+
+```{python}
+#| label: imbalance-draws
+rng_imb = np.random.default_rng(62)
+ib_x = constant[0] - constant[0].mean()
+ib_truth = np.mean(constant[2] - constant[1])
+ib = {"imb": [], "raw": [], "adj": []}
+for _ in range(300):
+    ib_a = np.zeros(len(ib_x))
+    ib_a[rng_imb.choice(len(ib_x), 500, replace=False)] = 1
+    ib_y = np.where(ib_a == 1, constant[2], constant[1])
+    ib_coef = np.linalg.lstsq(np.column_stack([np.ones(len(ib_x)), ib_a, ib_x]),
+                              ib_y, rcond=None)[0]
+    ib["imb"].append(ib_x[ib_a == 1].mean() - ib_x[ib_a == 0].mean())
+    ib["raw"].append(ib_y[ib_a == 1].mean() - ib_y[ib_a == 0].mean() - ib_truth)
+    ib["adj"].append(ib_coef[1] - ib_truth)
+ib = {k: np.round(v, 3).tolist() for k, v in ib.items()}
+ojs_define(imb_draws=ib)
+
+print(f"correlation of the imbalance with the error of the difference in means: "
+      f"{np.corrcoef(ib['imb'], ib['raw'])[0, 1]:.2f}")
+print(f"correlation of the imbalance with the error of the adjusted estimate : "
+      f"{np.corrcoef(ib['imb'], ib['adj'])[0, 1]:.2f}")
+print(f"standard deviation of the errors: {np.std(ib['raw']):.3f} and "
+      f"{np.std(ib['adj']):.3f}")
+```
+
+::: {.interactive}
+**Try it: one randomization after another.** Press Play or drag the slider
+to add draws, and compare the shape of the two clouds.
+
+Each point is one of the 300 randomizations. Its horizontal position is
+the chance imbalance in prior earnings; its height is how far the estimate
+landed from the true effect. The newest draw is circled in both panels: it
+has the same imbalance in each, and a different error.
+
+```{ojs}
+//| echo: false
+viewof imb_k = scrubber(d3.range(1, 301), {label: "Randomizations", delay: 70, initial: 59})
+```
+
+```{ojs}
+//| echo: false
+imb_rows = d3.range(imb_k).flatMap(i => [
+  {i, imb: imb_draws.imb[i], err: imb_draws.raw[i], est: "difference in means"},
+  {i, imb: imb_draws.imb[i], err: imb_draws.adj[i], est: "adjusted for prior earnings"}
+])
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 320, marginLeft: 50,
+  fx: {domain: ["difference in means", "adjusted for prior earnings"], label: null},
+  x: {domain: [-1.5, 1.5], label: "imbalance in prior earnings, treated minus control, $000"},
+  y: {domain: [-1.5, 1.5], label: "estimate minus true effect, $000", grid: true},
+  marks: [
+    Plot.frame({strokeOpacity: 0.25}),
+    Plot.ruleY([0]),
+    Plot.dot(imb_rows, {fx: "est", x: "imb", y: "err", r: 2.5, fillOpacity: 0.6,
+      fill: d => d.est === "difference in means" ? MUTED : BLUE}),
+    Plot.dot(imb_rows.slice(-2), {fx: "est", x: "imb", y: "err", r: 7, stroke: GREEN, strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+imb_stat = {
+  const raw = imb_draws.raw.slice(0, imb_k), adj = imb_draws.adj.slice(0, imb_k);
+  const fmt = v => imb_k < 3 ? "–" : v.toFixed(3);
+  return html`<div class="book-readout">
+<div><small>randomizations</small><b>${imb_k}</b></div>
+<div><small>SD of error, difference in means</small><b>${fmt(sd(raw))}</b></div>
+<div><small>SD of error, adjusted</small><b>${fmt(sd(adj))}</b></div>
+</div>`;
+}
+```
+:::
+
+With 60 draws the left panel already shows a line. Draws in which the
+treated happened to have higher prior earnings overestimate the effect,
+and draws in which they had lower prior earnings underestimate it. Over
+all 300 the correlation between the imbalance and the error is 0.88. In
+the right panel the cloud is flat, with a correlation of 0.01, and about
+half as tall: the standard deviations of the two errors are 0.42 and 0.20,
+close to the 0.426 and 0.191 of the 3,000 repetitions.
+
+Adjustment does not prevent imbalance. Each draw has the same imbalance in
+both panels. Adjustment removes what the imbalance does to the estimate.
+
 ```{python}
 #| label: tbl-varying
 #| tbl-cap: "Varying effect, 200 of 1,000 treated: 3,000 repetitions."
@@ -283,6 +939,148 @@ When the effect varies and the arms are unequal, the picture changes.
   other two, for the reason given in @sec-randomized-experiments: it cannot
   see the variance of the individual effects, and the interaction has
   absorbed the part of that variance that prior earnings explain.
+
+The first bullet is the surprising one. @fig-sampling-three shows what it
+looks like, and @fig-slope-choice shows why it happens. Both come from a
+fresh set of randomizations of the same population.
+
+```{python}
+#| label: slope-draws
+def slope_draws(population, n_treated, reps, seed):
+    """Per draw: difference in means, imbalance, the pooled slope, Lin's estimate."""
+    gen = np.random.default_rng(seed)
+    x_all, y0_all, y1_all = population
+    xc_all = x_all - x_all.mean()
+    rows = np.empty((reps, 4))
+    for r in range(reps):
+        t = np.zeros(len(xc_all), bool)
+        t[gen.choice(len(xc_all), n_treated, replace=False)] = True
+        x1, x0, ya, yb = xc_all[t], xc_all[~t], y1_all[t], y0_all[~t]
+        s1xy = ((x1 - x1.mean()) * (ya - ya.mean())).sum()
+        s0xy = ((x0 - x0.mean()) * (yb - yb.mean())).sum()
+        s1xx, s0xx = ((x1 - x1.mean())**2).sum(), ((x0 - x0.mean())**2).sum()
+        diff = ya.mean() - yb.mean()
+        lin_est = diff - s1xy / s1xx * x1.mean() + s0xy / s0xx * x0.mean()
+        rows[r] = diff, x1.mean() - x0.mean(), (s1xy + s0xy) / (s1xx + s0xx), lin_est
+    out = pd.DataFrame(rows, columns=["diff", "imbalance", "pooled slope", "lin"])
+    out["additive"] = out["diff"] - out["pooled slope"] * out["imbalance"]
+    return out
+
+
+sd200 = slope_draws(varying, 200, 3000, seed=63)
+sd500 = slope_draws(varying, 500, 3000, seed=64)
+vary_truth = np.mean(varying[2] - varying[1])
+```
+
+```{python}
+#| label: fig-sampling-three
+#| fig-cap: "Varying effect, 200 of 1,000 treated: the three estimates over 3,000 randomizations. All three are centred on the true effect. A standard error is the width of one of these histograms."
+#| fig-alt: "Three histograms stacked vertically on a common horizontal axis from 0 to 3.6. The difference in means is a bell around 1.8 with standard deviation about 0.3. The additive adjustment is centred at the same place and about twice as wide. The interacted adjustment is the narrowest. A dashed vertical line marks the true effect in each."
+#| fig-height: 4.4
+fig, axes = plt.subplots(3, 1, figsize=(7, 4.4), sharex=True, sharey=True)
+bins = np.linspace(0, 3.6, 73)
+for ax, column, label, colour in zip(
+        axes, ["diff", "additive", "lin"],
+        ["difference in means", "additive adjustment", "interacted (Lin)"],
+        [MUTED, ORANGE, BLUE]):
+    ax.hist(sd200[column], bins=bins, color=colour, alpha=0.85)
+    ax.axvline(vary_truth, color=INK, lw=0.9, ls="--")
+    ax.text(0.01, 0.78, f"{label}\nSD {sd200[column].std():.2f}",
+            transform=ax.transAxes, color=colour, fontsize=9, va="center")
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+axes[0].text(vary_truth + 0.04, axes[0].get_ylim()[1] * 0.9, "true effect",
+             color=INK, fontsize=9)
+axes[2].set_xlabel("estimate, $000")
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-sampling-three none of the three histograms is off centre. The
+additive adjustment is not biased. It is noisy: the estimate from any one
+experiment is likelier to be far from the truth than if the covariate had
+been ignored.
+
+The reason is the slope. Every adjustment of this kind subtracts some
+slope $b$ times the imbalance from the difference in means. The difference
+in means uses $b = 0$. The additive regression uses the slope of a line
+fitted to both arms at once. We can ask what any other $b$ would have
+done, because the 3,000 differences and imbalances are already in hand.
+
+```{python}
+#| label: fig-slope-choice
+#| fig-cap: "Standard error of the estimate 'difference in means minus b times the imbalance', as a function of the common slope b. With 200 treated the additive regression chooses a slope far from the best one, and further from it than zero is. With 500 treated it chooses the best one."
+#| fig-alt: "Two panels, 200 of 1,000 treated and 500 of 1,000 treated. Each shows a U-shaped curve of standard error against the slope b from minus 1.2 to 1.2. In the left panel the minimum is near b equal to minus 0.3; a grey point at b equal to 0 sits a little above the minimum and an orange point near b equal to 0.6 sits far up the right arm of the curve. In the right panel the minimum is near b equal to 0.15 and the orange point sits on it."
+#| fig-height: 3.6
+slopes = np.linspace(-1.2, 1.2, 121)
+beta1 = np.polyfit(varying[0], varying[2], 1)[0]
+beta0 = np.polyfit(varying[0], varying[1], 1)[0]
+
+fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.6), sharey=True)
+slope_rows = {}
+for ax, draws, n_treated in zip(axes, [sd200, sd500], [200, 500]):
+    curve = [np.std(draws["diff"] - b_ * draws["imbalance"]) for b_ in slopes]
+    pooled = draws["pooled slope"].mean()
+    best = (1 - n_treated / 1000) * beta1 + n_treated / 1000 * beta0
+    ax.plot(slopes, curve, color=INK, lw=1.5)
+    ax.axhline(draws["lin"].std(), color=BLUE, lw=1, ls="--")
+    ax.scatter([0], [draws["diff"].std()], color=MUTED, s=45, zorder=3)
+    ax.scatter([pooled], [draws["additive"].std()], color=ORANGE, s=45, zorder=3)
+    ax.annotate("difference\nin means", (0, draws["diff"].std()), (0.0, 0.62),
+                color=MUTED, fontsize=9, ha="center",
+                arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.7))
+    ax.annotate("additive", (pooled, draws["additive"].std()), (pooled, 0.9),
+                color=ORANGE, fontsize=9, ha="center",
+                arrowprops=dict(arrowstyle="-", color=ORANGE, lw=0.7))
+    ax.text(-1.15, draws["lin"].std() - 0.045, "interacted (Lin)", color=BLUE,
+            fontsize=9)
+    ax.set_title(f"{n_treated} of 1,000 treated", loc="left", color=INK, fontsize=10)
+    ax.set_xlabel("common slope $b$")
+    ax.set_ylim(0, 1.0)
+    slope_rows[f"{n_treated} treated"] = [pooled, best,
+                                         slopes[int(np.argmin(curve))]]
+axes[0].set_ylabel("standard error, $000")
+fig.tight_layout()
+plt.show()
+
+print(f"slope of earnings on prior earnings: {beta1:.2f} with the course, "
+      f"{beta0:.2f} without")
+pd.DataFrame(slope_rows, index=["slope the additive regression uses",
+                                "best common slope, formula",
+                                "best common slope, simulation"]).round(2)
+```
+
+In @fig-slope-choice the curve is the standard error for every possible
+common slope. With 200 treated the best slope is about $-0.3$, and zero is
+not far from it. The additive regression uses 0.59, three times as far
+from the best slope as zero is, and it pays for it. With 500 treated the
+regression's slope and the best slope are both 0.14, and nothing is lost.
+
+The best common slope is an average of the slopes in the two arms, with
+the weights crossed:
+
+$$
+b^{*} = \frac{n_0}{n}\,\beta_1 + \frac{n_1}{n}\,\beta_0 ,
+$$
+
+where $\beta_1$ is the slope of earnings on prior earnings with the course
+and $\beta_0$ the slope without it. The treated arm's slope is weighted by
+the control arm's share. With 200 treated that is
+$0.8 \times (-0.61) + 0.2 \times 0.89 = -0.31$.
+
+The weights are crossed because the small arm carries most of the
+imbalance. If the 200 treated have mean prior earnings 1 above the mean of
+all 1,000, the 800 controls must be 0.25 below it. The treated mean of
+earnings is then off by $\beta_1 \times 1$ and the control mean by
+$\beta_0 \times (-0.25)$, and a single correction for both should lean
+towards $\beta_1$. Least squares leans the other way. It fits one slope to
+1,000 points, 800 of them controls, and lands near
+$0.8 \times 0.89 + 0.2 \times (-0.61) = 0.59$. With equal arms the two
+weightings coincide, which is why the additive regression is safe there.
+
+The interacted regression does not have to choose. It corrects each arm's
+mean with that arm's own slope. Its standard error, the dashed line, is at
+the bottom of the curve in both panels.
 
 @fig-precision collects the true standard errors from all four settings.
 
@@ -318,6 +1116,97 @@ With equal arms the additive adjustment is safe even when the effect
 varies. The trouble needs both ingredients, unequal arms and an effect that
 varies with the covariate. Unequal arms are common, so the interacted form
 is the better default.
+
+::: {.interactive}
+**Try it: when the additive adjustment hurts.** The sliders set the share
+of workers treated and the slope of earnings on prior earnings with the
+course.
+
+The figure builds a population of 1,000 workers by the recipe of this
+chapter and randomizes it 1,000 times. Without the course, earnings rise
+by 0.9 for each thousand of prior earnings. A slope of 0.9 with the course
+is the constant effect; $-0.6$ is the varying effect used above. The bars
+are the standard deviations of the three estimates over the 1,000 draws.
+
+```{ojs}
+//| echo: false
+viewof lin_share = Inputs.range([0.1, 0.5], {value: 0.2, step: 0.05, label: "Share treated"})
+viewof lin_slope = Inputs.range([-0.6, 0.9], {value: -0.6, step: 0.1, label: "Slope with the course"})
+```
+
+```{ojs}
+//| echo: false
+lin_sim = {
+  const g = rng(2013), n = 1000, reps = 1000, n1 = Math.round(lin_share * n);
+  const prior = Array.from({length: n}, () =>
+    -3.5 * (Math.log(1 - g.uniform()) + Math.log(1 - g.uniform()) + Math.log(1 - g.uniform()) + Math.log(1 - g.uniform())));
+  const mp = mean(prior);
+  const x = prior.map(v => v - mp);
+  const y0 = prior.map(v => 6 + 0.9 * v + g.normal(0, 3));
+  const e1 = prior.map(() => g.normal(0, 1));
+  const y1 = y0.map((v, i) => v + 2 + (lin_slope - 0.9) * (prior[i] - 14) + e1[i]);
+  const sxx = d3.sum(x, v => v * v);
+  const beta0 = d3.sum(x, (v, i) => v * y0[i]) / sxx;
+  const beta1 = d3.sum(x, (v, i) => v * y1[i]) / sxx;
+  const est = [[], [], []];
+  let pooledSum = 0;
+  for (let r = 0; r < reps; r++) {
+    const a = g.choose(n, n1);
+    const s = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]];
+    for (let i = 0; i < n; i++) {
+      const y = a[i] ? y1[i] : y0[i], t = s[a[i]];
+      t[0] += 1; t[1] += x[i]; t[2] += y; t[3] += x[i] * y; t[4] += x[i] * x[i];
+    }
+    const cxy = s.map(t => t[3] - t[1] * t[2] / t[0]);
+    const cxx = s.map(t => t[4] - t[1] * t[1] / t[0]);
+    const mx = s.map(t => t[1] / t[0]);
+    const d = s[1][2] / s[1][0] - s[0][2] / s[0][0];
+    const pooled = (cxy[0] + cxy[1]) / (cxx[0] + cxx[1]);
+    pooledSum += pooled;
+    est[0].push(d);
+    est[1].push(d - pooled * (mx[1] - mx[0]));
+    est[2].push(d - cxy[1] / cxx[1] * mx[1] + cxy[0] / cxx[0] * mx[0]);
+  }
+  return {
+    rows: ["difference in means", "additive", "interacted (Lin)"].map((name, j) => ({name, se: sd(est[j])})),
+    pooled: pooledSum / reps,
+    best: (1 - n1 / n) * beta1 + (n1 / n) * beta0,
+    n1
+  };
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190, marginLeft: 140, marginRight: 50,
+  x: {domain: [0, 1.15], label: "standard error over 1,000 randomizations, $000"},
+  y: {domain: ["difference in means", "additive", "interacted (Lin)"], label: null},
+  marks: [
+    Plot.barX(lin_sim.rows, {y: "name", x: "se",
+      fill: d => d.name === "additive" ? ORANGE : d.name === "interacted (Lin)" ? BLUE : MUTED}),
+    Plot.text(lin_sim.rows, {y: "name", x: "se", text: d => d.se.toFixed(3), dx: 6, textAnchor: "start"}),
+    Plot.ruleX([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>treated / control</small><b>${lin_sim.n1} / ${1000 - lin_sim.n1}</b></div>
+<div><small>slope the additive regression uses</small><b>${lin_sim.pooled.toFixed(2)}</b></div>
+<div><small>best common slope</small><b>${lin_sim.best.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+At the default settings the additive bar is about twice as long as the
+grey one, as in @fig-precision. Move the share treated to 0.5 and the
+orange and blue bars are equal whatever the slope. Move the slope to 0.9
+and they are equal whatever the share. The readout shows the slope the
+additive regression uses beside the best common slope. The orange bar is
+long when the two are far apart.
 
 One limit applies to every adjustment. Each covariate costs degrees of
 freedom, and the guarantees above are for samples that are large relative
@@ -404,6 +1293,42 @@ result, and the four covariates raise that to 20. Covariates that do not
 predict the outcome cannot remove noise from it. In the simulation, prior
 earnings predicted most of later earnings, and the gain was large.
 
+The two formulas of this chapter account for both numbers. The estimate
+moved from 0.4479 to 0.4442 because the arms differ a little, by chance,
+on the four covariates. With several covariates the identity has one
+correction term for each: the slope on that covariate times its imbalance.
+
+```{python}
+#| label: thornton-identity
+th_imbalance = ru.loc[ru["any"] == 1, covs].mean() - ru.loc[ru["any"] == 0, covs].mean()
+th = pd.DataFrame({"imbalance": th_imbalance,
+                   "slope": [m2.params[c] for c in covs]})
+th["slope x imbalance"] = th["slope"] * th["imbalance"]
+print(th.round(4))
+print(f"\nsum of the corrections        : {th['slope x imbalance'].sum():.4f}")
+print(f"unadjusted minus adjusted     : {m1.params['any'] - m2.params['any']:.4f}")
+
+th_X1 = np.column_stack([np.ones(len(ru)), ru["any"]])
+th_X2 = np.column_stack([th_X1, ru[covs]])
+th_y = ru["got"].to_numpy(float)
+th_rss = [np.sum((th_y - X @ np.linalg.lstsq(X, th_y, rcond=None)[0])**2)
+          for X in (th_X1, th_X2)]
+th_partial = 1 - th_rss[1] / th_rss[0]
+print(f"share of the within-arm variance the covariates explain: {th_partial:.3f}")
+print(f"predicted ratio of standard errors, sqrt(1 - share)    : "
+      f"{np.sqrt(1 - th_partial):.3f}")
+```
+
+Nearly all of the movement comes from age. The treated are a year older
+than the controls on average, and each year of age goes with a rise of
+0.37 points in the chance of collecting a result. The four corrections sum
+to 0.0037, which is the whole difference between the two estimates.
+
+The precision did not change because the four covariates explain 1.3 per
+cent of the variation in the outcome within arms. The formula predicts a
+standard error smaller by 0.6 per cent, a change in the fourth decimal
+place. The reported standard error is 0.030 either way.
+
 This is the usual situation with a baseline survey of demographics. The
 covariate worth having is the outcome itself measured before treatment, and
 an experiment that plans to adjust should plan to collect it.
@@ -423,6 +1348,18 @@ Three notes on the commands.
 - **`sp.ancova` is the additive adjustment** with a result object that names
   its estimand: `sp.ancova(ru, "got", "any", covs, robust="hc2")` returns the
   0.4442 above. Its default is `hc1`, as is Stata's `vce(robust)`.
+
+```{python}
+#| label: thornton-ancova
+anc = sp.ancova(ru, "got", "any", covs, robust="hc2")
+anc_default = sp.ancova(ru, "got", "any", covs)
+print(f"sp.ancova, robust='hc2': {anc.estimate:.7f}   se {anc.se:.7f}")
+print(f"sp.ancova, default     : {anc_default.estimate:.7f}   se {anc_default.se:.7f}")
+```
+
+The estimate does not depend on the choice of standard error. With 986
+observations and six coefficients the two standard errors differ in the
+fifth decimal place.
 
 For all three districts, with treatment probabilities that differ,
 `blocks=` fits the interacted regression inside each district and averages.
@@ -448,7 +1385,42 @@ can be affected by it.
 Here is the smallest example. Workers have an unobserved trait, call it
 drive. The course raises the chance of being employed six months later, and
 so does drive. Earnings at twelve months depend on the course, on
-employment at six months, and on drive.
+employment at six months, and on drive. @fig-post-dag draws the four
+variables and the arrows between them.
+
+```{python}
+#| label: fig-post-dag
+#| fig-cap: "The simulated experiment. An arrow means 'affects'. The course is randomized, so nothing points into it. Employment at six months is affected by the course and by drive, and it comes before earnings."
+#| fig-alt: "A diagram with four nodes. Course points to employed at six months and, by a curved arrow, to earnings at twelve months. Employed at six months points to earnings. Drive, drawn with a dashed outline because it is unobserved, points to employed at six months and to earnings."
+#| fig-height: 2.6
+fig, ax = plt.subplots(figsize=(7, 2.6))
+nodes = {"course": (0.0, 0.0), "employed\nat 6 months": (1.5, 0.0),
+         "earnings\nat 12 months": (3.0, 0.0), "drive\n(unobserved)": (2.25, 1.0)}
+for name, (x, y) in nodes.items():
+    hidden = name.startswith("drive")
+    ax.text(x, y, name, ha="center", va="center", fontsize=9.5,
+            color=MUTED if hidden else INK,
+            bbox=dict(boxstyle="round,pad=0.45", facecolor="white",
+                      edgecolor=MUTED if hidden else INK,
+                      linestyle="--" if hidden else "-", linewidth=1))
+arrow = dict(arrowstyle="-|>", color=INK, lw=1.1, mutation_scale=12)
+for start, end, style in (((0.25, 0.0), (1.08, 0.0), "arc3"),
+                          ((1.92, 0.0), (2.56, 0.0), "arc3"),
+                          ((0.1, -0.2), (2.9, -0.27), "arc3,rad=0.28"),
+                          ((2.08, 0.76), (1.65, 0.27), "arc3"),
+                          ((2.42, 0.76), (2.85, 0.27), "arc3")):
+    ax.annotate("", xy=end, xytext=start,
+                arrowprops=dict(arrow, connectionstyle=style))
+ax.set_xlim(-0.4, 3.5)
+ax.set_ylim(-0.85, 1.3)
+ax.axis("off")
+plt.show()
+```
+
+The course reaches earnings by two routes: directly, and by getting people
+into work earlier. The effect of the course is the sum of both. That is the
+number a funder wants, and the number the experiment was designed to
+estimate.
 
 ```{python}
 #| label: post-treatment
@@ -498,6 +1470,176 @@ Randomization balanced drive across the arms; conditioning on employment
 unbalanced it again. @sec-causal-graphs draws this as a graph and names it
 collider bias.
 
+### Who is being compared
+
+The simulation knows what each worker's employment would have been in
+either arm, so we can sort workers into three kinds and see which kinds
+end up in each group of employed workers.
+
+```{python}
+#| label: post-strata
+ps = pd.DataFrame({
+    "drive": drive, "course": course, "employed": employed,
+    "kind": np.select([m0_ == 1, m1_ == 1],
+                      ["employed either way", "employed only with the course"],
+                      "not employed either way")})
+arm_names = {0: "no course", 1: "course"}
+
+kinds = ps.groupby("kind")["drive"].agg(share="size", mean_drive="mean")
+kinds["share"] = kinds["share"] / len(ps)
+print(kinds.round(3))
+
+emp = ps[ps.employed == 1]
+print()
+print(pd.crosstab(emp["course"].map(arm_names), emp["kind"], normalize="index")
+      .round(3))
+
+drive_all = ps.groupby("course")["drive"].mean()
+drive_emp = emp.groupby("course")["drive"].mean()
+gap = drive_emp[1] - drive_emp[0]
+print(f"\nmean drive, all workers: course {drive_all[1]:.3f}, "
+      f"no course {drive_all[0]:.3f}")
+print(f"mean drive, employed   : course {drive_emp[1]:.3f}, "
+      f"no course {drive_emp[0]:.3f}, gap {gap:.3f}")
+print(f"direct effect 1.0 + 2.0 x gap = {1 + 2 * gap:.3f}")
+```
+
+Of every 100 workers, 56 would be employed at six months with or without
+the course, 24 only with it, and 20 in neither case. Their drive falls in
+that order. Among the controls, the employed are the first kind and
+nobody else. Among the treated, the employed are the first two kinds
+together, and 30 per cent of them are workers who would not have had a job
+without the course.
+
+So a comparison of employed treated workers with employed controls
+compares a mixed group with a select one. In the full sample mean drive is
+the same in both arms. Among the employed it is 0.24 with the course and
+0.51 without. Each unit of drive is worth 2.0 thousand dollars, so the gap
+of $-0.26$ moves the comparison by $-0.52$, from the direct effect of 1.0
+down to 0.48. That is the last line of the regression output above. Adding
+employment as a regressor averages this comparison with the same
+comparison among workers who are not employed, which is biased in the same
+direction, and gives 0.43.
+
+```{python}
+#| label: fig-post-drive
+#| fig-cap: "Drive by arm. Among all workers the two arms have the same distribution, because the course was randomized. Among workers employed at six months they do not: the course let workers with less drive into the employed group."
+#| fig-alt: "Two panels of overlaid histograms of drive, a standardized trait. Left, all workers: the course and no-course histograms coincide, both centred at zero. Right, workers employed at six months: the no-course histogram is shifted to the right of the course histogram, with means marked by vertical lines."
+#| fig-height: 3.4
+fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.4), sharex=True, sharey=True)
+bins = np.linspace(-3.5, 3.5, 57)
+for ax, frame, means, title in ((axes[0], ps, drive_all, "All workers"),
+                                (axes[1], emp, drive_emp, "Employed at six months")):
+    for arm, colour in ((0, BLUE), (1, ORANGE)):
+        ax.hist(frame.loc[frame.course == arm, "drive"], bins=bins, density=True,
+                histtype="step", color=colour, lw=1.6)
+        ax.axvline(means[arm], color=colour, lw=1, ls="--")
+    ax.set_title(title, loc="left", color=INK, fontsize=10)
+    ax.set_xlabel("drive")
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+axes[1].text(1.9, 0.44, "no course", color=BLUE, fontsize=9)
+axes[1].text(-3.4, 0.44, "course", color=ORANGE, fontsize=9)
+axes[0].text(-3.4, 0.44, "both arms", color=INK, fontsize=9)
+axes[0].set_ylim(0, 0.5)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-post-drive is the picture to keep. The left panel is what
+randomization gives. The right panel is what is left of it after the
+sample is cut on something the treatment changed. No amount of data fixes
+this: the simulation has 200,000 workers and the answer is still wrong by
+a factor of four.
+
+::: {.interactive}
+**Try it: two ways a post-treatment control goes wrong.** Set the first
+slider to zero, then the second, and see which estimates recover.
+
+The figure simulates 40,000 workers from the model above. The first slider
+sets how strongly the course moves employment; the second, how much drive
+matters for earnings. The dashed line is the true effect of the course.
+
+```{ojs}
+//| echo: false
+viewof pt_m = Inputs.range([0, 2], {value: 1, step: 0.25, label: "Course → employment"})
+viewof pt_d = Inputs.range([0, 3], {value: 2, step: 0.5, label: "Drive → earnings"})
+```
+
+```{ojs}
+//| echo: false
+pt_sim = {
+  const g = rng(505), n = 40000;
+  // cells[course][employed] = [count, sum of earnings, sum of drive]
+  const cells = [[[0, 0, 0], [0, 0, 0]], [[0, 0, 0], [0, 0, 0]]];
+  let truth = 0;
+  for (let i = 0; i < n; i++) {
+    const drive = g.normal(), c = g.bernoulli(0.5), nm = g.normal(), ny = g.normal(0, 2);
+    const m1 = 0.2 + pt_m + drive + nm > 0 ? 1 : 0;
+    const m0 = 0.2 + drive + nm > 0 ? 1 : 0;
+    truth += (1 + 3 * m1 - 3 * m0) / n;
+    const m = c ? m1 : m0;
+    const y = 10 + c + 3 * m + pt_d * drive + ny;
+    const t = cells[c][m];
+    t[0] += 1; t[1] += y; t[2] += drive;
+  }
+  const arm = c => (cells[c][0][1] + cells[c][1][1]) / (cells[c][0][0] + cells[c][1][0]);
+  const within = m => cells[1][m][1] / cells[1][m][0] - cells[0][m][1] / cells[0][m][0];
+  // OLS on course and a binary control: a weighted average of the differences within its two levels
+  const w = m => {
+    const k1 = cells[1][m][0], k0 = cells[0][m][0];
+    return k1 * k0 / (k1 + k0);
+  };
+  return {
+    truth,
+    rows: [
+      {name: "earnings ~ course", v: arm(1) - arm(0), bad: false},
+      {name: "earnings ~ course + employed", v: (w(0) * within(0) + w(1) * within(1)) / (w(0) + w(1)), bad: true},
+      {name: "employed workers only", v: within(1), bad: true}
+    ],
+    drive1: cells[1][1][2] / cells[1][1][0],
+    drive0: cells[0][1][2] / cells[0][1][0],
+    emp1: cells[1][1][0] / (cells[1][0][0] + cells[1][1][0]),
+    emp0: cells[0][1][0] / (cells[0][0][0] + cells[0][1][0])
+  };
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 200, marginLeft: 200, marginRight: 50,
+  x: {domain: [-1, 3], label: "estimated effect of the course on earnings, $000", grid: true},
+  y: {domain: ["earnings ~ course", "earnings ~ course + employed", "employed workers only"], label: null},
+  marks: [
+    Plot.ruleX([pt_sim.truth], {strokeDasharray: "4,3"}),
+    Plot.dot(pt_sim.rows, {y: "name", x: "v", r: 7, fill: d => d.bad ? ORANGE : BLUE}),
+    Plot.text(pt_sim.rows, {y: "name", x: "v", text: d => d.v.toFixed(2), dx: 12, textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>true effect</small><b>${pt_sim.truth.toFixed(2)}</b></div>
+<div><small>employed: course / no course</small><b>${(100 * pt_sim.emp1).toFixed(0)}% / ${(100 * pt_sim.emp0).toFixed(0)}%</b></div>
+<div><small>mean drive of the employed: course / no course</small><b>${pt_sim.drive1.toFixed(2)} / ${pt_sim.drive0.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+At the default settings the figure reproduces the simulation above. With
+"Course → employment" at zero the course no longer changes who is
+employed, the two employed groups have the same drive, and all three
+estimates agree. A variable that the treatment does not move behaves like
+a baseline covariate. With that slider back at 1 and "Drive → earnings" at
+zero, the two conditioned estimates sit at 1.0 while the truth is 1.74.
+Nothing is selected on any more, and they still miss the part of the
+effect that runs through employment. With both sliders above zero the
+conditioned estimates are below 1.0, and they are not an estimate of the
+direct effect either.
+
 The same error has other forms that an agent will produce if not told
 otherwise:
 
@@ -509,7 +1651,15 @@ otherwise:
 The rule is about time. A covariate is safe to adjust for if it was fixed
 before assignment. State it in the prompt, and keep a list of baseline
 variables in the project's `CLAUDE.md` or `AGENTS.md`, so that the agent
-does not have to guess from column names. Questions about how much of an
+does not have to guess from column names. A few lines are enough:
+
+```markdown
+## Covariates
+- Baseline (measured before assignment; may be adjusted for): prior, age, male
+- Post-treatment (never a control, never a sample filter): employed, hours
+- Outcome: earnings
+```
+ Questions about how much of an
 effect runs through an intermediate variable are legitimate, and need the
 methods of @sec-mediation.
 
@@ -534,6 +1684,21 @@ This is the omitted-variable bias formula, and it is an identity in any
 dataset. The last term, $\hat\delta$, is the difference in mean $X$ between
 the treated and the untreated. Randomization makes it zero on average.
 Self-selection does not.
+
+It is the identity of this chapter read from right to left. There we
+started from the difference in means and subtracted $\hat\beta$ times the
+imbalance to get the adjusted estimate. Here we start from the adjusted
+estimate and add the same product back. The eight workers give a case to
+check by hand. When workers 5 to 8 were treated, the short regression gave
+10, the long one 2 with a slope of 1 on prior earnings, and the treated had
+earned 8 more than the controls the year before: $10 = 2 + 1 \times 8$.
+
+What differs between an experiment and an observational study is where
+$\hat\delta$ comes from. In the eight-worker experiment the draw that
+treats workers 5 to 8 is one of 70, and its mirror image is as likely. If
+instead the four highest earners are the ones who *choose* the course,
+that assignment happens every time, and the short regression says 10 every
+time.
 
 ```{python}
 #| label: ovb
@@ -566,7 +1731,33 @@ particular draw it happens to land further from the truth.
 In the self-selected column, people with low prior earnings chose the
 course, as in @sec-causal-questions. The treated earned several thousand
 dollars less beforehand, and the short regression is off by that amount
-times 0.9.
+times 0.9. @fig-ovb-balance shows the two values of $\hat\delta$ as
+distances between group means.
+
+```{python}
+#| label: fig-ovb-balance
+#| fig-cap: "Prior earnings of the treated and the untreated under the two assignment rules, in the same 1,000 workers. The distance between the dashed lines is the last term of the omitted-variable bias formula."
+#| fig-alt: "Two panels of overlaid histograms of prior earnings by arm. Left, randomized: the course and no-course histograms have the same shape and their means, marked by dashed lines, nearly coincide. Right, self-selected: the course histogram is concentrated at low prior earnings and the no-course histogram at higher prior earnings, with means several thousand dollars apart."
+#| fig-height: 3.4
+fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.4), sharex=True, sharey=True)
+bins = np.linspace(0, 45, 31)
+for ax, (label, arm_of) in zip(axes, {"Randomized": assigned,
+                                      "Self-selected": chose}.items()):
+    for arm, colour in ((0, BLUE), (1, ORANGE)):
+        ax.hist(prior[arm_of == arm], bins=bins, density=True, histtype="step",
+                color=colour, lw=1.6)
+        ax.axvline(prior[arm_of == arm].mean(), color=colour, lw=1, ls="--")
+    gap_x = prior[arm_of == 1].mean() - prior[arm_of == 0].mean()
+    ax.set_title(f"{label}: treated minus untreated = {gap_x:.1f}", loc="left",
+                 color=INK, fontsize=10)
+    ax.set_xlabel("prior earnings, $000")
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+axes[1].text(27, 0.05, "no course", color=BLUE, fontsize=9)
+axes[1].text(27, 0.06, "course", color=ORANGE, fontsize=9)
+fig.tight_layout()
+plt.show()
+```
 
 The long regression repairs it here because prior earnings are the only
 thing that drove the choice, and we wrote the simulation. With real
