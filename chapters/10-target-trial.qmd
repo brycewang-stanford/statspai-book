@@ -37,10 +37,11 @@ plt.rcParams.update({
 ## An observational study as a trial you could not run
 
 Does quitting smoking make people gain weight? The NHANES I Epidemiologic
-Follow-up Study (NHEFS) examined a sample of Americans in 1971 and again
-about ten years later. Hernán and Robins use 1,629 of them, cigarette
-smokers aged 25 to 74 at the first examination, as the running example of
-*What If*. The treatment `qsmk` is 1 for the people who reported at the
+Follow-up Study (NHEFS) examined a sample of Americans between 1971 and
+1975 and again about ten years later. Hernán and Robins use 1,629 of them,
+cigarette smokers aged 25 to 74 at the first examination, as the running
+example of *What If*. Like them, we call the first examination 1971 and
+the second 1982. The treatment `qsmk` is 1 for the people who reported at the
 second examination that they had quit. The outcome `wt82_71` is the change
 in weight between the two examinations, in kilograms.
 
@@ -83,11 +84,10 @@ seven, and for each one the emulation has to say what it does instead.
 
 | Component | Target trial | Emulation with NHEFS | Gap |
 |---|---|---|---|
-| Eligibility | Cigarette smokers aged 25 to 74 in 1971 | The same, and weight measured in 1982 | 63 people are dropped for something that happened after time zero |
+| Eligibility | Cigarette smokers aged 25 to 74 in 1971 | The same, and weight measured in 1982 | 63 people are dropped for something that happened after time zero, and the 1,629 were themselves people who lived to attend the 1982 examination |
 | Treatment strategies | Quit at the 1971 examination and stay quit; or keep smoking | Reported in 1982 having quit at some time since 1971; or not | Quitting happened at an unknown date, and for an unknown length of time |
 | Assignment | At random | Not at random; assumed to be as good as random among people with the same baseline covariates | The assumption cannot be tested with these data |
-| Start of follow-up (time zero) | The 1971 examination, when eligibility is checked and treatment assigned | The 1971 examination | Treatment is not fixed until some time after time zero |
-| End of follow-up | The 1982 examination | The same | |
+| Follow-up | Starts at the 1971 examination (time zero), when eligibility is checked and treatment assigned; ends at the 1982 examination | The same dates | Treatment is not fixed until some time after time zero |
 | Outcome | Weight in 1982 minus weight in 1971 | The same | |
 | Causal contrast | Effect of assignment (intention to treat), or of following the strategy (per protocol) | The per-protocol effect, since there is no assignment to speak of | |
 | Analysis plan | Difference in means | Difference in means weighted by the inverse probability of treatment | Needs a model for who quits |
@@ -100,10 +100,13 @@ gaps are not about confounding at all, and no adjustment for covariates
 repairs them.
 
 Two of them are worth naming here. The first row drops people because of a
-measurement taken eleven years after time zero. A trial would not do that.
-It would count them as lost to follow-up and worry about whether the loss
-differed by arm, as in @sec-broken-experiments. Here it did: 5.8 per cent
-of quitters and 3.2 per cent of continuing smokers have no 1982 weight.
+measurement taken about ten years after time zero. A trial would not do
+that. It would count them as lost to follow-up and worry about whether the
+loss differed by arm, as in @sec-broken-experiments. Here it did: 5.8 per
+cent of quitters and 3.2 per cent of continuing smokers have no 1982
+weight. The selection goes further back than those 63. Every one of the
+1,629 attended the second examination, so a smoker who died before it is
+not in the file at all: the earliest death recorded is in 1983.
 The second and fourth rows say that the data record whether someone quit
 by 1982 and not when. In the trial, treatment is known on day one. In the
 data, it is known only by looking forward from time zero. The next section
@@ -286,8 +289,8 @@ both defined at time zero. Say they are
 
 The first strategy has a **grace period**. In month 2, a patient who has not
 yet started is following both strategies, and the data cannot say which. The
-**clone-censor-weight** method (Hernán and Robins 2016; Cain and others
-2010) handles this in three steps.
+**clone-censor-weight** method, which follows Cain and others (2010),
+handles this in three steps.
 
 1. **Clone.** Make two copies of every patient at time zero, one assigned
    to each strategy. At time zero the two arms hold the same people, so
@@ -333,14 +336,15 @@ pd.Series({k: risk(v) for k, v in clones.items()}).round(3).to_frame("24-month r
 Cloning and censoring remove immortal time, since both arms start at month
 0 with everyone in them. The risks are still far apart, 34 against 53 per
 cent, when both should be 41. That is the non-random censoring. The
-weights come in the next section.
+weights come below, under "Clone-censor-weight on the cohort".
 
 ## Exchangeability, positivity and consistency
 
 The third row of the protocol table said that assignment is "assumed to be
 as good as random among people with the same baseline covariates". That
-sentence contains three conditions. All three hold by design in a
-randomized experiment, which is why Part II never had to state them, and
+sentence rests on three conditions. All three hold by design in a
+randomized experiment, which is why Part II could state them once and
+move on, and
 all three are assumptions in an emulation.
 
 **Exchangeability.** Among people with the same values of the measured
@@ -446,7 +450,8 @@ print(crude.summary())
 The weights of the analysis plan come from the propensity score. A quitter
 with a low estimated probability of quitting is rare among quitters and
 stands for many people like them, so gets a large weight. Stabilized
-weights multiply by the overall share treated, which keeps their mean near
+weights multiply a quitter's weight by the overall share who quit and a
+continuing smoker's by the share who did not, which keeps their mean near
 one.
 
 ::: {.panel-tabset}
@@ -533,9 +538,13 @@ print("\n".join(l[:110] for l in lines[3:9] + lines[15:23]))
 
 ### Clone-censor-weight on the cohort
 
-`sp.clone_censor_weight` does the three steps of the last section on the
-person-month file. It takes the strategies as functions, which are the two
-written above, and the covariates for the censoring model.
+`sp.clone_censor_weight` does the three steps described under time zero
+above, on the person-month file. It takes the strategies as functions,
+which are the two written there, and the covariates for the censoring
+model. We give it two. `frail` is the confounder. `grace_end` marks month
+5, the only month in which a "start within six months" clone can be
+censored, so that the model does not spread that censoring over the other
+months.
 
 ::: {.panel-tabset}
 
@@ -617,10 +626,58 @@ six months" and 40.5 per cent under "never start". The difference is under
 half a percentage point, and the truth is zero. The unweighted column
 repeats the by-hand cloning. Stata and StatsPAI agree to the digits shown.
 
-This is a point estimate. The clones of one patient are not independent and
-the weights are estimated, so the interval should come from a bootstrap
-that resamples patients and repeats all three steps. @sec-g-methods and
-@sec-survival do that.
+The table is a point estimate. The clones of one patient are not
+independent and the weights are estimated, so the usual standard error does
+not apply. The interval comes from a bootstrap that resamples patients and
+repeats all three steps. Refitting the censoring model 500 times through
+`sp.clone_censor_weight` is slow, so we write the weighting step out. With
+one binary covariate the censoring model is a pair of proportions, and
+counting a patient $k$ times is the same as drawing them $k$ times.
+
+```{python}
+#| label: ccw-bootstrap
+def at_risk(data, consistent, only_month=None):
+    """Rows of each clone up to and including its first deviation."""
+    deviates = pd.Series(~consistent(data), index=data.index).astype(int)
+    before = deviates.groupby(data.id).cumsum() - deviates
+    g, ids = data[before == 0], data.id[before == 0].to_numpy()
+    month = g.month.to_numpy()
+    return dict(id=ids, month=month, frail=g.frail.to_numpy(), event=g.event.to_numpy(),
+                stays=1 - deviates[before == 0].to_numpy(),
+                modelled=np.ones(len(g), bool) if only_month is None else month == only_month,
+                first=np.r_[True, ids[1:] != ids[:-1]])
+
+def weighted_risk(arm, count):
+    """24-month risk in one arm when patient i is counted count[i] times."""
+    m, k = count[arm["id"]].astype(float), arm["modelled"]
+    p_stay = (np.bincount(arm["frail"][k], m[k] * arm["stays"][k], 2)
+              / np.bincount(arm["frail"][k], m[k], 2))
+    step = np.where(k, -np.log(p_stay[arm["frail"]]), 0.0)
+    total = np.cumsum(step)
+    offset = np.maximum.accumulate(np.where(arm["first"], total - step, -np.inf))
+    w = m * np.exp(total - offset) * arm["stays"]        # running product within a clone
+    hazard = (np.bincount(arm["month"], w * arm["event"], months)
+              / np.bincount(arm["month"], w, months))
+    return 1 - np.prod(1 - hazard)
+
+arms = {"start within 6 months": at_risk(long, follows_start, only_month=grace - 1),
+        "never start": at_risk(long, follows_never)}
+point = np.array([weighted_risk(a, np.ones(n, int)) for a in arms.values()])
+
+draws = np.random.default_rng(10).multinomial(n, np.full(n, 1 / n), size=500)
+boot = np.array([[weighted_risk(a, c) for a in arms.values()] for c in draws])
+diff = boot[:, 0] - boot[:, 1]
+
+print(f"by hand: {point[0]:.4f} and {point[1]:.4f}")
+print(f"difference {point[0] - point[1]:.3f}, bootstrap SE {diff.std(ddof=1):.3f}, "
+      f"95% interval {np.percentile(diff, 2.5):.3f} to {np.percentile(diff, 97.5):.3f}")
+```
+
+The by-hand risks are those of `sp.clone_censor_weight` and of Stata. The
+interval for the difference runs from about −4.5 to 3 percentage points and
+covers zero, the truth. The ever-versus-never difference of −51 points is
+nowhere near it. @sec-g-methods and @sec-survival use the same bootstrap
+with richer censoring models.
 
 `sp.causal_question` is a lighter way of writing the question down. It
 records the treatment, outcome, population and design, and
@@ -640,9 +697,9 @@ for a in plan.assumptions:
     print(" -", a)
 ```
 
-The three assumptions it lists are the three of the previous section, with
-no interference standing in for consistency. It does not ask about time
-zero. For that the seven-part protocol is the right tool.
+It lists exchangeability and positivity, as above, and no interference.
+It leaves consistency out, and it does not ask about time zero. For that
+the seven-part protocol is the right tool.
 
 ## In Stata: stset and stsplit by hand
 
@@ -694,9 +751,11 @@ started the drug after month 0. That number is the count of people with
 immortal time, the one `sp.immortal_time_check` did not report.
 
 Two details of `stsplit` cause errors in practice. With `after(time =
-start)`, the new variable is −1 before the start and 0 after, and it is
-also −1 for every record of a patient who never started. The two `replace`
-lines turn it into an indicator. And `stset` must come first with an `id()`
+start)`, the new variable is −1 before the start and 0 after. For a
+patient who never started, `start` is missing and every record gets 0, the
+same value as treated time. After the first `replace` adds 1, those
+patients would be counted as on the drug, and the second `replace` puts
+them back. And `stset` must come first with an `id()`
 variable, or `stsplit` refuses to run.
 
 ## Asking the agent, and where agents go wrong: a protocol written after the results
