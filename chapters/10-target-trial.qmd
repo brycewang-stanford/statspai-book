@@ -1,30 +1,834 @@
----
-stub: true
----
-
 # The Target Trial {#sec-target-trial}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+Part II was about experiments that someone ran. From here on nobody ran
+one. The data come from a survey, a registry or a set of administrative
+records, and treatment was chosen by the people in the data. The methods of
+the next parts all try to recover from such data what an experiment would
+have shown.
 
-- **Data:** nhefs
-- **Functions:** `sp.target_trial`, `sp.immortal_time_check`, `sp.clone_censor_weight`, `sp.causal_question`
-- **Stata counterpart:** stset, stsplit (no single command)
-- **Starting material:** What If ch. 3 and 22, docs/guides/whatif_nhefs.md
-:::
+This chapter gives the first step, which comes before any estimation. Write
+down the experiment you would have run if you could: who would be in it,
+what they would be assigned to, when follow-up would start, what would be
+measured. That hypothetical experiment is the **target trial** (Hernán and
+Robins 2016). The observational analysis is then an attempt to emulate it,
+and every difference between the two is a place where bias can enter. Some
+of those differences need no statistics to see. The best known, immortal
+time bias, comes from getting the start of follow-up wrong, and it can
+turn a treatment that does nothing into one that appears to halve
+mortality.
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
 
 ## An observational study as a trial you could not run
 
+Does quitting smoking make people gain weight? The NHANES I Epidemiologic
+Follow-up Study (NHEFS) examined a sample of Americans in 1971 and again
+about ten years later. Hernán and Robins use 1,629 of them, cigarette
+smokers aged 25 to 74 at the first examination, as the running example of
+*What If*. The treatment `qsmk` is 1 for the people who reported at the
+second examination that they had quit. The outcome `wt82_71` is the change
+in weight between the two examinations, in kilograms.
+
+```{python}
+#| label: nhefs
+nhefs = sp.load_dataset("nhefs")
+print(f"{len(nhefs):,} smokers, {int(nhefs.qsmk.sum())} of whom quit; "
+      f"{int(nhefs.wt82_71.isna().sum())} have no weight in 1982")
+
+nh = nhefs[nhefs.wt82_71.notna()].copy()
+nh.groupby("qsmk").wt82_71.agg(["size", "mean"]).round(2)
+```
+
+Quitters gained 4.5 kg and continuing smokers 2.0 kg, a difference of 2.5
+kg. In a randomized experiment that difference would be the estimate of
+the effect, as in @sec-randomized-experiments. Here it is not, because
+nobody assigned quitting. The quitters differ from the others before
+anything happened:
+
+```{python}
+#| label: nhefs-baseline
+nh.groupby("qsmk")[["age", "sex", "wt71", "smokeintensity", "smokeyrs"]].mean().round(2).T
+```
+
+Quitters were three years older, more often men (`sex` is 1 for women),
+heavier to begin with, and smoked fewer cigarettes a day. Any of these may
+also affect weight change.
+
+The trial that would answer the question is easy to describe. Take smokers
+in 1971, assign half at random to quit and half to continue, and weigh
+everyone in 1982. No ethics committee would approve it, and no participant
+would comply for ten years because a coin said so. That does not make the
+description useless. It says what the 2.5 kg is an attempt to estimate, and
+it gives a list against which to check the data we have.
+
 ## The protocol: eligibility, strategies, assignment, follow-up, outcome, contrast
+
+A trial protocol has a fixed set of parts. For the target trial there are
+seven, and for each one the emulation has to say what it does instead.
+
+| Component | Target trial | Emulation with NHEFS | Gap |
+|---|---|---|---|
+| Eligibility | Cigarette smokers aged 25 to 74 in 1971 | The same, and weight measured in 1982 | 63 people are dropped for something that happened after time zero |
+| Treatment strategies | Quit at the 1971 examination and stay quit; or keep smoking | Reported in 1982 having quit at some time since 1971; or not | Quitting happened at an unknown date, and for an unknown length of time |
+| Assignment | At random | Not at random; assumed to be as good as random among people with the same baseline covariates | The assumption cannot be tested with these data |
+| Start of follow-up (time zero) | The 1971 examination, when eligibility is checked and treatment assigned | The 1971 examination | Treatment is not fixed until some time after time zero |
+| End of follow-up | The 1982 examination | The same | |
+| Outcome | Weight in 1982 minus weight in 1971 | The same | |
+| Causal contrast | Effect of assignment (intention to treat), or of following the strategy (per protocol) | The per-protocol effect, since there is no assignment to speak of | |
+| Analysis plan | Difference in means | Difference in means weighted by the inverse probability of treatment | Needs a model for who quits |
+
+The table is the main product of this chapter. Writing it took no data
+analysis, and it already says where the emulation is weak. The third row is
+the one most of this book is about: Parts IV and V are methods for making
+the assignment assumption believable or for doing without it. The other
+gaps are not about confounding at all, and no adjustment for covariates
+repairs them.
+
+Two of them are worth naming here. The first row drops people because of a
+measurement taken eleven years after time zero. A trial would not do that.
+It would count them as lost to follow-up and worry about whether the loss
+differed by arm, as in @sec-broken-experiments. Here it did: 5.8 per cent
+of quitters and 3.2 per cent of continuing smokers have no 1982 weight.
+The second and fourth rows say that the data record whether someone quit
+by 1982 and not when. In the trial, treatment is known on day one. In the
+data, it is known only by looking forward from time zero. The next section
+shows what that kind of misalignment can do when the outcome is death.
 
 ## Time zero and immortal time bias
 
+In a trial, three things happen on the same day. A person is found
+eligible, is assigned a strategy, and starts being followed. That day is
+**time zero**. Observational data do not come with a time zero, and the
+analyst has to pick one. When eligibility, assignment and the start of
+follow-up are put on different days, the analysis can be biased even if
+treatment was otherwise as good as random.
+
+### A drug that does nothing
+
+We simulate a cohort so that the truth is known. Six thousand patients
+leave hospital in month 0 and are followed for 24 months. Half are frail.
+Frail patients die at 4 per cent a month and the others at 1 per cent.
+Some patients start a drug after discharge. Frail patients are less likely
+to start it. The drug has no effect on death: a patient's month of death
+is drawn before, and without reference to, whether they start the drug.
+
+```{python}
+#| label: cohort
+rng = np.random.default_rng(2026)
+n, months = 6000, 24
+
+frail = rng.binomial(1, 0.5, n)
+death = rng.geometric(np.where(frail, 0.04, 0.01))        # month of death
+start = rng.geometric(np.where(frail, 0.05, 0.15)) - 1    # month the drug would start
+start = np.where((start < death) & (start < months), start.astype(float), np.nan)
+
+cohort = pd.DataFrame({
+    "id": np.arange(n), "frail": frail,
+    "fu": np.minimum(death, months),            # months followed
+    "died": (death <= months).astype(int),
+    "start": start,                             # missing if the drug was never started
+})
+cohort["ever"] = cohort.start.notna().astype(int)
+truth = cohort.died.mean()
+print(f"24-month risk of death in the whole cohort: {truth:.3f}")
+```
+
+Because the drug does nothing, each patient dies in the same month
+whatever they take. If everyone were assigned the drug, 41.3 per cent would
+die within 24 months, and if nobody were, the same 41.3 per cent would.
+The target trial would find no difference.
+
+### The comparison that looks natural
+
+The first thing most analysts try, and the first thing an agent tries, is
+to compare the patients who took the drug with those who never did.
+
+```{python}
+#| label: ever-never
+cohort.groupby("ever").died.agg(["size", "mean"]).round(3)
+```
+
+Mortality is 27 per cent among patients who ever took the drug and 78 per
+cent among those who never did. A drug with no effect appears to cut deaths
+by two thirds.
+
+Part of that is confounding, since frail patients take the drug less
+often. Most of it is something else. To be counted as a drug user, a
+patient has to live long enough to start. A patient who starts in month 9
+cannot have died in months 0 to 8. Those nine months are credited to the
+drug group, and no death can occur in them. They are **immortal time**. A
+patient who dies in month 3 without having started is counted as never
+treated, although had they lived they might well have started.
+@fig-immortal shows eight patients.
+
+```{python}
+#| label: fig-immortal
+#| fig-cap: "Follow-up of eight patients. In the ever-versus-never comparison, the grey time before a patient starts the drug is counted as treated time, and no one can die in it."
+#| fig-height: 3.2
+show = pd.concat([
+    cohort[(cohort.ever == 1) & (cohort.start >= 4)].head(4),
+    cohort[(cohort.ever == 0) & (cohort.died == 1)].head(3),
+    cohort[(cohort.ever == 0) & (cohort.died == 0)].head(1),
+]).reset_index(drop=True)
+
+fig, ax = plt.subplots(figsize=(8, 3.2))
+for y, p in show.iterrows():
+    y = len(show) - 1 - y
+    if p.ever:
+        ax.plot([0, p.start], [y, y], color="#bbbbbb", lw=5, solid_capstyle="butt")
+        ax.plot([p.start, p.fu], [y, y], color=BLUE, lw=5, solid_capstyle="butt")
+    else:
+        ax.plot([0, p.fu], [y, y], color=ORANGE, lw=5, solid_capstyle="butt")
+    if p.died:
+        ax.plot(p.fu, y, marker="x", color=INK, ms=7, mew=1.6)
+ax.text(0.3, len(show) - 0.45, "before starting: immortal time", color=MUTED, fontsize=8.5)
+ax.text(13, len(show) - 0.45, "on the drug", color=BLUE, fontsize=8.5)
+ax.text(8.5, 0.45, "never started", color=ORANGE, fontsize=8.5)
+ax.text(24.4, 4.0, "× death", color=INK, fontsize=8.5, va="center")
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+ax.set_xlim(0, 27)
+ax.set_ylim(-0.6, len(show) - 0.1)
+ax.set_xticks(range(0, 25, 6))
+ax.set_xlabel("months since discharge")
+fig.tight_layout()
+plt.show()
+```
+
+In terms of the protocol, this analysis assigns people to a strategy using
+information from after time zero. A trial cannot do that. Nobody is
+randomized on the basis of what they will do in month 9.
+
+`sp.immortal_time_check` compares each person's treatment start with the
+protocol's time zero.
+
+```{python}
+#| label: immortal-check
+cohort["time_zero"] = 0.0
+check = sp.immortal_time_check(cohort, id_col="id", time_col="fu",
+                               treatment_start_col="start",
+                               eligibility_time_col="time_zero")
+print(f"flagged: {check.n_flagged} of {check.n_total}")
+print(f"started the drug after time zero: {(cohort.start > cohort.time_zero).sum():,}")
+```
+
+Read the result with care. In version 1.49 the function flags people whose
+treatment started *before* time zero. Those are prevalent users, people
+already on treatment when follow-up begins, and including them is a
+different misalignment with its own bias. It does not flag people whose
+treatment started *after* time zero, which is the case here: 3,731 patients
+were classified as treated from month 0 on the strength of something they
+did later. A count of zero from this function does not mean there is no
+immortal time. The second line, one comparison written by hand, is the
+check that applies to this design.
+
+### Doing it by hand: put person-time where it belongs
+
+The classical repair is to classify time and not people. A patient who
+starts in month 9 contributes nine months to the untreated group and the
+rest to the treated group. We expand the cohort to one row per patient per
+month.
+
+```{python}
+#| label: person-months
+long = pd.DataFrame({
+    "id": np.repeat(cohort.id.to_numpy(), cohort.fu),
+    "month": np.concatenate([np.arange(f) for f in cohort.fu]),
+}).merge(cohort, on="id")
+long["on"] = (long.month >= long.start).astype(int)                  # on the drug this month
+long["event"] = ((long.month == long.fu - 1) & (long.died == 1)).astype(int)
+long = long[["id", "month", "frail", "on", "event"]]
+
+rates = long.groupby("on").agg(deaths=("event", "sum"), months=("event", "size"))
+rates["deaths per 100 months"] = 100 * rates.deaths / rates.months
+rates.round(2)
+```
+
+The death rate is 2.9 per 100 person-months off the drug and 1.8 on it.
+The ratio is 0.60. Immortal time is gone, because the months before
+starting are now counted as untreated, and the apparent benefit has shrunk
+from two thirds to 40 per cent. What remains is confounding by frailty:
+
+```{python}
+#| label: person-months-frail
+by = long.groupby(["frail", "on"]).agg(deaths=("event", "sum"), months=("event", "size"))
+(100 * by.deaths / by.months).unstack("on").round(2).rename_axis(columns="on the drug")
+```
+
+Within each group the rate is nearly the same on and off the drug, about
+1 per 100 months for patients who are not frail and 4 for those who are.
+That is the truth. With one binary confounder, stratifying is enough. The rest of
+the book is about what to do when it is not.
+
+### Doing it by hand: clone, censor, weight
+
+Splitting person-time gives a rate ratio. The target trial compares
+something more specific: the 24-month risk under two strategies that are
+both defined at time zero. Say they are
+
+- **start within six months**: begin the drug in months 0 to 5 and stay on it;
+- **never start**: do not take the drug.
+
+The first strategy has a **grace period**. In month 2, a patient who has not
+yet started is following both strategies, and the data cannot say which. The
+**clone-censor-weight** method (Hernán and Robins 2016; Cain and others
+2010) handles this in three steps.
+
+1. **Clone.** Make two copies of every patient at time zero, one assigned
+   to each strategy. At time zero the two arms hold the same people, so
+   they are balanced on everything, as in a trial.
+2. **Censor.** Follow each copy until the patient's actual behaviour
+   departs from the strategy the copy was assigned. The "never start" copy
+   is censored in the month the patient starts the drug. The "start within
+   six months" copy is censored at month 5 if the patient has not started
+   by then.
+3. **Weight.** Censoring is not random. Frail patients start less often,
+   so they are censored less from "never start" and more from "start within
+   six months". Each remaining copy is weighted by the inverse of its
+   probability of having remained uncensored so far, given its covariates.
+
+The first two steps take a few lines.
+
+```{python}
+#| label: clone-by-hand
+grace = 6
+
+def follows_start(g):
+    return (g["month"].to_numpy() < grace - 1) | (g["on"].to_numpy() == 1)
+
+def follows_never(g):
+    return g["on"].to_numpy() == 0
+
+def clone(data, consistent):
+    """One copy of every patient, cut off at the first month they deviate."""
+    deviates = pd.Series(~consistent(data), index=data.index)
+    return data[deviates.groupby(data.id).cumsum() == 0]
+
+def risk(g, weight=None):
+    """24-month risk from monthly hazards, optionally weighted."""
+    w = g[weight] if weight else pd.Series(1.0, index=g.index)
+    hazard = (g.event * w).groupby(g.month).sum() / w.groupby(g.month).sum()
+    return 1 - (1 - hazard).prod()
+
+clones = {"start within 6 months": clone(long, follows_start),
+          "never start": clone(long, follows_never)}
+pd.Series({k: risk(v) for k, v in clones.items()}).round(3).to_frame("24-month risk, unweighted")
+```
+
+Cloning and censoring remove immortal time, since both arms start at month
+0 with everyone in them. The risks are still far apart, 34 against 53 per
+cent, when both should be 41. That is the non-random censoring. The
+weights come in the next section.
+
 ## Exchangeability, positivity and consistency
+
+The third row of the protocol table said that assignment is "assumed to be
+as good as random among people with the same baseline covariates". That
+sentence contains three conditions. All three hold by design in a
+randomized experiment, which is why Part II never had to state them, and
+all three are assumptions in an emulation.
+
+**Exchangeability.** Among people with the same values of the measured
+covariates, those who took the treatment and those who did not would have
+had the same outcomes under the same treatment. In the notation of
+@sec-potential-outcomes, $Y(a)$ is independent of $A$ given $L$. Economists
+call this selection on observables, unconfoundedness or conditional
+independence. In a trial the coin guarantees it without conditioning on
+anything. In the simulated cohort it holds given `frail` and fails without
+it. In NHEFS nobody knows, and the argument has to be made from subject
+knowledge: is there something that affects both quitting and weight change
+and is not in the nine covariates? @sec-causal-graphs gives a language for
+making that argument, and @sec-sensitivity asks how wrong the answer could
+be.
+
+**Positivity.** Every kind of person in the study has some chance of
+receiving each treatment. A trial that assigns with probability one half
+has it. An emulation lacks it when some group is always or never treated,
+and then the data hold no information about what the other treatment would
+have done to that group. We can look for this in the data: fit a model for
+the probability of quitting and see how close to 0 or 1 it gets.
+
+**Consistency.** The treatment in the data is the treatment in the
+protocol, so that the outcome observed for a person who quit is the outcome
+they would have had if assigned to quit. A trial fixes the intervention in
+its protocol. In NHEFS, "quit" covers quitting in 1972 and in 1981,
+quitting with or without help, and quitting because a doctor found
+something. If those have different effects on weight, "the effect of
+quitting" is an average over a mix of versions that happens to be the mix
+in these data.
+
+The three are the price of not randomizing. Only positivity can be checked
+directly.
+
+```{python}
+#| label: nhefs-ps
+for v in ["age", "wt71", "smokeintensity", "smokeyrs"]:
+    nh[v + "_sq"] = nh[v] ** 2
+covariates = ["sex", "race", "age", "age_sq", "wt71", "wt71_sq",
+              "smokeintensity", "smokeintensity_sq", "smokeyrs", "smokeyrs_sq"]
+for v in ["education", "exercise", "active"]:
+    dummies = pd.get_dummies(nh[v].astype(int), prefix=v, drop_first=True).astype(int)
+    nh = pd.concat([nh, dummies], axis=1)
+    covariates += list(dummies.columns)
+
+ps = sp.propensity_score(nh, treatment="qsmk", covariates=covariates)
+ps.groupby(nh.qsmk).describe()[["min", "25%", "50%", "75%", "max"]].round(3)
+```
+
+The covariates are the nine that *What If* uses in its Chapter 12, with
+squares of the continuous ones. The estimated probability of quitting runs
+from 0.05 to 0.78, and the two groups cover much the same range. Nobody is
+close to certain to quit or certain not to. @sec-propensity-score returns
+to this model and what to do when the ranges do not overlap.
 
 ## Writing and checking a protocol with sp.target_trial
 
+The functions are `sp.target_trial_protocol`, which records the protocol,
+and `sp.target_trial_emulate`, which applies eligibility and computes the
+contrast. They are also reachable as `sp.target_trial.protocol` and
+`sp.target_trial.emulate`.
+
+### The protocol as an object
+
+```{python}
+#| label: protocol
+protocol = sp.target_trial_protocol(
+    eligibility=["cigarette smoker at the 1971 examination", "aged 25 to 74",
+                 "weight measured in 1982 (a departure from the target trial)"],
+    treatment_strategies=["quit smoking", "keep smoking"],
+    assignment="observational emulation",
+    time_zero="the 1971 examination",
+    followup_end="the 1982 examination",
+    outcome="weight in 1982 minus weight in 1971, kg",
+    causal_contrast="per-protocol",
+    analysis_plan="difference in means, stabilized inverse probability of treatment weights",
+    baseline_covariates=covariates,
+    notes="Quit date unknown; qsmk is reported at the 1982 examination.",
+)
+print(protocol.summary())
+```
+
+The object does no computing. Its use is that it exists before the
+estimate does, that it can be saved next to the code with
+`protocol.to_dict()`, and that the estimation function takes it as its
+first argument.
+
+### The emulation
+
+Without weights, `sp.target_trial_emulate` returns the difference in means
+and says that this is not what the protocol asked for.
+
+```{python}
+#| label: emulate-crude
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    crude = sp.target_trial_emulate(protocol, nh, outcome_col="wt82_71", treatment_col="qsmk")
+print(caught[0].category.__name__ + ":", caught[0].message)
+print()
+print(crude.summary())
+```
+
+The weights of the analysis plan come from the propensity score. A quitter
+with a low estimated probability of quitting is rare among quitters and
+stands for many people like them, so gets a large weight. Stabilized
+weights multiply by the overall share treated, which keeps their mean near
+one.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: emulate-weighted
+weights = sp.ps_weights(ps, nh.qsmk, estimand="ATE", stabilize=True)
+print(f"weights: mean {weights.mean():.3f}, min {weights.min():.3f}, max {weights.max():.3f}")
+
+emulated = sp.target_trial_emulate(protocol, nh, outcome_col="wt82_71",
+                                   treatment_col="qsmk", weights=np.asarray(weights))
+print(emulated.summary())
+```
+
+## Stata
+
+Stata has no target-trial command. The estimate is a logit, a generated
+weight and a weighted regression. The file `nhefs10.dta` holds the 1,566
+rows and the covariate columns built above, saved with `nh.to_stata()`.
+
+```stata
+use nhefs10, clear
+logit qsmk sex race age age_sq wt71 wt71_sq smokeintensity smokeintensity_sq ///
+    smokeyrs smokeyrs_sq education_* exercise_* active_*
+predict double ps, pr
+summarize qsmk, meanonly
+generate double sw = cond(qsmk == 1, r(mean) / ps, (1 - r(mean)) / (1 - ps))
+summarize sw
+regress wt82_71 qsmk [pweight = sw], vce(robust)
+```
+
+```text
+    Variable |        Obs        Mean    Std. dev.       Min        Max
+-------------+---------------------------------------------------------
+          sw |      1,566    .9988443    .2882233   .3312489   4.297662
+
+Linear regression                               Number of obs     =      1,566
+                                                F(1, 1564)        =      42.81
+                                                Prob > F          =     0.0000
+                                                R-squared         =     0.0359
+                                                Root MSE          =     7.7972
+
+------------------------------------------------------------------------------
+             |               Robust
+     wt82_71 | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+        qsmk |   3.440535   .5258294     6.54   0.000      2.40913     4.47194
+       _cons |   1.779978   .2248742     7.92   0.000     1.338892    2.221065
+------------------------------------------------------------------------------
+```
+
+:::
+
+The weighted estimate is 3.44 kg, with an interval from 2.4 to 4.5. It is
+the figure in *What If* (Chapter 12), and the two programs agree on the
+point estimate and the weights to every digit shown. The standard errors
+differ in the fourth decimal place, 0.5255 against 0.5258, because
+`sp.target_trial_emulate` uses the HC0 sandwich and Stata's `vce(robust)`
+multiplies it by $n/(n-2)$. Both treat the weights as known. They were
+estimated, and @sec-propensity-score shows what accounting for that does.
+
+Adjustment moved the estimate up, from 2.5 to 3.4 kg. The crude comparison
+understated the gain because quitters were older and heavier, and older
+and heavier people gained less over the decade.
+
+If the assumptions of the last section hold, 3.4 kg is what the target
+trial would have found. The protocol table lists the reasons it might not
+be.
+
+### The reporting checklist
+
+Reports of emulations now have a reporting guideline, the TARGET statement
+(2025), as trials have CONSORT. `sp.target_trial_checklist` fills in the
+items it can from the protocol and the result and marks the rest for the
+author.
+
+```{python}
+#| label: checklist
+lines = sp.target_trial_checklist(emulated, fmt="text").splitlines()
+print("\n".join(l[:110] for l in lines[3:9] + lines[15:23]))
+```
+
+### Clone-censor-weight on the cohort
+
+`sp.clone_censor_weight` does the three steps of the last section on the
+person-month file. It takes the strategies as functions, which are the two
+written above, and the covariates for the censoring model.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: ccw
+long["grace_end"] = (long.month == grace - 1).astype(int)
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    ccw = sp.clone_censor_weight(
+        long, id_col="id", time_col="month", treatment_col="on",
+        strategies={"start within 6 months": follows_start, "never start": follows_never},
+        censor_covariates=["frail", "grace_end"],
+    )
+
+cloned = ccw.cloned_data
+table = pd.DataFrame({
+    "24-month risk, unweighted": {s: risk(g) for s, g in cloned.groupby("_strategy")},
+    "weighted": {s: risk(g, "_ipcw") for s, g in cloned.groupby("_strategy")},
+})
+table.loc["difference"] = table.loc["start within 6 months"] - table.loc["never start"]
+table.round(3)
+```
+
+## Stata
+
+`expand 2` makes the clones. The censoring model is a logit of staying on
+the assigned strategy, fitted in each arm on the months in which a clone
+can be censored, and the weight is the running product of the inverse
+probabilities. The file `long.dta` is the person-month table built above.
+
+```stata
+use long, clear
+expand 2, generate(arm)
+label define arm 0 "never start" 1 "start within 6 months"
+label values arm arm
+
+* a clone deviates when the patient's behaviour leaves the strategy
+generate byte deviates = cond(arm == 0, on == 1, month >= 5 & on == 0)
+bysort arm id (month): generate byte gone = sum(deviates) > deviates
+drop if gone
+generate byte stays = 1 - deviates
+
+* probability of staying, by frailty; arm 1 can be censored only in month 5
+generate double p_stay = 1
+quietly logit stays i.frail if arm == 0
+predict double p0 if arm == 0, pr
+quietly logit stays i.frail if arm == 1 & month == 5
+predict double p1 if arm == 1 & month == 5, pr
+replace p_stay = p0 if arm == 0
+replace p_stay = p1 if arm == 1 & month == 5
+bysort arm id (month): generate double w = exp(sum(-ln(p_stay)))
+drop if deviates
+
+* monthly hazards and the 24-month risk, plain and weighted
+generate double w_event = w * event
+collapse (mean) h_plain = event (sum) w_event w, by(arm month)
+generate double h_w = w_event / w
+bysort arm (month): generate double risk_plain = 1 - exp(sum(ln(1 - h_plain)))
+bysort arm (month): generate double risk_w = 1 - exp(sum(ln(1 - h_w)))
+list arm risk_plain risk_w if month == 23, noobs
+```
+
+```text
+  +-----------------------------------------------+
+  |                   arm   risk_pl~n      risk_w |
+  |-----------------------------------------------|
+  |           never start    .5279538   .40549719 |
+  | start within 6 months   .34335256   .40138976 |
+  +-----------------------------------------------+
+```
+
+:::
+
+With the weights, the 24-month risk is 40.1 per cent under "start within
+six months" and 40.5 per cent under "never start". The difference is under
+half a percentage point, and the truth is zero. The unweighted column
+repeats the by-hand cloning. Stata and StatsPAI agree to the digits shown.
+
+This is a point estimate. The clones of one patient are not independent and
+the weights are estimated, so the interval should come from a bootstrap
+that resamples patients and repeats all three steps. @sec-g-methods and
+@sec-survival do that.
+
+`sp.causal_question` is a lighter way of writing the question down. It
+records the treatment, outcome, population and design, and
+`.identify()` returns the estimator it would use and the assumptions that
+estimator needs.
+
+```{python}
+#| label: causal-question
+question = sp.causal_question(
+    "qsmk", "wt82_71", data=nh, design="selection_on_observables",
+    covariates=["sex", "race", "age", "wt71", "smokeintensity", "smokeyrs"],
+    population="cigarette smokers aged 25 to 74 in 1971",
+)
+plan = question.identify()
+print("estimator:", plan.estimator)
+for a in plan.assumptions:
+    print(" -", a)
+```
+
+The three assumptions it lists are the three of the previous section, with
+no interference standing in for consistency. It does not ask about time
+zero. For that the seven-part protocol is the right tool.
+
 ## In Stata: stset and stsplit by hand
+
+For the person-time analysis Stata's survival commands do the work.
+`stset` declares the follow-up and the event. `stsplit` cuts each
+patient's record at the month they start the drug, which is the step that
+moves the immortal months to the untreated side.
+
+```stata
+use cohort, clear
+tabulate ever, summarize(died)
+
+stset fu, failure(died) id(id)
+stsplit post, at(0) after(time = start)
+replace post = post + 1
+replace post = 0 if missing(start)
+strate post, per(100)
+```
+
+```text
+            |           Summary of died
+       ever |        Mean   Std. dev.       Freq.
+------------+------------------------------------
+          0 |   .78136201   .41344593       1,674
+          1 |    .2704577   .44424762       4,326
+------------+------------------------------------
+      Total |        .413   .49241386       6,000
+
+. stsplit post, at(0) after(time = start)
+(3,731 observations (episodes) created)
+
+Estimated failure rates
+Number of records = 9731
+
+  +---------------------------------------------------+
+  | post      D          Y     Rate    Lower    Upper |
+  |---------------------------------------------------|
+  |    0   1308   446.5600   2.9291   2.7745   3.0922 |
+  |    1   1170   666.4000   1.7557   1.6579   1.8592 |
+  +---------------------------------------------------+
+   Notes: Rate = D/Y = failures/person-time (per 100).
+          Lower and Upper are bounds of 95% confidence intervals.
+```
+
+The first table is the ever-versus-never comparison and the last is the
+person-time split, with the same deaths, months and rates as the pandas
+version. `stsplit` created 3,731 new records, one for each patient who
+started the drug after month 0. That number is the count of people with
+immortal time, the one `sp.immortal_time_check` did not report.
+
+Two details of `stsplit` cause errors in practice. With `after(time =
+start)`, the new variable is −1 before the start and 0 after, and it is
+also −1 for every record of a patient who never started. The two `replace`
+lines turn it into an indicator. And `stset` must come first with an `id()`
+variable, or `stsplit` refuses to run.
 
 ## Asking the agent, and where agents go wrong: a protocol written after the results
 
+Give an agent the cohort file and ask whether the drug reduces mortality.
+Nothing in the request says when follow-up starts or what the comparison
+group is, so the agent chooses. We have now made that choice four ways on
+the same data.
+
+```{python}
+#| label: four-answers
+answers = pd.DataFrame({
+    "treated": [cohort[cohort.ever == 1].died.mean(),
+                risk(clones["start within 6 months"]),
+                risk(cloned[cloned._strategy == "start within 6 months"], "_ipcw")],
+    "untreated": [cohort[cohort.ever == 0].died.mean(),
+                  risk(clones["never start"]),
+                  risk(cloned[cloned._strategy == "never start"], "_ipcw")],
+}, index=["ever against never, from discharge",
+          "cloned and censored",
+          "cloned, censored and weighted"])
+answers["difference"] = answers.treated - answers.untreated
+answers.round(3)
+```
+
+```{python}
+#| label: fig-answers
+#| fig-cap: "The 24-month risk of death under treatment and no treatment in three analyses of the same simulated cohort. The drug has no effect, so both points should sit on the dotted line."
+#| fig-height: 2.6
+fig, ax = plt.subplots(figsize=(8, 2.6))
+for y, (name, row) in enumerate(answers.iloc[::-1].iterrows()):
+    ax.plot([row.treated, row.untreated], [y, y], color="#cccccc", lw=2, zorder=1)
+    ax.scatter(row.treated, y, color=BLUE, s=55, zorder=2)
+    ax.scatter(row.untreated, y, color=ORANGE, s=55, zorder=2)
+ax.axvline(truth, color=INK, lw=0.9, ls=":")
+ax.text(truth + 0.008, 2.42, "risk if the drug does nothing", fontsize=8.5, color=INK)
+top = answers.iloc[0]
+ax.text(top.treated, 1.68, "took the drug", color=BLUE, fontsize=8.5, ha="center")
+ax.text(top.untreated, 1.68, "did not", color=ORANGE, fontsize=8.5, ha="center")
+ax.set_yticks(range(3))
+ax.set_yticklabels(answers.index[::-1])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.5, 2.75)
+ax.set_xlim(0.2, 0.85)
+ax.set_xlabel("24-month risk of death")
+fig.tight_layout()
+plt.show()
+```
+
+The first row is a reduction of 51 percentage points, the second 18, and
+the third less than half a point. The person-time split gave a rate ratio of 0.60. An agent
+that runs the first analysis reports a large, highly significant benefit,
+with correct code and a correct standard error for the wrong comparison.
+No diagnostic it is likely to run will object, and
+`sp.immortal_time_check` returns zero.
+
+This is a different failure from the ones in Part II. There the design was
+fixed by whoever ran the experiment, and the agent could only analyse it
+badly. Here the agent is choosing the design, and it does so implicitly,
+while writing a `groupby`. The errors seen most often are these.
+
+- **Classifying by future behaviour.** "Ever treated", "treated for at
+  least a year" and "adherent" are all defined by looking forward from
+  time zero.
+- **Starting follow-up at treatment for the treated and at eligibility for
+  the untreated.** The groups then differ in how long they had already
+  survived when follow-up began.
+- **Excluding people for what happened later.** Dropping patients who died
+  in the first month, or who have a missing outcome, as the NHEFS analysis
+  does with the 63.
+- **Including prevalent users.** People already on treatment at time zero
+  are the ones who tolerated it and survived it.
+- **Writing the protocol last.** Asked for a methods section after the
+  estimate exists, an agent will produce a tidy seven-part protocol that
+  describes whatever was run. It reads as though the design came first.
+  @sec-forking-paths returns to this.
+
+The remedy is to make the order of work explicit. Ask for the protocol
+first, as a file, and have the estimation code take that file as input.
+
+```text
+Before touching the outcome column, write the target trial protocol for
+this question with sp.target_trial_protocol and save it as protocol.json.
+For each of the seven components give the target trial and what the
+emulation does instead, and list every gap.
+
+State time zero in one sentence. Confirm that eligibility, treatment
+assignment and the start of follow-up are all on that date, and that no
+variable used to define the groups is measured after it. Count the people
+whose treatment starts after time zero and say how the analysis handles
+them.
+
+Stop and show me the protocol. Do not estimate anything yet.
+```
+
+The last paragraph matters as much as the first. Once the estimate is on
+the screen, nobody, human or agent, reads the protocol with the same care.
+
 ## Checklist
+
+Before estimating anything from observational data:
+
+- [ ] The target trial is written down in seven parts: eligibility,
+  strategies, assignment, start and end of follow-up, outcome, contrast,
+  analysis.
+- [ ] For each part, the emulation's version and the gap are stated.
+- [ ] Time zero is one date per person, and eligibility, assignment and the
+  start of follow-up all fall on it.
+- [ ] No group is defined by anything that happens after time zero. If the
+  strategy allows a grace period, the analysis clones and censors.
+- [ ] Nobody is excluded for something that happened after time zero.
+  Losses are treated as censoring and compared across groups.
+- [ ] People already on treatment at time zero are excluded, or the
+  question is restated to be about them.
+- [ ] The covariates behind the exchangeability assumption are listed and
+  were measured at or before time zero.
+- [ ] The estimated probability of treatment has been examined for values
+  near 0 and 1.
+- [ ] The treatment is defined narrowly enough that "the effect of the
+  treatment" means one thing.
+- [ ] The protocol was saved before the outcome was analysed, and the
+  report says so.
+
+| Condition | In a randomized experiment | In an emulation |
+|---|---|---|
+| Aligned time zero | The day of randomization | Chosen by the analyst; must be checked |
+| Exchangeability | Guaranteed by the coin | Assumed given covariates; argued, not tested |
+| Positivity | Fixed by the assignment probability | Examined in the data |
+| Consistency | Fixed by the protocol's intervention | Depends on how narrowly treatment is defined |
+| Loss to follow-up | Reported by arm | Often hidden inside the eligibility rule |
+
+The next chapter draws the exchangeability assumption as a graph, which
+turns "is there something we have not measured?" into a question with a
+checkable answer.
