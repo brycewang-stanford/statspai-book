@@ -1,30 +1,547 @@
----
-stub: true
----
-
 # Potential Outcomes and Causal Estimands {#sec-potential-outcomes}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+Before estimating an effect we have to say which effect. This chapter defines
+the quantities that the rest of the book estimates: the effect on one person,
+the average over a population, the average over the treated, and the scales
+on which an effect on a yes-or-no outcome can be reported. It then defines
+the assignment mechanism, the rule by which people come to be treated, and
+shows that the same data mean different things under different rules.
 
-- **Data:** simulated, thornton_hiv
-- **Functions:** `sp.dgp_rct`, `sp.risk_difference`, `sp.relative_risk`, `sp.odds_ratio`, `sp.number_needed_to_treat`
-- **Stata counterpart:** cs, csi, tabulate
-- **Starting material:** What If ch. 1 and 4, Ding ch. 1-2, Imbens and Rubin ch. 1 and 3
-:::
+@sec-causal-questions introduced potential outcomes with earnings. Here the
+outcome is binary, which is the common case in medicine and public health and
+brings out points that a continuous outcome hides.
+
+```{python}
+#| label: setup
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
 
 ## Potential outcomes and the individual effect nobody observes
 
+Keep the job training course of @sec-causal-questions, and let the outcome be
+whether a worker is employed a year later: $Y = 1$ if employed, $0$ if not.
+Each worker has two potential outcomes, $Y(1)$ with the course and $Y(0)$
+without it. With a binary outcome there are only four kinds of worker.
+
+| Type | $Y(0)$ | $Y(1)$ | Effect $Y(1) - Y(0)$ |
+|---|---|---|---|
+| Always employed | 1 | 1 | 0 |
+| Helped | 0 | 1 | $+1$ |
+| Hurt | 1 | 0 | $-1$ |
+| Never employed | 0 | 0 | 0 |
+
+We simulate 200,000 workers. Half are long-term unemployed, `x = 1`, and the
+course helps more of them.
+
+```{python}
+#| label: population
+rng = np.random.default_rng(2026)
+n = 200_000
+x = rng.binomial(1, 0.5, n)                       # 1 = long-term unemployed
+
+types = np.array(["always", "helped", "hurt", "never"])
+shares = {0: [0.45, 0.15, 0.05, 0.35],            # short-term unemployed
+          1: [0.18, 0.32, 0.02, 0.48]}            # long-term unemployed
+kind = np.where(x == 1,
+                rng.choice(types, n, p=shares[1]),
+                rng.choice(types, n, p=shares[0]))
+
+y0 = np.isin(kind, ["always", "hurt"]).astype(int)
+y1 = np.isin(kind, ["always", "helped"]).astype(int)
+
+pd.crosstab(pd.Series(kind, name="type"),
+            pd.Series(x, name="long-term unemployed"),
+            normalize="columns").round(3)
+```
+
+A worker's type is never observed. A trained worker who is employed is
+either "always employed" or "helped", and nothing in the data says which. An
+untrained worker who is employed is "always employed" or "hurt". This is the
+fundamental problem of causal inference again: one potential outcome per
+person is missing, so individual effects are not identified, even in a
+perfect experiment.
+
+The four shares themselves are not identified either. An experiment tells us
+the share with $Y(1) = 1$ and the share with $Y(0) = 1$. The first is
+"always" plus "helped", the second is "always" plus "hurt". A course that
+helps 20 per cent and hurts nobody gives the same two numbers as a course
+that helps 30 per cent and hurts 10 per cent. Claims about how many people
+were helped need more than an experiment provides.
+
 ## Average effects: ATE, ATT and conditional effects
+
+Averages are identified. The **average treatment effect** is the mean of the
+individual effects over a population:
+
+$$
+\text{ATE} = E[Y(1) - Y(0)] = \Pr[Y(1) = 1] - \Pr[Y(0) = 1].
+$$
+
+For a binary outcome it is a difference between two risks: the share employed
+if everyone took the course, minus the share employed if nobody did.
+
+```{python}
+#| label: ate
+print(f"Pr[Y(1)=1] = {y1.mean():.3f}")
+print(f"Pr[Y(0)=1] = {y0.mean():.3f}")
+print(f"ATE        = {(y1 - y0).mean():.3f}")
+```
+
+The **conditional average treatment effect** is the same quantity within a
+subgroup, $E[Y(1) - Y(0) \mid X = x]$.
+
+```{python}
+#| label: cate
+pd.DataFrame({
+    "Pr[Y(1)=1]": [y1[x == v].mean() for v in (0, 1)],
+    "Pr[Y(0)=1]": [y0[x == v].mean() for v in (0, 1)],
+    "effect": [(y1 - y0)[x == v].mean() for v in (0, 1)],
+}, index=["short-term unemployed", "long-term unemployed"]).round(3)
+```
+
+The course raises employment by about 10 points among the short-term
+unemployed and by about 30 points among the long-term unemployed. The ATE of
+20 points is their average, because the two groups are the same size. When an
+effect differs across subgroups, epidemiologists say $X$ is an *effect
+modifier* and economists speak of *heterogeneous effects*.
+@sec-heterogeneous-effects is about estimating them.
+
+The **average treatment effect on the treated**, the ATT, averages over the
+people who were in fact treated:
+
+$$
+\text{ATT} = E[Y(1) - Y(0) \mid D = 1].
+$$
+
+The ATE answers "what if everyone were treated, against nobody?". The ATT
+answers "what did the treatment do for those who got it?". The second is the
+natural question for a programme that people join by choice, where nobody
+proposes to enrol everyone. The two differ whenever effects are heterogeneous
+and the treated are not a random subset of the population. That depends on
+how treatment was assigned, which is the subject of the section after next.
+
+An estimand is one of these quantities together with the population it
+refers to. "The effect of training" is not an estimand. "The difference in
+the one-year employment rate if all unemployed adults in the region took the
+course, against none of them" is.
 
 ## Effect measures: risk difference, risk ratio and odds ratio
 
+Two risks can be compared in more than one way. Write $p_1 = \Pr[Y(1) = 1]$
+and $p_0 = \Pr[Y(0) = 1]$.
+
+| Measure | Formula | No effect |
+|---|---|---|
+| Risk difference | $p_1 - p_0$ | 0 |
+| Risk ratio | $p_1 / p_0$ | 1 |
+| Odds ratio | $\dfrac{p_1 / (1 - p_1)}{p_0 / (1 - p_0)}$ | 1 |
+| Number needed to treat | $1 / \lvert p_1 - p_0 \rvert$ | infinite |
+
+```{python}
+#| label: measures
+def measures(p1, p0):
+    return {"risk difference": p1 - p0,
+            "risk ratio": p1 / p0,
+            "odds ratio": (p1 / (1 - p1)) / (p0 / (1 - p0)),
+            "number needed to treat": 1 / abs(p1 - p0)}
+
+pd.Series(measures(y1.mean(), y0.mean())).round(3)
+```
+
+All four describe the same pair of risks. The risk difference is the ATE. It
+says how many more people out of a hundred are employed, and it is the scale
+on which costs and benefits add up. The number needed to treat is its
+reciprocal: five workers must take the course for one more to be employed.
+The risk ratio says the employment rate is 1.57 times as high. The odds ratio
+is what a logistic regression reports.
+
+The measures can disagree about where an effect is larger. A course that
+raises employment from 1 per cent to 2 per cent and one that raises it from
+40 to 60 per cent have risk ratios of 2 and 1.5 and risk differences of 1 and
+20 points. Whether an effect "varies" across groups depends on the scale, so
+a statement about effect modification should name the scale.
+
+### The odds ratio is not a risk ratio
+
+The odds ratio is close to the risk ratio when the outcome is rare and far
+from it when the outcome is common.
+
+```{python}
+#| label: fig-or-rr
+#| fig-cap: "The odds ratio implied by a risk ratio of 1.5, by the risk in the untreated."
+#| fig-alt: "A line chart. The odds ratio is close to 1.5 when the untreated risk is near zero and rises steeply, passing 3 at an untreated risk of 0.5 and exceeding 10 near 0.63."
+p0 = np.linspace(0.01, 0.63, 200)
+p1 = 1.5 * p0
+odds_ratio = (p1 / (1 - p1)) / (p0 / (1 - p0))
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.plot(p0, odds_ratio, color=BLUE, linewidth=2)
+ax.axhline(1.5, color=MUTED, linewidth=1, linestyle="--")
+ax.annotate("risk ratio = 1.5", (0.63, 1.5), xytext=(0, 5),
+            textcoords="offset points", ha="right", color=MUTED)
+ax.annotate("odds ratio", (0.58, 5.0), xytext=(-8, 0),
+            textcoords="offset points", ha="right", va="center", color=INK)
+ax.set_xlabel("Risk in the untreated")
+ax.set_ylabel("Odds ratio")
+ax.set_ylim(0, 12)
+fig.tight_layout()
+plt.show()
+```
+
+Reading an odds ratio of 3 as "three times as likely" is a common error. At
+an untreated risk of 0.5 it corresponds to a risk ratio of 1.5.
+
+### The odds ratio is not collapsible
+
+The odds ratio has a second property that surprises people. Take two groups
+of equal size. In the first the course raises the employment rate from 0.2 to
+0.5, and in the second from 0.5 to 0.8.
+
+```{python}
+#| label: collapsibility
+groups = pd.DataFrame([measures(0.5, 0.2), measures(0.8, 0.5)],
+                      index=["group A: 0.2 to 0.5", "group B: 0.5 to 0.8"])
+pooled = pd.DataFrame([measures(0.65, 0.35)], index=["both groups together"])
+pd.concat([groups, pooled]).drop(columns="number needed to treat").round(3)
+```
+
+The risk difference is 0.3 in each group and 0.3 overall. The risk ratio
+overall lies between the two group values. The odds ratio is 4 in each group
+and 3.45 overall. Nothing is confounded here: these are true risks under
+treatment and no treatment. The odds ratio for the whole population is not an
+average of the odds ratios in its parts.
+
+This matters in practice. A logistic regression that adds a covariate changes
+the odds ratio on treatment even in a randomized experiment, where the
+covariate cannot be a confounder. The change is often read as evidence of
+confounding. It need not be. For this reason, and because it is the scale of
+the ATE, this book reports risk differences. When a model is fitted on
+another scale, we convert its result to a risk difference by averaging
+predictions, which @sec-outcome-regression shows.
+
 ## The assignment mechanism
+
+The assignment mechanism is the rule that decides who is treated. Formally it
+is the probability of treatment for each person, which may depend on
+covariates and, in the worst case, on the potential outcomes themselves:
+
+$$
+\Pr[D = 1 \mid X, Y(0), Y(1)].
+$$
+
+Imbens and Rubin organise all of causal inference by this rule, and we follow
+them.
+
+| Mechanism | Treatment probability | Who knows it | Example |
+|---|---|---|---|
+| Completely randomized | The same for everyone | The researcher sets it | A coin flip for each worker |
+| Conditionally randomized | Depends on $X$ only | The researcher sets it | Long-term unemployed offered the course with probability 0.8, others 0.2 |
+| Unconfounded | Depends on $X$ only | Nobody; it must be estimated | Caseworkers decide using only what is in the file |
+| Confounded | Depends on potential outcomes, given $X$ | Nobody | Workers enrol if they expect to be employed afterwards |
+
+The first two are experiments. The third is the best case for an
+observational study: it is a conditionally randomized experiment in which the
+probabilities were not recorded. The fourth is the general case.
+
+We assign the same 200,000 workers in three ways.
+
+```{python}
+#| label: assignments
+d_coin = rng.binomial(1, 0.5, n)                         # completely randomized
+d_strat = rng.binomial(1, np.where(x == 1, 0.8, 0.2))    # randomized given x
+p_gain = pd.Series(kind).map(
+    {"helped": 0.8, "always": 0.7, "never": 0.3, "hurt": 0.2}).to_numpy()
+d_gain = rng.binomial(1, p_gain)                         # depends on the type
+```
+
+For each assignment we compute the difference in observed employment rates
+between trained and untrained workers, and beside it the ATE, the ATT and the
+effect on the untreated, the ATU. We can compute the last three only because
+this is a simulation.
+
+```{python}
+#| label: by-mechanism
+def summarise(d):
+    y = np.where(d == 1, y1, y0)
+    effect = y1 - y0
+    return {"difference in means": y[d == 1].mean() - y[d == 0].mean(),
+            "ATE": effect.mean(),
+            "ATT": effect[d == 1].mean(),
+            "ATU": effect[d == 0].mean()}
+
+mechanisms = pd.DataFrame(
+    [summarise(d_coin), summarise(d_strat), summarise(d_gain)],
+    index=["completely randomized", "randomized given x",
+           "depends on the type"])
+mechanisms.round(3)
+```
+
+Under complete randomization the difference in means, the ATE, the ATT and
+the ATU are all about 0.20. The treated are a random sample of the
+population, so the effect on them is the effect on everyone.
+
+Under randomization given `x`, the difference in means is about 0.08. This is
+an experiment, the researcher flipped the coins, and the simple comparison is
+still wrong. The treated group is mostly long-term unemployed and the
+untreated group is mostly not, so the comparison is between different kinds
+of worker. The ATT and the ATE also differ: the treated are mostly people for
+whom the course works well.
+
+A conditionally randomized experiment is analysed within the groups in which
+it was randomized.
+
+```{python}
+#| label: stratified
+y_strat = np.where(d_strat == 1, y1, y0)
+within = pd.Series({
+    v: y_strat[(x == v) & (d_strat == 1)].mean()
+       - y_strat[(x == v) & (d_strat == 0)].mean()
+    for v in (0, 1)})
+
+share_population = pd.Series({v: (x == v).mean() for v in (0, 1)})
+share_treated = pd.Series({v: (x[d_strat == 1] == v).mean() for v in (0, 1)})
+
+print("Difference within x = 0:", round(within[0], 3))
+print("Difference within x = 1:", round(within[1], 3))
+print("Weighted by the population:", round((within * share_population).sum(), 3))
+print("Weighted by the treated:   ", round((within * share_treated).sum(), 3))
+```
+
+Within each group the comparison is fair, because within each group a coin
+decided. Averaging the two within-group differences with the population
+shares as weights gives the ATE. Averaging them with the shares among the
+treated gives the ATT. The choice of weights is the choice of estimand. This
+calculation is called *standardization*, and with it we have the first
+observational method of the book: @sec-outcome-regression and
+@sec-propensity-score do the same thing when $X$ has too many values to
+tabulate.
+
+Under the third mechanism, workers enrol more often if they would be employed
+after the course: 80 per cent of the "helped" and 70 per cent of the "always
+employed" enrol, against 30 per cent of the "never employed" and 20 per cent
+of the "hurt". The difference in means is about 0.49, far above the ATE, the
+ATT and the ATU. Grouping by `x` does not repair it.
+
+```{python}
+#| label: gain-within
+y_gain = np.where(d_gain == 1, y1, y0)
+pd.DataFrame({
+    "difference in means": [y_gain[(x == v) & (d_gain == 1)].mean()
+                            - y_gain[(x == v) & (d_gain == 0)].mean()
+                            for v in (0, 1)],
+    "true effect": [(y1 - y0)[x == v].mean() for v in (0, 1)],
+}, index=["short-term unemployed", "long-term unemployed"]).round(3)
+```
+
+Within each group the treated still differ from the untreated in their
+potential outcomes, because enrolment depends on the worker's type and the
+type is not in the data.
 
 ## Selection bias: why a comparison of means can mislead
 
+@sec-causal-questions split the difference in means into the effect on the
+treated and selection bias. With heterogeneous effects there is a third term.
+Writing $\pi$ for the share treated,
+
+$$
+\underbrace{E[Y \mid D=1] - E[Y \mid D=0]}_{\text{difference in means}}
+= \text{ATE}
++ \underbrace{E[Y(0) \mid D=1] - E[Y(0) \mid D=0]}_{\text{selection bias}}
++ \underbrace{(1 - \pi)(\text{ATT} - \text{ATU})}_{\text{heterogeneity bias}} .
+$$
+
+Selection bias is a difference in baselines: the treated would have had
+different outcomes without treatment. Heterogeneity bias is a difference in
+gains: the treated respond to treatment differently.
+
+```{python}
+#| label: three-terms
+def decompose(d):
+    effect = y1 - y0
+    pi = d.mean()
+    ate = effect.mean()
+    selection = y0[d == 1].mean() - y0[d == 0].mean()
+    heterogeneity = (1 - pi) * (effect[d == 1].mean() - effect[d == 0].mean())
+    return {"ATE": ate, "selection bias": selection,
+            "heterogeneity bias": heterogeneity,
+            "sum": ate + selection + heterogeneity}
+
+pd.DataFrame([decompose(d_coin), decompose(d_strat), decompose(d_gain)],
+             index=mechanisms.index).round(3)
+```
+
+The last column reproduces the difference in means of the earlier table.
+Under complete randomization both bias terms are close to zero. Under
+randomization given `x`, selection bias is large and negative, because the
+treated are mostly long-term unemployed with poor prospects, and
+heterogeneity bias is positive, because the course works better for them.
+Under the third mechanism both terms are positive: those who enrol have
+better prospects without the course and gain more from it.
+
+Two lessons follow. The first is that bias in a simple comparison has no
+predictable sign. The second is that randomization makes both terms zero in
+expectation with no model and no measured covariates. Every observational
+method in this book is an argument that these two terms are zero after some
+adjustment.
+
 ## Consistency, no interference and well-defined treatments
+
+Randomization takes care of how treatment is assigned. Three further
+assumptions connect potential outcomes to data, and randomization does not
+supply them.
+
+**Consistency.** The outcome we observe for a treated person is their
+potential outcome under treatment: $Y = Y(1)$ if $D = 1$ and $Y = Y(0)$ if
+$D = 0$. The simulation used this when it built observed outcomes with
+`np.where(d == 1, y1, y0)`. It sounds like a definition, and it has content
+only together with the next two.
+
+**A well-defined treatment.** $Y(1)$ is one number per person only if "the
+course" is one thing. If some workers get six months of welding and others
+two weeks of interview practice, then $Y(1)$ depends on which they got, and
+the "effect of training" is an average over a mix of versions that may not be
+the mix a policy would deliver. The vaguer the treatment, the worse this
+gets. "The effect of obesity on mortality" is a standard example: a person's
+weight can change through diet, exercise, illness or surgery, each with a
+different effect on mortality, so the question has no single answer. Writing
+the target trial forces the issue, because a trial has to say what it
+assigns.
+
+**No interference.** One person's outcome does not depend on other people's
+treatment. If the course lets trained workers take jobs that untrained
+workers would otherwise have got, the untrained are harmed by the training of
+others, and a comparison of the two groups overstates what would happen if
+everyone were trained. Vaccination is the classic case in the other
+direction: the unvaccinated are protected by the vaccinated. With
+interference each person has more than two potential outcomes, one for every
+pattern of treatment among the others.
+
+Consistency and no interference together are often called the *stable unit
+treatment value assumption*, or SUTVA. An experiment can violate all three
+and still be perfectly randomized. Design can help: randomizing whole labour
+markets, not individuals, turns interference within a market into part of the
+effect being measured. @sec-broken-experiments returns to interference, and
+@sec-cluster-block-power to designs that randomize groups.
 
 ## In StatsPAI and in Stata: effect measures from a 2x2 table
 
+We close with real data. Thornton (2008) ran an experiment in rural Malawi.
+People who had been tested for HIV were randomly offered a cash incentive to
+come to a centre and collect their result. The treatment is being offered any
+incentive, `any`, and the outcome is whether the person collected the result,
+`got`.
+
+```{python}
+#| label: thornton
+df = sp.datasets.thornton_hiv(complete_case=True)
+table = pd.crosstab(df["any"].astype(int), df["got"].astype(int))
+table.index = ["no incentive", "incentive"]
+table.columns = ["did not collect", "collected"]
+table
+```
+
+Of 2,211 people offered an incentive, 1,745 collected their result. Of 623
+offered none, 211 did. Epidemiology writes such a table with the four counts
+$a$, $b$, $c$, $d$: treated with and without the outcome, then untreated with
+and without it.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: thornton-measures
+a, b = table.loc["incentive", "collected"], table.loc["incentive", "did not collect"]
+c, d = table.loc["no incentive", "collected"], table.loc["no incentive", "did not collect"]
+
+rd = sp.risk_difference(a, b, c, d)
+rr = sp.relative_risk(a, b, c, d)
+orr = sp.odds_ratio(a, b, c, d)
+nnt = sp.number_needed_to_treat(a, b, c, d)
+
+pd.DataFrame(
+    {"estimate": [rd.estimate, rr.estimate, orr.estimate, nnt.estimate],
+     "95% CI, lower": [rd.ci[0], rr.ci[0], orr.ci[0], nnt.ci[0]],
+     "95% CI, upper": [rd.ci[1], rr.ci[1], orr.ci[1], nnt.ci[1]]},
+    index=["risk difference", "risk ratio", "odds ratio",
+           "number needed to treat"]).round(4)
+```
+
+## Stata
+
+```stata
+use thornton, clear
+cs got any, or
+```
+
+```text
+                 |          any           |
+                 |   Exposed   Unexposed  |      Total
+-----------------+------------------------+-----------
+           Cases |      1745         211  |       1956
+        Noncases |       466         412  |        878
+-----------------+------------------------+-----------
+           Total |      2211         623  |       2834
+                 |                        |
+            Risk |  .7892356    .3386838  |   .6901905
+                 |                        |
+                 |      Point estimate    |    [95% conf. interval]
+                 |------------------------+------------------------
+ Risk difference |         .4505519       |    .4096854    .4914183
+      Risk ratio |         2.330302       |    2.083767    2.606006
+ Attr. frac. ex. |         .5708711       |    .5200999     .616271
+ Attr. frac. pop |         .5092894       |
+      Odds ratio |           7.3118       |    6.017922    8.883845 (Cornfield)
+                 +-------------------------------------------------
+                               chi2(1) =   461.43  Pr>chi2 = 0.0000
+```
+
+:::
+
+Without an incentive, 34 per cent collected their result. With one, 79 per
+cent did. Because the incentive was randomized, the risk difference of 45
+points is an estimate of the average effect of the offer: for about every two
+people offered money, one more learned their HIV status. The risk ratio is
+2.3 and the odds ratio is 7.3. The outcome is common, so the odds ratio is
+much larger than the risk ratio, as @fig-or-rr leads us to expect.
+
+StatsPAI and Stata agree on the risk difference and the risk ratio and on
+their confidence intervals to every digit shown. They agree on the odds
+ratio, and differ in the third digit of its interval: 6.017 to 8.885 in
+StatsPAI, 6.018 to 8.884 in Stata. The two programs use different methods by
+default. `sp.odds_ratio` uses Woolf's interval and Stata's `cs` uses
+Cornfield's, as its output says. With `cs got any, or woolf` Stata prints
+6.017177 and 8.884966, the StatsPAI values. This is the kind of difference
+@sec-first-analysis warned about: neither program is wrong, and the way to
+find out is to look for the default.
+
+One caution about these intervals. They treat the 2,834 people as assigned
+independently of one another. @sec-randomized-experiments takes up inference
+for this experiment properly, starting from how the randomization was done.
+
 ## Checklist
+
+Before estimating anything, write down:
+
+- **The treatment**, specifically enough that two people who received it
+  received the same thing.
+- **The outcome** and when it is measured.
+- **The population** the effect refers to.
+- **The estimand**: the ATE, the ATT, or an effect in a named subgroup.
+- **The scale**, for a binary outcome: risk difference unless there is a
+  reason for another.
+- **The assignment mechanism**: who decided who was treated, and on what
+  basis. If the answer is "a coin", say what the probabilities were and
+  whether they varied across groups.
+- **Interference**: whether one person's treatment can affect another's
+  outcome, and if so, at what level it stops.
