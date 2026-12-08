@@ -1,28 +1,562 @@
----
-stub: true
----
-
 # Online Experiments: A/B Tests at Scale {#sec-online-experiments}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+Technology firms run more randomized experiments in a week than most
+research fields run in a decade. They call them A/B tests. The statistics
+are those of @sec-randomized-experiments and
+@sec-regression-in-experiments, and the setting changes which problems
+matter. Samples are large and effects are small, so precision is bought by
+adjustment more than by sample size. Assignment is done by software, so it
+can fail without anyone noticing. Results arrive continuously, so the
+temptation is to look every day and stop when the answer is pleasing.
 
-- **Data:** simulated
-- **Functions:** `sp.cuped`, `sp.srm_test`, `sp.group_sequential`, `sp.msprt`, `sp.bandit_experiment`, `sp.switchback`
-- **Stata counterpart:** regress (CUPED by hand), gsdesign
-- **Starting material:** Facure, Causal Inference in Python ch. 2 and 10
-:::
+This chapter covers the three tools that answer those three problems:
+variance reduction with a pre-experiment covariate, the sample-ratio check,
+and sequential testing. The computer-science literature developed all
+three under its own names. Each is something this book has already done.
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy import stats
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
 
 ## The question: did the new ranking raise engagement?
 
+A video service has a new way to rank its home page. It shows the new
+ranking to half of 20,000 users for a week and records the minutes each
+user watched. For every user it also has the minutes watched in the week
+before the experiment. We simulate the data, so the true effect is known:
+the new ranking adds about one minute a week, on a mean of sixty.
+
+```{python}
+#| label: data
+rng = np.random.default_rng(2026)
+n = 20_000
+habit = rng.gamma(2.0, 1.0, n)                           # how much a user watches
+before = np.clip(rng.poisson(30 * habit) + rng.normal(0, 4, n).round(), 0, None)
+y0 = np.clip(0.85 * before + 10 + rng.normal(0, 20, n), 0, None)
+y1 = y0 + 1.0 + rng.normal(0, 2, n)
+
+arm = rng.binomial(1, 0.5, n)
+ab = pd.DataFrame({"user": np.arange(n), "new_ranking": arm,
+                   "minutes": np.where(arm == 1, y1, y0),
+                   "minutes_before": before})
+true_effect = np.mean(y1 - y0)
+print(f"true average effect: {true_effect:.3f} minutes")
+print(f"mean minutes: {ab['minutes'].mean():.1f}   sd: {ab['minutes'].std():.1f}")
+```
+
+A one-minute effect on an outcome with a standard deviation near fifty is
+an effect of 0.02 standard deviations. Effects of this size are normal for
+a mature product, and they are worth money at scale.
+
+```{python}
+#| label: naive
+raw = sp.difference_in_means(ab, "minutes", "new_ranking")
+print(f"difference in means: {raw.estimate:.3f}   se {raw.se:.3f}   "
+      f"95% CI {raw.ci[0]:.2f} to {raw.ci[1]:.2f}")
+```
+
+The plain comparison cannot see the effect. Its standard error is several
+times too large for an effect of one minute. A firm has two ways out. It
+can run the test on many more users, or it can use what it already knows
+about each one.
+
 ## The design: randomized traffic, checked for sample ratio mismatch
+
+### How assignment is done
+
+Online assignment is usually a hash. The user's identifier and the name of
+the experiment are fed to a hash function, and the result decides the arm.
+The same user always lands in the same arm, with no table to store, and
+different experiments are independent of one another. This is Bernoulli
+randomization in the sense of @sec-randomized-experiments.
+
+The unit must be chosen, as in @sec-cluster-block-power. Assigning page
+views is tempting because there are more of them, but one user's views are
+correlated and the user would see both versions. Assign users, and if
+sessions or page views are the rows of the data, cluster by user.
+
+### Sample ratio mismatch
+
+Between the hash and the analysis table lie logging, bot filters, joins and
+deduplication. Any of them can treat the two arms differently. A new
+ranking that makes the page slower loses the impatient users before they
+are logged. The arms are then no longer comparable, and randomization
+cannot help, for the reason given in @sec-broken-experiments: this is
+attrition that depends on the treatment.
+
+The first symptom is in the counts. With a 50/50 design the two arms should
+be the same size up to chance. The **sample ratio mismatch** test, SRM, is
+a chi-square test of the observed counts against the designed split.
+
+```{python}
+#| label: srm-ok
+srm = sp.srm_test(ab, "new_ranking")
+print(srm.table[["observed", "expected"]].astype(int))
+print(f"\nchi2(1) = {srm.statistic:.3f}, p = {srm.p_value:.3f}, "
+      f"mismatch: {srm.mismatch}")
+```
+
+The arms differ by a number of users well within chance. Now suppose the new
+ranking crashes on old devices, whose owners watch less than average, and
+that 4 per cent of the treated arm, drawn from its lightest users, never
+reach the log.
+
+```{python}
+#| label: srm-broken
+treated = ab[ab["new_ranking"] == 1]
+light = treated.nsmallest(int(0.3 * len(treated)), "minutes")
+lost = light.sample(int(0.04 * len(treated)), random_state=1).index
+logged = ab.drop(index=lost)
+
+srm_bad = sp.srm_test(logged, "new_ranking")
+bad = sp.cuped(logged, "minutes", "new_ranking", ["minutes_before"])
+print(srm_bad.table[["observed", "expected"]].round(0).astype(int))
+print(f"\nchi2(1) = {srm_bad.statistic:.2f}, p = {srm_bad.p_value:.1e}, "
+      f"mismatch: {srm_bad.mismatch}")
+print(f"all users, CUPED estimate    : {sp.cuped(ab, 'minutes', 'new_ranking', ['minutes_before']).estimate:.2f}")
+print(f"logged users, CUPED estimate : {bad.estimate:.2f}   (truth {true_effect:.2f})")
+```
+
+The treated arm is short by about 400 users, and the test rejects with a
+p-value well below its threshold. The estimate of the effect moves from
+0.65 minutes with all users to 1.21 with the logged ones, a shift of two
+standard errors, because the users who vanished were the ones who watch
+least. Nothing else in the output shows it. The estimates here use the
+adjustment of the next section, which does not repair the loss.
+
+Two points of practice. The test uses a strict level, 0.001 by default in
+`sp.srm_test`, because it is run on every experiment and a false alarm
+stops the analysis. And a mismatch is a reason to stop and find the cause.
+It is not something to adjust for: the lost users' outcomes are not in the
+data, and @sec-broken-experiments showed how wide honest bounds are.
 
 ## Doing it by hand: CUPED as regression adjustment with a pre-period outcome
 
+The variance-reduction method used across the industry is called CUPED,
+for "controlled experiments using pre-experiment data" (Deng, Xu, Kohavi
+and Walker 2013). Take a covariate $X$ measured before the experiment,
+usually the outcome itself in an earlier period. Subtract from each user's
+outcome the part that $X$ predicts:
+
+$$
+Y_i^{\text{cuped}} = Y_i - \theta\,(X_i - \bar X),
+\qquad
+\theta = \frac{\operatorname{Cov}(Y, X)}{\operatorname{Var}(X)} .
+$$
+
+Then compare the means of $Y^{\text{cuped}}$ between arms.
+
+```{python}
+#| label: cuped-by-hand
+x, y, a = (ab[c].to_numpy() for c in ("minutes_before", "minutes", "new_ranking"))
+theta = np.cov(y, x)[0, 1] / np.var(x, ddof=1)
+y_cuped = y - theta * (x - x.mean())
+
+est = y_cuped[a == 1].mean() - y_cuped[a == 0].mean()
+se = np.sqrt(y_cuped[a == 1].var(ddof=1) / (a == 1).sum()
+             + y_cuped[a == 0].var(ddof=1) / (a == 0).sum())
+rho = np.corrcoef(y, x)[0, 1]
+print(f"theta = {theta:.4f}, correlation of minutes with minutes before = {rho:.3f}")
+print(f"CUPED estimate: {est:.3f}   se {se:.3f}   "
+      f"95% CI {est - 1.96 * se:.2f} to {est + 1.96 * se:.2f}")
+print(f"variance removed: {1 - (se / raw.se) ** 2:.3f}   rho squared: {rho**2:.3f}")
+```
+
+Subtracting $\theta(X - \bar X)$ cannot bias the comparison, because $X$
+was measured before assignment and has the same expected mean in both arms.
+It removes a share $\rho^2$ of the variance, where $\rho$ is the
+correlation between the outcome and the covariate. Here that is most of
+it, and the effect of one minute is now clearly visible.
+
+@fig-cuped shows the two estimates and what the adjustment is worth in
+users.
+
+```{python}
+#| label: fig-cuped
+#| fig-cap: "The same experiment analysed two ways. The interval after CUPED is what the unadjusted comparison would need several times as many users to reach."
+#| fig-height: 2.6
+fig, ax = plt.subplots(figsize=(8, 2.6))
+rows = [("difference in means", raw.estimate, raw.se, MUTED),
+        ("CUPED", est, se, BLUE)]
+for i, (label, b, s, colour) in enumerate(rows):
+    ax.plot([b - 1.96 * s, b + 1.96 * s], [i, i], color=colour, lw=2)
+    ax.scatter([b], [i], color=colour, s=40, zorder=3)
+    ax.text(b + 1.96 * s + 0.08, i, f"{b:.2f}  (se {s:.2f})", va="center",
+            fontsize=9, color=INK)
+ax.axvline(true_effect, color=ORANGE, lw=1.5)
+ax.text(true_effect + 0.06, 1.55, "true effect", color=ORANGE, ha="left", fontsize=9)
+ax.axvline(0, color="#bbbbbb", lw=0.8)
+ax.set_yticks([0, 1])
+ax.set_yticklabels([r[0] for r in rows])
+ax.set_ylim(-0.6, 1.8)
+ax.set_xlim(-2.2, 3.4)
+ax.set_xlabel("effect on minutes watched")
+ax.spines["left"].set_visible(False)
+ax.tick_params(left=False)
+fig.tight_layout()
+plt.show()
+```
+
+### CUPED is the regression of @sec-regression-in-experiments
+
+Nothing here is new. $\theta$ is the slope of a regression of $Y$ on $X$,
+and comparing the residualized outcome between arms is the additive
+covariate adjustment of @sec-regression-in-experiments, computed in two
+steps instead of one.
+
+```{python}
+#| label: cuped-is-regression
+ols = sp.regress("minutes ~ new_ranking + minutes_before", ab, robust="hc2")
+lin = sp.lm_lin(ab, "minutes", "new_ranking", ["minutes_before"])
+pd.DataFrame(
+    {"estimate": [est, ols.params["new_ranking"], lin.estimate],
+     "se": [se, ols.std_errors["new_ranking"], lin.se]},
+    index=["CUPED by hand", "regression, additive", "regression, interacted (Lin)"]
+).round(4)
+```
+
+The three agree to the third decimal. The small differences are in how the
+slope is estimated: CUPED pools the two arms and ignores the treatment,
+the regression estimates the slope within arms. The lessons of
+@sec-regression-in-experiments carry over without change.
+
+- The covariate must be fixed before assignment. A "pre-period" that
+  overlaps the first day of the experiment is a post-treatment control.
+- The gain depends on $\rho^2$. A covariate that correlates 0.5 with the
+  outcome removes a quarter of the variance, and one that correlates 0.9
+  removes four fifths.
+- With arms of unequal size and effects that vary with the covariate, use
+  the interacted form, `method="lin"`.
+- New users have no pre-period. Give them a covariate value of zero and an
+  indicator for being new, and adjust for both.
+
 ## In StatsPAI and in Stata: sp.cuped, sp.srm_test and sp.group_sequential; regress and gsdesign
+
+### Variance reduction
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-cuped
+cuped = sp.cuped(ab, "minutes", "new_ranking", ["minutes_before"])
+info = cuped.model_info
+print(f"unadjusted : {info['estimate_unadjusted']:.4f}   se {info['se_unadjusted']:.4f}")
+print(f"CUPED      : {cuped.estimate:.4f}   se {cuped.se:.4f}   "
+      f"95% CI {cuped.ci[0]:.4f} to {cuped.ci[1]:.4f}")
+print(f"theta      : {info['theta']['minutes_before']:.4f}")
+print(f"variance reduction: {info['variance_reduction']:.3f}")
+```
+
+## Stata
+
+```stata
+* CUPED in two steps
+quietly regress minutes minutes_before
+scalar theta = _b[minutes_before]
+quietly summarize minutes_before
+generate minutes_cuped = minutes - theta * (minutes_before - r(mean))
+ttest minutes_cuped, by(new_ranking) unequal
+
+* the same adjustment in one step
+regress minutes new_ranking minutes_before, vce(hc2)
+```
+
+```text
+    diff = mean(0) - mean(1)
+------------------------------------------------------------------------------
+   Group |     Obs        Mean    Std. err.   Std. dev.   [95% conf. interval]
+---------+--------------------------------------------------------------------
+    diff |           -.6457017    .2769941               -1.188633   -.1027703
+------------------------------------------------------------------------------
+
+------------------------------------------------------------------------------
+             |             Robust HC2
+     minutes | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+ new_ranking |    .645786   .2770345     2.33   0.020     .1027754    1.188797
+minutes_be~e |   .8429251   .0032894   256.25   0.000     .8364776    .8493727
+       _cons |   11.18419   .2728356    40.99   0.000     10.64941    11.71897
+------------------------------------------------------------------------------
+```
+
+:::
+
+`sp.cuped` and the two-step calculation in Stata give the same estimate,
+0.6457, and the same standard error, 0.2770. Stata's `ttest` reports
+control minus treated, so the sign is reversed. The one-step regression
+gives 0.6458 and 0.2770: the same adjustment with the slope estimated
+within arms. `sp.cuped` also reports the variance reduction, 77 per cent,
+which is the number an experimentation team tracks.
+
+### The sample-ratio check
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-srm
+counts = logged["new_ranking"].value_counts().sort_index()
+check = sp.srm_test({"control": int(counts[0]), "treated": int(counts[1])})
+print(f"chi2(1) = {check.statistic:.4f}, p = {check.p_value:.2e}")
+```
+
+## Stata
+
+```stata
+* chi-square from the counts
+scalar chi2 = (10087 - 9802)^2 / 9802 + (9517 - 9802)^2 / 9802
+display "chi2(1) = " %7.4f chi2 "   p = " %9.2e chi2tail(1, chi2)
+
+* or the exact binomial test
+bitesti 19604 9517 0.5
+```
+
+```text
+chi2(1) = 16.5731   p =  4.68e-05
+
+            N   Observed k   Expected k   Assumed p   Observed p
+----------------------------------------------------------------
+       19,604        9,517        9,802     0.50000      0.48546
+
+  Pr(k <= 9,517 or k >= 10,087) = 0.000048  (two-sided test)
+```
+
+:::
+
+`sp.srm_test` takes the row-level data or the counts. Stata has no command
+named for this check. The chi-square statistic is two lines of arithmetic,
+and `bitesti` gives the exact binomial version, with a p-value that agrees
+to the first significant digit.
+
+### Sequential designs
+
+A fixed design analyses the data once, at the planned sample size. A
+**group sequential** design plans a few interim analyses in advance and
+sets a boundary for each, chosen so that the chance of crossing any of
+them under no effect is 5 per cent in total.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-gs
+gs = sp.group_sequential(5, efficacy="obfleming")
+print(gs.summary())
+```
+
+## Stata
+
+```stata
+gsbounds, nlooks(5) efficacy(obfleming)
+```
+
+```text
+Info. ratio = 1.0284
+
+Fixed-study crit. values = ±1.9600
+
+--------------------------------------------
+      | Info.             Efficacy
+ Look | frac.      Lower     Upper   p-value
+------+-------------------------------------
+    1 |  0.20    -4.5617    4.5617    0.0000
+    2 |  0.40    -3.2256    3.2256    0.0013
+    3 |  0.60    -2.6337    2.6337    0.0084
+    4 |  0.80    -2.2809    2.2809    0.0226
+    5 |  1.00    -2.0401    2.0401    0.0413
+--------------------------------------------
+```
+
+:::
+
+The two tables are identical. `gsbounds` and `gsdesign` were added in
+Stata 18.
+
+With five looks under the O'Brien-Fleming rule, the first look stops the
+experiment only if the z statistic exceeds 4.56, and the last look uses
+2.04 where a fixed design would use 1.96. Almost all of the error budget is
+kept for the end. The cost is a maximum sample 3 per cent larger than the
+fixed design's. In exchange, an effect that is really there stops the
+experiment early on average.
 
 ## Asking the agent, and where agents go wrong: peeking at results and stopping early
 
+Dashboards refresh daily. A product manager asks each morning whether the
+test is significant yet, and an agent with access to the data will answer.
+If the experiment stops the first morning the answer is yes, the test is no
+longer a 5 per cent test.
+
+To see how far off it is, we simulate 2,000 experiments in which the two
+arms are identical. Each runs for 14 days with 500 new users a day. We
+compute the z statistic every day and apply three stopping rules.
+
+```{python}
+#| label: peeking
+days, per_day, reps = 14, 500, 2000
+obf = sp.group_sequential(days, efficacy="obfleming").boundaries["efficacy_upper"].to_numpy()
+
+crossed = np.zeros((reps, 3), bool)
+z_paths = np.empty((reps, days))
+for r in range(reps):
+    arm = rng.binomial(1, 0.5, days * per_day)
+    out = rng.normal(0, 1, days * per_day)
+    for t in range(days):
+        k = (t + 1) * per_day
+        a, o = arm[:k], out[:k]
+        diff = o[a == 1].mean() - o[a == 0].mean()
+        z_paths[r, t] = diff / np.sqrt(1 / (a == 1).sum() + 1 / (a == 0).sum())
+    z = np.abs(z_paths[r])
+    crossed[r] = [(z > 1.96).any(), z[-1] > 1.96, (z > obf).any()]
+
+pd.Series(crossed.mean(0),
+          index=["stop the first day |z| > 1.96",
+                 "one test on day 14",
+                 "O'Brien-Fleming boundaries, 14 looks"]
+          ).round(3).to_frame("share of A/A tests declared significant")
+```
+
+Looking every day and stopping at the first significant result finds an
+effect in about one in five experiments that have none. The single test at
+the end keeps its 5 per cent, and so does the sequential design, which
+allows fourteen looks by making the early ones very hard to pass.
+
+@fig-peeking shows twenty of the simulated paths.
+
+```{python}
+#| label: fig-peeking
+#| fig-cap: "The z statistic over 14 days in 20 experiments with no true effect. Paths that cross the fixed threshold at any point are in orange. None crosses the sequential boundary."
+#| fig-height: 3.4
+fig, ax = plt.subplots(figsize=(8, 3.4))
+day = np.arange(1, days + 1)
+for path in z_paths[:20]:
+    hit = (np.abs(path) > 1.96).any()
+    ax.plot(day, path, color=ORANGE if hit else BLUE, lw=1.1,
+            alpha=0.9 if hit else 0.35)
+for sign in (1, -1):
+    ax.axhline(sign * 1.96, color=INK, lw=0.8, ls=":")
+    ax.plot(day, sign * obf, color=INK, lw=1.5)
+ax.text(1.15, 2.08, "1.96", va="bottom", fontsize=8, color=INK)
+ax.text(3.1, obf[2] + 0.15, "O'Brien-Fleming boundary", fontsize=8.5, color=INK)
+ax.set_ylim(-5, 5)
+ax.set_xlim(1, 14.8)
+ax.set_xlabel("day")
+ax.set_ylabel("z statistic")
+fig.tight_layout()
+plt.show()
+```
+
+A group sequential design needs the number of looks to be fixed ahead of
+time. When that is not practical, an **always-valid** test allows a look
+after every observation. `sp.msprt` implements the mixture sequential
+probability ratio test (Johari, Koomen, Pekelis and Walsh 2017). Its
+p-value can be checked at any time and the experiment stopped the moment it
+falls below 0.05, with the error rate still at most 5 per cent.
+
+```{python}
+#| label: msprt
+stream = ab.sample(frac=1, random_state=7).reset_index(drop=True)
+stream["day"] = np.repeat(np.arange(1, 15), len(stream) // 14 + 1)[:len(stream)]
+stream["minutes_cuped"] = (stream["minutes"] - theta
+                           * (stream["minutes_before"] - stream["minutes_before"].mean()))
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    seq = sp.msprt(stream, "minutes_cuped", "new_ranking", tau=1.0, time="day")
+print(seq.summary())
+```
+
+On our experiment, with the CUPED outcome and one look a day, the
+always-valid p-value first falls below 0.05 on day 6. The interval it
+reports, a confidence sequence, is wider than the fixed-sample interval
+above. The price of being allowed to look at any time is power: at a
+horizon fixed in advance, an ordinary test detects a given effect with
+fewer users. Stata has no command for always-valid inference.
+
+The other errors agents make here are versions of ones already met.
+
+- **Testing many metrics and reporting the one that moved.** Twenty metrics
+  at the 5 per cent level give one false positive on average. Name the
+  primary metric before the test. @sec-forking-paths returns to this.
+- **Analysing sessions as if they were users.** This is the wrong-level
+  standard error of @sec-cluster-block-power.
+- **Filtering on behaviour during the experiment**, such as "users who saw
+  the new page" or "active users". That is conditioning on a post-treatment
+  variable, as in @sec-regression-in-experiments.
+- **Skipping the SRM check.** It takes one line and should run first.
+
 ## Where this returns in observational data: off-policy evaluation and geo-level designs
 
+Online experimentation has pushed past the simple A/B test in directions
+that bring it back to the designs of the later parts of this book.
+
+**Experiments that cannot assign users.** A change to delivery pricing in a
+city affects every rider and driver in it, so users in the same city
+cannot be in different arms. Firms then randomize in time, turning the
+treatment on and off in random blocks; this is a switchback design, and
+`sp.switchback` analyses it by the design-based logic of
+@sec-randomized-experiments. Or they randomize whole regions, and with only
+a handful of regions the analysis becomes that of @sec-synthetic-control.
+
+**Experiments that adapt.** A bandit algorithm shifts traffic towards the
+arm that is doing better as the data come in. It earns more during the
+experiment and makes inference afterwards harder, because the assignment
+probabilities depend on past outcomes. `sp.bandit_experiment` simulates
+such designs. What rescues the analysis is that the probabilities are
+known, since the algorithm chose them.
+
+**Evaluation without an experiment.** A firm's logs record what a past
+policy showed to each user, what the user did, and often the probability
+with which the policy chose it. Estimating how a different policy would
+have done from those logs is off-policy evaluation, the subject of
+@sec-off-policy. It is weighting by known treatment probabilities, which is
+where @sec-propensity-score starts, with the probabilities estimated
+instead.
+
+| Online experimentation | In this book |
+|---|---|
+| A/B test | completely randomized experiment, @sec-randomized-experiments |
+| CUPED | regression adjustment, @sec-regression-in-experiments |
+| Sample ratio mismatch | differential attrition, @sec-broken-experiments |
+| Session-level data, user-level assignment | cluster randomization, @sec-cluster-block-power |
+| Geo experiment | synthetic control, @sec-synthetic-control |
+| Logged bandit feedback | inverse probability weighting, @sec-propensity-score and @sec-off-policy |
+
 ## Checklist
+
+Before the experiment:
+
+- **Fix the unit of assignment, the primary metric, the sample size and the
+  stopping rule.** If anyone will look early, choose a sequential design
+  now.
+- **Choose the pre-experiment covariate**, and check that its window ends
+  before assignment begins.
+
+During and after:
+
+- **Run the SRM test first.** If it fails, find the cause before reading
+  any outcome.
+- **Report the adjusted and the unadjusted estimate**, with the variance
+  reduction.
+- **Cluster at the unit of assignment** if the rows are finer.
+- **Apply the stopping rule that was planned.** A result that crossed 1.96
+  on day three of a fourteen-day test is not a result.
+- **Report effects in the units of the decision**, with an interval:
+  minutes per user per week, not a p-value.
