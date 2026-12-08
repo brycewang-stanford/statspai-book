@@ -16,7 +16,7 @@ Work in progress: the table of contents is in place and the chapters are stubs.
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python "statspai==1.47.0" jupyter ipykernel matplotlib pyyaml
+uv pip install --python .venv/bin/python "statspai==1.49.0" jupyter ipykernel matplotlib pyyaml
 .venv/bin/python -m ipykernel install --user --name statspai-book
 quarto render        # output in _book/
 ```
