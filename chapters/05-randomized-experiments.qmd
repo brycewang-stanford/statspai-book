@@ -1,28 +1,700 @@
----
-stub: true
----
-
 # The Completely Randomized Experiment {#sec-randomized-experiments}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+This chapter analyses the simplest experiment: a fixed number of people get
+the treatment, and chance alone decides which. Two questions can be asked of
+it. Fisher's question is whether the treatment did anything to anyone.
+Neyman's is how large the average effect is and how precisely we know it.
+Both are answered from the randomization itself, with no model of the
+outcome. Every later chapter borrows these two procedures, so we do each by
+hand before calling a function.
 
-- **Data:** thornton_hiv
-- **Functions:** `sp.ttest`, `sp.ri_test`, `sp.balance_table`, `sp.randomize`
-- **Stata counterpart:** ttest, ritest (community), permute
-- **Starting material:** What If ch. 2, Ding ch. 3-4, Imbens and Rubin ch. 5-6, notebook 03
-:::
+The data are from the experiment that closed @sec-potential-outcomes. Before
+analysing it we look at how the randomization was done, and find that it was
+not one experiment but three.
+
+```{python}
+#| label: setup
+from itertools import combinations
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
 
 ## The question: do cash incentives make people collect their HIV test results?
 
+In 2004 a survey team in rural Malawi offered people a free HIV test.
+Results were ready two to four months later, at temporary centres
+that stayed open for about a week. Many people who are tested never learn
+their status. Thornton (2008) asked whether a small payment would change
+that. Each person tested was given a voucher, redeemable at the centre when
+they collected their result. The paper describes the assignment:
+
+> Voucher amounts were randomized by letting each respondent draw a token
+> out of a bag indicating a monetary amount.
+
+Amounts ran from nothing to about three dollars. The treatment here is being
+offered any money at all, `any`. The outcome is collecting the result, `got`.
+
+```{python}
+#| label: data
+df = sp.datasets.thornton_hiv(complete_case=True)
+df["any"] = df["any"].astype(int)
+df["got"] = df["got"].astype(int)
+df["district"] = np.where(df["rumphi"] == 1, "Rumphi",
+                          np.where(df["balaka"] == 1, "Balaka", "Mchinji"))
+
+by_district = df.groupby("district").agg(
+    people=("any", "size"),
+    share_offered=("any", "mean"),
+    collected=("got", "mean"),
+    schooling=("educ2004", "mean"),
+).round(3)
+by_district
+```
+
+The study ran in three districts, and the share offered an incentive is not
+the same in each: 64 per cent in Rumphi, 83 in Mchinji and 88 in Balaka. The
+paper gives the reason. In Rumphi each person drew one voucher. In the other
+two districts each person drew two, one for the HIV result and one for a
+test for other infections, and the analysis uses their sum. A person there
+got nothing only by drawing zero twice. If 36 per cent of single draws are
+zero, as in Rumphi, about 13 per cent of pairs are, which is close to what
+the table shows.
+
+So the chance of treatment depended on the district. In the language of
+@sec-potential-outcomes this is a conditionally randomized experiment, and
+the districts differ in other ways too: people in Rumphi have about twice
+the schooling. We therefore start with Rumphi alone, which is a simple
+experiment, and put the three districts together at the end of the chapter.
+
+```{python}
+#| label: rumphi
+ru = df[df["district"] == "Rumphi"].reset_index(drop=True)
+y, d = ru["got"].to_numpy(), ru["any"].to_numpy()
+n1, n0 = d.sum(), (1 - d).sum()
+print(f"Rumphi: {len(ru)} people, {n1} offered an incentive, {n0} not")
+```
+
 ## The design: complete randomization and exchangeability
+
+Two ways of randomizing are worth telling apart.
+
+- **Bernoulli randomization.** Each person is assigned independently with
+  the same probability. The number treated is itself random. Drawing a token
+  from a bag is this design.
+- **Complete randomization.** The number treated, $n_1$, is fixed in
+  advance, and every set of $n_1$ people is equally likely to be the treated
+  group.
+
+The analysis below is for complete randomization. It applies to the bag as
+well: once we take the number treated as given, 628 in Rumphi, every set of
+628 people was equally likely to be the one that drew money. That is the
+standard way to analyse a Bernoulli experiment.
+
+`sp.randomize` draws assignments under either design. We do not need it to
+analyse Thornton's data, but it is how you would assign treatment in an
+experiment of your own.
+
+```{python}
+#| label: randomize
+plan = sp.randomize(ru[["age", "male"]], method="complete",
+                    prob=[358 / 986, 628 / 986], seed=2026)
+print(plan.summary())
+```
+
+What randomization buys is **exchangeability**. Who drew money was decided
+by the bag, and the bag knew nothing about the people. So the potential
+outcomes are independent of the treatment,
+
+$$
+\{Y(0), Y(1)\} \;\perp\; A ,
+$$
+
+and the people who were offered money would have collected their results at
+the same rate as the others, had neither group been paid. The same holds for
+everything else fixed before the draw. We cannot check it for potential
+outcomes, but we can for covariates.
+
+```{python}
+#| label: tbl-balance-rumphi
+#| tbl-cap: "Covariates by arm, Rumphi."
+covs = ["age", "male", "mar", "educ2004", "hiv2004", "distvct"]
+labels = {"age": "Age", "male": "Male", "mar": "Married",
+          "educ2004": "Years of schooling", "hiv2004": "HIV positive",
+          "distvct": "Distance to centre, km"}
+sp.balance_table(ru, treat="any", covariates=covs, labels=labels,
+                 output="dataframe")
+```
+
+The two arms look alike. The standardized mean differences, `SMD`, are all
+below 0.1 in absolute value. We return to how to read this table, and how
+not to, later in the chapter.
 
 ## Doing it by hand: the difference in means, Neyman's variance and Fisher's randomization test
 
+### The estimate
+
+Write $\bar Y_1$ and $\bar Y_0$ for the share collecting their result in
+each arm. The estimator of the average effect is their difference.
+
+```{python}
+#| label: diff
+ybar1, ybar0 = y[d == 1].mean(), y[d == 0].mean()
+tau_hat = ybar1 - ybar0
+print(f"offered: {ybar1:.3f}   not offered: {ybar0:.3f}   "
+      f"difference: {tau_hat:.3f}")
+```
+
+Without an incentive 30 per cent collected their result. With one, 75 per
+cent did. Over repeated draws from the bag this difference is centred on the
+average effect among the 986 people. That is what unbiased means here: no
+assumption about the outcome, only the fact that each person was equally
+likely to be in either arm.
+
+### Neyman: how precise is the estimate?
+
+In Neyman's account the 986 people and their potential outcomes are fixed.
+The only thing random is who drew money. The variance of the difference in
+means over all possible draws is
+
+$$
+\operatorname{Var}(\hat\tau) \;=\; \frac{S_1^2}{n_1} + \frac{S_0^2}{n_0} - \frac{S_\tau^2}{n} ,
+$$
+
+where $S_1^2$ and $S_0^2$ are the variances of $Y(1)$ and $Y(0)$ across all
+$n$ people, and $S_\tau^2$ is the variance of the individual effects. The
+first two terms can be estimated from the two arms. The third cannot, since
+nobody's individual effect is observed. Neyman's estimator drops it:
+
+$$
+\widehat{\operatorname{Var}}(\hat\tau) \;=\; \frac{s_1^2}{n_1} + \frac{s_0^2}{n_0} .
+$$
+
+```{python}
+#| label: neyman
+s1, s0 = y[d == 1].var(ddof=1), y[d == 0].var(ddof=1)
+se = np.sqrt(s1 / n1 + s0 / n0)
+lo, hi = tau_hat - 1.96 * se, tau_hat + 1.96 * se
+print(f"standard error: {se:.4f}   95% interval: {lo:.3f} to {hi:.3f}")
+```
+
+The dropped term is never negative, so the estimator is too large on
+average unless every person has the same effect. With a yes-or-no outcome
+and a non-zero average effect, effects cannot all be the same: each is
+$-1$, $0$ or $1$. So the Neyman standard error here is certainly too large.
+How much depends on something the data do not show.
+
+To see this we build three populations of 986 people. All three have the
+shares we observed, 75 per cent collecting when paid and 30 per cent when
+not, so all three would produce data like ours. They differ in who responds.
+
+```{python}
+#| label: tbl-neyman
+#| tbl-cap: "True and estimated standard errors in three populations that share the observed outcome rates."
+rng = np.random.default_rng(2026)
+n = len(ru)
+k1, k0 = round(ybar1 * n), round(ybar0 * n)
+
+y1_pop = np.zeros(n, int)
+y1_pop[:k1] = 1                                   # collect if paid
+
+y0_none = np.zeros(n, int)
+y0_none[:k0] = 1                                  # nobody deterred by money
+y0_many = np.zeros(n, int)
+y0_many[n - k0:] = 1                              # as many deterred as possible
+y0_indep = np.zeros(n, int)
+y0_indep[rng.choice(n, k0, replace=False)] = 1    # unrelated
+
+
+def repeat_experiment(y0_pop, y1_pop, reps=5000):
+    est, se_hat = np.empty(reps), np.empty(reps)
+    for r in range(reps):
+        a = np.zeros(n, bool)
+        a[rng.choice(n, n1, replace=False)] = True
+        t, c = y1_pop[a], y0_pop[~a]
+        est[r] = t.mean() - c.mean()
+        se_hat[r] = np.sqrt(t.var(ddof=1) / n1 + c.var(ddof=1) / n0)
+    truth = (y1_pop - y0_pop).mean()
+    cover = np.mean(np.abs(est - truth) <= 1.96 * se_hat)
+    return [(y0_pop > y1_pop).sum(), est.std(), se_hat.mean(), cover]
+
+
+rows = {"Nobody deterred": repeat_experiment(y0_none, y1_pop),
+        "Unrelated": repeat_experiment(y0_indep, y1_pop),
+        "Many deterred": repeat_experiment(y0_many, y1_pop)}
+pd.DataFrame(rows, index=["people deterred by money", "true SE",
+                          "Neyman SE, average", "coverage of 95% interval"]
+             ).T.round(4).astype({"people deterred by money": int})
+```
+
+The Neyman standard error is about 0.030 in all three, because it depends
+only on the two outcome rates. The true standard error is 0.025 when money
+deters nobody and 0.011 when it deters as many as the outcome rates allow.
+The intervals cover the truth more than 95 per cent of the time in every
+case. Neyman's interval is conservative: it promises at least the stated
+coverage, and delivers more when effects vary.
+
+### Fisher: did the treatment do anything?
+
+Fisher asked a narrower question and answered it exactly. Suppose the
+incentive had no effect on anyone:
+
+$$
+H_0:\; Y_i(1) = Y_i(0) \quad \text{for every person } i .
+$$
+
+This is the **sharp null**. Under it we know both potential outcomes of
+every person, because they are equal and we saw one of them. We can
+therefore work out what the difference in means would have been under any
+other draw from the bag: keep the outcomes, reassign the labels. The share
+of reassignments that give a difference at least as large as the one
+observed is the p-value.
+
+One village in Rumphi, number 142, is small enough to do in full.
+
+```{python}
+#| label: village
+v = ru[ru["villnum"] == 142]
+yv, dv = v["got"].to_numpy(), v["any"].to_numpy()
+print("offered  :", dv)
+print("collected:", yv)
+obs_v = yv[dv == 1].mean() - yv[dv == 0].mean()
+print(f"difference in means: {obs_v:.2f}")
+```
+
+Twelve people, eight of them offered money. Six of the eight collected their
+result, and one of the other four. There are 495 ways to choose eight people
+from twelve. We compute the difference in means for each.
+
+```{python}
+#| label: enumerate
+perm_v = []
+for treated in combinations(range(len(yv)), int(dv.sum())):
+    a = np.zeros(len(yv), bool)
+    a[list(treated)] = True
+    perm_v.append(yv[a].mean() - yv[~a].mean())
+perm_v = np.array(perm_v)
+
+as_extreme = np.abs(perm_v) >= abs(obs_v) - 1e-12
+print(f"{len(perm_v)} assignments, {as_extreme.sum()} at least as extreme, "
+      f"p = {as_extreme.mean():.4f}")
+```
+
+Of the 495 assignments, 110 give a difference of 0.5 or more in absolute
+value. The p-value is 110/495, or 0.22. In this one village the data are
+compatible with no effect at all. Nothing was approximated: the p-value is a
+count.
+
+In the whole of Rumphi there are far too many assignments to list, so we
+draw 10,000 at random.
+
+```{python}
+#| label: permute-rumphi
+perm = np.empty(10_000)
+for r in range(len(perm)):
+    a = rng.permutation(d)
+    perm[r] = y[a == 1].mean() - y[a == 0].mean()
+print(f"largest |difference| in 10,000 reassignments: {np.abs(perm).max():.3f}")
+print(f"observed: {tau_hat:.3f}")
+```
+
+```{python}
+#| label: fig-randomization
+#| fig-cap: "Differences in means under the sharp null. Left: all 495 assignments in one village. Right: 10,000 random reassignments in the district of Rumphi."
+#| fig-height: 3.4
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.4))
+
+ax = axes[0]
+vals, counts = np.unique(np.round(perm_v, 4), return_counts=True)
+colours = [ORANGE if abs(x) >= abs(obs_v) - 1e-9 else BLUE for x in vals]
+ax.bar(vals, counts, width=0.1, color=colours)
+ax.annotate("observed, 0.50", xy=(0.5, counts[np.isclose(vals, 0.5)][0]),
+            xytext=(0.5, 150), ha="center", color=INK, fontsize=9,
+            arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.8))
+ax.set_title("Village 142: 12 people", loc="left", color=INK, fontsize=10)
+ax.set_xlabel("difference in means")
+ax.set_ylabel("assignments")
+
+ax = axes[1]
+ax.hist(perm, bins=25, color=BLUE)
+ax.axvline(tau_hat, color=ORANGE, lw=2)
+ax.text(tau_hat - 0.012, ax.get_ylim()[1] * 0.9, "observed, 0.45",
+        ha="right", color=INK, fontsize=9)
+ax.set_title("Rumphi: 986 people", loc="left", color=INK, fontsize=10)
+ax.set_xlabel("difference in means")
+ax.set_xlim(-0.2, 0.5)
+fig.tight_layout()
+plt.show()
+```
+
+In the left panel the orange bars are the assignments at least as extreme as
+the observed one. In the right panel there are none. The largest difference
+among 10,000 reassignments is about 0.12, and the observed difference is
+0.45. The p-value is below 1 in 10,000. A report should say so in those
+words: "p < 0.0001 from 10,000 draws", not "p = 0".
+
+### Two questions, two answers
+
+| | Fisher | Neyman |
+|---|---|---|
+| Null hypothesis | no effect on anyone | average effect is zero |
+| What is random | the assignment | the assignment |
+| Output | a p-value, exact | an estimate and an interval, approximate |
+| Needs a large sample | no | yes |
+| Says how big the effect is | not directly | yes |
+
+The two usually agree when the sample is large. They can part ways when
+effects differ a great deal across people, because a treatment can help some
+and harm others and average to zero. Then Neyman's null is true and Fisher's
+is false. Using the difference in means divided by the Neyman standard error
+as the test statistic gives a randomization test that is exact under the
+sharp null and correct in large samples for the average null as well; that
+is `stat="t"` in the function below.
+
 ## In StatsPAI and in Stata: sp.ttest and sp.ri_test; ttest and ritest
+
+### The estimate and its interval
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-ttest
+res = sp.ttest(ru, "got", by="any", unequal=True, reverse=True)
+print(res.summary())
+```
+
+## Stata
+
+```stata
+use thornton, clear
+keep if district == "Rumphi"
+ttest got, by(any) unequal
+```
+
+```text
+Two-sample t test with unequal variances
+------------------------------------------------------------------------------
+   Group |     Obs        Mean    Std. err.   Std. dev.   [95% conf. interval]
+---------+--------------------------------------------------------------------
+       0 |     358    .2988827    .0242277     .458409    .2512358    .3465296
+       1 |     628    .7468153    .0173657    .4351825    .7127134    .7809172
+---------+--------------------------------------------------------------------
+Combined |     986    .5841785    .0157039    .4931132    .5533615    .6149955
+---------+--------------------------------------------------------------------
+    diff |           -.4479326    .0298085               -.5064558   -.3894094
+------------------------------------------------------------------------------
+    diff = mean(0) - mean(1)                                      t = -15.0270
+H0: diff = 0                     Satterthwaite's degrees of freedom =  711.174
+```
+
+:::
+
+The unequal-variance t test is Neyman's analysis. Its standard error,
+0.0298085, is the $\sqrt{s_1^2/n_1 + s_0^2/n_0}$ we computed by hand, and the
+two programs agree on it and on the interval, 0.389 to 0.506. Three details
+are worth knowing.
+
+- **Sign.** Stata reports control minus treated, so its difference is
+  negative. `sp.ttest` does the same by default; `reverse=True` gives treated
+  minus control.
+- **Equal variances.** Without `unequal`, both programs pool the two
+  variances. That is a different standard error, 0.0294 here, and it is not
+  the one the randomization justifies when the arms differ in size.
+- **Regression.** `sp.regress("got ~ any", ru, robust="hc2")` gives the same
+  estimate and the same standard error to twelve digits. Stata's
+  `regress got any, vce(hc2)` does too. With `robust` or `hc1`, the usual
+  defaults, the standard error is 0.02980 instead of 0.02981.
+  @sec-regression-in-experiments builds on this equivalence.
+
+`sp.difference_in_means` returns the same numbers as an object that knows
+the design, which we use below.
+
+```{python}
+#| label: sp-dim
+dim = sp.difference_in_means(ru, "got", "any")
+print(f"estimate {dim.estimate:.4f}   se {dim.se:.4f}   "
+      f"95% CI {dim.ci[0]:.4f} to {dim.ci[1]:.4f}")
+```
+
+### The randomization test
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-ri
+ri = sp.ri_test(ru, y="got", treat="any", n_perms=10_000, seed=2026)
+print(ri.summary())
+```
+
+```{python}
+#| label: sp-ri-village
+ri_v = sp.ri_test(v, y="got", treat="any", n_perms=10_000, seed=2026)
+print(f"village 142: p = {ri_v['p_value']:.4f}, "
+      f"exact = {ri_v['exact']}, assignments = {ri_v['n_perms']}")
+```
+
+## Stata
+
+```stata
+* official Stata
+permute any diff = (r(mu_2) - r(mu_1)), reps(10000) seed(2026) nodots: ///
+    ttest got, by(any)
+
+* community command: ssc install ritest
+ritest any _b[any], reps(10000) seed(2026) nodots: regress got any
+```
+
+```text
+------------------------------------------------------------------------------
+T            |     T(obs)       c       n   p=c/n   SE(p) [95% Conf. Interval]
+-------------+----------------------------------------------------------------
+       _pm_1 |   .4479326       0   10000  0.0000  0.0000         0   .0003688
+------------------------------------------------------------------------------
+Note: Confidence interval is with respect to p=c/n.
+Note: c = #{|T| >= |T(obs)|}
+```
+
+:::
+
+Both report that none of 10,000 reassignments reached the observed
+difference. `ritest` adds an upper bound on the p-value, 0.0004, which is
+the honest way to report a count of zero.
+
+In village 142, `sp.ri_test` notices that there are only 495 assignments,
+lists them all, and returns the exact 0.2222 we counted. `ritest` and
+`permute` always sample: with the same 10,000 draws `ritest` gives 0.2200.
+Neither is wrong. One is a count and the other an estimate of it, and with a
+handful of units the count is available.
+
+### Putting the three districts together
+
+Each district is its own experiment with its own probability of treatment.
+The analysis of @sec-potential-outcomes applies: estimate within each
+district, then average with the districts' shares of the sample as weights.
+`blocks=` does this and combines the three variances.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-blocked
+pooled = sp.difference_in_means(df, "got", "any")
+blocked = sp.difference_in_means(df, "got", "any", blocks="district")
+print(blocked.detail.round(4).to_string(index=False))
+print(f"\nignoring districts: {pooled.estimate:.4f}")
+print(f"by district       : {blocked.estimate:.4f}   se {blocked.se:.4f}   "
+      f"95% CI {blocked.ci[0]:.4f} to {blocked.ci[1]:.4f}")
+```
+
+```{python}
+#| label: sp-ri-strata
+ri_all = sp.ri_test(df, y="got", treat="any", strata="district",
+                    n_perms=10_000, seed=2026)
+p_all = ri_all["p_value"]
+print("randomization p-value, reassigning within district:",
+      f"{p_all:.4f}" if p_all > 0 else f"< 1/{ri_all['n_perms']:,}")
+```
+
+## Stata
+
+```stata
+use thornton, clear
+encode district, gen(dist)
+regress got i.any##i.dist, vce(hc2)
+margins, dydx(any)
+```
+
+```text
+Average marginal effects                                 Number of obs = 2,834
+Model VCE: Robust HC2
+
+------------------------------------------------------------------------------
+             |            Delta-method
+             |      dy/dx   std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       1.any |   .4413334   .0221509    19.92   0.000     .3978999    .4847668
+------------------------------------------------------------------------------
+```
+
+:::
+
+The effect is 53 points in Balaka, 32 in Mchinji and 45 in Rumphi. Weighted
+by district size, the average effect is 0.441, with a 95 per cent interval
+from 0.398 to 0.485. StatsPAI and Stata agree to every digit shown. In Stata
+the fully interacted regression gives the three within-district differences
+and `margins` averages them over the sample.
+
+The comparison that ignores districts gives 0.451. That is the number in the
+table of @sec-potential-outcomes, and it is one point too high. Rumphi has
+the lowest rate of collection and the smallest share of people offered
+money, so its people are over-represented among the untreated. The gap is
+small here, and it need not be: it grows with the differences across
+districts in the chance of treatment and in the outcome. The pooled
+comparison estimates
+something other than the average effect, and nothing in its output says so.
+
+Thornton's own estimate, 0.431, comes from a regression with district
+indicators and several covariates, with standard errors clustered by
+village. The paper's other treatment, the location of the results centre,
+was assigned to groups of households, and a treatment assigned to groups
+calls for clustering. The incentive was drawn person by person, so the
+analysis above needs none. @sec-cluster-block-power covers designs that assign groups.
 
 ## Asking the agent, and where agents go wrong: testing balance as if it were a hypothesis
 
+Give an agent this dataset and the prompt "check whether the randomization
+worked". The first thing most will produce is a balance table on the full
+sample.
+
+```{python}
+#| label: tbl-balance-pooled
+#| tbl-cap: "Covariates by arm, all three districts pooled."
+sp.balance_table(df, treat="any", covariates=covs, labels=labels,
+                 output="dataframe")
+```
+
+Schooling differs by more than a year, with a p-value printed as zero. Age
+differs too. From here agents tend to go wrong in one of three ways.
+
+**"Randomization failed."** It did not. The treated group has less schooling
+because it contains fewer people from Rumphi, where schooling is higher and
+the chance of an incentive was lower. Within each district the difference in
+schooling is small, as @tbl-balance-rumphi shows for Rumphi. The table has
+found the design, which is useful, but the agent has to know the design to
+read it that way. A prompt that states how treatment was assigned, and at
+what probabilities, prevents this.
+
+**"Add the covariates that are unbalanced."** Choosing controls by their
+p-value in a balance table is a specification search. It makes the final
+analysis depend on the luck of the draw, and the reported standard errors
+do not account for the choice. Decide on covariates before seeing the
+outcomes, for their power to predict the outcome, and report the unadjusted
+estimate as well. @sec-regression-in-experiments shows how to adjust.
+
+**"All p-values exceed 0.05, so the groups are comparable."** In a
+randomized experiment the hypothesis being tested is that the two arms were
+drawn from the same population. We know that to be true, because we drew
+them. A test of a true hypothesis rejects at its nominal rate, whatever the
+data. To see it, we re-randomize Rumphi 2,000 times, with treatment assigned
+by a random number generator and nothing else, and test the six covariates
+each time.
+
+```{python}
+#| label: balance-simulation
+from scipy import stats
+
+X = ru[covs]
+reject = np.empty((2000, len(covs)), bool)
+for r in range(len(reject)):
+    a = rng.permutation(d)
+    for j, c in enumerate(covs):
+        x = X[c].to_numpy()
+        keep = ~np.isnan(x)
+        p = stats.ttest_ind(x[keep & (a == 1)], x[keep & (a == 0)],
+                            equal_var=False).pvalue
+        reject[r, j] = p < 0.05
+
+print(f"share of tests with p < 0.05         : {reject.mean():.3f}")
+print(f"share of tables with at least one    : {reject.any(axis=1).mean():.3f}")
+```
+
+About five per cent of the tests reject, and more than a fifth of perfectly
+randomized tables have at least one "significant" imbalance. A star in a
+balance table from a randomized experiment is expected, and its absence
+proves nothing. What a balance table can do is catch a problem in how the
+experiment was carried out: a miscoded treatment, people lost after
+assignment, a probability that varied across sites. For that purpose read
+the size of the differences, in the `SMD` column, and if a single test is
+wanted, test all covariates jointly by randomization.
+
+```{python}
+#| label: omnibus
+def r_squared(a, Z):
+    Z1 = np.column_stack([np.ones(len(Z)), Z])
+    resid = a - Z1 @ np.linalg.lstsq(Z1, a, rcond=None)[0]
+    return 1 - resid.var() / a.var()
+
+
+full = ru.dropna(subset=covs)
+Z, a_obs = full[covs].to_numpy(), full["any"].to_numpy().astype(float)
+obs_r2 = r_squared(a_obs, Z)
+perm_r2 = np.array([r_squared(rng.permutation(a_obs), Z) for _ in range(5000)])
+print(f"R-squared of treatment on the covariates: {obs_r2:.4f}")
+print(f"randomization p-value                   : {(perm_r2 >= obs_r2).mean():.3f}")
+```
+
+The covariates explain well under one per cent of who drew money in Rumphi,
+no more than they would by chance.
+
 ## Where this returns in observational data: exchangeability becomes an assumption
 
+Everything in this chapter rested on one fact: we knew how treatment was
+assigned. It gave us unbiasedness, a variance, and an exact test, with no
+model of why people do or do not collect a test result.
+
+Thornton's full sample already shows what happens as that knowledge thins.
+Pooled, the experiment behaves like a small observational study. District
+affects both the chance of treatment and the outcome, so the comparison of
+means is confounded by it. We could repair this exactly because the design
+told us two things: that district was the only thing the probability
+depended on, and that within a district assignment was by lot. The first is
+**conditional exchangeability**,
+
+$$
+\{Y(0), Y(1)\} \;\perp\; A \mid X ,
+$$
+
+with $X$ the district.
+
+In observational data nobody drew tokens. The analyst proposes a set of
+covariates $X$ and assumes that, within levels of $X$, treatment was as good
+as random. The arithmetic is then the same as in this chapter: compare
+within levels and average. What changes is the status of the claim.
+
+| | Randomized experiment | Observational study |
+|---|---|---|
+| Exchangeability | holds by design | assumed, given $X$ |
+| What $X$ must contain | what the design used | every common cause of treatment and outcome |
+| Probability of treatment | known | estimated |
+| Balance table | checks implementation | checks the adjustment, for measured covariates only |
+| Randomization test | exact | valid only if the assumption holds |
+
+Parts IV and V are about what can stand in for the bag of tokens.
+@sec-experimental-benchmark asks how often the substitutes give the answer
+an experiment would have given.
+
 ## Checklist
+
+For a randomized experiment, before reporting an effect:
+
+- **Find out how treatment was assigned.** By person or by group, with what
+  probability, and whether the probability was the same everywhere. Read the
+  paper or the protocol; do not infer it from the data alone.
+- **Tabulate the share treated by site or stratum.** If it varies, analyse
+  within strata and average.
+- **Report the difference in means with the Neyman standard error**:
+  `sp.ttest(..., unequal=True)` or `ttest, unequal`. Check the sign
+  convention.
+- **Report a randomization p-value** that reassigns treatment the way it was
+  assigned: within strata if there were strata, by group if groups were
+  assigned. State the number of draws, and write "p < 1/draws" when none
+  reaches the observed statistic.
+- **Use the balance table to check implementation.** Read standardized
+  differences. Do not pick covariates from it.
+- **Say what the estimate is an effect of.** Here it is the effect of being
+  offered money on collecting a result, among people who agreed to be
+  tested, in three districts of Malawi in 2004.
