@@ -8,4 +8,8 @@
 ## Build and deploy
 
 - Render: `quarto render` (output in `_book/`, which is gitignored; `execute: freeze: auto`, results cached in `_freeze/`).
-- Deploy: `quarto publish gh-pages --no-render --no-prompt` pushes `_book/` to the `gh-pages` branch, which serves https://brycewang-stanford.github.io/statspai-book/
+- Deploy is automatic: every push to `main` runs `.github/workflows/publish.yml`, which renders the book and pushes it to the `gh-pages` branch that serves https://brycewang-stanford.github.io/statspai-book/
+- Commit a chapter together with its `_freeze/` results (render it locally first). CI reuses them; without them CI re-executes the chapter.
+- Python environment: `requirements.txt`, pinned to the versions that produced `_freeze/`. Jupyter kernel name: `statspai-book`.
+- Manual deploy (only if CI is down): `quarto publish gh-pages --no-render --no-prompt` after `quarto render`.
+- Old-outline URLs are redirected by `tools/redirects.py` (post-render hook); add an entry there when a published page is renamed or removed.
