@@ -1,28 +1,550 @@
----
-stub: true
----
-
 # When Experiments Break: Noncompliance, Attrition and Interference {#sec-broken-experiments}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+The experiments of the last three chapters went to plan: everyone assigned
+to treatment got it, everyone's outcome was recorded, and nobody's
+treatment touched anybody else. Real experiments seldom manage all three.
+People assigned to a programme do not turn up. People drop out before the
+outcome is measured. Treated people talk to untreated people.
 
-- **Data:** thornton_hiv
-- **Functions:** `sp.ivreg`, `sp.lee_bounds`, `sp.attrition_test`, `sp.principal_strat`, `sp.spillover`
-- **Stata counterpart:** ivregress 2sls, leebounds (community)
-- **Starting material:** Gerber and Green ch. 5-8, Ding ch. 21, Imbens and Rubin ch. 23-24
-:::
+Each failure removes part of what randomization guaranteed, and each has a
+standard response. The responses matter beyond experiments, because they
+are the first observational methods of the book in disguise: noncompliance
+leads to instrumental variables, attrition to selection bias and bounds,
+and interference to spillover designs.
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
 
 ## The question: does learning your HIV status change behaviour?
 
+The incentive in Thornton (2008) was a means to an end. The question behind
+the study was whether people who learn their HIV status behave differently
+afterwards, and in particular whether they buy condoms. Testing programmes
+are justified partly by the belief that they do.
+
+Nobody can be assigned to learn their status. People can only be
+encouraged, and Thornton's cash voucher was the encouragement. About two
+months after results were available, interviewers returned to two of the
+three districts and recorded, among other things, how many condoms each
+respondent bought at the interview.
+
+The dataset shipped with StatsPAI holds the baseline variables. The
+follow-up outcomes are in the full replication file, which we read from the
+repository of Cunningham's *Causal Inference: The Mixtape*.
+
+```{python}
+#| label: data
+URL = "https://github.com/scunning1975/mixtape/raw/master/thornton_hiv.dta"
+full = pd.read_stata(URL)
+
+df = full.dropna(subset=["got", "any"]).copy()
+df["district"] = df["site"].map({1: "Mchinji", 2: "Balaka", 3: "Rumphi"})
+df = df[df["district"] != "Mchinji"]           # no follow-up survey there
+df["any"] = df["any"].astype(int)
+df["got"] = df["got"].astype(int)
+df["followed"] = df["numcond"].notna().astype(int)
+
+ru = df[df["district"] == "Rumphi"].copy()
+print(f"Balaka and Rumphi: {len(df)} people, {df['followed'].sum()} followed up")
+print(f"Rumphi           : {len(ru)} people, {ru['followed'].sum()} followed up")
+```
+
+Three variables now play three different parts.
+
+| Symbol | Variable | Role |
+|---|---|---|
+| $Z$ | `any` | assignment: offered an incentive, randomized |
+| $D$ | `got` | treatment received: learned HIV status, chosen |
+| $Y$ | `numcond` | outcome: condoms bought at follow-up |
+
+As in @sec-randomized-experiments we work first in Rumphi, where everyone
+had the same chance of an incentive, and bring in Balaka afterwards.
+
 ## The design: an encouragement that not everyone takes up
+
+```{python}
+#| label: compliance
+followed = ru[ru["followed"] == 1]
+take_up = followed.groupby("any")["got"].agg(["mean", "size"])
+take_up.index = ["no incentive", "incentive"]
+take_up.columns = ["share who learned status", "people"]
+take_up.round(3)
+```
+
+Among people with no incentive, 38 per cent collected their result anyway.
+Among people with one, 19 per cent still did not. Noncompliance runs in
+both directions.
+
+The framework for this comes from Angrist, Imbens and Rubin (1996). Each
+person has two potential treatments: $D(1)$, what they would do if offered
+an incentive, and $D(0)$, what they would do if not. That gives four kinds
+of people.
+
+| Type | $D(0)$ | $D(1)$ | In this study |
+|---|---|---|---|
+| Always-taker | 1 | 1 | collects the result with or without money |
+| Complier | 0 | 1 | collects only if paid |
+| Never-taker | 0 | 0 | does not collect either way |
+| Defier | 1 | 0 | collects only if *not* paid |
+
+Nobody's type is observed, since we see only one of the two potential
+treatments. Three assumptions make the shares, and then an effect,
+estimable.
+
+1. **Randomization of $Z$.** It holds by design within a district.
+2. **Monotonicity.** There are no defiers: nobody is put off collecting a
+   result by being offered money. This is an assumption about people, and
+   here it is easy to believe.
+3. **Exclusion.** The offer affects condom purchases only through learning
+   one's status. This is the assumption to worry about. Someone who
+   collected a voucher has cash, and cash can buy condoms; the walk to the
+   centre might itself bring advice. If so, part of the offer's effect
+   bypasses $D$.
+
+Under the first two, the shares of the three remaining types follow from
+the table above.
+
+```{python}
+#| label: types
+p1 = followed.loc[followed["any"] == 1, "got"].mean()
+p0 = followed.loc[followed["any"] == 0, "got"].mean()
+print(f"always-takers: {p0:.3f}   (collect without an incentive)")
+print(f"never-takers : {1 - p1:.3f}   (do not collect with one)")
+print(f"compliers    : {p1 - p0:.3f}   (the difference)")
+```
+
+The offer changed the behaviour of 43 per cent of people. Whatever the
+experiment can say about the effect of learning one's status, it says about
+them.
 
 ## Doing it by hand: intention-to-treat, the Wald ratio and the complier average effect
 
+### Three comparisons, one of them wrong
+
+```{python}
+#| label: by-hand
+y, z, d = (followed[c].to_numpy() for c in ("numcond", "any", "got"))
+
+itt_y = y[z == 1].mean() - y[z == 0].mean()
+itt_d = d[z == 1].mean() - d[z == 0].mean()
+as_treated = y[d == 1].mean() - y[d == 0].mean()
+
+print(f"ITT on condoms bought, by offer     : {itt_y:.4f}")
+print(f"ITT on learning status, by offer    : {itt_d:.4f}")
+print(f"Wald ratio                          : {itt_y / itt_d:.4f}")
+print(f"as-treated: learned vs did not learn: {as_treated:.4f}")
+```
+
+**Intention-to-treat (ITT).** Compare by assignment, ignoring what people
+did. This is the difference in means of @sec-randomized-experiments with
+$Z$ as the treatment, and it is protected by randomization. It answers a
+question about the *offer*: here, offering an incentive changed purchases
+by $-0.14$ condoms per person.
+
+**The Wald ratio.** Under exclusion, the offer does nothing to always-takers
+and never-takers, because it does not change what they do. The whole ITT
+comes from the compliers, who are a share $\text{ITT}_D$ of the sample. So
+
+$$
+\underbrace{\frac{E[Y \mid Z=1] - E[Y \mid Z=0]}{E[D \mid Z=1] - E[D \mid Z=0]}}_{\text{Wald ratio}}
+\;=\;
+E\bigl[\,Y(1) - Y(0) \mid \text{complier}\,\bigr] .
+$$
+
+This is the **complier average causal effect** (CACE), which economists
+call the local average treatment effect (LATE). Here it is $-0.14 / 0.43 =
+-0.33$ condoms. It is not the effect on everyone. The experiment is silent
+about always-takers and never-takers, because nothing in it changed their
+treatment.
+
+**As-treated.** Compare those who learned their status with those who did
+not. This throws the randomization away. The two groups chose their
+treatment, and they differ in whatever made them choose.
+
+### What each comparison gets, when the truth is known
+
+In the real data we cannot say which number is right. In a simulation we
+can. Take 100,000 people of three types. Always-takers are the health
+conscious: they would buy more condoms than anyone else whatever happened.
+Learning one's status raises purchases by exactly one condom for everyone.
+
+```{python}
+#| label: simulation
+rng = np.random.default_rng(2026)
+n = 100_000
+kind = rng.choice(["always", "complier", "never"], n, p=[0.35, 0.45, 0.20])
+offer = rng.binomial(1, 0.5, n)
+learned = np.where(kind == "always", 1, np.where(kind == "never", 0, offer))
+
+baseline = np.select([kind == "always", kind == "complier"], [2.0, 0.8], 0.3)
+bought = baseline + 1.0 * learned + rng.normal(0, 1, n)
+
+sim = pd.DataFrame({"y": bought, "z": offer, "d": learned, "kind": kind})
+itt = sim.y[sim.z == 1].mean() - sim.y[sim.z == 0].mean()
+first = sim.d[sim.z == 1].mean() - sim.d[sim.z == 0].mean()
+
+comparisons = pd.Series({
+    "truth: effect of learning status": 1.0,
+    "Wald ratio (CACE)": itt / first,
+    "ITT (effect of the offer)": itt,
+    "as-treated: D = 1 vs D = 0": sim.y[sim.d == 1].mean() - sim.y[sim.d == 0].mean(),
+    "per-protocol: (Z=1, D=1) vs (Z=0, D=0)":
+        sim.y[(sim.z == 1) & (sim.d == 1)].mean()
+        - sim.y[(sim.z == 0) & (sim.d == 0)].mean(),
+})
+comparisons.round(3).to_frame("estimate")
+```
+
+The Wald ratio recovers the effect. The ITT is 0.46, the effect diluted by
+the 55 per cent whose behaviour the offer did not change; it is a correct
+answer to a different question. The as-treated comparison is nearly twice
+the truth. The **per-protocol** comparison, which keeps only the people who
+did what they were assigned to do, is 1.7. Both compare groups with
+different mixes of types. Those who learned their status include all the
+always-takers, who buy more in any case.
+
+@fig-types shows why the Wald ratio works. In each arm the people who
+learned their status and those who did not are mixtures of types, and the
+mixtures differ between the arms by exactly the compliers.
+
+```{python}
+#| label: fig-types
+#| fig-cap: "Who is in each cell of the simulated experiment. Always-takers and never-takers appear in the same place in both arms; only compliers move."
+#| fig-height: 2.8
+shares = {"always": 0.35, "complier": 0.45, "never": 0.20}
+fig, ax = plt.subplots(figsize=(8, 2.8))
+for row, (arm, treated) in enumerate([("no offer", ["always"]),
+                                      ("offer", ["always", "complier"])]):
+    left = 0
+    for k, colour in zip(["always", "complier", "never"], [MUTED, BLUE, "#c9c9c9"]):
+        ax.barh(row, shares[k], left=left, color=colour, edgecolor="white", lw=2)
+        took = "learned" if k in treated else "did not learn"
+        ax.text(left + shares[k] / 2, row, f"{k}-taker\n{took}".replace("complier-taker", "complier"),
+                ha="center", va="center", fontsize=8.5,
+                color="white" if k != "never" else INK)
+        left += shares[k]
+ax.set_yticks([0, 1])
+ax.set_yticklabels(["no offer", "offer"])
+ax.set_xlabel("share of the population")
+ax.set_xlim(0, 1)
+ax.spines["left"].set_visible(False)
+ax.tick_params(left=False)
+fig.tight_layout()
+plt.show()
+```
+
 ## In StatsPAI and in Stata: sp.ivreg and sp.lee_bounds; ivregress and leebounds
+
+### The complier average effect
+
+The Wald ratio is two-stage least squares with one binary instrument and no
+covariates. The regression form gives a standard error.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-iv
+iv = sp.ivreg("numcond ~ (got ~ any)", followed, robust="hc1")
+print(f"effect of learning status on condoms bought: {iv.params['got']:.7f}")
+print(f"standard error                             : {iv.std_errors['got']:.7f}")
+ci = iv.conf_int().loc["got"]
+print(f"95% interval                               : {ci.iloc[0]:.4f} to {ci.iloc[1]:.4f}")
+print(f"first-stage F                              : "
+      f"{iv.diagnostics['First-stage F (got)']:.3f}")
+```
+
+## Stata
+
+```stata
+use thornton_hiv, clear
+keep if site == 3 & !missing(got, any, numcond)
+ivregress 2sls numcond (got = any), vce(robust) small
+estat firststage
+```
+
+```text
+------------------------------------------------------------------------------
+             |               Robust
+     numcond | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         got |  -.3348837   .3338691    -1.00   0.316    -.9903113    .3205439
+       _cons |   .7097563   .2466012     2.88   0.004     .2256466    1.193866
+------------------------------------------------------------------------------
+
+               |            Adjusted      Partial       Robust
+      Variable |   R-sq.       R-sq.        R-sq.      F(1,751)   Prob > F
+  -------------+------------------------------------------------------------
+           got |  0.1838      0.1827       0.1838       146.751    0.0000
+```
+
+:::
+
+The Stata block reads `thornton_hiv.dta`, the file downloaded from the
+address above, where Rumphi is `site == 3`. The estimate is the Wald ratio
+we computed by hand, $-0.335$, and the two
+programs agree on it and on its standard error. One default differs:
+`sp.ivreg` uses the small-sample conventions of Stata's `small` option, a
+t distribution and an $N - K$ divisor, where `ivregress` by default uses
+the normal distribution. Without `small`, Stata's standard error is 0.3334.
+
+Learning one's HIV status changed condom purchases among compliers in
+Rumphi by $-0.33$, with a 95 per cent interval from $-0.99$ to $0.32$. The
+interval includes zero and effects of a condom in either direction. The
+first stage is strong, with an F statistic of 147, so the width comes from
+the outcome, which is noisy, and from the division by 0.43.
+
+Balaka can be added with a district indicator, which keeps the comparison
+within districts.
+
+```{python}
+#| label: sp-iv-both
+both = df[df["followed"] == 1].copy()
+both["rumphi"] = (both["district"] == "Rumphi").astype(int)
+iv2 = sp.ivreg("numcond ~ (got ~ any) + rumphi", both, robust="hc1")
+print(f"both districts, n = {int(iv2.nobs)}: {iv2.params['got']:.4f}   "
+      f"se {iv2.std_errors['got']:.4f}")
+```
+
+Stata's `ivregress 2sls numcond (got = any) rumphi, vce(robust) small`
+returns $-.0889142$ with a standard error of $.2530261$. With 1,528 people
+the answer is an effect close to zero, known to within about half a condom
+either way. Thornton's paper reports a positive effect among people who
+tested positive and had a partner; they are a small subgroup, and this
+chapter does not attempt that analysis.
+
+### Attrition
+
+Of the 986 people in Rumphi, 753 were interviewed at follow-up. The
+analysis above used those 753. That is safe if the people who were lost are
+like the people who stayed, in both arms. The first check is whether the
+two arms lost people at the same rate.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-attrition
+att = sp.attrition_test(ru, "any", "followed", correction=False)
+print(f"lost to follow-up, incentive   : {att.treat_rate:.3f}")
+print(f"lost to follow-up, no incentive: {att.control_rate:.3f}")
+print(f"chi2 = {att.diff_test_stat:.4f}, p = {att.diff_p_value:.4f}")
+```
+
+## Stata
+
+```stata
+generate followed = !missing(numcond)
+tabulate any followed, row chi2
+```
+
+```text
+           |       followed
+       any |         0          1 |     Total
+-----------+----------------------+----------
+         0 |       107        251 |       358
+           |     29.89      70.11 |    100.00
+-----------+----------------------+----------
+         1 |       126        502 |       628
+           |     20.06      79.94 |    100.00
+-----------+----------------------+----------
+          Pearson chi2(1) =  12.1954   Pr = 0.000
+```
+
+:::
+
+They did not. Thirty per cent of people without an incentive were lost,
+against 20 per cent of those with one. An incentive to collect a result two
+months earlier made people ten points more likely to be found and
+interviewed later. The same gap appears in Balaka.
+
+This matters because the 753 are no longer two randomized groups. The
+incentive arm contains people who would have been lost without the
+incentive, and the other arm does not contain their counterparts. If those
+extra people buy fewer condoms than average, or more, the comparison is
+biased, and no covariate adjustment can be shown to fix it.
+
+Lee (2009) gives a way to bound the damage under one assumption:
+the incentive never makes anyone *less* likely to be followed up. Then the
+incentive arm holds too many people by a known proportion. Trim that
+proportion from the top of its outcome distribution, then from the bottom,
+and the two trimmed comparisons bracket the effect for the people who would
+have been followed up either way.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-lee
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    lee = sp.lee_bounds(ru, y="numcond", treat="any", selection="followed",
+                        trimming="exact")
+info = lee.model_info
+print(f"share trimmed from the incentive arm: {info['trimming_fraction']:.4f}")
+print(f"bounds on the ITT: {info['lower_bound']:.4f} to {info['upper_bound']:.4f}")
+print(f"ITT ignoring attrition: {itt_y:.4f}")
+```
+
+## Stata
+
+```stata
+* community command: ssc install leebounds
+leebounds numcond any, select(followed)
+```
+
+```text
+Number of obs.                     =   986
+Number of selected obs.            =   753
+Trimming porportion                =   0.1229
+
+------------------------------------------------------------------------------
+     numcond | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+any          |
+       lower |  -.5816733   .1271869    -4.57   0.000     -.830955   -.3323916
+       upper |  -.0820159   .1494946    -0.55   0.583    -.3750199    .2109881
+------------------------------------------------------------------------------
+```
+
+:::
+
+The effect of the offer on condoms bought, which looked like $-0.14$, lies
+somewhere between $-0.58$ and $-0.08$ once attrition is allowed for. The
+bounds are wide. That is the honest state of knowledge: a ten-point
+difference in follow-up is enough to move the estimate a long way, and the
+data cannot say where in the interval the truth is.
+
+`trimming="exact"` is needed for the match with Stata. Most people bought
+no condoms, so many observations are tied at the trimming point; the
+default of `sp.lee_bounds` handles ties differently and gives an upper
+bound of $-0.143$.
+
+### Interference
+
+The third failure is that one person's treatment affects another's outcome.
+In this study neighbours could walk to the centre together, so an
+untreated person surrounded by people with vouchers might be more likely to
+go. Within a district the share of each person's village that drew a
+voucher varies by chance, which gives a way to look.
+
+```{python}
+#| label: sp-spillover
+spill = sp.spillover(ru.dropna(subset=["villnum"]), y="got", treat="any",
+                     cluster="villnum", n_bootstrap=500, random_state=2026)
+info = spill.model_info
+print(f"own incentive (direct)                       : "
+      f"{info['direct_effect']:.3f}  se {info['direct_se']:.3f}")
+print(f"more of the village with incentives (spillover): "
+      f"{info['spillover_effect']:.3f}  se {info['spillover_se']:.3f}")
+```
+
+`sp.spillover` splits people by whether the share of their village-mates
+with an incentive is above or below the median, and compares. A person's
+own incentive raises collection by 46 points. Living in a village where
+more neighbours had incentives raises it by 2 points, with a standard error
+of 6. There is no sign of spillovers in collecting results, though an
+effect of several points cannot be ruled out. Stata has no built-in
+command for this contrast; it is a comparison of four cell means.
+
+This design was not built to measure spillovers. One that is assigns
+villages to different *shares* treated, and then individuals within
+villages, so that the share is randomized on purpose.
+@sec-cluster-block-power covered the simpler remedy: assign whole villages,
+so that spillovers within a village become part of the effect.
 
 ## Asking the agent, and where agents go wrong: per-protocol comparisons and dropped attriters
 
+Three errors recur, and each one quietly replaces a randomized comparison
+with a chosen one.
+
+**Comparing by treatment received.** Asked for "the effect of learning HIV
+status on condom purchases", an agent will often regress `numcond` on
+`got`. That is the as-treated comparison. It looks like the natural reading
+of the request, and it is the one analysis that uses no randomization. The
+prompt should name the three variables: what was randomized, what was taken
+up, what the outcome is.
+
+**Dropping people who did not comply.** "Restrict to participants who
+followed the protocol" sounds like data cleaning. It is the per-protocol
+comparison, and in the simulation it was as biased as the as-treated one.
+
+**Dropping people with missing outcomes without saying so.** Every
+regression function drops rows with a missing outcome. `sp.regress` and
+`regress` both do it silently, and report only the number of observations
+used. An agent that does not compare that number with the number
+randomized will not notice that a quarter of the sample is gone, or that
+it went unevenly. Ask for a table of sample sizes at each stage, by arm:
+randomized, received treatment, followed up, analysed. Medical journals
+require this table, as the CONSORT flow diagram, for that reason.
+
+A fourth point is about reporting. An agent that correctly runs 2SLS will
+often describe the result as "the effect of learning one's status". It is
+the effect among compliers. Whether that is the effect of interest depends
+on the decision at hand. For a policy that would offer incentives, it is
+exactly the right group. For a policy that would test everyone, it may not
+be.
+
 ## Where this returns in observational data: instrumental variables, selection bias and spillovers
 
+**Noncompliance becomes instrumental variables.** In this chapter the
+instrument was a randomized offer, so the first of the three assumptions
+held by design. @sec-instrumental-variables uses instruments that nobody
+randomized: distance to a college, the quarter of birth, a judge's
+leniency. The Wald ratio and the complier interpretation carry over
+unchanged. What changes is that randomization of the instrument becomes an
+assumption too, alongside exclusion and monotonicity.
+
+**Attrition becomes selection bias.** Analysing only the people who were
+followed up is conditioning on a variable affected by treatment, the error
+of @sec-regression-in-experiments in another form. Observational data are
+full of it: wages are observed only for the employed, test scores only for
+those still in school, hospital records only for those admitted.
+@sec-bias treats selection as a structural source of bias, and bounds
+return in @sec-sensitivity.
+
+**Interference becomes the exposure mapping.** Observational studies of
+vaccination, of social networks and of local labour markets face spillovers
+with no design to contain them. The analyst has to state who can affect
+whom, which is a substantive assumption and not a statistical one.
+
+| What broke | What is still randomized | Estimand that survives | Returns in |
+|---|---|---|---|
+| Compliance | the offer | ITT; CACE under exclusion and monotonicity | @sec-instrumental-variables |
+| Follow-up | nothing, among those observed | bounds; point estimates under assumptions about the missing | @sec-bias, @sec-sensitivity |
+| No interference | the assignment | effects of an assignment pattern, not of one person's treatment | @sec-transport |
+
 ## Checklist
+
+For any experiment, before the main table:
+
+- **Draw the flow of people**: randomized, treated, followed up, analysed,
+  by arm.
+- **Report the ITT first.** It needs no assumption beyond the design.
+- **With noncompliance**, report the first stage, state exclusion and
+  monotonicity in words that fit the study, and say who the compliers are.
+- **Never compare by treatment received**, and never drop non-compliers.
+- **Test for differential attrition.** If the rates differ, report bounds.
+  If they do not, say that equal rates do not prove the same kind of
+  people were lost.
+- **Ask who could affect whom.** If spillovers are plausible, say at what
+  level they stop, and whether the unit of assignment contains them.
+- **Name the estimand in the abstract**: the effect of the offer, or the
+  effect among compliers, on those followed up.
