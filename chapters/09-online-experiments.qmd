@@ -11,8 +11,9 @@ temptation is to look every day and stop when the answer is pleasing.
 
 This chapter covers the three tools that answer those three problems:
 variance reduction with a pre-experiment covariate, the sample-ratio check,
-and sequential testing. The computer-science literature developed all
-three under its own names. Each is something this book has already done.
+and sequential testing. Online experimentation has its own names for all
+three. The first two are things this book has already done, and the third
+was taken over from clinical trials.
 
 ```{python}
 #| label: setup
@@ -58,7 +59,7 @@ print(f"true average effect: {true_effect:.3f} minutes")
 print(f"mean minutes: {ab['minutes'].mean():.1f}   sd: {ab['minutes'].std():.1f}")
 ```
 
-A one-minute effect on an outcome with a standard deviation near fifty is
+A one-minute effect on an outcome with a standard deviation near forty is
 an effect of 0.02 standard deviations. Effects of this size are normal for
 a mature product, and they are worth money at scale.
 
@@ -69,8 +70,9 @@ print(f"difference in means: {raw.estimate:.3f}   se {raw.se:.3f}   "
       f"95% CI {raw.ci[0]:.2f} to {raw.ci[1]:.2f}")
 ```
 
-The plain comparison cannot see the effect. Its standard error is several
-times too large for an effect of one minute. A firm has two ways out. It
+The plain comparison cannot see the effect. Its standard error, 0.58, is
+well over half the effect it is looking for, where reliable detection needs
+about a third. A firm has two ways out. It
 can run the test on many more users, or it can use what it already knows
 about each one.
 
@@ -131,7 +133,7 @@ print(f"all users, CUPED estimate    : {sp.cuped(ab, 'minutes', 'new_ranking', [
 print(f"logged users, CUPED estimate : {bad.estimate:.2f}   (truth {true_effect:.2f})")
 ```
 
-The treated arm is short by about 400 users, and the test rejects with a
+The treated arm has lost 396 users, and the test rejects with a
 p-value well below its threshold. The estimate of the effect moves from
 0.65 minutes with all users to 1.21 with the logged ones, a shift of two
 standard errors, because the users who vanished were the ones who watch
@@ -176,8 +178,10 @@ print(f"CUPED estimate: {est:.3f}   se {se:.3f}   "
 print(f"variance removed: {1 - (se / raw.se) ** 2:.3f}   rho squared: {rho**2:.3f}")
 ```
 
-Subtracting $\theta(X - \bar X)$ cannot bias the comparison, because $X$
-was measured before assignment and has the same expected mean in both arms.
+Subtracting $\theta(X - \bar X)$ does not bias the comparison for any fixed
+$\theta$, because $X$ was measured before assignment and has the same
+expected mean in both arms. Estimating $\theta$ from the same data adds a
+bias of order $1/n$, which is negligible at these sample sizes.
 It removes a share $\rho^2$ of the variance, where $\rho$ is the
 correlation between the outcome and the covariate. Here that is most of
 it, and the effect of one minute is now clearly visible.
@@ -244,7 +248,7 @@ the regression estimates the slope within arms. The lessons of
 - New users have no pre-period. Give them a covariate value of zero and an
   indicator for being new, and adjust for both.
 
-## In StatsPAI and in Stata: sp.cuped, sp.srm_test and sp.group_sequential; regress and gsdesign
+## In StatsPAI and in Stata: sp.cuped, sp.srm_test and sp.group_sequential; regress and gsbounds
 
 ### Variance reduction
 
@@ -278,12 +282,15 @@ regress minutes new_ranking minutes_before, vce(hc2)
 ```
 
 ```text
-    diff = mean(0) - mean(1)
 ------------------------------------------------------------------------------
    Group |     Obs        Mean    Std. err.   Std. dev.   [95% conf. interval]
 ---------+--------------------------------------------------------------------
+       0 |  10,087    61.64995     .195208    19.60553     61.2673     62.0326
+       1 |   9,913    62.29565    .1965187     19.5662    61.91043    62.68087
+---------+--------------------------------------------------------------------
     diff |           -.6457017    .2769941               -1.188633   -.1027703
 ------------------------------------------------------------------------------
+    diff = mean(0) - mean(1)                                      t =  -2.3311
 
 ------------------------------------------------------------------------------
              |             Robust HC2
@@ -392,8 +399,9 @@ Stata 18.
 
 With five looks under the O'Brien-Fleming rule, the first look stops the
 experiment only if the z statistic exceeds 4.56, and the last look uses
-2.04 where a fixed design would use 1.96. Almost all of the error budget is
-kept for the end. The cost is a maximum sample 3 per cent larger than the
+2.04 where a fixed design would use 1.96. The early looks spend very
+little of the error budget, so the final test is almost the fixed-design
+test. The cost is a maximum sample 3 per cent larger than the
 fixed design's. In exchange, an effect that is really there stops the
 experiment early on average.
 
@@ -483,7 +491,10 @@ with warnings.catch_warnings():
 print(seq.summary())
 ```
 
-On our experiment, with the CUPED outcome and one look a day, the
+For brevity the CUPED outcome here uses the slope and the covariate mean
+from the whole sample. A live system would fix both from pre-experiment
+data, so that an early look uses nothing from later days. On our
+experiment, with one look a day, the
 always-valid p-value first falls below 0.05 on day 6. The interval it
 reports, a confidence sequence, is wider than the fixed-sample interval
 above. The price of being allowed to look at any time is power: at a
