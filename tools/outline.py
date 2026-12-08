@@ -145,7 +145,7 @@ PARTS = [
                    "controlling for post-treatment variables",
                    "outcome regression and omitted-variable bias",
                    "thornton_hiv, simulated",
-                   ["sp.regress", "sp.ancova", "sp.regtable"],
+                   ["sp.regress", "sp.lm_lin", "sp.ancova", "sp.regtable"],
                    "regress, vce(robust), margins",
                    "Ding ch. 5-6 and 9, Mostly Harmless Econometrics ch. 2-3, "
                    "notebook 02, docs/guides/standard_errors.md"),

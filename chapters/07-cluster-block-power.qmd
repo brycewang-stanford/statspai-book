@@ -1,28 +1,634 @@
----
-stub: true
----
-
 # Blocked and Cluster-Randomized Experiments, and Power {#sec-cluster-block-power}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+The experiments of the last two chapters assigned treatment person by
+person. Many cannot. A new curriculum goes to a whole school, a health
+campaign to a whole village, a pricing rule to a whole market. When groups
+are assigned, the groups are the experiment, and the number of people
+inside them matters much less than it seems. This chapter covers the two
+ways a design departs from complete randomization, blocks and clusters, and
+then the question that has to be answered before any of it: how large must
+the experiment be?
 
-- **Data:** simulated with sp.dgp_cluster_rct
-- **Functions:** `sp.power_rct`, `sp.power_cluster_rct`, `sp.dgp_cluster_rct`, `sp.cluster_matched_pair`, `sp.wild_cluster_bootstrap`
-- **Stata counterpart:** power twomeans, vce(cluster), boottest (community)
-- **Starting material:** Ding ch. 5 and 7, Imbens and Rubin ch. 9-10, Gerber and Green ch. 3-4
-:::
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy import stats
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
 
 ## The question: how many villages does the trial need?
 
+A ministry wants to test a village health-worker programme. The outcome is
+a child growth score, standardized to have standard deviation one. A worker
+serves a whole village, and families talk to each other, so the village is
+the unit that can be assigned. The team can survey about 25 children per
+village. Past programmes of this kind moved the score by about a quarter of
+a standard deviation. The budget covers 40 villages.
+
+A first calculation treats the 1,000 children as 1,000 independent
+observations.
+
+```{python}
+#| label: naive-power
+naive = sp.power_rct(n=1000, effect_size=0.25)
+print(f"power with 1,000 independent children: {naive.power:.3f}")
+```
+
+Power of 98 per cent: the trial looks more than large enough. It is not,
+and by the end of the next section we will have the right number, which is
+57 per cent.
+
 ## The design: blocks, matched pairs and clusters as the unit of randomization
+
+Three design choices are open before the coin is tossed.
+
+**Clusters.** Treatment is assigned to groups, and everyone in a group gets
+the same arm. The reasons are practical or substantive: the treatment
+cannot be delivered to individuals, or treated people would affect their
+untreated neighbours. Assigning whole villages turns interference within a
+village, which @sec-potential-outcomes ruled out by assumption, into part
+of the effect being estimated. The price is precision.
+
+**Blocks.** Units are sorted into groups that are alike before treatment,
+and randomization is done separately inside each group. Thornton's three
+districts in @sec-randomized-experiments were blocks. Blocking guarantees
+balance on the blocking variable, where complete randomization only
+delivers it on average. It can only help precision, apart from a small cost
+in degrees of freedom.
+
+**Matched pairs.** Blocks of two. Pair the villages that are most alike,
+then toss a coin within each pair.
+
+The first is forced on the experimenter and costs precision. The other two
+are chosen and buy some of it back. They combine: a trial can pair villages
+and then assign one village of each pair.
+
+One rule governs the analysis of all of them, and it is the rule of
+@sec-randomized-experiments stated more generally: **analyse as you
+randomized**. If villages were assigned, the variance comes from the
+variation between villages. If assignment was within blocks, compare within
+blocks. `sp.randomize` produces each design:
+
+```{python}
+#| label: randomize
+villages = pd.DataFrame({"village": range(40),
+                         "region": np.repeat(["north", "south"], 20)})
+plan = sp.randomize(villages, cluster="village", strata="region", seed=2026)
+plan.data.groupby("region")["treatment"].agg(["sum", "size"])
+```
+
+Ten of the twenty villages in each region are treated, by construction.
 
 ## Doing it by hand: the design effect and the minimum detectable effect
 
+### Why clusters cost precision
+
+Children in the same village share water, a clinic and a harvest. Their
+outcomes are correlated. The **intraclass correlation**, $\rho$, is the
+share of the outcome's variance that lies between villages:
+
+$$
+\rho = \frac{\sigma^2_{\text{between}}}{\sigma^2_{\text{between}} + \sigma^2_{\text{within}}} .
+$$
+
+With $J$ villages of $m$ children each, half the villages treated and
+outcome variance $\sigma^2$, the variance of the difference in means is
+
+$$
+\operatorname{Var}(\hat\tau) \;=\; \frac{4\sigma^2}{Jm}\,\bigl[\,1 + (m-1)\rho\,\bigr] .
+$$
+
+The first factor is the variance of an experiment that assigns the $Jm$
+children individually. The factor in brackets is the **design effect**. It
+says how many times larger the variance is because villages were assigned
+instead.
+
+```{python}
+#| label: design-effect
+J, m, rho, sigma = 40, 25, 0.10, 1.0
+deff = 1 + (m - 1) * rho
+se_individual = np.sqrt(4 * sigma**2 / (J * m))
+se_cluster = se_individual * np.sqrt(deff)
+print(f"design effect: {deff:.1f}")
+print(f"standard error, children assigned: {se_individual:.4f}")
+print(f"standard error, villages assigned: {se_cluster:.4f}")
+print(f"effective sample size: {J * m / deff:.0f} of {J * m} children")
+```
+
+An intraclass correlation of 0.10 sounds small. With 25 children per
+village it multiplies the variance by 3.4. The 1,000 children carry the
+information of 294 independent ones.
+
+### Power and the minimum detectable effect
+
+The estimate is roughly normal around the true effect $\tau$ with the
+standard error above. We reject the hypothesis of no effect when the
+estimate is more than 1.96 standard errors from zero. Power is the
+probability of that event.
+
+```{python}
+#| label: power-by-hand
+def power(effect, se, alpha=0.05):
+    z = stats.norm.ppf(1 - alpha / 2)
+    return stats.norm.cdf(effect / se - z) + stats.norm.cdf(-effect / se - z)
+
+
+print(f"power, children assigned: {power(0.25, se_individual):.4f}")
+print(f"power, villages assigned: {power(0.25, se_cluster):.4f}")
+```
+
+The trial has a 57 per cent chance of detecting the effect it was built to
+find. Turning the calculation round gives the **minimum detectable
+effect**, the smallest true effect that a design detects with given power,
+conventionally 80 per cent:
+
+$$
+\text{MDE} = \bigl(z_{1-\alpha/2} + z_{\text{power}}\bigr) \times \operatorname{se}(\hat\tau)
+\;\approx\; 2.8 \times \operatorname{se}(\hat\tau) .
+$$
+
+```{python}
+#| label: mde-by-hand
+multiplier = stats.norm.ppf(0.975) + stats.norm.ppf(0.80)
+print(f"multiplier: {multiplier:.3f}")
+print(f"MDE, children assigned: {multiplier * se_individual:.4f}")
+print(f"MDE, villages assigned: {multiplier * se_cluster:.4f}")
+```
+
+With 40 villages the trial can reliably detect an effect of 0.33 standard
+deviations or more. The effect it expects is 0.25.
+
+### More villages or more children?
+
+As $m$ grows, the variance does not go to zero. It approaches
+$4\sigma^2\rho/J$, which depends only on the number of villages.
+@fig-mde shows the consequence.
+
+```{python}
+#| label: fig-mde
+#| fig-cap: "Minimum detectable effect at 80 per cent power, intraclass correlation 0.10. Adding villages moves along a curve; adding children per village moves between curves."
+#| fig-height: 3.6
+clusters = np.arange(10, 161, 2)
+fig, ax = plt.subplots(figsize=(8, 3.6))
+for size, colour, label_y in zip([10, 25, 100], [MUTED, BLUE, ORANGE],
+                                [0.225, 0.170, 0.115]):
+    mde = multiplier * np.sqrt(4 * (1 + (size - 1) * rho) / (clusters * size))
+    ax.plot(clusters, mde, color=colour, lw=2)
+    ax.text(164, label_y, f"{size} per village", color=colour, va="center",
+            fontsize=9)
+floor = multiplier * np.sqrt(4 * rho / clusters)
+ax.plot(clusters, floor, color=INK, lw=1, ls=":")
+ax.text(164, 0.045, "limit: villages\nof any size", color=INK,
+        va="center", fontsize=8)
+ax.scatter([40], [multiplier * se_cluster], color=BLUE, zorder=3, s=30)
+ax.annotate("our design: 0.33", xy=(40, multiplier * se_cluster),
+            xytext=(52, 0.52), fontsize=9, color=INK,
+            arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.8))
+ax.axhline(0.25, color=MUTED, lw=0.8)
+ax.text(11, 0.262, "expected effect, 0.25", color=MUTED, fontsize=8)
+ax.set_xlabel("number of villages")
+ax.set_ylabel("minimum detectable effect, SD")
+ax.set_xlim(8, 200)
+ax.set_ylim(0, 0.8)
+fig.tight_layout()
+plt.show()
+```
+
+Going from 25 to 100 children per village, four times the survey cost,
+lowers the MDE from 0.33 to 0.29. Going from 40 to 70 villages lowers it to
+0.25. The design needs about 70 villages, and no number of children in 40
+villages will do.
+
+### Checking the formula against a simulation
+
+`sp.dgp_cluster_rct` generates a cluster-randomized trial with a known
+effect and intraclass correlation. We generate 2,000 trials of our design
+and analyse each one three ways: ignoring the villages, with
+cluster-robust standard errors, and by a t test on the 40 village means.
+We do it once with the true effect at 0.25, for power, and once at zero,
+for the false-positive rate.
+
+```{python}
+#| label: simulation
+def analyse(trial):
+    """t statistics: ignoring clusters, cluster-robust, cluster means."""
+    y = trial["y"].to_numpy()
+    a = trial["treatment"].to_numpy()
+    g = trial["cluster_id"].to_numpy()
+    est = y[a == 1].mean() - y[a == 0].mean()
+    n1, n0 = (a == 1).sum(), (a == 0).sum()
+    se_naive = np.sqrt(y[a == 1].var(ddof=1) / n1 + y[a == 0].var(ddof=1) / n0)
+
+    resid = y - np.where(a == 1, y[a == 1].mean(), y[a == 0].mean())
+    score = pd.Series(resid * (a / n1 - (1 - a) / n0)).groupby(g).sum()
+    G = len(score)
+    se_cluster = np.sqrt((score**2).sum() * G / (G - 1) * (len(y) - 1) / (len(y) - 2))
+
+    means = trial.groupby("cluster_id").agg(y=("y", "mean"), a=("treatment", "first"))
+    t_means = stats.ttest_ind(means.y[means.a == 1], means.y[means.a == 0])
+    return (abs(est / se_naive) > 1.96,
+            abs(est / se_cluster) > stats.t.ppf(0.975, G - 1),
+            t_means.pvalue < 0.05)
+
+
+def rejection_rates(effect, n_clusters=40, reps=2000):
+    out = np.array([analyse(sp.dgp_cluster_rct(n_clusters=n_clusters,
+                                               cluster_size=25, effect=effect,
+                                               icc=0.10, seed=s))
+                    for s in range(reps)])
+    return out.mean(0)
+
+
+rates = pd.DataFrame(
+    {"true effect 0: false positives": rejection_rates(0.0),
+     "true effect 0.25: power": rejection_rates(0.25)},
+    index=["ignoring villages", "cluster-robust", "t test on village means"])
+rates.round(3)
+```
+
+The two analyses that respect the design reject a true null about 5 per
+cent of the time and detect the effect in 53 per cent of trials. That is a
+little below the 57 per cent of the formula, which uses the normal
+distribution where the tests use the t. The analysis that ignores villages rejects a true null in
+about three trials out of ten. Its apparent power is high for the same
+reason: it rejects too often whether or not there is an effect.
+
+### What blocking buys
+
+Suppose each village has a baseline score from an earlier survey, and that
+it predicts the outcome. We compare two designs on the same 40 villages:
+complete randomization of villages, and matched pairs formed by sorting
+villages on the baseline and pairing neighbours.
+
+```{python}
+#| label: blocking
+rng = np.random.default_rng(2026)
+baseline = rng.normal(0, 1, 40)
+village_y0 = 0.25 * baseline + rng.normal(0, 0.2, 40)   # village mean, no programme
+village_y1 = village_y0 + 0.25
+
+order = np.argsort(baseline)
+pairs = order.reshape(20, 2)
+
+complete, paired = [], []
+for _ in range(5000):
+    a = np.zeros(40, bool)
+    a[rng.choice(40, 20, replace=False)] = True
+    complete.append(village_y1[a].mean() - village_y0[~a].mean())
+
+    first = rng.integers(0, 2, 20).astype(bool)
+    treated = np.where(first, pairs[:, 0], pairs[:, 1])
+    control = np.where(first, pairs[:, 1], pairs[:, 0])
+    paired.append(village_y1[treated].mean() - village_y0[control].mean())
+
+print(f"true SE, complete randomization of villages: {np.std(complete):.4f}")
+print(f"true SE, matched pairs on the baseline     : {np.std(paired):.4f}")
+```
+
+Pairing on a baseline that explains most of the variation between villages
+cuts the standard error by about a third, with the same villages and
+the same survey. The gain is the share of between-village variance that the
+blocking variable explains. A blocking variable unrelated to the outcome
+gains nothing and loses a few degrees of freedom.
+
 ## In StatsPAI and in Stata: sp.power_rct and sp.wild_cluster_bootstrap; power and boottest
+
+### Power
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-power
+cluster = sp.power_cluster_rct(n_clusters=40, cluster_size=25,
+                               effect_size=0.25, icc=0.10)
+mde = sp.mde("cluster_rct", n=40, cluster_size=25, icc=0.10)
+needed = sp.power("cluster_rct", effect_size=0.25, power_target=0.80,
+                  cluster_size=25, icc=0.10)
+print(f"power with 40 villages          : {cluster.power:.4f}")
+print(f"minimum detectable effect       : {mde.effect_size:.4f}")
+print(f"villages needed for 80% power   : {needed.n}")
+```
+
+## Stata
+
+```stata
+* power for 20 + 20 villages of 25
+power twomeans 0 0.25, cluster k1(20) k2(20) m1(25) m2(25) rho(0.1)
+
+* minimum detectable effect at 80% power
+power twomeans 0, cluster k1(20) k2(20) m1(25) m2(25) rho(0.1) power(0.8)
+
+* villages needed
+power twomeans 0 0.25, cluster m1(25) m2(25) rho(0.1) power(0.8)
+```
+
+```text
+Estimated power:                       power =    0.5729
+
+Estimated effect size:                 delta =    0.3267
+
+Estimated numbers of clusters:            K1 =        35
+                                          K2 =        35
+```
+
+:::
+
+Power and the minimum detectable effect agree to four digits, with each
+other and with the calculation by hand. For the number of villages StatsPAI
+reports 69, the smallest total that reaches 80 per cent, and Stata reports
+35 per arm, the smallest equal split. Use 70.
+
+For the individual design the two differ in the fourth digit:
+`sp.power_rct(n=1000, effect_size=0.25)` gives 0.9769 from the normal
+distribution, and `power twomeans 0 0.25, n(1000)` gives 0.9767 from the t.
+`sp.power("twomeans", n=1000, effect_size=0.25, sigma=1.0)` uses the t and
+returns Stata's number.
+
+These formulas use the normal distribution. With few clusters the test
+actually run uses a t distribution with about $J - 2$ degrees of freedom,
+and true power is lower. Below 30 clusters or so, check the plan by
+simulation, as we did above.
+
+### The intraclass correlation
+
+Every number in a cluster power calculation depends on $\rho$, and it has
+to come from somewhere: a pilot, a baseline survey, or a published study of
+the same outcome in a similar population. Here is one simulated trial of
+our design, and the estimate of $\rho$ from it.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-icc
+trial = sp.dgp_cluster_rct(n_clusters=40, cluster_size=25, effect=0.25,
+                           icc=0.10, seed=2026)
+icc = sp.loneway(trial, "y", "cluster_id")
+est = icc.estimates
+print(f"intraclass correlation: {est['icc']:.5f}   se {est['icc_se']:.5f}   "
+      f"95% CI {est['icc_ci'][0]:.5f} to {est['icc_ci'][1]:.5f}")
+```
+
+## Stata
+
+```stata
+loneway y cluster_id
+```
+
+```text
+         Intraclass       Asy.
+         correlation      S.E.       [95% conf. interval]
+         ------------------------------------------------
+            0.10712     0.02946       0.04937     0.16486
+```
+
+:::
+
+The interval runs from 0.05 to 0.16, from a full trial of 1,000 children. A
+pilot in eight villages would say much less. Compute power over a range of
+plausible values of $\rho$, not at one.
+
+### Analysing the trial
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-analysis
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    wrong = sp.regress("y ~ treatment", trial, robust="hc2")
+print("warning:", str(caught[0].message)[:230], "...\n")
+
+right = sp.regress("y ~ treatment", trial, cluster="cluster_id")
+design = sp.difference_in_means(trial, "y", "treatment", cluster="cluster_id")
+
+pd.DataFrame(
+    {"estimate": [wrong.params["treatment"], right.params["treatment"],
+                  design.estimate],
+     "se": [wrong.std_errors["treatment"], right.std_errors["treatment"],
+            design.se]},
+    index=["robust, not clustered", "clustered (CR1)",
+           "difference in means, clustered (CR2)"]).round(4)
+```
+
+## Stata
+
+```stata
+regress y treatment, vce(hc2)
+regress y treatment, vce(cluster cluster_id)
+```
+
+```text
+------------------------------------------------------------------------------
+             |             Robust HC2
+           y | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+   treatment |   .2708551   .0643031     4.21   0.000     .1446703    .3970399
+------------------------------------------------------------------------------
+
+                            (Std. err. adjusted for 40 clusters in cluster_id)
+------------------------------------------------------------------------------
+             |               Robust
+           y | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+   treatment |   .2708551   .1119813     2.42   0.020     .0443516    .4973586
+------------------------------------------------------------------------------
+```
+
+:::
+
+The estimate, 0.271, is the same in every row. The robust standard error
+that ignores villages is 0.064. The clustered one is 0.112, and the two
+programs agree on both. The ratio of the variances is 3.0, close to the
+design effect of 3.4 that we planned for.
+
+`sp.regress` noticed that the treatment is constant within `cluster_id` and
+warned that unclustered standard errors are too small. Stata prints no such
+warning. `sp.difference_in_means(cluster=)` uses the CR2 variance, which
+corrects the downward bias of the usual clustered standard error when
+clusters are few, with matching degrees of freedom.
+
+### Few clusters
+
+With 40 villages the clustered standard error is reliable. With 10 it is
+not: it is itself estimated from ten numbers, and it tends to be too small.
+Two tools do better. The wild cluster bootstrap resamples at the level of
+the village. The randomization test of @sec-randomized-experiments
+reassigns whole villages.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-few
+small = sp.dgp_cluster_rct(n_clusters=10, cluster_size=25, effect=0.25,
+                           icc=0.10, seed=7)
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")        # sp.regress warns: only 10 clusters
+    cr1 = sp.regress("y ~ treatment", small, cluster="cluster_id")
+wild = sp.wild_cluster_bootstrap(small, "y", ["treatment"], "cluster_id",
+                                 n_boot=9999, seed=2026)
+ri = sp.ri_test(small, y="y", treat="treatment", cluster="cluster_id",
+                n_perms=10_000, seed=2026)
+print(f"estimate {cr1.params['treatment']:.3f}, 10 villages")
+print(f"p-value, clustered standard error : {wild['p_cluster']:.3f}")
+print(f"p-value, wild cluster bootstrap   : {wild['p_boot']:.3f}  "
+      f"(all {wild['n_boot']} sign patterns: {wild['enumerated']})")
+print(f"p-value, randomization test       : {ri['p_value']:.3f}  "
+      f"(all {ri['n_perms']} assignments: {ri['exact']})")
+```
+
+## Stata
+
+```stata
+regress y treatment, vce(cluster cluster_id)
+
+* community command: ssc install boottest
+boottest treatment, reps(9999) seed(2026)
+
+* community command: ssc install ritest
+ritest treatment _b[treatment], cluster(cluster_id) reps(10000) seed(2026): ///
+    regress y treatment
+```
+
+:::
+
+Here `sp.regress` warns that ten clusters are too few for the clustered
+standard error. With ten villages there are only 1,024 sign patterns for
+the bootstrap and 210 ways to choose the four treated villages, so both functions list them all
+and return exact p-values. The Stata block is shown without output: the
+copy of `boottest` on the machine that built this book was compiled for a
+later Stata release and would not run under Stata 18.
+
+### Matched pairs
+
+`sp.cluster_matched_pair` analyses a trial that paired villages and
+assigned one of each pair. It takes the difference in village means within
+each pair and applies a paired t test to the 20 differences.
+
+```{python}
+#| label: sp-pairs
+rows = []
+first = rng.integers(0, 2, 20).astype(bool)
+for p, (v1, v2) in enumerate(pairs):
+    for village, treated in ((v1, first[p]), (v2, not first[p])):
+        mean = village_y1[village] if treated else village_y0[village]
+        rows.append(pd.DataFrame({"pair": p, "village": village,
+                                  "treatment": int(treated),
+                                  "y": mean + rng.normal(0, 0.95, 25)}))
+paired_trial = pd.concat(rows, ignore_index=True)
+
+mp = sp.cluster_matched_pair(paired_trial, y="y", cluster="village",
+                             treat="treatment", pair="pair")
+ignoring = sp.difference_in_means(paired_trial, "y", "treatment", cluster="village")
+print(f"analysed as pairs          : {mp.estimate:.3f}  se {mp.se:.3f}")
+print(f"analysed ignoring the pairs: {ignoring.estimate:.3f}  se {ignoring.se:.3f}")
+```
+
+```stata
+* Stata: one row per pair, then a paired t test
+collapse (mean) y, by(pair village treatment)
+drop village
+reshape wide y, i(pair) j(treatment)
+ttest y1 == y0
+```
+
+The pairing was part of the randomization, so it belongs in the analysis.
+Ignoring it gives a standard error that is too large: the gain the design
+bought is thrown away.
 
 ## Asking the agent, and where agents go wrong: standard errors at the wrong level
 
+Two errors are common, and they are the same error at two stages.
+
+**At the design stage.** Asked "how many children do we need to detect 0.25
+SD with 80 per cent power", an agent will often call a two-sample power
+function and answer 503. The question was posed in children, and the answer
+came back in children. The design assigns villages. A good prompt states
+the unit of assignment, the cluster size and a range for the intraclass
+correlation, and asks for the number of clusters.
+
+**At the analysis stage.** Agents know that "robust standard errors" are
+good practice, and add `robust="hc1"` or `, robust` to every regression.
+Heteroskedasticity-robust is not cluster-robust. The simulation above put a
+number on it: with a true effect of zero, the unclustered analysis found a
+significant effect in about three trials out of ten.
+
+The level at which to cluster is set by the design, and the rule is short:
+
+- cluster at the level at which treatment was **assigned**;
+- if treatment was assigned to individuals, as in Thornton's incentive, do
+  not cluster on that account, even though the individuals live in
+  villages;
+- if units were **sampled** in clusters from a larger population and the
+  results are meant for that population, clustering at the sampling level
+  is warranted too.
+
+An agent cannot learn the level of assignment from the data file with
+certainty. A treatment that is constant within villages is a strong hint,
+and `sp.regress` warns on it. A treatment that varies within villages may
+still have been assigned by classroom. Write the unit of assignment in the
+project's `CLAUDE.md` or `AGENTS.md`, next to the list of baseline
+covariates from @sec-regression-in-experiments.
+
 ## Where this returns in observational data: clustering in panels and matched designs
 
+Nothing in the design effect depends on a coin having been tossed. Whenever
+treatment varies at the level of a group, the effective sample size is
+closer to the number of groups than to the number of rows.
+
+- **Policy changes.** A law that changes in 12 of 50 states, studied with
+  millions of individual records, is an experiment with 50 units.
+  @sec-difference-in-differences clusters by state for that reason, and
+  returns to the wild bootstrap when treated states are few.
+- **Panels.** Repeated observations on one person or firm are a cluster in
+  time. @sec-panel-data treats them so.
+- **Matching.** A matched observational study pairs each treated unit with
+  an untreated one that looks like it. It imitates a matched-pair
+  experiment, and is analysed as one. The difference is that in the
+  experiment the coin decided which member of the pair was treated.
+  @sec-propensity-score takes this up.
+- **Power.** An observational study has a minimum detectable effect as
+  well, and it is rarely computed. A null result from a study that could
+  only have detected a very large effect says little.
+
 ## Checklist
+
+Before the experiment:
+
+- **Name the unit of assignment** and the reason for it.
+- **Get an intraclass correlation** from a pilot or the literature, with a
+  range.
+- **Compute the minimum detectable effect** for the budgeted number of
+  clusters, across that range. Compare it with the smallest effect that
+  would matter.
+- **Add clusters before adding people per cluster.**
+- **Block or pair** on the baseline outcome, or on the best predictor of
+  the outcome that is available.
+- **Check the plan by simulation** if clusters are fewer than about 30.
+
+After it:
+
+- **Cluster at the level of assignment.** Check that every table says so.
+- **Include blocks or pairs in the analysis** if they were in the
+  randomization.
+- **With few clusters**, report a wild cluster bootstrap or a randomization
+  p-value alongside the clustered standard error.
+- **Report the number of clusters** next to the number of observations.
