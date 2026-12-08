@@ -1,26 +1,407 @@
----
-stub: true
----
-
 # Setting Up: StatsPAI, Stata and a Coding Agent {#sec-setup}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+This chapter sets up the tools the book uses. Only the first section is
+required: a Python environment with StatsPAI runs every analysis in the book.
+Stata is for readers who want to follow the Stata code or check results
+against it. A coding agent is for the agent sections of each chapter.
 
-- **Data:** none
-- **Functions:** `sp.help`, `sp.function_schema`, `sp.describe_function`, `sp.search_functions`
-- **Stata counterpart:** none (installation)
-- **Starting material:** statspai-plugin, stata-code, docs/dev/modules/agent_mcp.md, Paper-WorkFlow workspace layout
-:::
+| You want to | You need | Section |
+|---|---|---|
+| Run the code in this book | Python and StatsPAI | 1 |
+| Run the Stata code as well | Stata, and optionally `stata-code` | 2 |
+| Have an agent do the analysis | Claude Code or Codex, and the StatsPAI MCP server | 3 and 4 |
+| Keep a project you can reproduce | A project layout, instructions and version control | 5 and 6 |
+
+Commands change between releases. The ones below were run with StatsPAI
+1.47.0, Claude Code 2.1 and Codex CLI 0.164. Where they differ from what you
+see, the tool's own `--help` is the authority.
 
 ## A Python environment with StatsPAI
 
+Give each project its own environment, so that the versions it was built with
+stay fixed. With [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python "statspai==1.47.0" jupyter matplotlib
+```
+
+With `venv` and `pip`, which come with Python:
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install "statspai==1.47.0" jupyter matplotlib
+```
+
+On Windows the interpreter is `.venv\Scripts\python.exe`.
+
+Pinning the version, `statspai==1.47.0`, is deliberate. An estimate in a paper
+should be tied to the version of the software that produced it.
+
+Check the installation from the shell:
+
+```bash
+.venv/bin/statspai doctor
+```
+
+```text
+StatsPAI doctor
+  StatsPAI        1.47.0  (installed package)
+  interpreter     /path/to/project/.venv/bin/python
+  Python          3.12.11 (CPython, macOS-26.6.2-arm64-arm-64bit)
+  environment     venv  sys.prefix=/path/to/project/.venv
+  ...
+  Rscript         /usr/local/bin/Rscript (4.5.2)
+  Stata           /Applications/Stata/StataMP.app/Contents/MacOS/stata-mp
+```
+
+`doctor` reports which StatsPAI and which Python it is, and whether it found
+R and Stata on the machine. It also lists the other Python interpreters on
+your path with the StatsPAI version in each. A common source of confusion is
+an old StatsPAI in a different interpreter from the one you think you are
+using; this listing shows it.
+
+Then check from Python.
+
+```{python}
+#| label: version
+import statspai as sp
+
+print(sp.__version__)
+```
+
+StatsPAI has more than a thousand functions, and nobody remembers their
+names. Three functions find them. `sp.search_functions` searches by keyword.
+
+```{python}
+#| label: search
+for f in sp.search_functions("regression discontinuity")[:5]:
+    print(f"{f['name']:<12} {f['validation_status']:<10} {f['description'][:58]}")
+```
+
+Each function carries a validation status. `certified` means its results have
+been checked against another language or a published reference. `sp.help`
+prints the status first and then, further down, the evidence behind it and
+the arguments. The first lines are:
+
+```{python}
+#| label: help
+print("\n".join(str(sp.help("regress")).splitlines()[:5]))
+```
+
+`sp.describe_function` and `sp.function_schema` return the same information
+as data. They are what an agent reads to learn how to call a function.
+
+```{python}
+#| label: schema
+schema = sp.function_schema("regress")
+print(schema["description"])
+print(list(schema["parameters"]["properties"])[:8])
+```
+
 ## Stata beside Python: stata-code
+
+If you use Stata, nothing more is needed to follow the Stata code in this
+book: copy it into a do-file. To move data from Python to Stata, write a
+`.dta` file with `df.to_stata("file.dta", write_index=False)`.
+
+[stata-code](https://github.com/brycewang-stanford/stata-code) connects Stata
+to the rest of the setup. It is an MIT-licensed Python package that runs
+Stata code and returns the results in a structured form: scalars and matrices
+from `r()` and `e()`, the log, graphs, and typed errors. It needs Python 3.10
+or later and a licensed Stata on the same machine: Stata 17 or later, which
+it drives in memory through Stata's own `pystata`, or Stata 13 or later
+through a batch back end.
+
+```bash
+uv pip install --python .venv/bin/python "stata-code[mcp,kernel]"
+```
+
+It has three uses in this book.
+
+- **A Jupyter kernel.** `stata-code-kernel install --user` registers a kernel
+  named Stata, so that a notebook cell can hold Stata commands.
+- **A command line.** `stata-code run` executes a do-file and prints the
+  structured result.
+- **An MCP server**, `stata-code-mcp`, which lets a coding agent run Stata.
+  The section after next connects it.
+
+By default `stata-code` refuses commands that leave Stata or delete files,
+such as `shell`, `erase` and `rm`. This is a guard for agents that run
+unattended. It is not a sandbox, and it can be changed with environment
+variables described in the package's README.
 
 ## Claude Code and Codex
 
+A coding agent is a program that reads your files, runs commands and edits
+code in a loop, directed by a language model, until a task is done. This book
+uses two.
+
+- **Claude Code**, from Anthropic. Installation is described at
+  <https://code.claude.com/docs/en/setup>. On macOS and Linux the documented
+  command is `curl -fsSL https://claude.ai/install.sh | bash`.
+- **Codex**, from OpenAI. Installation is described at
+  <https://github.com/openai/codex>.
+
+Check that they run:
+
+```bash
+claude --version
+codex --version
+```
+
+Both work the same way for our purposes. You start the agent in a project
+folder, and it works on the files in that folder. Both read a file of project
+instructions, both can be given tools through the Model Context Protocol
+(MCP), and both ask before taking actions you have not allowed. The examples
+in this book were run with Claude Code; where Codex differs, the text says
+how.
+
+An agent without tools can still do econometrics. It writes Python or Stata
+from memory and runs it. The trouble is that you then have to review code
+written from scratch, every time, including the parts that are easy to get
+subtly wrong: the variance estimator, the bandwidth, the comparison group.
+The setup in the next section gives the agent tested functions to call
+instead, so that what you review is a call and its arguments.
+
 ## The StatsPAI MCP server, skills and plugins
+
+MCP is a protocol through which an agent calls tools that someone else has
+written. StatsPAI ships with an MCP server. Each tool is one StatsPAI
+function, described well enough for an agent to choose it and fill in its
+arguments: `regress`, `did`, `rdrobust`, `audit_result` and so on.
+
+### Connecting the server
+
+StatsPAI prints the command that registers its server with each client. The
+command uses the absolute path of the interpreter you ran it from, so the
+agent gets the same StatsPAI version as your project.
+
+```bash
+.venv/bin/statspai mcp config --client claude-code
+```
+
+```text
+# Register for every project (user scope); drop --scope for this project only.
+claude mcp remove --scope user statspai 2>/dev/null
+claude mcp add --scope user statspai -- /path/to/project/.venv/bin/python -m statspai.agent.mcp_server
+```
+
+For Codex, the same command with `--client codex` prints an entry for
+`~/.codex/config.toml`:
+
+```toml
+[mcp_servers.statspai]
+command = "/path/to/project/.venv/bin/python"
+args = ["-m", "statspai.agent.mcp_server"]
+```
+
+For clients that keep their configuration in a JSON file, adding `--write`
+merges the entry into that file and keeps the old file as a backup.
+
+For a project that others will clone, register the server at project scope.
+Claude Code then writes the entry to a file named `.mcp.json` in the project
+root, which you commit:
+
+```bash
+claude mcp add --scope project statspai -- .venv/bin/python -m statspai.agent.mcp_server
+```
+
+Check the connection from the shell,
+
+```bash
+.venv/bin/statspai mcp doctor
+```
+
+```text
+StatsPAI MCP doctor
+  interpreter     /path/to/project/.venv/bin/python (Python 3.12.11)
+  StatsPAI        1.47.0
+  client entries  1
+    - claude-code [user]: ~/.claude.json -> 1.47.0
+OK
+```
+
+and from inside Claude Code by typing `/mcp`, which lists the connected
+servers and their tools.
+
+The server offers a curated set of tools by default. `--profile core` gives a
+smaller set and `--profile full` gives every function. A smaller set leaves
+more of the agent's context for your problem.
+
+### Letting the agent run Stata
+
+If you installed `stata-code`, register its server in the same way:
+
+```bash
+claude mcp add --scope user stata-code -- .venv/bin/stata-code-mcp
+```
+
+`stata-code setup --codex` prints the entry for Codex. The agent then has a
+tool that runs Stata code, which is how the Stata results in
+@sec-first-analysis were produced.
+
+### The skill
+
+A tool tells an agent *how* to call a function. A skill tells it *when*: it
+is a set of written instructions the agent loads when a task matches. The
+`statspai-analysis` skill describes the workflow this book teaches: state the
+design, check the data before fitting, fit, audit the result, and report what
+the diagnostics say. It ships inside the package.
+
+```bash
+.venv/bin/statspai skill install      # copies it to ~/.claude/skills
+.venv/bin/statspai skill status       # is the installed copy current?
+```
+
+### The plugin
+
+In Claude Code, a plugin installs the MCP server and the skill together. Type
+these two lines in a session:
+
+```text
+/plugin marketplace add brycewang-stanford/statspai-plugin
+/plugin install statspai@statspai
+```
+
+The plugin is the quickest route. Registering the server by hand, as above,
+keeps the agent on the StatsPAI version in your project's environment, which
+is what a replication package needs.
 
 ## A research project layout and project instructions
 
+An agent works on a folder. A layout that separates what must not change from
+what can be rebuilt makes its work easier to check.
+
+```text
+project/
+├── CLAUDE.md          instructions for Claude Code
+├── AGENTS.md          instructions for Codex
+├── .mcp.json          project MCP servers
+├── data/
+│   ├── raw/           original data, never edited
+│   └── derived/       built from raw by code
+├── code/              numbered scripts: 01_build.py, 02_estimate.py
+├── output/
+│   ├── tables/
+│   └── figures/
+└── paper/
+```
+
+The rule the layout encodes is that everything in `data/derived` and `output`
+can be deleted and rebuilt by running the scripts in `code` in order.
+
+Project instructions are a plain text file that the agent reads at the start
+of every session. Claude Code reads `CLAUDE.md` in the project root. Codex
+reads `AGENTS.md`. To keep one set of instructions for both, write them in
+`AGENTS.md` and make `CLAUDE.md` a one-line file that imports it:
+
+```markdown
+@AGENTS.md
+```
+
+Instructions work best when they are short and state things the agent cannot
+see from the files. An example for an empirical project:
+
+```markdown
+# Project: job training and earnings
+
+## Environment
+- Python is .venv/bin/python. StatsPAI is pinned at 1.47.0; do not upgrade it.
+- Estimate with StatsPAI functions or the statspai MCP tools. Do not write an
+  estimator by hand when a StatsPAI function exists.
+
+## Data
+- data/raw is read-only. Never edit, move or delete anything in it.
+- Build data/derived only through the scripts in code/.
+
+## Analysis rules
+- The design and the main specification are in docs/design.md. Do not change
+  them. If the data seem to call for a change, stop and ask.
+- Report standard errors clustered by state unless told otherwise.
+- Report every specification you run, including those that are not
+  significant.
+- Before reporting an estimate, run the audit and state what it flags.
+
+## Reporting
+- Give the estimate, its confidence interval, the sample size and the exact
+  call that produced it.
+```
+
+The analysis rules are the important part. They are the agent's version of a
+trial protocol: decisions fixed before the results are seen. An agent can run
+many specifications in a minute, and without such rules it will, on request,
+keep going until one of them is significant. @sec-forking-paths shows this
+happening. @sec-templates has templates.
+
 ## Protecting raw data: permissions and version control
+
+An agent can delete files. Three layers of protection are worth setting up
+before it runs anything, and each takes a minute.
+
+**Make the raw data read-only at the operating system.** This works whatever
+tool is running.
+
+```bash
+chmod -R a-w data/raw
+```
+
+**Tell the agent what it may not do.** In Claude Code, permission rules live
+in `.claude/settings.json` in the project. A `deny` rule wins over any rule
+that allows.
+
+```json
+{
+  "permissions": {
+    "deny": [
+      "Edit(/data/raw/**)",
+      "Bash(rm *)"
+    ]
+  }
+}
+```
+
+`Edit` rules cover every file-editing tool, and a path that starts with `/`
+is relative to the project root. The `Bash` rule is a convenience and not a
+security boundary: it stops `rm` typed directly, not every way of deleting a
+file. That is why the first layer matters.
+
+Codex runs commands in a sandbox, chosen when it starts:
+
+```bash
+codex --sandbox read-only          # may read, may not write
+codex --sandbox workspace-write    # may write inside the project folder
+```
+
+`workspace-write` is the mode for ordinary work. Neither tool should be run
+with its checks turned off in a folder that holds data you cannot replace.
+
+**Put the project under version control.** Git records every change to code
+and text, so anything the agent does to them can be inspected and undone.
+
+```bash
+git init
+git add -A
+git commit -m "Project skeleton"
+```
+
+Commit before each task you give the agent. Afterwards `git diff` shows
+exactly what it changed, and that diff is the first thing to read. Raw data
+usually stay out of the repository, because they are large or confidential:
+list `data/raw/` in `.gitignore` and keep a note of where the data came from
+and a checksum of each file.
+
+None of this replaces reading what the agent did. It limits the damage a
+mistake can do, and it makes the mistake visible.
+
+## Checklist
+
+- `statspai doctor` shows the StatsPAI version you pinned, in the
+  interpreter you intend to use.
+- `import statspai as sp` works in that interpreter.
+- If you use an agent: `statspai mcp doctor` ends in `OK`, and `/mcp` in
+  Claude Code lists `statspai`.
+- If you use Stata with an agent: `/mcp` also lists `stata-code`.
+- The project has `CLAUDE.md` or `AGENTS.md` with the analysis rules.
+- `data/raw` is read-only, and the project is a Git repository with a first
+  commit.

@@ -1,30 +1,377 @@
----
-stub: true
----
-
 # A First Analysis, Three Ways {#sec-first-analysis}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+This chapter runs one regression three times: in Python with StatsPAI, in
+Stata, and by asking a coding agent. The three runs give the same numbers to
+ten decimal places. The chapter shows how to read each output, sets out how
+the rest of the book presents Stata code, and ends with what the regression
+does not tell us.
 
-- **Data:** card_1995
-- **Functions:** `sp.regress`, `sp.regtable`, `sp.datasets.list_datasets`
-- **Stata counterpart:** regress, esttab
-- **Starting material:** docs/getting-started.md, notebook 01 (StatsPAI vs Stata)
-:::
+```{python}
+#| label: setup
+import pandas as pd
+import statspai as sp
+```
 
 ## The question: returns to schooling
 
+How much more does a person earn for each extra year of schooling? The data
+are from Card (1995): 3,010 men from the US National Longitudinal Survey of
+Young Men, with wages measured in 1976. The data ship with StatsPAI.
+
+```{python}
+#| label: data
+df = sp.datasets.card_1995()
+df.head()
+```
+
+| Variable | Meaning |
+|---|---|
+| `lwage` | Log of the hourly wage in 1976 |
+| `educ` | Years of schooling |
+| `exper`, `expersq` | Years of potential work experience, and its square |
+| `black` | 1 if the man is Black |
+| `south` | 1 if he lives in the South |
+| `smsa` | 1 if he lives in a metropolitan area |
+| `nearc4`, `nearc2` | 1 if he grew up near a four-year or a two-year college |
+
+```{python}
+#| label: describe
+df[["lwage", "educ", "exper", "black", "south", "smsa"]].describe().T.round(2)
+```
+
+The men have 13.3 years of schooling on average. We regress the log wage on
+schooling, experience and its square, and the three indicators. The last two
+variables, on college proximity, are not used until @sec-instrumental-variables.
+
 ## In StatsPAI: sp.regress
+
+`sp.regress` takes a formula and a data frame.
+
+```{python}
+#| label: regress
+ols = sp.regress(
+    "lwage ~ educ + exper + expersq + black + south + smsa",
+    data=df,
+    robust="hc1",
+)
+print(ols.summary())
+```
+
+The coefficient on `educ` is 0.074. The outcome is in logs, so one more year
+of schooling goes with a wage about 7.4 per cent higher, among men with the
+same experience, race and place of residence.
+
+Three things about the call are worth knowing now.
+
+- **The formula** is written as in R: outcome, a tilde, then the regressors.
+  An intercept is included unless you remove it.
+- **`robust="hc1"`** asks for heteroskedasticity-robust standard errors with
+  the HC1 small-sample correction. Without it, `sp.regress` reports classical
+  standard errors, which assume that the error variance is the same for
+  everyone. @sec-regression-in-experiments explains the choices.
+- **The result is an object.** Everything on the printout can be read from
+  it.
+
+```{python}
+#| label: result-object
+print("coefficient:", round(ols.params["educ"], 4))
+print("std. error: ", round(ols.std_errors["educ"], 4))
+print("95% CI:     ", ols.conf_int().loc["educ"].round(4).tolist())
+print("observations:", ols.nobs)
+```
+
+`ols.tidy()` returns the coefficient table as a data frame, and
+`sp.regtable` puts one or more results into a table of the kind a journal
+prints.
+
+```{python}
+#| label: regtable
+short = sp.regress("lwage ~ educ", data=df, robust="hc1")
+sp.regtable(short, ols)
+```
 
 ## In Stata: regress
 
+To run the same model in Stata, write the data to a `.dta` file.
+
+```{python}
+#| label: to-stata
+#| eval: false
+df.to_stata("card_1995.dta", write_index=False)
+```
+
+The Stata command lists the outcome first and then the regressors. Stata's
+`vce(robust)` is HC1.
+
+```stata
+use card_1995, clear
+regress lwage educ exper expersq black south smsa, vce(robust)
+```
+
+```text
+Linear regression                               Number of obs     =      3,010
+                                                F(6, 3003)        =     217.74
+                                                Prob > F          =     0.0000
+                                                R-squared         =     0.2905
+                                                Root MSE          =     .37419
+
+------------------------------------------------------------------------------
+             |               Robust
+       lwage | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+        educ |    .074009    .003642    20.32   0.000     .0668679    .0811501
+       exper |   .0835958   .0067326    12.42   0.000     .0703948    .0967969
+     expersq |  -.0022409   .0003181    -7.04   0.000    -.0028646   -.0016171
+       black |  -.1896315   .0174324   -10.88   0.000    -.2238123   -.1554508
+       south |  -.1248615   .0153508    -8.13   0.000    -.1549606   -.0947625
+        smsa |    .161423   .0151751    10.64   0.000     .1316683    .1911776
+       _cons |   4.733664   .0701577    67.47   0.000     4.596102    4.871226
+------------------------------------------------------------------------------
+```
+
+This is the output of Stata 18 MP on the file written above.
+
 ## Reading the two outputs side by side
+
+The two printouts are laid out differently and contain the same things.
+
+| | StatsPAI | Stata |
+|---|---|---|
+| Call | `sp.regress("y ~ x1 + x2", data=df)` | `regress y x1 x2` |
+| Robust standard errors | `robust="hc1"` | `vce(robust)` |
+| Clustered standard errors | `cluster="id"` | `vce(cluster id)` |
+| Constant term | `Intercept` | `_cons` |
+| A coefficient | `ols.params["educ"]` | `_b[educ]` |
+| A standard error | `ols.std_errors["educ"]` | `_se[educ]` |
+| Observations | `ols.nobs` | `e(N)` |
+| R-squared | `ols.r2` | `e(r2)` |
+| Reference distribution | t with 3,003 degrees of freedom | t with 3,003 degrees of freedom |
+
+To compare the numbers at more digits than the printout shows, we asked Stata
+to display each coefficient and standard error to twelve decimal places:
+
+```stata
+foreach v in educ exper expersq black south smsa _cons {
+    display "`v'" _col(12) %15.12f _b[`v'] "  " %15.12f _se[`v']
+}
+```
+
+The values it printed are entered below and set beside the StatsPAI result.
+
+```{python}
+#| label: parity
+stata = pd.DataFrame(
+    {"b": [0.074008994201, 0.083595839193, -0.002240884444, -0.189631536194,
+           -0.124861514686, 0.161422956389, 4.733664331807],
+     "se": [0.003642033531, 0.006732621414, 0.000318113534, 0.017432434247,
+            0.015350755145, 0.015175095718, 0.070157662677]},
+    index=["educ", "exper", "expersq", "black", "south", "smsa", "Intercept"],
+)
+
+compare = pd.DataFrame({
+    "StatsPAI b": ols.params,
+    "Stata b": stata["b"],
+    "StatsPAI se": ols.std_errors,
+    "Stata se": stata["se"],
+}).loc[stata.index]
+compare["largest gap"] = pd.concat(
+    [(compare["StatsPAI b"] - compare["Stata b"]).abs(),
+     (compare["StatsPAI se"] - compare["Stata se"]).abs()], axis=1).max(axis=1)
+
+pd.set_option("display.float_format", lambda v: f"{v:.10f}")
+compare
+```
+
+```{python}
+#| label: parity-max
+#| echo: false
+pd.reset_option("display.float_format")
+print(f"Largest gap over all coefficients and standard errors: "
+      f"{compare['largest gap'].max():.1e}")
+```
+
+The largest gap is about $5 \times 10^{-13}$, which is the rounding of the
+twelve digits Stata displayed. For ordinary least squares this is what one should
+expect: both programs solve the same equations in double precision.
+
+Agreement on OLS is the easy case. For estimators with more moving parts,
+such as a bandwidth choice in regression discontinuity or the aggregation of
+group-time effects in a staggered difference-in-differences, two
+implementations can differ in defaults, and a difference in the third decimal
+place is a signal to find out which default caused it. Later chapters make
+that comparison where it matters, and @sec-tables-replication treats it in
+general.
 
 ## Asking the agent for the same regression
 
+The third way is to ask. Claude Code, with the StatsPAI MCP server set up as
+in @sec-setup, was asked to run the regression of this chapter on the Card
+data with robust standard errors and to report the coefficient on schooling.
+It made two tool calls.
+
+The first loads the data and returns a handle.
+
+```json
+{"tool": "load_data", "arguments": {"dataset": "card_1995"}}
+```
+
+```json
+{
+  "data_id": "d_06f55f19",
+  "n_rows": 3010,
+  "n_cols": 9,
+  "columns": ["lwage", "educ", "exper", "expersq", "black", "south", "smsa",
+              "nearc4", "nearc2"],
+  "missing": {},
+  "data_provenance": {"source": "sp.load_dataset('card_1995')",
+                      "source_type": "builtin_dataset",
+                      "statspai_version": "1.47.0", "simulated": false}
+}
+```
+
+The second fits the model on that handle.
+
+```json
+{"tool": "regress",
+ "arguments": {"data_id": "d_06f55f19",
+               "formula": "lwage ~ educ + exper + expersq + black + south + smsa",
+               "robust": "hc1"}}
+```
+
+The reply is long. These are the parts that matter here, copied from it
+without change.
+
+```json
+{
+  "n_obs": 3010,
+  "estimate": null,
+  "headline_note": "No focal coefficient: the fit has 6 regressors (educ, exper, expersq, black, ...) and records no treatment, so estimate / se / pvalue / ci are null. Read the term you report from `coefficients` (`coef_head` at detail='minimal').",
+  "coefficients": {
+    "educ": {"estimate": 0.07400899420057876,
+             "std_error": 0.003642033530509053,
+             "conf_low": 0.0668678614233479,
+             "conf_high": 0.08115012697780961}
+  },
+  "replay": "sp.regress(data=data, formula='lwage ~ educ + exper + expersq + black + south + smsa', robust='hc1')  # data = data_id 'd_06f55f19' (lineage in data_provenance)",
+  "result_card": {
+    "sample": {"n_used": 3010, "n_input_rows": 3010, "n_not_used": 0},
+    "inference": {"robust": "hc1", "reference_distribution": "t(3003)"},
+    "provenance": {"function": "sp.regress", "statspai_version": "1.47.0",
+                   "data_hash": "bbd2da12364f"},
+    "assumptions": {
+      "identifying": ["Conditional mean independence: E[u|X] = 0", "..."],
+      "status": "declared by the method; not established by this fit -- a passed diagnostic is a failure to reject, not a proof"
+    }
+  }
+}
+```
+
+The coefficient and standard error are the ones we computed in Python and in
+Stata.
+
 ## What the agent called, and why
+
+The agent did not write a regression. It called a function that already
+exists, with three arguments. That is the point of giving an agent tools: the
+econometrics is in a library that has been checked against Stata and R, and
+the agent's job is to choose the call. What you check is therefore small. Is
+this the right function? Are these the right arguments? The transcript
+answers both.
+
+The reply has several fields that exist to make checking easy.
+
+- **`replay`** is the line of Python that reproduces the result. You can run
+  it yourself, and it is what goes into a replication package.
+- **`sample`** says how many rows went in and how many were used. A model
+  that silently dropped a third of the data shows up here.
+- **`provenance`** records the function, the StatsPAI version and a hash of
+  the data. Two results with the same hash were fitted on the same data.
+- **`assumptions`** lists what the method needs and says in plain words that
+  the fit has not established any of it.
+- **`headline_note`** is the most instructive field in this reply. The agent
+  was asked for the coefficient on schooling, but the tool was given a
+  regression with six regressors and no statement of which one is the
+  treatment. It did not guess. It left `estimate` empty and said why.
+
+That last behaviour is deliberate. A regression has coefficients; it has an
+effect only once someone has said what the treatment is, what the comparison
+is, and why the comparison is fair. @sec-directing-agents shows how to tell
+the agent these things in a brief, using `sp.causal_question`, so that the
+answer comes back as an estimate of something named.
+
+The agent is fast at this, and for this task it was right. It would have been
+just as fast with the wrong standard errors, or with a control that should
+not be there. Each design chapter in this book has a section on the mistakes
+agents make with that design. For regression, the common ones are classical
+standard errors where robust or clustered ones are needed, and controls
+chosen because they are in the data.
 
 ## How this book shows Stata code
 
+The rest of the book follows the pattern of this chapter.
+
+- **Python is run; Stata is shown.** Every Python cell is executed when the
+  book is built, and its output is what you see. Stata code appears beside
+  it, in a second tab or directly below. Where the book prints Stata output,
+  it is copied from a run of that code in Stata 18 MP.
+- **The commands are matched, not the output format.** We show the Stata
+  command that estimates the same thing with the same options. Where the two
+  programs have different defaults, the text says so.
+- **Community commands are marked.** Many modern estimators in Stata are
+  user-written packages, such as `csdid`, `rdrobust` or `reghdfe`. The first
+  time one appears, the text gives the line that installs it, for example
+  `ssc install reghdfe`.
+- **No Stata is needed to read the book.** Every analysis can be done with
+  StatsPAI alone. The Stata code is for readers who think in Stata and for
+  checking one implementation against another.
+- **@sec-translation-table is the reference.** It lists each Stata command
+  used in the book with its StatsPAI call.
+
+If you have Stata and want an agent to run it, the `stata-code` MCP server
+set up in @sec-setup gives the agent a tool that runs Stata code and returns
+the results in a structured form. The Stata numbers in this chapter were
+produced that way.
+
 ## What this regression does not tell us
+
+Three programs agree that the coefficient on schooling is 0.074. None of them
+says that a year of schooling *raises* wages by 7.4 per cent. Agreement
+between implementations is about arithmetic. Whether the number is a causal
+effect is a different question, and the rule of @sec-causal-questions tells
+us how to ask it.
+
+**The target trial.** Take a cohort of young men, assign each a number of
+years of schooling by lottery, and compare wages some years later. Nobody can
+run this trial.
+
+**What replaces randomization.** The regression stands in for it under the
+assumption that, among men with the same experience, race and place of
+residence, schooling was as good as randomly assigned. There are reasons to
+doubt this. Men who stayed in school longer may differ in ability, in family
+background and in motivation, and each of these affects wages. None of them
+is in the regression. In the language of @sec-causal-questions, there are
+open backdoor paths from schooling to wages, and the 0.074 mixes the effect
+of schooling with the selection of who gets it.
+
+**The benchmark.** There is no experiment to compare with, which is why this
+question has been studied for decades with other designs. Card's own answer
+was an instrument: growing up near a college changes how much schooling a man
+gets, for reasons that have little to do with his ability. That design gives
+a larger estimate, and @sec-instrumental-variables works through it and
+through what it assumes.
+
+The next part of the book starts from the other end. It takes the case where
+the lottery was run, and builds the tools there.
+
+## Summary
+
+- `sp.regress("y ~ x", data=df, robust="hc1")` and Stata's
+  `regress y x, vce(robust)` are the same estimator. On the Card data they
+  agree to the last digit Stata displays.
+- An agent with the StatsPAI MCP server calls the same function. The
+  transcript shows the call, and the reply carries the line that replays it,
+  the sample used and a hash of the data.
+- The tool did not name an effect, because nobody had told it what the
+  treatment was.
+- A coefficient that three programs agree on is still only an association
+  until the assignment of treatment has been accounted for.
