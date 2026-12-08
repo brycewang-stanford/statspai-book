@@ -33,6 +33,11 @@ plt.rcParams.update({
 })
 ```
 
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, pnorm, qnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
 ## The question: did the new ranking raise engagement?
 
 A video service has a new way to rank its home page. It shows the new
@@ -63,6 +68,36 @@ A one-minute effect on an outcome with a standard deviation near forty is
 an effect of 0.02 standard deviations. Effects of this size are normal for
 a mature product, and they are worth money at scale.
 
+@fig-arms shows why such an effect is hard to see. The two histograms are
+the two arms, and they lie on top of each other. Users differ from one
+another by tens of minutes, and the ranking moves each of them by about
+one. The comparison of means has to find that one minute under the forty.
+
+```{python}
+#| label: fig-arms
+#| fig-cap: "Minutes watched in the two arms. The long bar is one standard deviation of the outcome. The short bar under it is the effect the experiment is looking for."
+#| fig-alt: "Two step histograms of weekly minutes watched, orange for the old ranking and blue for the new, both peaking near 40 minutes with a long right tail, and nearly identical. Above them a long horizontal bar spans 41 minutes and a very short bar spans 1 minute."
+#| fig-height: 3
+fig, ax = plt.subplots(figsize=(7, 3))
+edges = np.arange(0, 261, 10)
+for value, shade in ((0, ORANGE), (1, BLUE)):
+    ax.hist(ab.loc[ab["new_ranking"] == value, "minutes"], bins=edges,
+            histtype="step", color=shade, lw=1.6)
+ax.text(150, 500, "old ranking", color=ORANGE, fontsize=9)
+ax.text(150, 420, "new ranking", color=BLUE, fontsize=9)
+outcome_sd = ab["minutes"].std()
+ax.plot([120, 120 + outcome_sd], [860, 860], color=INK, lw=3, solid_capstyle="butt")
+ax.text(124 + outcome_sd, 860, f"one standard deviation, {outcome_sd:.0f} minutes",
+        va="center", fontsize=9, color=INK)
+ax.plot([120, 121], [740, 740], color=INK, lw=3, solid_capstyle="butt")
+ax.text(125, 740, "the effect, 1 minute", va="center", fontsize=9, color=INK)
+ax.set_xlim(0, 260)
+ax.set_xlabel("minutes watched in the week of the experiment")
+ax.set_ylabel("users")
+fig.tight_layout()
+plt.show()
+```
+
 ```{python}
 #| label: naive
 raw = sp.difference_in_means(ab, "minutes", "new_ranking")
@@ -76,6 +111,21 @@ about a third. A firm has two ways out. It
 can run the test on many more users, or it can use what it already knows
 about each one.
 
+How many more users is a calculation from @sec-cluster-block-power: a
+design detects an effect of 2.8 standard errors with 80 per cent power,
+and the standard error falls with the square root of the sample.
+
+```{python}
+#| label: users-needed
+mde_multiplier = stats.norm.ppf(0.975) + stats.norm.ppf(0.80)
+mde_raw = mde_multiplier * raw.se
+print(f"minimum detectable effect, 20,000 users: {mde_raw:.2f} minutes")
+print(f"users needed to detect one minute      : {n * mde_raw**2:,.0f}"
+      f"   ({mde_raw**2:.1f} times as many)")
+```
+
+The experiment as run can detect 1.63 minutes. To detect one minute it would need 53,000 users. The rest of the chapter takes the other way out.
+
 ## The design: randomized traffic, checked for sample ratio mismatch
 
 ### How assignment is done
@@ -86,10 +136,72 @@ The same user always lands in the same arm, with no table to store, and
 different experiments are independent of one another. This is Bernoulli
 randomization in the sense of @sec-randomized-experiments.
 
+A **hash function** turns any string into a number that looks random and
+is always the same for the same string. We join the experiment's name to
+the user's id, hash the result, and keep the remainder after dividing by
+100. The remainder is the user's **bucket**. Buckets 0 to 49 get the new
+ranking.
+
+```{python}
+#| label: hashing
+import hashlib
+
+
+def bucket(user, experiment, buckets=100):
+    digest = hashlib.sha256(f"{experiment}:{user}".encode()).hexdigest()
+    return int(digest[:8], 16) % buckets
+
+
+ten = pd.DataFrame({"user": range(1001, 1011)})
+ten["hash, first 8 digits"] = [
+    hashlib.sha256(f"home-ranking:{u}".encode()).hexdigest()[:8] for u in ten["user"]]
+ten["bucket"] = [bucket(u, "home-ranking") for u in ten["user"]]
+ten["arm"] = np.where(ten["bucket"] < 50, "new ranking", "old ranking")
+ten["bucket in 'autoplay'"] = [bucket(u, "autoplay") for u in ten["user"]]
+ten
+```
+
+User 1001 hashes to bucket 30 and sees the new ranking today, tomorrow and
+on every device, because the hash of the same string never changes. Nobody
+stores the assignment. A second experiment hashes a different name, and the
+same ten users land in unrelated buckets: user 1001 is in bucket 83 there.
+
+```{python}
+#| label: hash-scale
+in_new = np.array([bucket(u, "home-ranking") < 50 for u in range(n)])
+in_auto = np.array([bucket(u, "autoplay") < 50 for u in range(n)])
+print(f"new ranking: {in_new.sum():,} of {n:,} users\n")
+print(pd.crosstab(pd.Series(in_new, name="new ranking"),
+                  pd.Series(in_auto, name="autoplay on")))
+```
+
+Of the 20,000 ids, 9,905 fall in the new ranking, as close to half as coin
+tosses would come. Each cell of the table holds about a quarter of the
+users: a user's arm in one experiment says nothing about the arm in the
+other, so both experiments can run on the same users at once. The data of
+this chapter draw the arm from a random number generator instead, which
+has the same distribution.
+
 The unit must be chosen, as in @sec-cluster-block-power. Assigning page
 views is tempting because there are more of them, but one user's views are
 correlated and the user would see both versions. Assign users, and if
 sessions or page views are the rows of the data, cluster by user.
+
+The cost of ignoring this is the design effect of
+@sec-cluster-block-power, $1 + (m - 1)\rho$, with page views in the place
+of children and users in the place of villages.
+
+```{python}
+#| label: views-design-effect
+views, view_icc = 12, 0.3
+view_deff = 1 + (views - 1) * view_icc
+print(f"rows: {n * views:,}   design effect: {view_deff:.1f}   "
+      f"standard errors too small by a factor of {np.sqrt(view_deff):.2f}")
+```
+
+With 12 page views per user and a correlation of 0.3 between the views of
+one user, an analysis that treats the 240,000 rows as independent reports
+standard errors less than half their true size.
 
 ### Sample ratio mismatch
 
@@ -103,6 +215,44 @@ attrition that depends on the treatment.
 The first symptom is in the counts. With a 50/50 design the two arms should
 be the same size up to chance. The **sample ratio mismatch** test, SRM, is
 a chi-square test of the observed counts against the designed split.
+
+The test can be done by hand. Take 1,000 users in a 50/50 design, so that
+each arm expects 500, and suppose the log holds 530 and 470. For each arm,
+square the gap between the observed and the expected count and divide by
+the expected count: $30^2 / 500 = 1.8$. The two arms sum to 3.6.
+
+$$
+\chi^2 = \sum_{\text{arms}}
+\frac{(\text{observed} - \text{expected})^2}{\text{expected}}
+$$
+
+With two arms this is the square of a z statistic. A fair hash makes the
+treated count binomial, with mean $N/2$ and standard deviation
+$\sqrt{N}/2$, which is 16 users when $N$ is 1,000. A count of 470 is 1.9
+standard deviations low, and 1.9 squared is 3.6. The p-value is the
+probability that a fair hash strays that far.
+
+```{python}
+#| label: srm-by-hand
+def srm_by_hand(control, treated_count):
+    expected = (control + treated_count) / 2
+    chi2 = ((control - expected) ** 2 + (treated_count - expected) ** 2) / expected
+    return chi2, stats.chi2.sf(chi2, 1)
+
+
+for pair in [(530, 470), (5300, 4700)]:
+    chi2_hand, p_hand = srm_by_hand(*pair)
+    print(f"{pair[0]:>5,} and {pair[1]:>5,}: sd of the count {np.sqrt(sum(pair)) / 2:5.1f}, "
+          f"chi2(1) = {chi2_hand:5.1f}, p = {p_hand:.2g}")
+alarm = np.sqrt(stats.chi2.isf(0.001, 1)) * np.sqrt(n) / 2
+print(f"\n20,000 users: p < 0.001 when an arm is {alarm:.0f} users from 10,000")
+```
+
+In 1,000 users a 53/47 split has a p-value of 0.06 and could be chance. In
+10,000 users the same split has a p-value of two in a billion. The share
+that counts as a mismatch shrinks as the sample grows, which makes the
+test sharp at online scale: with 20,000 users, an arm 233 users from its
+expected size fails at the 0.001 level.
 
 ```{python}
 #| label: srm-ok
@@ -140,6 +290,180 @@ standard errors, because the users who vanished were the ones who watch
 least. Nothing else in the output shows it. The estimates here use the
 adjustment of the next section, which does not repair the loss.
 
+### Who was lost decides the bias
+
+The size and the sign of the shift depend on who is lost, and the counts
+cannot say who. We repeat the exercise for three kinds of loss from the
+treated arm: from its lightest 30 per cent of users, as above; from its
+heaviest 30 per cent, as when long sessions time out before they are
+logged; and from all treated users at random. The true effect is the same
+throughout.
+
+```{python}
+#| label: srm-loss
+loss_rng = np.random.default_rng(909)
+heavy = treated.nlargest(int(0.3 * len(treated)), "minutes")
+loss_order = {   # the first 396 light users to go are the ones lost above
+    "lightest users": np.concatenate(
+        [lost.to_numpy(), loss_rng.permutation(light.index.difference(lost).to_numpy())]),
+    "heaviest users": loss_rng.permutation(heavy.index.to_numpy()),
+    "users at random": loss_rng.permutation(treated.index.to_numpy()),
+}
+
+
+def after_loss(kind, per_cent):
+    gone = loss_order[kind][:int(per_cent / 100 * len(treated))]
+    kept = ab.drop(index=gone)
+    test = sp.srm_test(kept, "new_ranking")
+    fit = sp.cuped(kept, "minutes", "new_ranking", ["minutes_before"])
+    return {"lost from": kind, "per cent lost": per_cent, "users lost": len(gone),
+            "control": int((kept["new_ranking"] == 0).sum()),
+            "treated": int((kept["new_ranking"] == 1).sum()),
+            "chi2": test.statistic, "p": test.p_value,
+            "estimate": fit.estimate, "se": fit.se}
+
+
+loss_grid = pd.DataFrame([after_loss(kind, per_cent) for kind in loss_order
+                          for per_cent in np.arange(0, 8.5, 0.5)])
+flagged_from = loss_grid.loc[loss_grid["p"] < 0.001, "per cent lost"].min()
+print(f"the SRM test rejects from a loss of {flagged_from:.1f} per cent\n")
+show = loss_grid[loss_grid["per cent lost"].isin([0, 2.5, 4, 6])]
+print(show.pivot(index="per cent lost", columns="lost from", values="estimate")
+      [list(loss_order)].round(2))
+print("\np-value of the SRM test:")
+print(show[show["lost from"] == "lightest users"]
+      .set_index("per cent lost")["p"].map("{:.1e}".format).to_string())
+```
+
+```{python}
+#| label: fig-srm-bias
+#| fig-cap: "The estimated effect as more of the treated arm goes missing, for three kinds of missing user. The true effect is the same on every line. In the shaded region the SRM test rejects at the 0.001 level."
+#| fig-alt: "Three lines of the estimated effect against the share of treated users lost, from 0 to 8 per cent, all starting at 0.65. The blue line, lightest users lost, rises steadily to 1.9. The orange line, heaviest users lost, falls steadily to minus 0.3. The grey line, users lost at random, stays flat near 0.63. A horizontal line marks the true effect at 0.98. The region from 3 per cent rightwards is shaded."
+#| fig-height: 3.5
+fig, ax = plt.subplots(figsize=(7, 3.5))
+ax.axvspan(flagged_from, 8, color="#bbbbbb", alpha=0.25, lw=0)
+ax.text(flagged_from + 0.1, 2.28, "SRM test rejects", fontsize=9, color=INK)
+ax.text(flagged_from - 0.1, 2.28, "SRM test silent", fontsize=9, color=INK, ha="right")
+ax.axhline(true_effect, color=INK, lw=1, ls="--")
+ax.text(0.05, true_effect + 0.05, "true effect", fontsize=8.5, color=INK)
+for kind, shade in zip(loss_order, (BLUE, ORANGE, MUTED)):
+    part = loss_grid[loss_grid["lost from"] == kind]
+    ax.plot(part["per cent lost"], part["estimate"], color=shade, lw=2)
+    ax.text(8.1, part["estimate"].iloc[-1], kind + " lost", color=shade,
+            va="center", fontsize=9)
+ax.axhline(0, color="#bbbbbb", lw=0.8)
+ax.set_xlim(0, 10.3)
+ax.set_xticks(range(0, 9))
+ax.set_ylim(-0.6, 2.5)
+ax.set_xlabel("treated users missing from the log, per cent")
+ax.set_ylabel("estimated effect, minutes")
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-srm-bias the grey line is flat. Users lost at random cost a little
+precision and nothing else. The other two lines leave in opposite
+directions: losing light users flatters the new ranking, and losing heavy
+users erases it, so that at 6 per cent the estimate is zero.
+
+The shaded region is where the SRM test rejects, from a loss of 3 per
+cent. To its left the test is silent and the estimate has already moved. A
+loss of 2.5 per cent of the arm, taken from the light users, shifts the
+estimate from 0.65 to 1.02, more than one standard error, and the SRM
+p-value of 0.003 passes. The test sees how many users are missing. The
+bias depends on which ones, and the grey line and the blue line have the
+same counts.
+
+```{python}
+#| label: ojs-data
+#| echo: false
+ojs_define(
+    sr_grid={
+        "kind": loss_grid["lost from"].tolist(),
+        "share": loss_grid["per cent lost"].tolist(),
+        "lost": loss_grid["users lost"].tolist(),
+        "n0": loss_grid["control"].tolist(),
+        "n1": loss_grid["treated"].tolist(),
+        "chi2": loss_grid["chi2"].round(3).tolist(),
+        "p": loss_grid["p"].tolist(),
+        "est": loss_grid["estimate"].round(4).tolist(),
+        "se": loss_grid["se"].round(4).tolist(),
+    },
+    sr_truth=round(float(true_effect), 4),
+    cu_sd=round(float(ab["minutes"].std()), 3),
+    gs_const={
+        rule: [float(stats.norm.ppf(0.975))]
+        + [float(sp.group_sequential(k_looks, efficacy=rule)
+                 .boundaries["efficacy_upper"].iloc[-1]) for k_looks in range(2, 15)]
+        for rule in ("pocock", "obfleming")
+    },
+)
+```
+
+::: {.interactive}
+**Try it: lose some users.** The slider removes a share of the treated arm
+from the log, and the buttons choose which users go. The blue line and
+band are the estimate and its 95 per cent interval for that kind of loss;
+the dot is the current log. The green line is the true effect, and the
+shaded region is where the SRM test rejects.
+
+The opening values are the broken log above. Move the slider to 2.5: the
+estimate is already off and the test says nothing. Then switch to users at
+random: the p-value is the same and the estimate goes back to where it
+started.
+
+```{ojs}
+//| echo: false
+viewof sr_share = Inputs.range([0, 8], {value: 4, step: 0.5, label: "Treated users lost, %"})
+viewof sr_kind = Inputs.radio(["lightest users", "heaviest users", "users at random"], {value: "lightest users", label: "Lost from"})
+```
+
+```{ojs}
+//| echo: false
+sr_rows = d3.range(sr_grid.share.length).map(i => ({
+  kind: sr_grid.kind[i], share: sr_grid.share[i], lost: sr_grid.lost[i],
+  n0: sr_grid.n0[i], n1: sr_grid.n1[i], chi2: sr_grid.chi2[i], p: sr_grid.p[i],
+  est: sr_grid.est[i], lo: sr_grid.est[i] - 1.96 * sr_grid.se[i], hi: sr_grid.est[i] + 1.96 * sr_grid.se[i]
+}))
+sr_sel = sr_rows.filter(d => d.kind === sr_kind)
+sr_now = sr_sel.find(d => Math.abs(d.share - sr_share) < 1e-6)
+sr_flag = d3.min(sr_sel.filter(d => d.p < 0.001), d => d.share)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  x: {domain: [0, 8], label: "treated users missing from the log, per cent"},
+  y: {domain: [-1, 2.6], label: "estimated effect, minutes"},
+  marks: [
+    Plot.rect([{x1: sr_flag, x2: 8}], {x1: "x1", x2: "x2", y1: -1, y2: 2.6, fill: MUTED, fillOpacity: 0.15}),
+    Plot.text([{x: sr_flag, y: 2.6}], {x: "x", y: "y", text: d => "SRM test rejects", textAnchor: "start", dx: 5, dy: 12}),
+    Plot.ruleY([0], {strokeOpacity: 0.4}),
+    Plot.ruleY([sr_truth], {stroke: GREEN, strokeWidth: 2}),
+    Plot.line(sr_rows.filter(d => d.kind !== sr_kind), {x: "share", y: "est", z: "kind", stroke: MUTED, strokeDasharray: "4,3"}),
+    Plot.areaY(sr_sel, {x: "share", y1: "lo", y2: "hi", fill: BLUE, fillOpacity: 0.15}),
+    Plot.line(sr_sel, {x: "share", y: "est", stroke: BLUE, strokeWidth: 2.5}),
+    Plot.dot([sr_now], {x: "share", y: "est", fill: BLUE, r: 6})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>users lost</small><b>${sr_now.lost}</b></div>
+<div><small>control / treated in the log</small><b>${sr_now.n0.toLocaleString("en")} / ${sr_now.n1.toLocaleString("en")}</b></div>
+<div><small>chi-square</small><b>${sr_now.chi2.toFixed(2)}</b></div>
+<div><small>SRM p-value</small><b>${sr_now.p >= 0.001 ? sr_now.p.toFixed(3) : sr_now.p.toExponential(1)}</b></div>
+<div><small>SRM test at 0.001</small><b>${sr_now.p < 0.001 ? "mismatch" : "silent"}</b></div>
+<div><small>estimate (truth ${sr_truth.toFixed(2)})</small><b>${sr_now.est.toFixed(2)}</b></div>
+<div><small>shift from the full log</small><b>${(sr_now.est - sr_sel[0].est >= 0 ? "+" : "") + (sr_now.est - sr_sel[0].est).toFixed(2)}</b></div>
+</div>`
+```
+:::
+
 Two points of practice. The test uses a strict level, 0.001 by default in
 `sp.srm_test`, because it is run on every experiment and a false alarm
 stops the analysis. And a mismatch is a reason to stop and find the cause.
@@ -151,8 +475,54 @@ data, and @sec-broken-experiments showed how wide honest bounds are.
 The variance-reduction method used across the industry is called CUPED,
 for "controlled experiments using pre-experiment data" (Deng, Xu, Kohavi
 and Walker 2013). Take a covariate $X$ measured before the experiment,
-usually the outcome itself in an earlier period. Subtract from each user's
-outcome the part that $X$ predicts:
+usually the outcome itself in an earlier period.
+
+Most of the spread in minutes watched is between users. People who watched
+a lot last week watch a lot this week, under either ranking. That part of
+the outcome is known before the experiment starts, and for the comparison
+of arms it is noise. CUPED subtracts it.
+
+::: {.callout-note title="Intuition"}
+To judge a diet, one can weigh the dieters and the others afterwards, and
+the comparison is mostly about who was heavy to begin with. Or one can
+weigh everyone before as well, and compare how far each person is from
+where their starting weight said they would be. The second comparison has
+the same answer on average and far less noise.
+:::
+
+### Four users by hand
+
+Four users watched 20, 40, 60 and 80 minutes last week and 35, 45, 75 and
+85 minutes this week. Last week's mean is 50 and this week's is 60. The
+covariance of the two weeks is 600 and the variance of last week is 667,
+so each extra minute last week goes with $600 / 667 = 0.9$ extra minutes
+this week. Call that slope $\theta$.
+
+The first user was 30 minutes below average last week, which predicts 27
+minutes below average this week. We add the 27 back: $35 + 27 = 62$. The
+same step for the others gives 54, 66 and 58.
+
+```{python}
+#| label: four-users
+x4 = np.array([20.0, 40, 60, 80])
+y4 = np.array([35.0, 45, 75, 85])
+theta4 = np.cov(y4, x4)[0, 1] / np.var(x4, ddof=1)
+adjusted4 = y4 - theta4 * (x4 - x4.mean())
+print(f"covariance {np.cov(y4, x4)[0, 1]:.0f}, variance of last week {np.var(x4, ddof=1):.0f}, "
+      f"theta {theta4:.2f}")
+print(f"adjusted outcomes: {adjusted4}, mean {adjusted4.mean():.0f}")
+print(f"variance before {np.var(y4, ddof=1):.1f}, after {np.var(adjusted4, ddof=1):.1f}, "
+      f"share left {np.var(adjusted4, ddof=1) / np.var(y4, ddof=1):.3f}, "
+      f"1 - rho squared {1 - np.corrcoef(y4, x4)[0, 1] ** 2:.3f}")
+```
+
+The mean is still 60. The outcomes that ran from 35 to 85 now run from 54
+to 66, and the variance is 4.7 per cent of what it was. What remains is
+each user's surprise: how far this week is from what last week predicted.
+
+### The general statement
+
+Subtract from each user's outcome the part that $X$ predicts:
 
 $$
 Y_i^{\text{cuped}} = Y_i - \theta\,(X_i - \bar X),
@@ -160,7 +530,18 @@ Y_i^{\text{cuped}} = Y_i - \theta\,(X_i - \bar X),
 \theta = \frac{\operatorname{Cov}(Y, X)}{\operatorname{Var}(X)} .
 $$
 
-Then compare the means of $Y^{\text{cuped}}$ between arms.
+Then compare the means of $Y^{\text{cuped}}$ between arms. Read aloud:
+for every minute a user's pre-period was above the average, take $\theta$
+minutes off that user's outcome.
+
+This $\theta$ is the value that leaves the least variance. For any
+$\theta$, the variance of the adjusted outcome is
+$\operatorname{Var}(Y) - 2\theta\operatorname{Cov}(Y, X) + \theta^2\operatorname{Var}(X)$,
+a parabola in $\theta$ with its minimum at
+$\operatorname{Cov}(Y, X)/\operatorname{Var}(X)$. Putting that value in
+leaves $\operatorname{Var}(Y)(1 - \rho^2)$, where $\rho$ is the
+correlation of $Y$ with $X$. In the four-user case $1 - \rho^2$ is the
+0.047 printed above.
 
 ```{python}
 #| label: cuped-by-hand
@@ -185,6 +566,78 @@ bias of order $1/n$, which is negligible at these sample sizes.
 It removes a share $\rho^2$ of the variance, where $\rho$ is the
 correlation between the outcome and the covariate. Here that is most of
 it, and the effect of one minute is now clearly visible.
+
+@fig-cuped-slide shows the adjustment on 400 of the users. In the left
+panel the line has slope $\theta$. The adjustment slides each point
+parallel to the line until it stands over the mean of the pre-period; the
+arrows do this for a few users. A heavy watcher slides down and a light
+one slides up. What is left of each user, in the right panel, is the
+height above or below the line.
+
+```{python}
+#| label: fig-cuped-slide
+#| fig-cap: "CUPED on 400 users. Left: each outcome is moved parallel to the fitted line to the mean of the pre-period. Right: the outcomes before and after, with bars of one standard deviation either side of the mean."
+#| fig-alt: "Left panel: a scatter of minutes in the experiment week against minutes the week before, blue for the new ranking and orange for the old, rising along a line of slope 0.84. A dotted vertical line marks the mean pre-period, 60 minutes. Arrows parallel to the fitted line carry nine points to the dotted line, down from the right and up from the left. Right panel: two vertical strips of the same 400 users. The strip of raw outcomes spreads from 0 to over 200 with a standard deviation of 41. The strip of adjusted outcomes is much tighter around 62, with a standard deviation of 20."
+#| fig-height: 3.8
+pick_rng = np.random.default_rng(912)
+shown = pick_rng.choice(n, 400, replace=False)
+heavy_shown = shown[(x[shown] > x.mean() + 50) & (y[shown] < 235)]
+light_shown = shown[x[shown] < x.mean() - 40]
+moved = np.concatenate([pick_rng.choice(heavy_shown, 5, replace=False),
+                        pick_rng.choice(light_shown, 4, replace=False)])
+
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.8), sharey=True,
+                         gridspec_kw={"width_ratios": [2.1, 1]})
+ax = axes[0]
+ax.scatter(x[shown], y[shown], c=np.where(a[shown] == 1, BLUE, ORANGE), s=9,
+           alpha=0.55, lw=0)
+line_x = np.array([0, 245])
+ax.plot(line_x, y.mean() + theta * (line_x - x.mean()), color=INK, lw=1.3)
+ax.axvline(x.mean(), color=INK, lw=0.8, ls=":")
+for j in moved:
+    ax.annotate("", xy=(x.mean(), y_cuped[j]), xytext=(x[j], y[j]),
+                arrowprops=dict(arrowstyle="->", color=INK, lw=0.8, alpha=0.8))
+ax.text(150, 22, f"slope $\\theta$ = {theta:.2f}", fontsize=9, color=INK)
+ax.text(x.mean() + 3, 242, "mean pre-period", fontsize=8.5, color=INK)
+ax.set_xlim(0, 245)
+ax.set_ylim(-5, 255)
+ax.set_xlabel("minutes the week before")
+ax.set_ylabel("minutes in the experiment week")
+
+ax = axes[1]
+for pos, values, sample_sd in ((0, y, y.std(ddof=1)), (1.1, y_cuped, y_cuped.std(ddof=1))):
+    ax.scatter(pos + pick_rng.uniform(-0.16, 0.16, 400), values[shown],
+               c=np.where(a[shown] == 1, BLUE, ORANGE), s=7, alpha=0.45, lw=0)
+    ax.plot([pos + 0.3, pos + 0.3], [values.mean() - sample_sd, values.mean() + sample_sd],
+            color=INK, lw=2)
+    ax.text(pos + 0.36, values.mean(), f"SD\n{sample_sd:.1f}",
+            fontsize=8.5, color=INK, ha="left", va="center")
+ax.set_xticks([0, 1.1])
+ax.set_xticklabels(["outcome", "after\nCUPED"])
+ax.set_xlim(-0.4, 1.95)
+fig.tight_layout()
+plt.show()
+```
+
+The standard deviation falls from 41.2 to 19.6 minutes. The gap between
+the arms is not touched, because both arms slide by the same rule and, by
+randomization, have the same pre-period mean up to chance.
+
+The variance of a mean falls like $1/n$. Cutting the variance to a share
+$1 - \rho^2$ is therefore worth as much as multiplying the users by
+$1 / (1 - \rho^2)$.
+
+```{python}
+#| label: cuped-worth
+worth = 1 / (1 - rho**2)
+print(f"variance left: {1 - rho**2:.3f}   multiplier: {worth:.2f}   "
+      f"20,000 adjusted users are worth {n * worth:,.0f} unadjusted")
+print(f"minimum detectable effect after CUPED: {mde_multiplier * se:.2f} minutes")
+```
+
+The adjusted analysis of 20,000 users is as precise as an unadjusted
+analysis of 88,000, and it can detect 0.78 minutes where the unadjusted
+one could detect 1.63.
 
 @fig-cuped shows the two estimates and what the adjustment is worth in
 users.
@@ -214,6 +667,129 @@ ax.tick_params(left=False)
 fig.tight_layout()
 plt.show()
 ```
+
+### What the two standard errors measure
+
+In a simulation both potential outcomes of every user are known, so the
+assignment can be redone. We re-randomize the same 20,000 users 2,000
+times and compute both estimates each time.
+
+```{python}
+#| label: fig-cuped-sampling
+#| fig-cap: "Both estimators in 2,000 re-randomizations of the same users. Each standard error is the standard deviation of one histogram. The triangles are the two estimates from the experiment that was run."
+#| fig-alt: "Two overlaid histograms centred on the true effect of 0.98, marked by a vertical orange line. The grey histogram, the difference in means, is wide, from about minus 0.7 to 2.7, with standard deviation 0.58. The blue histogram, CUPED, is less than half as wide, with standard deviation 0.27. A grey triangle on the axis at minus 0.18 and a blue triangle at 0.65 mark the estimates from the experiment."
+#| fig-height: 3.3
+def cuped_estimate(outcome, covariate, assigned):
+    slope = np.cov(outcome, covariate)[0, 1] / np.var(covariate, ddof=1)
+    adjusted = outcome - slope * (covariate - covariate.mean())
+    return adjusted[assigned == 1].mean() - adjusted[assigned == 0].mean()
+
+
+redo_rng = np.random.default_rng(910)
+# minutes in the first two days of the experiment, used in the section after next
+first_days_noise = redo_rng.normal(0, 5, n)
+first_days0, first_days1 = 2 / 7 * y0 + first_days_noise, 2 / 7 * y1 + first_days_noise
+
+redo = np.empty((2000, 3))
+for i_redo in range(len(redo)):
+    new_arm = redo_rng.binomial(1, 0.5, n)
+    outcome = np.where(new_arm == 1, y1, y0)
+    redo[i_redo] = (outcome[new_arm == 1].mean() - outcome[new_arm == 0].mean(),
+                    cuped_estimate(outcome, before, new_arm),
+                    cuped_estimate(outcome, np.where(new_arm == 1, first_days1, first_days0),
+                                   new_arm))
+
+print(f"difference in means: mean {redo[:, 0].mean():.3f}, SD {redo[:, 0].std():.3f}, "
+      f"|estimate| > 1.96 se in {(np.abs(redo[:, 0]) > 1.96 * raw.se).mean():.1%}")
+print(f"CUPED              : mean {redo[:, 1].mean():.3f}, SD {redo[:, 1].std():.3f}, "
+      f"|estimate| > 1.96 se in {(np.abs(redo[:, 1]) > 1.96 * se).mean():.1%}")
+
+fig, ax = plt.subplots(figsize=(7, 3.3))
+redo_bins = np.linspace(-1.2, 3.2, 67)
+ax.hist(redo[:, 0], bins=redo_bins, color=MUTED, alpha=0.5)
+ax.hist(redo[:, 1], bins=redo_bins, color=BLUE, alpha=0.65)
+ax.axvline(true_effect, color=ORANGE, lw=1.5)
+ax.scatter([raw.estimate, est], [4, 4], marker="^", s=70, color=[MUTED, BLUE],
+           edgecolor=INK, lw=0.6, zorder=4, clip_on=False)
+ax.text(0.03, 0.9, f"difference in means\nSD {redo[:, 0].std():.2f}", color=MUTED,
+        fontsize=9, transform=ax.transAxes, va="top")
+ax.text(0.62, 0.9, f"CUPED\nSD {redo[:, 1].std():.2f}", color=BLUE, fontsize=9,
+        transform=ax.transAxes, va="top")
+ax.set_xlabel("estimated effect on minutes watched")
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+Both histograms in @fig-cuped-sampling are centred on the true effect,
+0.98: the adjustment adds no bias. Their standard deviations, 0.58 and
+0.27, are the two standard errors that the one experiment reported. That
+experiment was an unlucky draw. Its estimates, -0.18 and 0.65, fall below
+the centre of their histograms, by two standard deviations and by a little
+over one. The unadjusted test finds the effect in 39 per cent of the
+re-randomizations and the CUPED test in 95 per cent.
+
+::: {.interactive}
+**Try it: what a correlation is worth.** The grey curve is the sampling
+distribution of the difference in means and the blue curve that of the
+CUPED estimate, for a true effect of one minute (green line) and an
+outcome with the standard deviation of ours.
+
+The opening values are our experiment. Lower the correlation to 0.5: the
+blue curve is almost the grey one, and three quarters of the variance is
+still there. Raise it towards 0.99 and the multiplier runs away. Then set
+the correlation to zero and raise the users instead, to see how many it
+takes to do what the covariate did.
+
+```{ojs}
+//| echo: false
+viewof cu_rho = Inputs.range([0, 0.99], {value: 0.88, step: 0.01, label: "Correlation"})
+viewof cu_n = Inputs.range([2000, 100000], {value: 20000, step: 1000, label: "Users"})
+```
+
+```{ojs}
+//| echo: false
+cu_se0 = 2 * cu_sd / Math.sqrt(cu_n)
+cu_se1 = cu_se0 * Math.sqrt(1 - cu_rho ** 2)
+cu_power = (se) => pnorm(1 / se - 1.959964) + pnorm(-1 / se - 1.959964)
+cu_grid = d3.range(-2, 4.0001, 0.01)
+cu_dens = (v, se) => Math.exp(-0.5 * ((v - 1) / se) ** 2)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280,
+  marginLeft: 20,
+  x: {domain: [-2, 4], label: "estimated effect, minutes"},
+  y: {domain: [0, 1.12], axis: null},
+  marks: [
+    Plot.areaY(cu_grid, {x: v => v, y: v => cu_dens(v, cu_se0), fill: MUTED, fillOpacity: 0.25}),
+    Plot.areaY(cu_grid, {x: v => v, y: v => cu_dens(v, cu_se1), fill: BLUE, fillOpacity: 0.3}),
+    Plot.line(cu_grid, {x: v => v, y: v => cu_dens(v, cu_se0), stroke: MUTED, strokeWidth: 2}),
+    Plot.line(cu_grid, {x: v => v, y: v => cu_dens(v, cu_se1), stroke: BLUE, strokeWidth: 2}),
+    Plot.ruleX([1], {stroke: GREEN, strokeWidth: 2}),
+    Plot.ruleX([0], {strokeDasharray: "4,3"}),
+    Plot.ruleY([0]),
+    Plot.text(["difference in means"], {frameAnchor: "top-left", dx: 6, fill: MUTED, fontSize: 12}),
+    Plot.text(["CUPED"], {frameAnchor: "top-right", dx: -6, fill: BLUE, fontSize: 12})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>se, difference in means</small><b>${cu_se0.toFixed(3)}</b></div>
+<div><small>se, CUPED</small><b>${cu_se1.toFixed(3)}</b></div>
+<div><small>variance left, 1 − ρ²</small><b>${(1 - cu_rho ** 2).toFixed(3)}</b></div>
+<div><small>worth this many unadjusted users</small><b>${Math.round(cu_n / (1 - cu_rho ** 2)).toLocaleString("en")} (× ${(1 / (1 - cu_rho ** 2)).toFixed(1)})</b></div>
+<div><small>power, difference in means</small><b>${(100 * cu_power(cu_se0)).toFixed(0)}%</b></div>
+<div><small>power, CUPED</small><b>${(100 * cu_power(cu_se1)).toFixed(0)}%</b></div>
+</div>`
+```
+:::
 
 ### CUPED is the regression of @sec-regression-in-experiments
 
@@ -247,6 +823,62 @@ the regression estimates the slope within arms. The lessons of
   the interacted form, `method="lin"`.
 - New users have no pre-period. Give them a covariate value of zero and an
   indicator for being new, and adjust for both.
+
+### A covariate measured too late
+
+The first of these points is easy to break without noticing, because the
+job that builds the covariate is not the job that assigns users. Suppose its window
+is misdated and holds the first two days of the experiment instead of the
+week before. We build that covariate, two sevenths of the week's minutes
+plus noise, and re-randomize as before.
+
+```{python}
+#| label: fig-late-covariate
+#| fig-cap: "CUPED in 2,000 re-randomizations with a covariate from before the experiment and with one from its first two days. The late covariate gives a tighter histogram in the wrong place."
+#| fig-alt: "Two histograms of estimated effects. The blue one, with the pre-experiment covariate, is centred on the true effect, 0.98, marked by a dashed vertical line. The orange one, with the covariate measured during the experiment, is slightly narrower and centred near 0.16, almost entirely to the left of the true effect."
+#| fig-height: 3.1
+late = ab.assign(first_days=np.where(ab["new_ranking"] == 1, first_days1, first_days0))
+late_fit = sp.cuped(late, "minutes", "new_ranking", ["first_days"])
+print(f"our experiment, late covariate: estimate {late_fit.estimate:.2f}, se {late_fit.se:.2f}, "
+      f"theta {late_fit.model_info['theta']['first_days']:.2f}, "
+      f"variance reduction {late_fit.model_info['variance_reduction']:.3f}")
+late_shift = np.mean(first_days1 - first_days0)
+print(f"effect of the ranking on the covariate: {late_shift:.2f} minutes, "
+      f"times theta: {late_shift * late_fit.model_info['theta']['first_days']:.2f}")
+print(f"re-randomizations: mean {redo[:, 2].mean():.2f}, SD {redo[:, 2].std():.2f}   "
+      f"(true effect {true_effect:.2f})")
+
+fig, ax = plt.subplots(figsize=(7, 3.1))
+late_bins = np.linspace(-0.8, 2.0, 71)
+ax.hist(redo[:, 1], bins=late_bins, color=BLUE, alpha=0.6)
+ax.hist(redo[:, 2], bins=late_bins, color=ORANGE, alpha=0.6)
+ax.axvline(true_effect, color=INK, lw=1, ls="--")
+ax.text(true_effect + 0.03, 0.93, "true effect", fontsize=8.5, color=INK,
+        transform=ax.get_xaxis_transform())
+ax.text(1.45, 0.6, "covariate from\nthe week before", color=BLUE, fontsize=9,
+        transform=ax.get_xaxis_transform())
+ax.text(-0.75, 0.6, "covariate from\nthe first two days", color=ORANGE, fontsize=9,
+        transform=ax.get_xaxis_transform())
+ax.set_xlabel("CUPED estimate of the effect on minutes watched")
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+The late covariate looks better than the right one. Its variance reduction
+is 85 per cent against 77, and its standard error is smaller. Its estimate
+is 0.22, and @fig-late-covariate shows that this is no accident of one
+draw: the re-randomized estimates are centred on 0.16, and the truth is
+0.98.
+
+The new ranking raised the minutes of the first two days by 0.28. CUPED
+takes whatever separates the covariate means of the two arms, multiplies
+it by $\theta$, here 2.96, and subtracts it. With a pre-experiment
+covariate that gap is chance. Here it is part of the effect, and 0.83
+minutes of the effect are subtracted with it. This is the post-treatment
+control of @sec-regression-in-experiments. A variance reduction that is
+better than usual is a reason to check the dates of the window.
 
 ## In StatsPAI and in Stata: sp.cuped, sp.srm_test and sp.group_sequential; regress and gsbounds
 
@@ -405,6 +1037,83 @@ test. The cost is a maximum sample 3 per cent larger than the
 fixed design's. In exchange, an effect that is really there stops the
 experiment early on average.
 
+### The error budget and how to spend it
+
+A test at the 5 per cent level has a budget. If there is no effect, it may
+declare one with probability 0.05, once. Every look at which the
+experiment may stop spends part of the budget: the probability, under no
+effect, that the z statistic crosses the boundary at that look for the
+first time. A design sets its boundaries so that the spending adds up to
+0.05 at the last look. This is **alpha spending**.
+
+The budget can be divided in many ways, and two are standard. The
+**Pocock** boundary uses one critical value at every look. The
+O'Brien-Fleming boundary is proportional to one over the square root of
+the share of the sample that is in: very high early, close to 1.96 at the
+end.
+
+```{python}
+#| label: gs-compare
+pocock = sp.group_sequential(5, efficacy="pocock")
+spend = pd.DataFrame({
+    "share of sample": gs.boundaries["info_frac"],
+    "Pocock boundary": pocock.boundaries["efficacy_upper"],
+    "Pocock, spent so far": pocock.boundaries["alpha_spent"],
+    "O'Brien-Fleming boundary": gs.boundaries["efficacy_upper"],
+    "O'Brien-Fleming, spent so far": gs.boundaries["alpha_spent"],
+}).set_index(gs.boundaries["look"].rename("look"))
+print(spend.round(4).to_string())
+print(f"\nmaximum sample, relative to a fixed design: Pocock {pocock.info_ratio:.3f}, "
+      f"O'Brien-Fleming {gs.info_ratio:.3f}")
+print(f"expected sample if the effect is real      : Pocock {pocock.expected_info_h1:.3f}, "
+      f"O'Brien-Fleming {gs.expected_info_h1:.3f}")
+print(f"sum of the nominal p-values, O'Brien-Fleming: {gs.boundaries['p_efficacy'].sum():.3f}")
+```
+
+```{python}
+#| label: fig-boundaries
+#| fig-cap: "Two ways to spend 5 per cent over five looks. Left: the critical value at each look. Right: the false-positive probability used up by the end of each look."
+#| fig-alt: "Left panel: critical values at looks one to five. The orange Pocock line is flat at 2.41. The blue O'Brien-Fleming line falls from 4.56 at the first look to 2.04 at the fifth. A dotted line marks 1.96. Right panel: cumulative error spent. The Pocock line rises from 0.016 at the first look in shrinking steps to 0.05. The O'Brien-Fleming line stays near zero for two looks and then climbs steeply to 0.05. A dotted line marks the budget of 0.05."
+#| fig-height: 3.2
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2))
+for name, shade in (("Pocock", ORANGE), ("O'Brien-Fleming", BLUE)):
+    axes[0].plot(spend.index, spend[f"{name} boundary"], color=shade, lw=2, marker="o", ms=4)
+    axes[1].plot(spend.index, spend[f"{name}, spent so far"], color=shade, lw=2,
+                 marker="o", ms=4)
+axes[0].axhline(1.96, color=INK, lw=0.8, ls=":")
+axes[0].text(5.05, 1.84, "1.96", fontsize=8, color=INK, ha="right", va="top")
+axes[0].text(1.25, 4.3, "O'Brien-Fleming", color=BLUE, fontsize=9)
+axes[0].text(1.0, 2.55, "Pocock", color=ORANGE, fontsize=9)
+axes[0].set_ylim(1.5, 4.8)
+axes[0].set_ylabel("critical value for |z|")
+axes[1].axhline(0.05, color=INK, lw=0.8, ls=":")
+axes[1].text(1.0, 0.0515, "the budget, 0.05", fontsize=8, color=INK)
+axes[1].text(1.6, 0.031, "Pocock", color=ORANGE, fontsize=9)
+axes[1].text(3.55, 0.008, "O'Brien-Fleming", color=BLUE, fontsize=9)
+axes[1].set_ylim(0, 0.056)
+axes[1].set_ylabel("error spent so far")
+for ax in axes:
+    ax.set_xticks(range(1, 6))
+    ax.set_xlabel("look")
+fig.tight_layout()
+plt.show()
+```
+
+Pocock spends 1.6 of the 5 percentage points at the first look and less
+at each later one. O'Brien-Fleming spends almost nothing in the first two
+looks and half the budget at the last (@fig-boundaries). Pocock pays for
+its early spending at the end. Its final critical value is 2.41, and its
+maximum sample is 23 per cent larger than the fixed design's, against 3
+per cent. In return it stops slightly sooner when the effect is real:
+after 80 per cent of the fixed sample on average, against 82.
+O'Brien-Fleming is the usual choice when the final analysis should mean
+almost what it would have meant with no looks at all.
+
+The nominal p-values in the last column of the Stata table sum to 0.074,
+not 0.05. A path that is beyond the boundary at look 5 has often crossed
+at look 4 already, and the budget counts each path once, at its first
+crossing.
+
 ## Asking the agent, and where agents go wrong: peeking at results and stopping early
 
 Dashboards refresh daily. A product manager asks each morning whether the
@@ -446,6 +1155,140 @@ effect in about one in five experiments that have none. The single test at
 the end keeps its 5 per cent, and so does the sequential design, which
 allows fourteen looks by making the early ones very hard to pass.
 
+### Why every look costs
+
+One look has a false-positive rate of 5 per cent. A second look adds less
+than another 5, because the two z statistics share the users of the first
+look. It still adds something. The z statistic of an experiment with no
+effect wanders, and every look is one more chance to catch it outside
+$\pm 1.96$. We simulate 40,000 such paths and count how many have been
+caught by each look.
+
+```{python}
+#| label: fig-looks
+#| fig-cap: "The false-positive rate of stopping at the first |z| above 1.96, by the number of equally spaced looks. The dotted curve is what looks on separate data would give."
+#| fig-alt: "A blue curve rising from 5 per cent at one look to 8 per cent at two looks, 14 per cent at five, 22 per cent at fourteen and 32 per cent at fifty, still rising. A dotted curve above it, for independent looks, climbs much faster and leaves the top of the plot, at 60 per cent, before twenty looks. A horizontal line marks 5 per cent."
+#| fig-height: 3.3
+look_rng = np.random.default_rng(911)
+look_number = np.arange(1, 51)
+walks = look_rng.normal(0, 1, (40_000, 50)).cumsum(axis=1) / np.sqrt(look_number)
+caught = (np.maximum.accumulate(np.abs(walks), axis=1) > 1.96).mean(axis=0)
+print("looks              :", "  ".join(f"{k_look:>5}" for k_look in (1, 2, 5, 14, 30, 50)))
+print("false-positive rate:", "  ".join(f"{caught[k_look - 1]:.3f}"
+                                         for k_look in (1, 2, 5, 14, 30, 50)))
+
+fig, ax = plt.subplots(figsize=(7, 3.3))
+ax.plot(look_number, 1 - 0.95 ** look_number, color=MUTED, lw=1.2, ls=":")
+ax.plot(look_number, caught, color=BLUE, lw=2)
+for k_look in (1, 2, 5, 14):
+    ax.scatter([k_look], [caught[k_look - 1]], color=BLUE, s=22, zorder=3)
+    ax.text(k_look + 0.6, caught[k_look - 1] - 0.022, f"{caught[k_look - 1]:.0%}",
+            fontsize=8.5, color=INK)
+ax.axhline(0.05, color=INK, lw=0.8)
+ax.text(40, 0.062, "5 per cent", fontsize=8.5, color=INK)
+ax.text(17.5, 0.47, "if every look used new users", color=MUTED, fontsize=9)
+ax.text(33, 0.235, "looks at accumulating data", color=BLUE, fontsize=9)
+ax.set_xlim(0, 53)
+ax.set_ylim(0, 0.6)
+ax.set_yticks([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6])
+ax.set_yticklabels(["0", "10%", "20%", "30%", "40%", "50%", "60%"])
+ax.set_xlabel("number of looks")
+ax.set_ylabel("A/A tests declared significant")
+fig.tight_layout()
+plt.show()
+```
+
+Two looks give 8 per cent, five give 14, and fourteen give 22, the one in
+five of the table above. The dotted curve in @fig-looks is $1 - 0.95^K$,
+the rate if each of $K$ looks used new users. The real curve is lower,
+because successive looks share most of their data. It does not level off:
+given enough looks, every experiment with no effect is significant at
+some point.
+
+::: {.interactive}
+**Try it: fourteen mornings.** Play runs 2,000 experiments with no effect
+day by day. The upper panel draws 40 of their z-paths, and a path turns
+orange on the day it first leaves the dashed lines at 1.96. The lower
+panel counts all 2,000: the share significant on that day, in blue, and
+the share that has been significant on any day so far, in orange.
+
+The blue line stays near 5 per cent, as a test should. The orange line can
+only climb, because a path that has been caught stays caught.
+
+```{ojs}
+//| echo: false
+viewof pk_day = scrubber(d3.range(1, 15), {label: "Day", delay: 700, initial: 4})
+```
+
+```{ojs}
+//| echo: false
+pk_z = {
+  const r = rng(2026);
+  const out = [];
+  for (let i = 0; i < 2000; i++) {
+    let s = 0;
+    const path = [];
+    for (let t = 1; t <= 14; t++) { s += r.normal(); path.push(s / Math.sqrt(t)); }
+    out.push(path);
+  }
+  return out;
+}
+pk_first = pk_z.map(path => { const i = path.findIndex(z => Math.abs(z) > 1.96); return i < 0 ? 99 : i + 1; })
+pk_curve = d3.range(1, 15).map(t => ({
+  day: t,
+  ever: mean(pk_first.map(f => (f <= t ? 1 : 0))),
+  today: mean(pk_z.map(path => (Math.abs(path[t - 1]) > 1.96 ? 1 : 0)))
+}))
+pk_lines = d3.range(40).flatMap(i => d3.range(pk_day).map(t => ({i, day: t + 1, z: pk_z[i][t], hit: pk_first[i] <= pk_day})))
+pk_now = pk_curve[pk_day - 1]
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 270,
+  marginLeft: 50,
+  x: {domain: [1, 14], ticks: 14, label: "day"},
+  y: {domain: [-4, 4], label: "z statistic"},
+  marks: [
+    Plot.ruleY([-1.96, 1.96], {strokeDasharray: "4,3"}),
+    Plot.ruleY([0], {strokeOpacity: 0.3}),
+    Plot.line(pk_lines.filter(d => !d.hit), {x: "day", y: "z", z: "i", stroke: BLUE, strokeOpacity: 0.4, clip: true}),
+    Plot.line(pk_lines.filter(d => d.hit), {x: "day", y: "z", z: "i", stroke: ORANGE, strokeWidth: 1.6, clip: true}),
+    Plot.dot(pk_lines.filter(d => d.day === pk_day), {x: "day", y: "z", fill: d => (d.hit ? ORANGE : BLUE), r: 2.5, clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 200,
+  marginLeft: 50,
+  x: {domain: [1, 14], ticks: 14, label: "day"},
+  y: {domain: [0, 0.25], label: "share of 2,000 A/A tests", tickFormat: "%"},
+  marks: [
+    Plot.ruleY([0.05], {strokeDasharray: "4,3"}),
+    Plot.ruleY([0]),
+    Plot.line(pk_curve.slice(0, pk_day), {x: "day", y: "today", stroke: BLUE, strokeWidth: 2}),
+    Plot.line(pk_curve.slice(0, pk_day), {x: "day", y: "ever", stroke: ORANGE, strokeWidth: 2.5}),
+    Plot.dot([pk_now], {x: "day", y: "today", fill: BLUE, r: 4}),
+    Plot.dot([pk_now], {x: "day", y: "ever", fill: ORANGE, r: 5})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>day</small><b>${pk_day}</b></div>
+<div><small>significant today</small><b>${(100 * pk_now.today).toFixed(1)}%</b></div>
+<div><small>significant on some day so far</small><b>${(100 * pk_now.ever).toFixed(1)}%</b></div>
+<div><small>of the 40 paths drawn, caught so far</small><b>${pk_first.slice(0, 40).filter(f => f <= pk_day).length}</b></div>
+</div>`
+```
+:::
+
 @fig-peeking shows twenty of the simulated paths.
 
 ```{python}
@@ -470,6 +1313,101 @@ ax.set_ylabel("z statistic")
 fig.tight_layout()
 plt.show()
 ```
+
+::: {.interactive}
+**Try it: looks and boundaries.** The slider sets the number of equally
+spaced looks and the buttons choose the boundary. The upper panel draws 40
+experiments with no effect against the boundary, with the paths that cross
+it in orange. The lower panel shows how the error accumulates over the
+looks in 20,000 simulated experiments, against the budget of 5 per cent.
+
+The opening values are the five-look design of the last section, with
+boundaries from 4.56 to 2.04. Change the boundary to 1.96 at every look and the bars run
+through the budget; at 14 looks they reach about 22 per cent. Pocock and
+O'Brien-Fleming both end at the budget for any number of looks, up to
+simulation error, and differ in when they spend it.
+
+```{ojs}
+//| echo: false
+viewof gs_K = Inputs.range([1, 14], {value: 5, step: 1, label: "Looks"})
+viewof gs_rule = Inputs.radio(["1.96 at every look", "Pocock", "O'Brien-Fleming"], {value: "O'Brien-Fleming", label: "Boundary"})
+```
+
+```{ojs}
+//| echo: false
+gs_bound = d3.range(1, gs_K + 1).map(k =>
+  gs_rule === "Pocock" ? gs_const.pocock[gs_K - 1]
+  : gs_rule === "O'Brien-Fleming" ? gs_const.obfleming[gs_K - 1] * Math.sqrt(gs_K / k)
+  : 1.959964)
+gs_sim = {
+  const r = rng(11);
+  const reps = 20000;
+  const first = new Array(gs_K).fill(0);
+  const keep = [];
+  for (let i = 0; i < reps; i++) {
+    let s = 0, hit = 0;
+    const path = [];
+    for (let k = 1; k <= gs_K; k++) {
+      s += r.normal();
+      const z = s / Math.sqrt(k);
+      if (i < 40) path.push(z);
+      if (!hit && Math.abs(z) > gs_bound[k - 1]) hit = k;
+    }
+    if (hit) first[hit - 1] += 1;
+    if (i < 40) keep.push({path, hit});
+  }
+  const spent = d3.cumsum(first.map(c => c / reps));
+  return {spent: Array.from(spent), keep};
+}
+gs_lines = gs_sim.keep.flatMap((d, i) => d.path.map((z, k) => ({i, frac: (k + 1) / gs_K, z, hit: d.hit > 0})))
+gs_edges = gs_bound.flatMap((b, k) => [{side: "upper", frac: (k + 1) / gs_K, b}, {side: "lower", frac: (k + 1) / gs_K, b: -b}])
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290,
+  marginLeft: 50,
+  x: {domain: [0, 1.02], label: "share of the planned sample", tickFormat: "%"},
+  y: {domain: [-5, 5], label: "z statistic"},
+  marks: [
+    Plot.ruleY([-1.96, 1.96], {strokeDasharray: "2,4", strokeOpacity: 0.6}),
+    Plot.ruleY([0], {strokeOpacity: 0.3}),
+    Plot.line(gs_lines.filter(d => !d.hit), {x: "frac", y: "z", z: "i", stroke: BLUE, strokeOpacity: 0.4, clip: true}),
+    Plot.dot(gs_lines.filter(d => !d.hit), {x: "frac", y: "z", fill: BLUE, fillOpacity: 0.5, r: 1.8, clip: true}),
+    Plot.line(gs_lines.filter(d => d.hit), {x: "frac", y: "z", z: "i", stroke: ORANGE, strokeWidth: 1.6, clip: true}),
+    Plot.dot(gs_lines.filter(d => d.hit), {x: "frac", y: "z", fill: ORANGE, r: 2.2, clip: true}),
+    Plot.line(gs_edges, {x: "frac", y: "b", z: "side", strokeWidth: 2.2, clip: true}),
+    Plot.dot(gs_edges, {x: "frac", y: "b", fill: "currentColor", r: 3, clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190,
+  marginLeft: 50,
+  x: {domain: d3.range(1, gs_K + 1), label: "look"},
+  y: {domain: [0, 0.22], label: "error spent so far", tickFormat: "%"},
+  marks: [
+    Plot.barY(gs_sim.spent.map((v, k) => ({look: k + 1, v})), {x: "look", y: "v", fill: gs_sim.spent[gs_K - 1] > 0.06 ? ORANGE : BLUE}),
+    Plot.ruleY([0.05], {strokeDasharray: "4,3"}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>critical value, first look</small><b>${gs_bound[0].toFixed(2)}</b></div>
+<div><small>critical value, last look</small><b>${gs_bound[gs_K - 1].toFixed(2)}</b></div>
+<div><small>spent at the first look</small><b>${(100 * gs_sim.spent[0]).toFixed(2)}%</b></div>
+<div><small>A/A tests declared significant</small><b>${(100 * gs_sim.spent[gs_K - 1]).toFixed(1)}%</b></div>
+</div>`
+```
+:::
 
 A group sequential design needs the number of looks to be fixed ahead of
 time. When that is not practical, an **always-valid** test allows a look
