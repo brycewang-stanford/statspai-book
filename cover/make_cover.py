@@ -3,7 +3,7 @@
 `python cover/make_cover.py` also draws the Chinese cover, cover-zh.svg and
 cover-zh.png, from the same layout with the strings in ZH.
 
-Top half: the title on cream. Bottom half: a dark "agent console". A research
+Top half: the StatsPAI mark and wordmark, then the title, on cream. Bottom half: a dark "agent console". A research
 question goes in, the agent's StatsPAI tool calls run in order, and an
 event-study plot comes out: flat, noisy estimates before treatment and a clear
 jump after it. The numbers are illustrative, not from any dataset.
@@ -11,6 +11,7 @@ jump after it. The numbers are illustrative, not from any dataset.
 
 from __future__ import annotations
 
+import base64
 import re
 import subprocess
 from pathlib import Path
@@ -44,6 +45,8 @@ TRACE = ["detect_design", "preflight ✓", "callaway_santanna", "honest_did ✓"
 # (logo file in cover/logos, fill colour or None to keep the file's own, name)
 AGENTS = [("claude.svg", None, "Claude Code"), ("openai.svg", CREAM, "Codex")]
 LOGO = 150          # logo height on the cover, px
+# the StatsPAI mark, cut from StatsPAI Inc.'s cream avatar (avatar_A) onto transparency
+MARK, MARK_H = "statspai.png", 124      # file in cover/logos; height on the cover, px
 
 PANEL_TOP = 1010
 
@@ -65,10 +68,21 @@ def py(v: float) -> float:
     return Y1 - (v - VMIN) / (VMAX - VMIN) * (Y1 - Y0)
 
 
+def mark(x: float, y: float, h: float) -> str:
+    """Embed the StatsPAI mark (a PNG) at height h, keeping its aspect ratio."""
+    data = (HERE / "logos" / MARK).read_bytes()
+    w, hh = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    uri = "data:image/png;base64," + base64.b64encode(data).decode()
+    return (f'<image x="{x}" y="{y}" width="{h * w / hh:.1f}" height="{h}" '
+            f'href="{uri}" xlink:href="{uri}"/>')
+
+
 def header(s: list[str]) -> None:
-    s.append(f'<text x="140" y="200" font-family="{SANS}" font-size="34" '
-             f'letter-spacing="9" font-weight="700" fill="{VERM}">STATSPAI</text>')
-    s.append(f'<rect x="140" y="232" width="120" height="6" fill="{VERM}"/>')
+    # lockup: the mark, then the wordmark with its rule, centred on the mark
+    s.append(mark(132, 92, MARK_H))
+    s.append(f'<text x="310" y="168" font-family="{SANS}" font-size="40" '
+             f'letter-spacing="10" font-weight="700" fill="{INK}">STATSPAI</text>')
+    s.append(f'<rect x="312" y="192" width="120" height="6" fill="{VERM}"/>')
     for i, runs in enumerate(TITLE):
         body = "".join(f'<tspan fill="{col}">{txt}</tspan>' for txt, col in runs)
         s.append(f'<text x="128" y="{440 + i * TITLE_LEAD}" font-family="{SANS}" '
@@ -164,7 +178,8 @@ def footer(s: list[str]) -> None:
 
 
 def draw(stem: str) -> None:
-    s = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
+    s = [f'<svg xmlns="http://www.w3.org/2000/svg" '
+         f'xmlns:xlink="http://www.w3.org/1999/xlink" width="{W}" height="{H}" '
          f'viewBox="0 0 {W} {H}">',
          f'<rect width="{W}" height="{H}" fill="{CREAM}"/>',
          f'<rect x="0" y="0" width="34" height="{H}" fill="{INK}"/>']   # spine-side band
