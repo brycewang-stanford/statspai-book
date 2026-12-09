@@ -1,24 +1,845 @@
----
-stub: true
----
-
 # StatsPAI MCP Tool Reference {#sec-mcp-reference}
 
-::: {.callout-note appearance="simple"}
-## Planned for this appendix
+This appendix lists the tools of the StatsPAI MCP server and shows what
+comes back when an agent calls one. @sec-setup connects the server and
+follows one call step by step. @sec-first-analysis shows an agent's first
+session. @sec-directing-agents is about how to act on the replies. This
+page is for looking things up.
 
-- **Data:** none
-- **Functions:** `sp.all_schemas`
-- **Stata counterpart:** none
-- **Starting material:** docs/dev/modules/agent_mcp.md
-:::
+Nothing below is typed from memory. The tables are built from the tool
+list the installed server returns, and every reply is printed by a cell
+that runs when the book is built. The cells talk to the server the way
+@sec-setup does: `mcp_server.handle_request` takes one request as JSON text
+and returns the reply, in the same process, with no agent in between.
+
+```{python}
+#| label: setup
+import json
+import re
+import warnings
+from pathlib import Path
+
+import statspai as sp
+from statspai.agent import mcp_server
+
+def mcp(method, params=None):
+    """Send one request to the server and return the result of its reply."""
+    request = {"jsonrpc": "2.0", "id": 1, "method": method}
+    if params is not None:
+        request["params"] = params
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")     # the reply carries its own warnings
+        return json.loads(mcp_server.handle_request(json.dumps(request)))["result"]
+
+def call(tool, **arguments):
+    """One tools/call. Returns the structured reply, the part an agent reads."""
+    return mcp("tools/call", {"name": tool, "arguments": arguments})["structuredContent"]
+
+mr_server = mcp("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                               "clientInfo": {"name": "book", "version": "0"}})
+print(mr_server["serverInfo"]["name"], mr_server["serverInfo"]["version"])
+```
+
+```{python}
+#| label: mr-helpers
+#| echo: false
+def show(reply, fields=None):
+    """Print a reply as JSON. `fields` keeps whole top-level fields, in order."""
+    kept = reply if fields is None else {k: reply[k] for k in fields}
+    print("```json\n" + json.dumps(kept, indent=2, ensure_ascii=False) + "\n```")
+    if fields is not None:
+        left = [k for k in reply if k not in fields]
+        if left:
+            print("\nFields of the same reply left out here: "
+                  + ", ".join(f"`{k}`" for k in left) + ".\n")
+
+def md(text):
+    """Escape text from a schema so that markdown prints it as written."""
+    return re.sub(r"([\\`*_{}\[\]<>|~^$@#'\"-])", r"\\\1", str(text))
+
+def one_line(text, limit=170):
+    """First sentence of a tool description, cut at a word if it is long."""
+    text = " ".join(text.split())
+    m = re.search(r"(?<!al)(?<!e\.g)(?<!i\.e)\.(?=\s+[A-Z]|$)", text)
+    text = text[: m.end()] if m else text
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + " ..."
+```
+
+Every reply printed on this page is a real reply from StatsPAI 1.49.0,
+produced by the cell above it. Where a reply is long, whole fields are left
+out and named under the block. No field is edited. Handles such as
+`d_...` and `r_...` are assigned by the server and differ from one run to
+the next.
+
+The session that runs through the page is the one an agent is meant to
+follow.
+
+| Step | Tool | Takes | Gives back |
+|---|---|---|---|
+| 1 | `load_data` | A file, a bundled dataset or a small inline table | `data_id` |
+| 2 | An estimator, with `as_handle=true` | `data_id` and the specification | The estimate, a `report` block, `result_id` |
+| 3 | `audit_result` | `result_id` | A verdict and a list of checks |
+| 4 | `sensitivity_from_result` | `result_id`, and the treatment for an OLS bound | Sensitivity of that fit |
+| 5 | `bibtex` | Citation keys | Verified BibTeX entries |
+
+The first cell reads the tool list. `sp.all_schemas()` returns the schema
+of every function in StatsPAI's registry, which is the larger catalogue
+that the tools are drawn from.
+
+```{python}
+#| label: mr-catalogue
+tools = {t["name"]: t for t in mcp("tools/list")["tools"]}
+registry = {s["name"] for s in sp.all_schemas()}
+
+print(f"tools offered by the default profile: {len(tools)}")
+print(f"functions in the registry:            {len(registry)}")
+print(f"tools that are a registry function:   {len(set(tools) & registry)}")
+print(f"tools that exist only on the server:  {len(set(tools) - registry)}")
+```
+
+Most tools are one StatsPAI function under its own name, so the `regress`
+tool is `sp.regress`. The rest exist only on the server. They load data,
+work on handles, or chain several functions into one call.
+
+```{python}
+#| label: mr-server-only
+import textwrap
+
+print(textwrap.fill(", ".join(sorted(set(tools) - registry)), 78))
+```
+
+Each section below opens with a table of four columns. The name, the
+description and the required arguments are read from the tool's schema.
+The description is its first sentence. The last column is ours: the
+chapter of this book that teaches the method, with a dash where no chapter
+calls the tool's function. The assignment of tools to the five sections is
+ours as well.
+
+```{python}
+#| label: mr-mapping
+#| code-fold: true
+#| code-summary: "The sections and the chapter of each tool (our mapping)"
+MR_SECTIONS = {
+    "Data": ["load_data", "describe_data", "transform_data", "detect_design"],
+    "Estimator": ["regress", "feols", "match", "ebalance", "dml", "iv", "ivreg",
+                  "rdrobust", "did", "callaway_santanna", "sun_abraham", "synth",
+                  "sdid", "causal", "pipeline_did", "pipeline_iv", "pipeline_rd"],
+    "Finding": ["search_functions", "describe_function", "call_function",
+                "recommend", "route_estimator", "from_stata", "from_r"],
+    "Diagnostic": ["preflight", "check_identification", "audit", "audit_result",
+                   "bacon_decomposition", "vcov_from_result", "cross_validate",
+                   "brief", "brief_result", "interpret_result", "plot_from_result"],
+    "Sensitivity": ["sensitivity", "sensitivity_from_result", "honest_did",
+                    "honest_did_from_result", "spec_curve"],
+    "Citation": ["bibtex"],
+}
+# tool -> (chapter id, a string that the chapter's source must contain)
+MR_CHAPTER = {
+    "load_data": ("sec-first-analysis", "load_data"),
+    "detect_design": ("sec-directing-agents", "sp.detect_design"),
+    "regress": ("sec-first-analysis", "sp.regress"),
+    "feols": ("sec-panel-data", "sp.feols"),
+    "match": ("sec-propensity-score", "sp.match"),
+    "ebalance": ("sec-propensity-score", "sp.ebalance"),
+    "dml": ("sec-double-ml", "sp.dml"),
+    "iv": ("sec-instrumental-variables", "sp.iv"),
+    "ivreg": ("sec-instrumental-variables", "sp.ivreg"),
+    "pipeline_iv": ("sec-instrumental-variables", "sp.anderson_rubin_test"),
+    "rdrobust": ("sec-regression-discontinuity", "sp.rdrobust"),
+    "pipeline_rd": ("sec-regression-discontinuity", "sp.rddensity"),
+    "did": ("sec-difference-in-differences", "sp.did"),
+    "callaway_santanna": ("sec-staggered-did", "sp.callaway_santanna"),
+    "sun_abraham": ("sec-staggered-did", "sp.sun_abraham"),
+    "pipeline_did": ("sec-staggered-did", "sp.honest_did"),
+    "bacon_decomposition": ("sec-staggered-did", "sp.bacon_decomposition"),
+    "synth": ("sec-synthetic-control", "sp.synth"),
+    "sdid": ("sec-synthetic-control", "sp.sdid"),
+    "search_functions": ("sec-setup", "sp.search_functions"),
+    "describe_function": ("sec-setup", "sp.describe_function"),
+    "call_function": ("sec-setup", "call_function"),
+    "recommend": ("sec-directing-agents", "sp.recommend"),
+    "preflight": ("sec-directing-agents", "sp.preflight"),
+    "audit": ("sec-directing-agents", "sp.audit"),
+    "audit_result": ("sec-directing-agents", "sp.audit"),
+    "sensitivity": ("sec-sensitivity", "sp.sensemakr"),
+    "sensitivity_from_result": ("sec-sensitivity", "sp.sensemakr"),
+    "honest_did": ("sec-difference-in-differences", "sp.honest_did"),
+    "honest_did_from_result": ("sec-difference-in-differences", "sp.honest_did"),
+    "spec_curve": ("sec-forking-paths", "sp.spec_curve"),
+    "bibtex": ("sec-tables-replication", "sp.bibtex"),
+}
+mr_placed = [t for names in MR_SECTIONS.values() for t in names]
+print(f"{len(mr_placed)} tools placed in {len(MR_SECTIONS)} tables, "
+      f"{len(MR_CHAPTER)} with a chapter")
+print("in the tool list but in no table:", sorted(set(tools) - set(mr_placed)) or "none")
+print("in a table but not in the tool list:", sorted(set(mr_placed) - set(tools)) or "none")
+```
+
+```{python}
+#| label: mr-table-helper
+#| echo: false
+def tool_table(section):
+    rows = ["| Tool | What it does | Required arguments | Taught in |",
+            "|" + "|".join("-" * w for w in (20, 52, 16, 12)) + "|"]
+    for name in MR_SECTIONS[section]:
+        if name not in tools:
+            continue
+        t = tools[name]
+        required = ", ".join(f"`{a}`" for a in t["inputSchema"].get("required", [])) or " "
+        chapter = "@" + MR_CHAPTER[name][0] if name in MR_CHAPTER else "—"
+        rows.append(f"| `{name}` | {md(one_line(t['description']))} | {required} | {chapter} |")
+    print("\n".join(rows))
+
+# Does the source of each chapter we point to contain the function we point at?
+mr_files = {}
+for mr_f in sorted(Path(".").glob("*.qmd")):
+    mr_m = re.search(r"^# .*\{#(sec-[\w-]+)\}", mr_f.read_text(), re.M)
+    if mr_m:
+        mr_files[mr_m.group(1)] = mr_f.read_text()
+mr_checked = {t: (sec in mr_files and needle in mr_files[sec])
+              for t, (sec, needle) in MR_CHAPTER.items()}
+```
+
+```{python}
+#| label: mr-mapping-check
+print(f"chapter references checked against the chapters' source: "
+      f"{sum(mr_checked.values())} of {len(mr_checked)} name the function")
+print("not found:", [t for t, ok in mr_checked.items() if not ok] or "none")
+```
+
+An empty cell under "Required arguments" means that the schema requires
+nothing by name. Such a tool still needs something to work on, a data
+source or a `result_id`, and those arguments are shared by all tools.
 
 ## Data tools
 
+```{python}
+#| label: mr-tbl-data
+#| echo: false
+#| output: asis
+tool_table("Data")
+```
+
+### The arguments every tool takes
+
+Beside its own arguments, every tool accepts the same ten for data,
+handles and output. Eight are in every tool's schema and two are listed
+only by the data tools. The table reads their type and description from
+the schema of `load_data` and counts the tools whose schema lists each
+one.
+
+```{python}
+#| label: mr-tbl-shared
+#| echo: false
+#| output: asis
+mr_shared = ["data_path", "data_id", "data_records", "data_csv", "data_columns",
+             "data_sample_n", "result_id", "as_handle", "detail", "max_output_bytes"]
+mr_rows = ["| Argument | Type | Schema description | Listed by |",
+           "|" + "|".join("-" * w for w in (18, 22, 48, 12)) + "|"]
+for mr_a in mr_shared:
+    mr_p = tools["load_data"]["inputSchema"]["properties"][mr_a]
+    mr_type = mr_p["type"] + (": " + ", ".join(mr_p["enum"]) if "enum" in mr_p else "")
+    mr_n = sum(mr_a in t["inputSchema"]["properties"] for t in tools.values())
+    mr_rows.append(f"| `{mr_a}` | {mr_type} | {md(mr_p['description'])} | {mr_n} of {len(tools)} |")
+print("\n".join(mr_rows))
+```
+
+The server's own reference for these arguments is the resource
+`statspai://arguments`. Its opening line states the rule for the first
+four.
+
+```{python}
+#| label: mr-arguments-rule
+print(mcp_server.common_arguments_reference().splitlines()[2])
+```
+
+Three of the ten shape a session.
+
+- **`data_id`** stands for a table the server already holds. The agent
+  passes the handle and the rows are not sent again.
+- **`as_handle`** asks an estimator to keep the fitted result and return a
+  `result_id`. Later tools take that handle in place of the data and the
+  column names.
+- **`detail`** sets how much of the reply comes back. The estimator section
+  measures the three levels.
+
+### Loading data: a handle and its provenance
+
+`load_data` takes a file path, an inline table or the name of a bundled
+dataset. We load Card's schooling data, the dataset of
+@sec-first-analysis and @sec-instrumental-variables.
+
+```{python}
+#| label: mr-load
+#| output: asis
+loaded = call("load_data", dataset="card_1995")
+show(loaded, ["data_id", "data_uri", "n_rows", "n_cols", "columns", "missing",
+              "data_provenance", "simulated", "next_step"])
+```
+
+Read three things in it.
+
+- **`data_id`** is the handle. Every later call on these rows passes it.
+- **`simulated`** is `false`: these are the rows of the real extract.
+  StatsPAI ships simulated replicas of some well-known datasets, and for
+  those the field is `true`. An agent's summary should repeat it.
+- **`data_provenance`** says where the rows came from. For a bundled
+  dataset that is the loading call and the StatsPAI version.
+
+The bundled `mpdta` panel is one of the replicas, and its reply says so.
+
+```{python}
+#| label: mr-simulated
+print("mpdta simulated:", call("load_data", dataset="mpdta")["simulated"])
+```
+
+Two of the fields left out, `head` and `numeric_summary`, hold the first
+five rows and the mean, standard deviation and range of every column. They
+go into the agent's context, and so to the model's provider, as
+@sec-setup warns. `detail` does not remove them:
+
+```{python}
+#| label: mr-load-minimal
+mr_min = call("load_data", dataset="card_1995", detail="minimal")
+print("head in the minimal reply:", "head" in mr_min, "| rows in it:", len(mr_min["head"]))
+```
+
+With confidential data, check what your data agreement allows before an
+agent loads the file at all.
+
+For a file on disk, the provenance is a fingerprint of the file. The cell
+writes the six-worker table of @sec-setup to a scratch folder and loads it
+by path.
+
+```{python}
+#| label: mr-provenance-file
+import tempfile
+
+with tempfile.TemporaryDirectory() as mr_tmp:
+    mr_csv = Path(mr_tmp) / "earnings.csv"
+    mr_csv.write_text("earnings,trained\n21,1\n25,1\n26,1\n18,0\n20,0\n19,0\n")
+    mr_prov = call("load_data", data_path=str(mr_csv))["data_provenance"]
+print(json.dumps({k: v for k, v in mr_prov.items() if k != "source"}, indent=2))
+```
+
+The `source` field, not printed, is the file's path. The `sha256` is a
+checksum of its bytes: two results with the same checksum were fitted on
+the same file.
+
+A handle made from another handle carries its history. `transform_data`
+applies a list of operations and returns a new `data_id`. Here it keeps
+the men who did not live in the South.
+
+```{python}
+#| label: mr-transform
+#| output: asis
+subset = call("transform_data", data_id=loaded["data_id"],
+              operations=[{"op": "query", "expr": "south == 0"}])
+show(subset, ["data_id", "parent_id", "operations", "n_rows", "data_provenance"])
+```
+
+The `operations` field records the row count before and after each step.
+A fit on the new handle repeats the whole chain in its own
+`data_provenance`, down to the `root`:
+
+```{python}
+#| label: mr-lineage
+#| output: asis
+mr_fit_subset = call("regress", data_id=subset["data_id"],
+                     formula="lwage ~ educ + exper", detail="minimal")
+show(mr_fit_subset, ["data_provenance", "replay"])
+```
+
+This is the field to read when an agent reports an estimate on "the
+cleaned sample". The `lineage` list says which rows were dropped and by
+what expression, most recent step first.
+
 ## Estimator tools
+
+```{python}
+#| label: mr-tbl-estimator
+#| echo: false
+#| output: asis
+tool_table("Estimator")
+```
+
+Seven more tools find an estimator or route a request to one. They fit
+none of this appendix's five headings exactly, and we list them here
+because each ends in an estimator call. `call_function` is the way to the
+registry functions that have no tool of their own.
+
+```{python}
+#| label: mr-tbl-finding
+#| echo: false
+#| output: asis
+tool_table("Finding")
+```
+
+### A fit that returns a handle
+
+We estimate the return to schooling with college proximity as the
+instrument, the analysis of @sec-instrumental-variables, and ask for a
+handle.
+
+```{python}
+#| label: mr-ivreg
+#| output: asis
+mr_controls = "exper + expersq + black + south + smsa"
+fit = call("ivreg", data_id=loaded["data_id"],
+           formula=f"lwage ~ {mr_controls} + (educ ~ nearc4)",
+           robust="hc1", as_handle=True)
+show(fit, ["estimand", "estimate", "se", "ci", "n_obs", "focal_term",
+           "focal_term_rule", "result_id", "result_uri", "replay"])
+```
+
+`estimate`, `se` and `ci` are the numbers of @sec-instrumental-variables:
+0.132, with the usual interval from 0.037 to 0.228. `replay` is the Python
+call that reproduces the fit, as in @sec-first-analysis. `result_id` is
+the handle for the next three sections.
+
+### The report block
+
+An estimator's reply that carries a `report` field has read its own
+diagnostics and says which interval to report.
+
+```{python}
+#| label: mr-report
+#| output: asis
+show({"report": fit["report"]})
+```
+
+The first-stage F is 17.5. Below 104.7 the usual interval with the 1.96
+critical value covers too rarely [@lee2022valid], so the block replaces it
+with the Anderson-Rubin interval, 0.042 to 0.260. The usual numbers are
+kept, unchanged, under `conventional`. @sec-instrumental-variables derives
+both intervals.
+
+`status` takes one of four values. StatsPAI's source defines them as
+follows, and the instructions the server sends each agent at the start of
+a session say what to do with each.
+
+```{python}
+#| label: mr-status-doc
+mr_doc = sp.core._report.recommended_report.__doc__
+print(re.search(r"\* ``status``.*?interval\);", mr_doc, re.S).group(0))
+print()
+print(re.search(r"What to report:.*?(?=\n\n)", mr_server["instructions"], re.S).group(0))
+```
+
+Each status can be produced with data that ship with the package. The four
+calls below are real fits on real datasets (`simulated` is printed for
+each). They are chosen to show the four values, and none of them is a
+recommended analysis: the last is a difference-in-differences call on the
+castle-doctrine panel of the kind @sec-staggered-did takes apart.
+
+```{python}
+#| label: mr-four-status
+mr_calls = [   # label, dataset, tool, arguments
+    ("discontinuity", "lee_2008_senate", "rdrobust", dict(y="y", x="x")),
+    ("instrument nearc4", "card_1995", "ivreg",
+     dict(formula=f"lwage ~ {mr_controls} + (educ ~ nearc4)", robust="hc1")),
+    ("instrument nearc2", "card_1995", "ivreg",
+     dict(formula=f"lwage ~ {mr_controls} + (educ ~ nearc2)", robust="hc1")),
+    ("staggered adoption", "castle_doctrine", "did",
+     dict(y="l_homicide", treat="post", time="year", id="sid")),
+]
+mr_fits = {}
+for mr_label, mr_name, mr_tool, mr_args in mr_calls:
+    mr_data = call("load_data", dataset=mr_name)
+    mr_fits[mr_label] = call(mr_tool, data_id=mr_data["data_id"], as_handle=True, **mr_args)
+    print(f"{mr_name:<16} simulated: {mr_data['simulated']}")
+```
+
+```{python}
+#| label: mr-tbl-status
+#| echo: false
+#| output: asis
+def mr_interval(ci):
+    return "none" if ci is None else f"{ci[0]:.3f} to {ci[1]:.3f}"
+
+mr_rows = ["| Fit | Data | Tool | `report.status` | `report.ci_method` | `report.ci` | Top-level `ci` |",
+           "|" + "|".join("-" * w for w in (16, 16, 9, 12, 18, 14, 14)) + "|"]
+for mr_label, mr_name, mr_tool, mr_args in mr_calls:
+    mr_r = mr_fits[mr_label]
+    mr_rep = mr_r["report"]
+    mr_rows.append(f"| {mr_label} | `{mr_name}` | `{mr_tool}` | {mr_rep['status']} | "
+                   f"{md(mr_rep['ci_method'] or 'none')} | {mr_interval(mr_rep['ci'])} | "
+                   f"{mr_interval(mr_r['ci'])} |")
+print("\n".join(mr_rows))
+```
+
+The last two columns are the reason for the block. In the `adjusted` row
+they differ, and the one to report is `report.ci`. In the `refuse` row the
+top-level `ci` is still filled in: the 2SLS arithmetic produced an
+interval, and the report says it should not be used. An agent that reads
+only `estimate` and `ci` reports it anyway. This is the `refuse` block and
+the `basis` of the `caution` one.
+
+```{python}
+#| label: mr-refuse
+#| output: asis
+mr_refused = mr_fits["instrument nearc2"]["report"]
+show({k: mr_refused[k] for k in ["status", "estimate", "ci", "basis", "refuse", "conventional"]})
+```
+
+```{python}
+#| label: mr-caution
+for mr_line in mr_fits["staggered adoption"]["report"]["basis"]:
+    print("-", mr_line)
+```
+
+`caution` means that a diagnostic fired and the block has no better
+interval to offer, so `report.ci` is the conventional one and `basis` is
+the caveat that must travel with it. A result that no rule covers has no
+`report` field at all, as with the `regress` fit of the next section.
+@sec-directing-agents is about acting on each status.
+
+### next_calls: what to run next
+
+The reply proposes follow-up calls with their arguments filled in.
+
+```{python}
+#| label: mr-next
+#| output: asis
+show({"next_calls": fit["next_calls"]})
+```
+
+Each item has `ready`. When it is `true` the item can be sent as it
+stands. All three are. We send the third without changing a character.
+
+```{python}
+#| label: mr-dispatch
+audit_before = call("audit_result", result_id=fit["result_id"])   # kept for the audit section
+mr_item = fit["next_calls"][2]
+mr_follow = call(mr_item["tool"], **mr_item["arguments"])
+print("tool:", mr_item["tool"], "| in the default tool list:", mr_item["tool"] in tools)
+print("ar_ci:", mr_follow["ar_ci"], "| ar_vcov:", mr_follow["ar_vcov"])
+```
+
+Two things in that output deserve a second look. The tool is not in the
+default list, and the server ran it all the same. And the interval is
+close to,
+but not equal to, the one in the report block, because this call uses the
+classical variance where the report used HC1. A proposed call is a
+starting point and its arguments are still yours to check.
+
+When an item cannot run as written, `ready` is `false` and
+`missing_arguments` names what to supply. The same fit without
+`as_handle` shows it: there is no stored result for `audit_result` to
+read.
+
+```{python}
+#| label: mr-not-ready
+#| output: asis
+mr_no_handle = call("ivreg", data_id=loaded["data_id"],
+                    formula=f"lwage ~ {mr_controls} + (educ ~ nearc4)", robust="hc1")
+show({"next_calls": mr_no_handle["next_calls"][:1]})
+```
+
+### How much comes back: detail
+
+`detail` has three levels. The cell fits the same model at each and
+measures the reply.
+
+```{python}
+#| label: mr-detail
+for mr_level in ["minimal", "standard", "agent"]:
+    mr_r = call("ivreg", data_id=loaded["data_id"], detail=mr_level,
+                formula=f"lwage ~ {mr_controls} + (educ ~ nearc4)", robust="hc1")
+    print(f"{mr_level:<9} {len(mr_r):>2} fields {len(json.dumps(mr_r)):>7,} characters   "
+          f"coefficients: {'coefficients' in mr_r!s:<5}  report: {'report' in mr_r!s:<5}  "
+          f"next_calls: {'next_calls' in mr_r}")
+```
+
+The `report` block comes only at the default level, `agent`. A session
+that sets `detail="minimal"` to save context gets the conventional
+interval and no sign that another one was preferred. Use `minimal` for
+intermediate steps and never for the fit whose numbers will be reported.
+
+### When a call fails
+
+A failed call returns a reply too. Here the instrument's name is
+misspelled.
+
+```{python}
+#| label: mr-error
+#| output: asis
+mr_bad = call("ivreg", data_id=loaded["data_id"],
+              formula=f"lwage ~ {mr_controls} + (educ ~ nearc9)")
+show(mr_bad, ["error_kind", "error_payload"])
+```
+
+`error_kind` is a fixed word an agent can branch on, and `recovery_hint`
+proposes the repair. It is a proposal. A hint that suggests the nearest
+column name is right here and would be wrong if the intended column were
+missing from the file.
 
 ## Diagnostic and audit tools
 
+```{python}
+#| label: mr-tbl-diagnostic
+#| echo: false
+#| output: asis
+tool_table("Diagnostic")
+```
+
+Four of these do not diagnose anything and sit here as the nearest
+heading: `brief`, `brief_result` and `interpret_result` restate a fitted
+result in words, and `plot_from_result` draws it.
+
+### Before the fit: preflight
+
+`preflight` checks whether the data have the shape a method needs. The
+first call is for the weaker of the two instruments. The second is for
+the castle-doctrine fit that the report block marked `caution`.
+
+```{python}
+#| label: mr-preflight
+mr_pre = call("preflight", data_id=loaded["data_id"], method="ivreg",
+              formula="lwage ~ exper + (educ ~ nearc2)")
+print("verdict:", mr_pre["verdict"], "|", mr_pre["summary"])
+for mr_c in mr_pre["checks"]:
+    print(f"  {mr_c['status']:<8} {mr_c['name']}")
+
+mr_castle = call("load_data", dataset="castle_doctrine")
+mr_pre_did = call("preflight", data_id=mr_castle["data_id"], method="did",
+                  y="l_homicide", treat="post", time="year", id="sid")
+print("\nverdict:", mr_pre_did["verdict"], "|", mr_pre_did["summary"])
+print("report.status of the fit:", mr_fits["staggered adoption"]["report"]["status"])
+```
+
+The verdict is `PASS`, `WARN` or `FAIL`. For the instrument, four checks
+are about columns and sample size and the fifth warns about the first
+stage. For the panel every check passes, and the fit that follows is the
+one whose pre-trend test rejects. A `PASS` says that the call can run. It
+says little about whether the assumptions hold.
+
+### After the fit: audit_result
+
+`audit_result` takes the handle of a fit and returns the checks a reader
+of the paper would ask for, each marked `passed`, `failed`, `missing` or
+`not_applicable`. This is the audit of the schooling fit.
+
+```{python}
+#| label: mr-audit
+#| output: asis
+audit = call("audit_result", result_id=fit["result_id"])
+show(audit, ["method_family", "verdict", "summary", "coverage"])
+```
+
+```{python}
+#| label: tbl-mr-audit-checks
+#| tbl-cap: "The `checks` field of the reply above, one row per check. Each check also carries a `question` and a `rationale`."
+#| echo: false
+#| output: asis
+mr_rows = ["| Check | Status | Value | Suggested function |",
+           "|" + "|".join("-" * w for w in (26, 22, 12, 40)) + "|"]
+for mr_c in audit["checks"]:
+    mr_v = f"{mr_c['value']:.2f}" if isinstance(mr_c["value"], float) else ""
+    mr_rows.append(f"| `{mr_c['name']}` | {md(mr_c['status'])} | {mr_v} | "
+                   f"{('`' + mr_c['suggest_function'] + '`') if mr_c['suggest_function'] else ''} |")
+print("\n".join(mr_rows))
+```
+
+`verdict` repeats the report block as an instruction. Its `action` is one
+of four words, one for each status. The cell audits the four fits of the
+last section.
+
+```{python}
+#| label: mr-verdicts
+for mr_r in mr_fits.values():
+    mr_v = call("audit_result", result_id=mr_r["result_id"])["verdict"]
+    print(f"report.status {mr_r['report']['status']:<13} ->  verdict.action {mr_v['action']}")
+```
+
+Read the verdict and the list together, and do not count ticks. Two rows
+of @tbl-mr-audit-checks show why. The weak-instrument check is `passed`,
+because the F of 17.5 clears the screen of 10, while the verdict on the
+same fit is to replace the interval, because 17.5 is far below 104.7. The
+two use different thresholds for different questions.
+
+The third check is `passed` for another reason. Earlier on this page we
+sent the proposed `anderson_rubin_test` call, and the audit has recorded
+that it was run. We audited the fit just before sending it, so the two
+states can be compared, and this is the check in full.
+
+```{python}
+#| label: mr-audit-note
+#| output: asis
+for mr_when, mr_a in [("before the follow-up", audit_before), ("after it", audit)]:
+    mr_status = {c["name"]: c["status"] for c in mr_a["checks"]}["anderson_rubin_ci"]
+    print(f"- {mr_when}: `anderson_rubin_ci` is {mr_status}, `coverage` is {mr_a['coverage']}")
+print()
+show({"checks[2]": audit["checks"][2]})
+```
+
+The `note` says what the tick means: an analysis was run. `coverage`
+rises when an agent runs the suggested functions, whatever they find.
+
+A fit that no reporting rule covers gets a verdict that says so. This is
+the ordinary regression of @sec-first-analysis.
+
+```{python}
+#| label: mr-audit-ols
+#| output: asis
+ols = call("regress", data_id=loaded["data_id"],
+           formula=f"lwage ~ educ + {mr_controls}", robust="hc1", as_handle=True)
+ols_audit = call("audit_result", result_id=ols["result_id"])
+show(ols_audit, ["verdict", "summary", "multiplicity"])
+```
+
+The fit has no `report` field (`"report" in ols` is printed below), so the
+verdict's action is `no_rule` and the checks are all there is to read.
+
+`multiplicity` counts the specifications of this outcome fitted in the
+session; its `scope` field says exactly what is counted. It is 2 here
+because the regression on the non-Southern men, in the data section, had
+the same outcome. The cell fits two more sets of controls without asking
+for a handle, then a third with one, and audits the first and the last.
+
+```{python}
+#| label: mr-multiplicity
+print('"report" in ols:', "report" in ols)
+for mr_formula in ["lwage ~ educ", "lwage ~ educ + exper + expersq"]:
+    call("regress", data_id=loaded["data_id"], formula=mr_formula, robust="hc1", detail="minimal")
+mr_last = call("regress", data_id=loaded["data_id"], robust="hc1", as_handle=True,
+               formula="lwage ~ educ + exper + expersq + black")
+for mr_label, mr_r in [("the first OLS fit, audited again", ols), ("the fit made last", mr_last)]:
+    mr_m = call("audit_result", result_id=mr_r["result_id"])["multiplicity"]
+    print(f"{mr_label:<33} specifications_tried: {mr_m['specifications_tried']}")
+```
+
+The number belongs to a result and is fixed when the result is fitted: it
+counts the specifications tried up to that one, including those fitted
+without a handle. The last fit of a search therefore carries the length
+of the search. @sec-forking-paths is about why that number belongs in a
+report.
+
 ## Sensitivity tools
 
+```{python}
+#| label: mr-tbl-sensitivity
+#| echo: false
+#| output: asis
+tool_table("Sensitivity")
+```
+
+`sensitivity_from_result` works from a handle. For the two methods that
+bound an OLS coefficient it also needs to know which coefficient, and
+without that it answers with the same `missing_arguments` field that
+`next_calls` uses.
+
+```{python}
+#| label: mr-sens-missing
+#| output: asis
+show(call("sensitivity_from_result", result_id=ols["result_id"], method="cinelli_hazlett"))
+```
+
+With the treatment named, it returns the omitted-variable analysis of
+@cinelli2020making, which @sec-sensitivity teaches, for the OLS return to
+schooling.
+
+```{python}
+#| label: mr-sens
+#| output: asis
+sens = call("sensitivity_from_result", result_id=ols["result_id"],
+            method="cinelli_hazlett", treat="educ", data_id=loaded["data_id"])
+show(sens, ["treat", "estimate", "se", "rv_q", "rv_qa", "robustness", "interpretation",
+            "citation_key", "source_result_id"])
+```
+
+`rv_q` is the robustness value: an unmeasured confounder would have to
+explain that share of the residual variation of both schooling and wages
+to bring the estimate to zero. The field left out that matters most is
+`benchmark_table`, which sets the measured covariates beside that number.
+The reply also carries a one-word `robustness` label. @sec-sensitivity
+explains why that word should not be quoted as a finding.
+
+The default method, `evalue`, needs a result that carries one causal
+estimate. Neither of the two fits above is of that kind, and the tool
+says so.
+
+```{python}
+#| label: mr-sens-evalue
+mr_ev = call("sensitivity_from_result", result_id=fit["result_id"])
+print(mr_ev["error"])
+```
+
+`honest_did_from_result` is the counterpart for difference-in-differences.
+It reads the event-study coefficients off a stored fit and returns the
+intervals of @rambachan2023more that @sec-difference-in-differences
+teaches. On the castle-doctrine fit that the report block marked
+`caution`:
+
+```{python}
+#| label: mr-honest
+#| output: asis
+honest = call("honest_did_from_result", result_id=mr_fits["staggered adoption"]["result_id"])
+show(honest, ["method", "restriction", "event_time", "rows", "max_rejecting_M", "source_result_id"])
+```
+
+Each row is an interval for the effect under a bound `M` on how far the
+trend may bend. `max_rejecting_M` is the largest bound at which the
+interval still excludes zero.
+
 ## Citation tools
+
+```{python}
+#| label: mr-tbl-citation
+#| echo: false
+#| output: asis
+tool_table("Citation")
+```
+
+One tool. It exists to prevent one error, a reference that does not
+exist. `bibtex` returns
+entries from the bibliography that ships with StatsPAI, word for word. An
+estimator's reply already names the keys for its method in `citations`.
+We ask for those, for the paper behind the report block, and for a key
+that does not exist.
+
+```{python}
+#| label: mr-bibtex
+#| output: asis
+mr_keys = fit["citations"]["keys"] + ["lee2022valid", "card2030schooling"]
+cited = call("bibtex", keys=mr_keys)
+show(cited)
+```
+
+A known key comes back as a complete entry.
+
+```{python}
+#| label: mr-bibtex-entry
+print(cited["bibtex"]["lee2022valid"])
+```
+
+An unknown key comes back empty and is listed under `unknown_keys`. The
+tool does not guess at an entry.
+
+The rule for an agent follows from that. A citation key is written into a
+paper only if this tool, or `sp.bibtex` in Python, returned its entry. A
+work the tool does not hold is named in plain words, and a person checks
+it against the publisher's record before it gets a key. The project
+instructions in @sec-templates state the rule in two lines, and
+@sec-tables-replication uses `sp.bibtex` to cite the methods of a paper.
+
+This book's own bibliography follows the same rule with one more source
+allowed, stated in the file's header. The cell reads the book's
+`references.bib`, asks the tool for every key, and prints the header.
+
+```{python}
+#| label: mr-book-bib
+mr_bib = Path("../references.bib")
+if mr_bib.exists():
+    mr_book_keys = re.findall(r"^@\w+\{([^,]+),", mr_bib.read_text(), re.M)
+    mr_unknown = call("bibtex", keys=mr_book_keys, detail="minimal")["unknown_keys"]
+    print(f"keys in references.bib: {len(mr_book_keys)}")
+    print(f"returned by the tool:   {len(mr_book_keys) - len(mr_unknown)}")
+    print(f"not held by the tool:   {len(mr_unknown)}")
+    print()
+    print("\n".join(l for l in mr_bib.read_text().splitlines()[:6] if l.startswith("%")))
+```
+
+The keys the tool returns are entries taken from StatsPAI. The others are
+works that StatsPAI's bibliography does not hold, and for those the
+header names the only other source the book allows.
