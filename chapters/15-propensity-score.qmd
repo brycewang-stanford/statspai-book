@@ -210,7 +210,7 @@ comparison of trained and untrained inside the pool is a comparison of
 like with like. If the two kinds had different scores, the kind with the
 higher score would be over-represented among the trained, and pooling
 would confound. The score is the coarsest summary of the covariates that
-is still safe to stratify on.
+still balances them.
 
 The catch is in the heading of this section. In the stratified experiment
 the probabilities are in the protocol. In an observational study they are
@@ -295,7 +295,7 @@ plt.show()
 
 Four in five PSID respondents have a score below 0.01. For them the model
 is saying that men like this are essentially never in the programme, and
-they will play no part in the weighting or matching that follows. At the other end, a few dozen
+they will play almost no part in the weighting or matching that follows. At the other end, a few dozen
 survey respondents have scores above one half, and they are asked to stand
 in for most of the 185 trained men. @sec-experimental-benchmark showed the
 same thing one covariate at a time, in the earnings distributions of
@@ -323,7 +323,7 @@ untreated group after it has been weighted to look like the treated.
 At zero the design is a randomized experiment: every score is one half and
 every weight equal. Move right. The two histograms slide apart, the
 untreated who resemble the treated become rare, and a few of them carry
-most of the weight. At the far right the comparison rests on a few dozen
+much of the weight. At the far right the comparison rests on a few dozen
 people, though the file still has a thousand untreated rows in it.
 
 ```{ojs}
@@ -379,7 +379,7 @@ html`<div class="book-readout">
 
 The score has been estimated: `sp.propensity_score` fits a logistic
 regression of `treat` on the covariates and returns the fitted
-probabilities. Everything else in this section is arithmetic on that
+probabilities, floored at 1e-8. Everything else in this section is arithmetic on that
 column and the outcome.
 
 ### Stratification
@@ -656,9 +656,10 @@ print(balance.abs().max().round(2).to_string())
 
 Unadjusted, the groups are up to 1.8 standard deviations apart. Weighting
 on the eight-covariate score brings all eight covariates to within 0.1.
-That is closer than the experiment, where chance left the share without a
-degree 0.3 apart; with 185 and 260 men a difference of 0.1 is about one
-standard error. Matching does less well, with age and marriage still a
+That is closer than the experiment, where the share without a degree is
+0.3 apart; with 185 and 260 men a difference of 0.1 is about one standard
+error, so this gap is about three, the imbalance
+@sec-experimental-benchmark found in this subsample and could not explain. Matching does less well, with age and marriage still a
 quarter of a standard deviation apart.
 
 Now read the row for `u74`. Whether a man earned nothing in 1974 was not
@@ -666,7 +667,8 @@ in the eight-covariate model. After weighting it is 0.8 standard
 deviations out of balance, and after matching 1.3: the comparison group
 has the right mean earnings for 1974 and the wrong share of men with no
 earnings at all. A score balances what was put into it. The experiment
-balanced this variable, and every other, without being asked. The richer
+was not asked to balance this variable, and has it within one standard
+error. The richer
 model includes the indicators and brings them to 0.2 or 0.3, at the price
 seen above: an effective sample of ten.
 
@@ -771,7 +773,8 @@ rows of `obs`, written with `obs.to_stata("nsw15.dta")`. Three details are neede
 - **Ties.** Stata reports that up to four comparison men were used for one
   trained man: when several have the same score, both programs use all of
   them and average. The by-hand code took the first. With eight
-  covariates that changed nothing in the digits shown; with the richer
+  covariates that changed nothing, because every tied comparison man earned
+  nothing in 1978; with the richer
   model it is the difference between 107 by hand and 98 from the
   packages.
 - **The standard error.** A difference in means of matched pairs is not a
@@ -862,7 +865,11 @@ The messages are the most informative output in this chapter.
 `teffects ipw` checks the fitted probabilities before it will estimate
 anything, finds 153 people whose treatment the logit predicts with
 near-certainty, and stops. `sp.ipw` counts 139 by a slightly different
-tolerance and goes on. These are survey respondents with scores next to
+tolerance and goes on. Neither message should be read literally. The logit
+is not separated, as the `sp.match` warning above says after checking, and
+its maximum-likelihood fit exists: `teffects psmatch` used it. What the
+counts record is that many fitted probabilities are indistinguishable from
+zero. These are survey respondents with scores next to
 zero; no trained man has a score above 0.94. For the ATE they would be
 fatal, since nobody trained resembles them. For the ATT they are
 harmless: their weight $e/(1-e)$ is next to nothing. Stata's rule does
@@ -872,8 +879,8 @@ by hand.
 The line that bears on the ATT is the second warning from `sp.ipw`: the
 weighted comparison group has an effective size of 43 out of 2,490. That
 is the shortage at the top of the score, where the trained are. The
-by-hand code in either language reports neither fact, and the 1,759 it
-prints looks like any other coefficient. An agent that filters warnings
+by-hand Stata code reports neither fact, and the 1,759 it prints looks like
+any other coefficient. An agent that filters warnings
 out of its summary, or writes its own weights to get round an error
 without asking what the error meant, has removed the lines that said
 what these data support.
@@ -902,8 +909,8 @@ book, so no output is shown.
 
 Exact balance on the means is not overlap. The weights that achieve it
 here are concentrated too, since the same few survey respondents are the
-only ones who can supply the means of the trained. And means are not distributions: balancing mean earnings in 1975
-does not balance the share who earned nothing.
+only ones who can supply the means of the trained. And means are not distributions: balancing mean earnings in a year
+does not balance the share who earned nothing in it.
 
 ### Helpers
 
@@ -933,8 +940,10 @@ pd.DataFrame({"matched sample, p-value": check_match.table["actual"],
 Each p-value tests the difference in one covariate between the two groups,
 and the next column says how often a random split of the same people does
 better. A sample that looks like an experiment has shares scattered around
-one half. In the experiment only the degree indicator stands out, the
-chance imbalance already seen. In the matched sample, age, marriage and
+one half. The experiment is not a clean example: the degree indicator is
+balanced worse than in nearly every shuffle, and schooling, the Hispanic
+indicator and 1975 earnings worse than in nine of ten, as
+@sec-experimental-benchmark reported for this subsample. In the matched sample, age, marriage and
 both earnings variables are further apart than almost any random split
 would leave them. The matched sample has 370 rows, the same count as in Stata's
 balance summary, and a man matched 26 times appears in it 26 times, which
@@ -1248,15 +1257,17 @@ The placebo is harder on the method. With the eight-covariate score the
 three placebo estimates are within about one standard error of zero. With
 the richer score, the one a careful analyst might prefer for its better
 fit, entropy balancing and weighting find "effects" of 1,092 and 1,637
-dollars for men who were never trained, about two standard errors from
+dollars for men who were never trained, 1.7 and 2.3 standard errors from
 zero. The richer model weights a smaller set of survey respondents more
-heavily, and those few differ from NSW participants in ways the
+heavily, and those few presumably differ from NSW participants in ways the
 covariates do not capture.
 
 As @sec-outcome-regression noted for its own version of this figure, the
-two panels are one piece of evidence: a comparison group that puts the
-controls above zero puts the trained above the experiment by roughly the
-same amount, roughly because the score is refitted for the placebo. Compare the
+two panels are not independent evidence: a comparison group that puts the
+controls above zero tends to put the trained above the experiment as well.
+Here the link is loose, because the score is refitted for the placebo: the
+two errors agree closely for matching and weighting with the eight-covariate
+score and differ by hundreds of dollars in the other four rows. Compare the
 two chapters on the same sample. Regression adjustment gave 791 and 1,536
 for the trained under its two specifications. The propensity methods give
 answers centred nearer the experiment and much further apart from each
@@ -1265,7 +1276,7 @@ shared. The PSID contains few men like the trained. Regression fills the
 gap by extending a line, which is invisible. Weighting and matching fill
 it by reusing the few, which shows up as an effective sample of ten or
 forty, as a refusal from `teffects ipw`, and as estimates that move by
-thousands of dollars when the score changes. The propensity score did not
+as much as two thousand dollars when the score changes. The propensity score did not
 solve the overlap problem. It measured it.
 
 @dehejia1999causal reported that propensity score methods came close
@@ -1291,8 +1302,9 @@ pd.DataFrame({"largest |difference|": balance[summary_cols].abs().max(),
 By the median, the adjusted samples are as well balanced as the
 experiment, and on the covariates that went into the score the weighted
 sample is better. By the largest difference the eight-covariate samples
-are far worse, and the richer ones only draw level: each has at least
-one row that the experiment, with no model at all, kept within chance. A propensity analysis can be made to look like a trial on the
+are far worse, and the richer ones only draw level with an experiment whose
+own largest gap, in the degree indicator, is three standard errors: each
+has at least one row further out than the experiment's. A propensity analysis can be made to look like a trial on the
 covariates that went into it, in the part of the sample where both groups
 are found. What it cannot do is what randomization does without being
 asked, for the rows of this table and for the variables nobody recorded.
