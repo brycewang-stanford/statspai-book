@@ -1,30 +1,1013 @@
----
-stub: true
----
-
 # Tables, Replication and Cross-Checks Against Stata {#sec-tables-replication}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+An estimate is not finished when the regression returns. It has to reach a
+reader as a table or a figure, someone has to be able to check it, and a
+year from now someone, probably you, has to be able to produce it again.
+None of this is statistics, and most of what goes wrong in published
+empirical work goes wrong here: a number typed into a table from the wrong
+run, a standard error that two programs compute differently, a citation
+that does not exist, a script that no longer runs.
 
-- **Data:** castle_doctrine, card_1995, mpdta
-- **Functions:** `sp.regtable`, `sp.paper_tables`, `sp.replication_pack`, `sp.verify_replication_pack`, `sp.bibtex`
-- **Stata counterpart:** esttab, etable, collect
-- **Starting material:** docs/parity.md, docs/claims-and-evidence.md, notebooks 01 and 14 (StatsPAI vs Stata), AER-Skills aer-replication and aer-tables-figures
-:::
+Agents change the balance of this work. Typing tables by hand was slow and
+error-prone, and an agent can produce a formatted table in seconds. It can
+also produce a table whose numbers come from nowhere, cite a paper that was
+never written, and say that a result "matches Stata" without having run
+Stata. The remedy is the same in every case: the table, the citation and
+the claim of agreement are generated from objects that can be checked, and
+never from the agent's prose.
+
+The chapter follows one small study from estimate to archive. It makes a
+publication table, draws figures from result objects, runs the same models
+in Stata, looks at what "validated against Stata" means for this book's
+library, works through two cases where the programs appear to disagree, and
+ends with a replication package that verifies itself.
+
+```{python}
+#| label: setup
+import json
+import os
+import tempfile
+import textwrap
+import warnings
+import zipfile
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+warnings.filterwarnings("ignore")
+BLUE, ORANGE, INK, MUTED, GREEN = "#257de0", "#f47230", "#1c2333", "#666666", "#2a9d6f"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
+
+```{ojs}
+//| echo: false
+import { pnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## Publication tables: sp.regtable and esttab
 
+The running example is @cheng2013does. Between 2005 and 2009, 21 American
+states passed "castle doctrine" laws, which widened the circumstances in
+which a person may use lethal force in self-defence. The question is
+whether homicides rose. The data are a panel of 50 states from 2000 to
+2010, the outcome is the log of the homicide rate, and `post` is 1 in the
+years after a state's law took effect.
+
+```{python}
+#| label: castle
+castle = sp.load_dataset("castle_doctrine")
+print(f"{len(castle)} rows: {castle.state.nunique()} states, {int(castle.year.min())} to {int(castle.year.max())}; "
+      f"{castle.groupby('state').post.max().sum():.0f} states adopt")
+
+CONTROLS = ["l_police", "unemployrt", "poverty", "l_income", "l_prisoner", "l_lagprisoner",
+            "blackm_15_24", "whitem_15_24", "blackm_25_44", "whitem_25_44", "l_exp_subsidy", "l_exp_pubwelfare"]
+by_state = {"CRV1": "sid"}
+m1 = sp.feols("l_homicide ~ post | sid + year", data=castle, vcov=by_state)
+m2 = sp.feols("l_homicide ~ post | sid + year", data=castle, weights="popwt", vcov=by_state)
+m3 = sp.feols(f"l_homicide ~ post + {' + '.join(CONTROLS)} | sid + year", data=castle, weights="popwt", vcov=by_state)
+```
+
+Three two-way fixed effects regressions: unweighted, weighted by
+population, and weighted with time-varying controls. They are the starting
+point of the paper's analysis and not its last word. Adoption is staggered,
+so the cautions of @sec-staggered-did apply, and we return to that below.
+Here they are what we need: three fitted models to put in a table.
+
+### What a table has to say
+
+A regression table is read by people who will not see the code. For each
+column it has to answer five questions without help from the text:
+
+1. What is the outcome, and in what units?
+2. What is the coefficient, and how uncertain is it?
+3. What was held fixed: which controls, which fixed effects?
+4. How was the uncertainty computed: which standard errors, clustered on
+   what?
+5. How many observations, and were they weighted?
+
+`sp.regtable` takes fitted models and builds the table from them.
+
+```{python}
+#| label: regtable
+table = sp.regtable(
+    m1, m2, m3,
+    keep=["post"], coef_labels={"post": "Castle doctrine law"},
+    add_rows={"Population weights": ["", "Yes", "Yes"], "Time-varying controls": ["", "", "Yes"]},
+    title="Castle doctrine laws and log homicide rate",
+    notes=["Standard errors are clustered by state."],
+)
+print(table)
+```
+
+Rows for the fixed effects and the clustering were added by the function,
+which read them from the models. The rows about weights and controls were
+supplied by us, because a weight is an argument of the fit and "controls"
+is our name for twelve coefficients we chose not to print. Everything else
+in the table is computed, and that is the property that matters. If the
+sample changes and the models are refitted, the table changes with them.
+
+The reading: after a castle doctrine law, the homicide rate is about 7 to 8
+per cent higher than the state's own earlier level and the national trend
+would predict. Weighted by population the standard error is 0.033, so the
+interval runs from about 1 to 14 per cent.
+
+### One table, several formats
+
+The same object writes itself in the format a journal or a co-author needs.
+
+```{python}
+#| label: regtable-latex
+print(table.to_latex())
+```
+
+`table.to_markdown()`, `to_html()`, `to_word("table1.docx")` and
+`to_excel("table1.xlsx")` work the same way, and `sp.regtable(...,
+filename="table1.tex")` writes the file directly. In a Quarto document like
+this one, `table.to_quarto()` returns a cross-referenceable table.
+
+Two rules follow from having this.
+
+- **No number in a table is typed.** If a value in the paper cannot be
+  traced to a line of code that produced it, it is unverifiable. An
+  agent asked to "make a table of these results" should be given the fitted
+  objects and told to call the table function, not asked to format numbers
+  it read from a log.
+- **No number in the text is typed either.** The sentence above that says
+  0.033 should, in a real manuscript, be generated from `m2.std_errors`.
+  Quarto and LaTeX both support inline values; the habit costs minutes and
+  removes the most common discrepancy between a paper's text and its
+  tables.
+
+### Several outcomes, placebos and journal styles
+
+A paper's main table usually covers more than one outcome. @cheng2013does
+ask a second question: did the laws deter other crimes, as their supporters
+argued? Larceny and motor vehicle theft should fall if they did. Column
+spanners group the columns by outcome.
+
+```{python}
+#| label: panels
+def twfe(outcome):
+    return [sp.feols(f"{outcome} ~ post | sid + year", data=castle, vcov=by_state),
+            sp.feols(f"{outcome} ~ post | sid + year", data=castle, weights="popwt", vcov=by_state)]
+
+outcomes = sp.regtable(
+    *twfe("l_homicide"), *twfe("l_larceny"), *twfe("l_motor"),
+    column_spanners=[("Homicide", 2), ("Larceny", 2), ("Motor vehicle theft", 2)],
+    model_labels=["Unweighted", "Weighted"] * 3,
+    keep=["post"], coef_labels={"post": "Castle doctrine law"}, stats=["N"],
+)
+print(outcomes)
+```
+
+No deterrence shows up. The estimates for larceny are close to zero, those
+for vehicle theft are positive, and none can be told apart from zero.
+`sp.paper_tables` goes one step further and assembles the usual set (main
+results, heterogeneity, robustness, placebo) in the house style of a named
+journal:
+
+```{python}
+#| label: paper-tables
+bundle = sp.paper_tables(main=[m1, m2, m3], placebo=twfe("l_larceny") + twfe("l_motor"), template="aer",
+                         keep=["post"], coef_labels={"post": "Castle doctrine law"})
+print("templates:", ", ".join(sp.PAPER_TABLE_TEMPLATES))
+print(bundle.to_text()[:900])
+```
+
+### The Stata counterparts
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: regtable-short
+print(sp.regtable(m1, m2, m3, keep=["post"], coef_labels={"post": "Castle doctrine law"}, stats=["N", "r2"]))
+```
+
+## Stata: esttab
+
+`esttab`, from the community package `estout`, is the long-standing
+standard. Models are stored with `eststo` and tabulated together.
+
+```stata
+local ctrl l_police unemployrt poverty l_income l_prisoner l_lagprisoner ///
+    blackm_15_24 whitem_15_24 blackm_25_44 whitem_25_44 l_exp_subsidy l_exp_pubwelfare
+eststo clear
+quietly eststo: reghdfe l_homicide post, absorb(sid year) vce(cluster sid)
+quietly eststo: reghdfe l_homicide post [aweight=popwt], absorb(sid year) vce(cluster sid)
+quietly eststo: reghdfe l_homicide post `ctrl' [aweight=popwt], absorb(sid year) vce(cluster sid)
+esttab, keep(post) se b(3) star(* 0.10 ** 0.05 *** 0.01) ///
+    coeflabels(post "Castle doctrine law") stats(N r2, fmt(0 3) labels("N" "R-squared")) nomtitles
+```
+
+```text
+------------------------------------------------------------
+                      (1)             (2)             (3)
+------------------------------------------------------------
+Castle doc~w        0.069           0.076**         0.080**
+                  (0.056)         (0.033)         (0.031)
+------------------------------------------------------------
+N                     550             550             550
+R-squared           0.910           0.934           0.939
+------------------------------------------------------------
+Standard errors in parentheses
+* p<0.10, ** p<0.05, *** p<0.01
+```
+
+`esttab using table1.tex, replace booktabs` writes LaTeX.
+
+## Stata: etable
+
+Since version 17 Stata has its own table commands, `etable` for regression
+tables and `collect` for anything else.
+
+```stata
+estimates store m1    // after each reghdfe, as above
+etable, estimates(m1 m2 m3) keep(post) ///
+    cstat(_r_b, nformat(%9.3f)) cstat(_r_se, nformat(%9.3f) sformat("(%s)")) ///
+    mstat(N) showstars showstarsnote stars(.10 "*" .05 "**" .01 "***")
+```
+
+```text
+-------------------------------------
+     l_homicide l_homicide l_homicide
+-------------------------------------
+post      0.069   0.076 **   0.080 **
+        (0.056) (0.033)    (0.031)
+N           550     550        550
+-------------------------------------
+*** p<.01, ** p<.05, * p<.1
+```
+
+`collect export table1.docx` writes Word, and `.tex`, `.xlsx` and `.html`
+work the same way.
+
+:::
+
+All three programs print 0.069, 0.076 and 0.080 with the same standard
+errors. Agreement to three decimals in a formatted table is weak evidence,
+though, and a later section compares the numbers to nine.
+
+### Stars
+
+The table above used the convention of most economics journals: one star
+below 0.10, two below 0.05, three below 0.01. Much of the rest of science,
+and Stata's `esttab` by default, uses 0.05, 0.01 and 0.001. The same
+coefficient gets a different number of stars depending on which table it
+appears in.
+
+::: {.interactive}
+**Try it: one estimate under two star conventions.** Set the estimate and
+its standard error. The column-2 values from the table are the starting
+point.
+
+```{ojs}
+//| echo: false
+viewof st_b = Inputs.range([-0.2, 0.2], {value: 0.076, step: 0.001, label: "Estimate"})
+viewof st_se = Inputs.range([0.005, 0.1], {value: 0.033, step: 0.001, label: "Standard error"})
+```
+
+```{ojs}
+//| echo: false
+st = {
+  const z = st_b / st_se;
+  const p = 2 * (1 - pnorm(Math.abs(z)));
+  const stars = cuts => "*".repeat(cuts.filter(c => p < c).length) || "none";
+  return {z, p, econ: stars([0.10, 0.05, 0.01]), other: stars([0.05, 0.01, 0.001]), lo: st_b - 1.96 * st_se, hi: st_b + 1.96 * st_se};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 120,
+  marginLeft: 20,
+  x: {domain: [-0.4, 0.4], label: "Estimate and 95% interval"},
+  y: {axis: null, domain: [-1, 1]},
+  marks: [
+    Plot.ruleX([0], {stroke: MUTED}),
+    Plot.ruleY([0], {x1: st.lo, x2: st.hi, stroke: BLUE, strokeWidth: 4}),
+    Plot.dot([[st_b, 0]], {fill: BLUE, r: 7})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>estimate / standard error</small><b>${st.z.toFixed(2)}</b></div>
+  <div><small>p-value</small><b>${st.p < 0.001 ? st.p.toExponential(1) : st.p.toFixed(3)}</b></div>
+  <div><small>stars at .10 / .05 / .01</small><b>${st.econ}</b></div>
+  <div><small>stars at .05 / .01 / .001</small><b>${st.other}</b></div>
+  <div><small>95% interval</small><b>${st.lo.toFixed(3)} to ${st.hi.toFixed(3)}</b></div>
+</div>`
+```
+
+At the starting values the estimate has two stars under one convention and
+one under the other. Move the standard error from 0.033 to 0.039 and a star
+disappears, while the interval, which is the information, barely changes.
+Stars turn a continuous quantity into three or four bins whose edges are
+conventions. If a table has them, the note must say which thresholds were
+used, and the interval or the standard error should be there too. Several
+journals, the *American Economic Review* among them, ask authors to leave
+stars out.
+:::
+
 ## Figures from results
+
+A figure follows the same rule as a table: it is drawn from the result
+objects by code. For a set of regressions the usual figure is a coefficient
+plot.
+
+```{python}
+#| label: fig-tab-coef
+#| fig-cap: "The estimated effect of castle doctrine laws on the log homicide rate in the three specifications of the table, with 95 per cent confidence intervals. Drawn from the fitted models."
+#| fig-alt: "Three horizontal intervals with a dot at each estimate. Unweighted: 0.069, with an interval from about minus 0.04 to 0.18 that crosses the vertical zero line. Weighted by population: 0.076, interval from about 0.01 to 0.14. Weighted with controls: 0.080, interval from about 0.02 to 0.14."
+fig, ax = sp.coefplot(m1, m2, m3, model_names=["unweighted", "weighted", "weighted, controls"],
+                      variables=["post"], figsize=(7.2, 2.6), colors=[MUTED, BLUE, ORANGE])
+ax.set_yticklabels(["Castle doctrine law"])
+ax.set_xlabel("effect on log homicide rate")
+ax.set_title("")
+ax.legend(loc="center left", bbox_to_anchor=(1.01, 0.5), frameon=False, fontsize=8.5)
+fig.tight_layout()
+plt.show()
+```
+
+`sp.coefplot` reads estimates and intervals from the models, using each
+model's own reference distribution, so the picture and the table cannot
+drift apart.
+
+For a design with timing, the figure readers look for is the event study.
+The third dataset of the chapter, `mpdta`, has the structure of the county
+employment panel that @callaway2021difference use to study minimum wage
+increases; the copy shipped with StatsPAI is a simulated replica.
+
+```{python}
+#| label: fig-tab-event
+#| fig-cap: "Event study from the Callaway and Sant'Anna estimator on the mpdta replica: average effects on log county employment by years since the minimum wage rose, with 95 per cent intervals. The plot is built from the table stored in the result object."
+#| fig-alt: "Seven points with vertical intervals against years since treatment, from minus 4 to plus 3, with minus 1 omitted as the reference. The three pre-treatment points lie within about 0.01 of zero with intervals that include zero. The four post-treatment points lie between minus 0.028 and minus 0.046, and all but the last have intervals below zero."
+mp = sp.load_dataset("mpdta")
+cs = sp.callaway_santanna(mp, y="lemp", g="first_treat", t="year", i="countyreal")
+dynamic = sp.aggte(cs, type="dynamic")
+es = dynamic.detail
+
+fig, ax = plt.subplots(figsize=(6.2, 3.1))
+colors = np.where(es.relative_time < 0, MUTED, BLUE)
+ax.vlines(es.relative_time, es.ci_lower, es.ci_upper, color=colors, lw=2)
+ax.scatter(es.relative_time, es.att, color=colors, zorder=3)
+ax.axhline(0, color=INK, lw=0.8)
+ax.axvline(-0.5, color=MUTED, lw=0.8, ls=":")
+ax.set_xlabel("years since the minimum wage rose"); ax.set_ylabel("effect on log employment")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: event-data
+es.round(4)
+```
+
+This table is the figure's data. Saving that table
+next to the image (`es.to_csv("figure2.csv")`) is a small habit that
+replication reviewers value highly: it lets a reader check a plotted value
+without digitizing a picture. Result objects also draw themselves;
+`dynamic.plot()` gives a default version of @fig-tab-event, and the
+design-specific plotting functions met in earlier chapters (`sp.rdplot`,
+`sp.synthplot`, `sp.love_plot`) all take a result and return a matplotlib
+figure that can be restyled.
 
 ## Running the same model in Stata with stata-code
 
+A second implementation is the cheapest serious check there is. If two
+programs written by different people give the same number from the same
+data, a whole class of errors is ruled out: a mistyped formula, a wrong
+default, a bug in either program. If they differ, something has been
+learned before a referee finds it.
+
+Through the `stata-code` MCP server an agent can run Stata directly
+(@sec-setup). It sends a block of commands and gets back a structured
+result: whether the run succeeded, the log, and the contents of `r()` and
+`e()` as numbers with full precision. The last part matters. Results should
+be compared from stored values, which carry sixteen digits, and not from a
+log, which shows seven.
+
+Here are the three castle doctrine models in Stata, printed to nine
+decimals.
+
+```stata
+use castle.dta, clear
+local ctrl l_police unemployrt poverty l_income l_prisoner l_lagprisoner ///
+    blackm_15_24 whitem_15_24 blackm_25_44 whitem_25_44 l_exp_subsidy l_exp_pubwelfare
+quietly reghdfe l_homicide post, absorb(sid year) vce(cluster sid)
+estimates store m1
+quietly reghdfe l_homicide post [aweight=popwt], absorb(sid year) vce(cluster sid)
+estimates store m2
+quietly reghdfe l_homicide post `ctrl' [aweight=popwt], absorb(sid year) vce(cluster sid)
+estimates store m3
+estimates table m1 m2 m3, keep(post) b(%12.9f) se(%12.9f)
+```
+
+```text
+-----------------------------------------------------------
+    Variable |      m1             m2             m3
+-------------+---------------------------------------------
+        post |  0.069398434    0.075533245    0.079634890
+             |  0.055859636    0.033193607    0.030875582
+-----------------------------------------------------------
+                                               Legend: b/se
+```
+
+And the comparison, done in code:
+
+```{python}
+#| label: stata-compare
+stata = {"unweighted": (0.069398434, 0.055859636),
+         "weighted": (0.075533245, 0.033193607),
+         "weighted, controls": (0.079634890, 0.030875582)}
+rows = []
+for (label, (b_stata, se_stata)), m in zip(stata.items(), (m1, m2, m3)):
+    b, se = m.params["post"], m.std_errors["post"]
+    rows.append({"model": label, "StatsPAI estimate": b, "Stata estimate": b_stata,
+                 "relative difference": abs(b - b_stata) / abs(b_stata),
+                 "StatsPAI s.e.": se, "Stata s.e.": se_stata,
+                 "relative difference, s.e.": abs(se - se_stata) / se_stata})
+pd.DataFrame(rows).set_index("model").style.format(
+    {c: "{:.9f}" for c in ("StatsPAI estimate", "Stata estimate", "StatsPAI s.e.", "Stata s.e.")}
+    | {"relative difference": "{:.1e}", "relative difference, s.e.": "{:.1e}"})
+```
+
+The relative differences are of the order of $10^{-8}$ or smaller, which is
+the rounding of Stata's printed nine decimals. For practical purposes the
+two programs computed the same numbers, estimates and clustered standard
+errors alike.
+
+Three habits make such a cross-check worth having.
+
+- **Same bytes.** Export the analysis file once and read that file in both
+  programs. Rebuilding the sample in two languages checks the data
+  cleaning, which is a useful but different test, and it makes every later
+  discrepancy ambiguous.
+- **State the expectation first.** `stata-code` accepts expected values
+  with a run (the sample size, the sign or value of a coefficient) and
+  reports a failure if they are not met. Writing "N should be 550 and the
+  coefficient 0.0755" before the run turns the comparison into a test that
+  can fail, and it stops an agent from explaining away whatever comes back.
+- **Compare what will be reported.** Agreement on the coefficient says
+  nothing about the standard error, and agreement on both says nothing
+  about a confidence interval that uses a different reference
+  distribution. Check each number that appears in the paper.
+
+
 ## How StatsPAI is checked: evidence tiers T1 to T4
+
+A cross-check you run yourself covers the models in your paper. Behind it
+is a larger question: how far should the library be trusted for everything
+else? "The package is validated against Stata" is the kind of sentence that
+sounds like an answer and is not one. A package has hundreds of functions,
+each with options, and a check covers one function with one set of options
+on one dataset.
+
+StatsPAI's answer is to attach the evidence to the function and let you
+query it. Four kinds of evidence are distinguished, and they are kept apart
+on purpose.
+
+| Tier | What was shown | What it supports |
+|---|---|---|
+| **T1** known truth | On a design where the right answer is known exactly, the function returns it | The method is implemented correctly |
+| **T2** cross-language | On identical data, the estimate and standard error equal those of a named Stata or R command within a tolerance fixed in advance | "Matches Stata" or "matches R", for that configuration |
+| **T3** seed equivalence | For a randomized algorithm, results agree with the reference within a stated margin over many seeds | Agreement in distribution, not number for number |
+| **T4** disclosure | A documented difference from the reference, with the reason | Nothing about agreement; it tells you where not to expect it |
+
+Only T2 is a claim of agreement with other software. A method with no
+counterpart in Stata or R can reach T1 and never T2. A random forest can
+reach T3 at best, because two implementations with different random number
+generators will not agree digit for digit. T4 is the honest record of known
+differences.
+
+```{python}
+#| label: parity-status
+for name in ("feols", "ivreg", "callaway_santanna", "rdrobust", "causal_survival", "regtable"):
+    print(sp.parity_status(name))
+```
+
+`feols`, `ivreg`, `callaway_santanna` and `rdrobust` have each been compared
+with a named reference to a relative error below one in a million, and in
+fact far below. `causal_survival`, used in @sec-survival, has known-truth
+evidence only: there is no Stata command to compare it with. `regtable`
+computes nothing, so the question does not arise in the same form.
+
+```{python}
+#| label: fig-tab-parity
+#| fig-cap: "Evidence attached to the estimator functions and other registered names of StatsPAI 1.49.0, by grade. Only the two blue bars are comparisons with Stata or R."
+#| fig-alt: "Five horizontal bars. Bit-exact against Stata or R: 529 functions. Aligned within a documented looser tolerance: 77. Known truth only: 471. Reproduces published numbers: 54. No numerical evidence yet: 715."
+summary = sp.parity_summary()
+grades = [("bit-exact", "matches Stata or R, error ≤ 1e-6", BLUE), ("aligned", "matches within a documented looser tolerance", BLUE),
+          ("analytical-only", "recovers a known truth; no reference software", GREEN),
+          ("external-replication", "reproduces published numbers", GREEN), ("unverified", "no numerical evidence yet", MUTED)]
+fig, ax = plt.subplots(figsize=(6.8, 2.7))
+for i, (key, label, color) in enumerate(grades[::-1]):
+    n = summary["by_status"][key]
+    ax.barh(i, n, color=color, height=0.62)
+    ax.text(n + 8, i, str(n), va="center", fontsize=9, color=INK)
+ax.set_yticks(range(5)); ax.set_yticklabels([g[1] for g in grades[::-1]], fontsize=8.5)
+ax.set_xlabel("registered names"); ax.set_xlim(0, 800)
+fig.tight_layout()
+plt.show()
+
+est = summary["denominators"]["estimator"]
+print(f"StatsPAI {sp.__version__}: of {est['total']:,} estimator functions, {est['cross_language']} have been compared with "
+      f"Stata or R ({est['cross_language_fraction']:.0%}); {est['verified']:,} have some numerical evidence.")
+```
+
+@fig-tab-parity is unusual for software documentation in that its largest
+bar is the one that says "nothing yet". Many of the 715 unverified names
+are not estimators at all (result classes, plotting helpers, loaders), which
+is why the printed line uses the narrower count. Either way, the figure
+supports a specific sentence and no more: about half of the estimator
+functions have been checked against Stata or R. It does not support
+"StatsPAI matches Stata".
+
+A grade belongs to a function. The check you need belongs to the call you
+made, with its particular weights, fixed effects and variance option.
+`sp.validation_scope` takes a fitted result, reads its configuration, and
+reports which tests ran that configuration.
+
+```{python}
+#| label: validation-scope
+scope = sp.validation_scope(m2)
+print("configuration:", scope["configuration"])
+print("status:", scope["status"])
+for output, info in scope["outputs"].items():
+    for ev in info["evidence"]:
+        print(f"  {output:>8} [{ev['kind']}] {ev['compares']}")
+```
+
+For the weighted, clustered, two-way fixed effects model of column 2, both
+the estimate and the standard error are covered by T2 evidence, one of them
+a test against Stata on this very dataset. Had we asked for a configuration
+that no test ran, the status would say so, and the cross-check of the
+previous section would be the way to close the gap.
+
+The practical rule for a paper is short. Say "matches Stata" for a number
+you compared, or for a function and configuration with T2 evidence that you
+can name. Otherwise say what was done: which program, which version, which
+command.
 
 ## When StatsPAI and Stata disagree
 
+Sooner or later two programs give different numbers. In nearly every case
+neither is wrong. They were asked different questions, and the work is to
+find where the questions diverge. The search goes in a fixed order, from
+the cheapest check to the most expensive.
+
+1. **The same data?** Compare the number of observations first. Different
+   handling of missing values, a filter applied in one program only, or a
+   merge that dropped rows explain most discrepancies.
+2. **The same model?** Compare the list of coefficients. A factor variable
+   with a different base level, a constant that one program omits, an
+   interaction expanded differently.
+3. **The same coding of the design?** In a causal design the answer can
+   hinge on how a date or a group is coded.
+4. **The same variance convention?** The estimate agrees and the standard
+   error does not.
+5. **The same algorithm settings?** Tolerances, starting values, random
+   seeds, bootstrap draws.
+6. **A defect.** Only after the first five.
+
+The chapter's data provide a clean example of the third and the fourth.
+
+### Same estimator, different coding: 0.110 or 0.019
+
+Staggered adoption calls for an estimator built for it, and the
+Callaway–Sant'Anna estimator needs to be told the first treated period of
+each state. The data have `effyear`, the year the law took effect. Is the
+first treated year `effyear`, or the year after?
+
+```{python}
+#| label: coding
+rows = []
+for label, shift in [("first treated year = effyear", 0), ("first treated year = effyear + 1", 1)]:
+    d = castle.assign(g=np.where(castle.effyear.notna(), castle.effyear + shift, 0).astype(int))
+    att = sp.aggte(sp.callaway_santanna(d, y="l_homicide", g="g", t="year", i="sid"), type="simple")
+    rows.append({"coding": label, "ATT": att.estimate, "s.e.": att.se})
+pd.DataFrame(rows).set_index("coding").round(6)
+```
+
+```stata
+generate g0 = cond(missing(effyear), 0, effyear)
+generate g1 = cond(missing(effyear), 0, effyear + 1)
+quietly csdid l_homicide, ivar(sid) time(year) gvar(g0) method(dripw)
+estat simple
+quietly csdid l_homicide, ivar(sid) time(year) gvar(g1) method(dripw)
+estat simple
+```
+
+```text
+Average Treatment Effect on Treated
+------------------------------------------------------------------------------
+             | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         ATT |    .110383   .0387242     2.85   0.004     .0344849    .1862811
+------------------------------------------------------------------------------
+
+Average Treatment Effect on Treated
+------------------------------------------------------------------------------
+             | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         ATT |   .0194028   .0383886     0.51   0.613    -.0558375    .0946432
+------------------------------------------------------------------------------
+```
+
+An effect of 11 per cent with $p = 0.004$, or 2 per cent with $p = 0.61$.
+The two programs agree with each other to six digits under either coding.
+The disagreement is between the codings.
+
+Why so large? Most laws took effect part-way through a year. The estimator
+compares each later year with the last year before treatment. If `effyear`
+is coded as the first treated year, the baseline is the year before the
+law. If the year after is, the baseline becomes `effyear` itself, a year
+that was already partly treated, and whatever the law did in its first
+months is subtracted from every later effect. The TWFE regressions earlier
+in the chapter used `post`, which is 1 only after `effyear`, and the data
+record the fraction of the adoption year under the law in a separate
+variable, `cdl`.
+
+An analyst who ran one coding in Python and the other in Stata would
+conclude that the programs disagree and might spend a day reading source
+code. The numbers were pointing at a decision about the design that had not
+been made explicitly. It belongs in the protocol (@sec-target-trial): when
+does treatment start?
+
+### Same estimate, different standard error
+
+The second dataset is the extract of young men from @card1995using, where
+growing up near a four-year college is an instrument for schooling
+(@sec-instrumental-variables).
+
+```{python}
+#| label: card
+card = sp.load_dataset("card_1995")
+IV = "lwage ~ exper + expersq + black + south + smsa + (educ ~ nearc4)"
+fits = {
+    "sp.ivreg, default": sp.ivreg(IV, data=card),
+    "sp.ivreg, small=False": sp.ivreg(IV, data=card, small=False),
+    "sp.ivreg, robust='hc1'": sp.ivreg(IV, data=card, robust="hc1"),
+    "sp.ivreg, robust='hc0'": sp.ivreg(IV, data=card, robust="hc0"),
+}
+ours = pd.DataFrame({k: {"return to schooling": v.params["educ"], "s.e.": v.std_errors["educ"]} for k, v in fits.items()}).T
+ours.round(7)
+```
+
+```stata
+ivregress 2sls lwage exper expersq black south smsa (educ = nearc4)
+ivregress 2sls lwage exper expersq black south smsa (educ = nearc4), small
+ivregress 2sls lwage exper expersq black south smsa (educ = nearc4), vce(robust)
+```
+
+```text
+. ivregress 2sls ... (educ = nearc4)
+------------------------------------------------------------------------------
+       lwage | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+        educ |   .1322888    .049176     2.69   0.007     .0359057    .2286719
+
+. ivregress 2sls ... (educ = nearc4), small
+------------------------------------------------------------------------------
+       lwage | Coefficient  Std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+        educ |   .1322888   .0492332     2.69   0.007     .0357546    .2288231
+
+. ivregress 2sls ... (educ = nearc4), vce(robust)
+------------------------------------------------------------------------------
+             |               Robust
+       lwage | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+        educ |   .1322888   .0485213     2.73   0.006     .0371888    .2273889
+```
+
+Every run gives a return to schooling of 0.1322888. The standard errors
+come in four values, and each of Stata's three matches one of ours:
+
+| Stata | StatsPAI | Standard error | Convention |
+|---|---|---|---|
+| `ivregress 2sls` | `sp.ivreg(..., small=False)` | 0.049176 | divide by $n$; normal distribution |
+| `ivregress 2sls, small` | `sp.ivreg(...)` | 0.049233 | divide by $n - k$; $t$ distribution |
+| `ivregress 2sls, vce(robust)` | `sp.ivreg(..., robust="hc0")` | 0.048521 | robust, no small-sample factor |
+| (with `small`) | `sp.ivreg(..., robust="hc1")` | 0.048578 | robust, times $n / (n - k)$ |
+
+The two programs have different defaults. Stata's `ivregress` reports
+large-sample statistics unless told otherwise; `sp.ivreg` applies the
+degrees-of-freedom correction, as Stata's own `regress` does. With 3,010
+observations the difference is in the fourth significant digit and changes
+no conclusion. It is still a difference a replicator will see, and "the
+standard errors are slightly off" is a sentence nobody wants in a referee
+report. Name the convention in the table note and it becomes a non-issue.
+
+These small factors are worth being able to compute in your head, because
+they identify the convention from the size of the gap.
+
+::: {.interactive}
+**Try it: how big is the gap between conventions?** Set the number of
+observations, the number of estimated coefficients and, for clustered
+standard errors, the number of clusters. Each factor is what one convention
+multiplies the standard error by relative to the plainest version.
+
+- **HC1 against HC0**: $\sqrt{n / (n - k)}$, the small-sample factor on a robust standard error.
+- **Clustered, G only**: $\sqrt{G / (G - 1)}$.
+- **Clustered, G and k**: $\sqrt{\frac{G}{G - 1} \cdot \frac{n - 1}{n - k}}$, with every coefficient counted in $k$.
+- **t against normal**: the 97.5 per cent critical value of $t$ with $G - 1$ degrees of freedom, divided by 1.96. This one widens the interval, not the standard error.
+
+```{ojs}
+//| echo: false
+viewof cv_n = Inputs.range([30, 5000], {value: 550, step: 10, label: "Observations, n"})
+viewof cv_k = Inputs.range([1, 120], {value: 62, step: 1, label: "Coefficients, k (fixed effects included)"})
+viewof cv_g = Inputs.range([5, 200], {value: 50, step: 1, label: "Clusters, G"})
+```
+
+```{ojs}
+//| echo: false
+cv = {
+  const n = cv_n, k = Math.min(cv_k, cv_n - 2), G = Math.min(cv_g, cv_n);
+  const rowsOut = [
+    {name: "HC1 against HC0", f: Math.sqrt(n / (n - k))},
+    {name: "Clustered, G only", f: Math.sqrt(G / (G - 1))},
+    {name: "Clustered, G and k", f: Math.sqrt(G / (G - 1) * (n - 1) / (n - k))},
+    {name: "t against normal", f: tcrit(G - 1) / 1.959964}
+  ];
+  return {n, k, G, rows: rowsOut};
+}
+// 97.5th percentile of Student's t, by a standard series in 1/df
+function tcrit(df) {
+  const z = 1.959964, g1 = (z ** 3 + z) / 4, g2 = (5 * z ** 5 + 16 * z ** 3 + 3 * z) / 96,
+        g3 = (3 * z ** 7 + 19 * z ** 5 + 17 * z ** 3 - 15 * z) / 384;
+  return z + g1 / df + g2 / df ** 2 + g3 / df ** 3;
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 200,
+  marginLeft: 140,
+  marginRight: 60,
+  x: {label: "Factor on the standard error or interval width", domain: [1, Math.max(1.12, d3.max(cv.rows, d => d.f) * 1.02)]},
+  y: {label: null, domain: cv.rows.map(d => d.name)},
+  marks: [
+    Plot.barX(cv.rows, {y: "name", x1: 1, x2: "f", fill: ORANGE}),
+    Plot.text(cv.rows, {y: "name", x: "f", text: d => "+" + (100 * (d.f - 1)).toFixed(1) + "%", dx: 6, textAnchor: "start"})
+  ]
+})
+```
+
+The starting values are the castle doctrine regressions: 550 observations,
+about 62 coefficients once 50 state effects and 11 year effects are
+counted, 50 clusters. Whether the state effects are counted in the
+small-sample factor changes a clustered standard error by about 6 per cent
+here, and that single choice is the usual reason `xtreg, fe`, `areg` and
+`reghdfe` report different clustered standard errors for the same model.
+Raise the number of observations to 3,000 with seven coefficients, as in
+the Card regressions, and the factors that depend on $n$ and $k$ shrink to
+about 0.1 per cent, the size of gap we saw there. The two that depend only
+on the number of clusters do not move. With few clusters the convention
+matters however many observations there are.
+:::
+
+### The usual suspects
+
+When the estimate itself differs, the cause is almost always in this list.
+
+| Symptom | Look at |
+|---|---|
+| Different $N$ | missing values; `if` conditions; singleton groups dropped by `reghdfe` and `sp.feols` and kept by `areg` |
+| Same $N$, different coefficients | base category of a factor; a collinear variable dropped by one program; weights of a different type (`aweight`, `fweight`, `pweight`) |
+| Same coefficients, different standard errors | small-sample factor; whether absorbed effects count; HC0, HC1, HC2 or HC3; the level of clustering |
+| Same standard errors, different p-value or interval | $t$ against normal; degrees of freedom $n - k$ against $G - 1$ |
+| Small differences in iterative estimators | convergence tolerance; starting values; optimizer |
+| Different results on each run | an unset seed; bootstrap or cross-fitting draws |
+| A causal estimate far off | coding of treatment timing; control group (never treated or not yet treated); base period; anticipation |
+
+An agent given two numbers that differ tends to explain rather than
+investigate: it will say that "small differences across packages are
+normal" for a gap of 5 per cent, which is not small and not normal. Ask it
+instead to work down the list above and report, for each step, the two
+values it compared.
+
 ## Citing the methods you used: sp.bibtex
+
+Language models produce references that look right and do not exist: real
+authors, a plausible title, a journal that could have published it. A
+reference list is the part of a paper where fabrication is easiest and
+least likely to be caught before a reader tries to follow it.
+
+The defence is the same as for tables. Citations are retrieved, not
+written. Each estimator in StatsPAI knows which papers it implements, and
+the entries come from a bibliography file that was checked entry by entry
+against publishers' records.
+
+```{python}
+#| label: cite
+print(cs.cite())
+```
+
+```{python}
+#| label: bibtex
+keys = [sp.bib_for(cs)["key"]]
+print(keys)
+print(sp.bibtex(keys))
+```
+
+`result.cite()` returns the entry for the method behind a fitted result,
+`sp.bib_for` returns its key, and `sp.bibtex` resolves any list of keys to
+verified entries, here with the DOI. What happens when there is nothing to return is as
+important:
+
+```{python}
+#| label: cite-missing
+print(m1.cite())
+try:
+    sp.bibtex(["wooldridge2010panel"])
+except KeyError as err:
+    print(str(err)[:260])
+```
+
+For ordinary least squares with fixed effects there is no single paper to
+cite and the function says so. For a key it does not have, it raises an
+error and suggests near matches. It does not compose an entry. That refusal
+is the feature: a reference that cannot be verified is not supplied.
+
+The references of this book were built the same way. Every entry in its
+bibliography came from this verified file or from the publisher's record
+for a DOI, and none was typed from memory. For your own paper the rule to
+give an agent is one line: *cite only keys returned by `sp.bibtex` or
+entries fetched by DOI, and list separately anything you could not
+resolve.*
 
 ## A replication package from day one
 
+A replication package is usually assembled in the week before submission,
+from a directory that has grown for two years. That is the hardest way to
+do it. The scripts refer to files that have moved, the figure in the paper
+came from a notebook cell that was later edited, and nobody remembers which
+version of the data was used.
+
+The alternative is to make the package an output of the analysis from the
+first day, rebuilt every time the results change. `sp.replication_pack`
+takes fitted results, the data and the script that produced them, and
+writes one archive.
+
+```{python}
+#| label: pack
+work = tempfile.mkdtemp()
+script = textwrap.dedent('''
+    import pandas as pd
+    import statspai as sp
+
+    df = pd.read_csv("data/dataset.csv")
+    fit = sp.feols("l_homicide ~ post | sid + year", data=df, weights="popwt", vcov={"CRV1": "sid"})
+    print(sp.regtable(fit, keep=["post"]))
+''')
+pack = sp.replication_pack(m2, os.path.join(work, "castle_pack.zip"), data=castle, code=script,
+                           title="Castle doctrine and homicide: column 2", strict=True)
+print(f"{os.path.basename(pack.output_path)}: {len(pack.warnings)} warnings")
+for name in zipfile.ZipFile(pack.output_path).namelist():
+    print("  ", name)
+```
+
+Eight files, and each one answers a question a replicator will ask.
+
+| File | Question it answers |
+|---|---|
+| `data/dataset.csv`, `data/manifest.json` | Which data, exactly? The manifest records the columns, their types and a hash of the file |
+| `code/script.py` | What was run? |
+| `env/requirements.txt` | With which versions of which packages? |
+| `results/results.json` | What numbers did it produce when the authors ran it? |
+| `lineage.json` | Which function call, on which data, produced each result? |
+| `MANIFEST.json` | Has anything in the archive changed since it was built? A hash for every file, plus platform and versions |
+| `README.md` | How do I run it? |
+
+```{python}
+#| label: pack-results
+archive = zipfile.ZipFile(pack.output_path)
+manifest = json.loads(archive.read("MANIFEST.json"))
+print({k: manifest[k] for k in ("statspai_version", "python_version", "platform", "n_results_with_provenance")})
+print(archive.read("results/results.json").decode()[:420])
+```
+
+### A package that checks itself
+
+An archive is a promise that the code reproduces the results. The promise
+can be tested. `sp.verify_replication_pack` unpacks the archive into a
+clean directory, checks every file against its recorded hash, runs the
+script, and compares each estimate and standard error from the rerun with
+the recorded ones.
+
+```{python}
+#| label: verify
+verdict = sp.verify_replication_pack(pack.output_path)
+print(verdict.summary())
+```
+
+Verified: the files are intact, the script ran, and the rerun reproduced
+the recorded result. Now suppose one number in the data is changed after
+the package was built, by an accident, a "small fix", or a different
+download of the source.
+
+```{python}
+#| label: tamper
+broken = os.path.join(work, "unpacked")
+archive.extractall(broken)
+data_file = os.path.join(broken, "data", "dataset.csv")
+d = pd.read_csv(data_file)
+d.loc[0, "l_homicide"] += 0.5                      # one cell out of 15,950
+d.to_csv(data_file, index=False)
+
+import shutil
+tampered = shutil.make_archive(os.path.join(work, "castle_pack_changed"), "zip", broken)
+print(sp.verify_replication_pack(tampered).summary())
+```
+
+One changed cell and the verification fails at the first step, before any
+code runs, because the hash of the data file no longer matches. This is
+what a replication reviewer needs and what a folder of scripts cannot
+provide: evidence that the data in the package are the data behind the
+numbers.
+
+Running the verification is cheap enough to do every time the paper's
+results change. An agent can be given it as the last step of any task that
+touches the analysis, with a clear criterion: the task is not done until
+the package verifies.
+
 ## Meeting the AEA data and code policy
+
+The American Economic Association requires authors of accepted papers to
+provide the data and code needed to reproduce their results, deposited in
+its repository, and the AEA Data Editor's team checks that the package runs
+and reproduces the paper before publication. Many other journals have
+adopted similar rules. The current text is on the
+[AEA's data and code policy page](https://www.aeaweb.org/journals/data/data-code-policy),
+and it changes from time to time, so read it when you submit. Its demands
+fall into four groups, and the package above covers some of them and not
+others.
+
+| What is required | What `sp.replication_pack` gives you | What you still have to do |
+|---|---|---|
+| All code, from raw data to every table and figure | The script you pass in | Make that script complete: cleaning, analysis, and a clear mapping from each table and figure to the program that makes it |
+| The data, or exact instructions for obtaining them | The analysis file with a hash | For restricted or licensed data, a data availability statement: who holds the data, how to apply, how long it takes, what it costs. Check that you have the right to redistribute what you include |
+| A README in the standard format | A short one on how to run the archive | Write the full README from the Social Science Data Editors' template: data sources and citations, software and hardware requirements, expected running time, list of tables and programs |
+| Results that reproduce | A recorded set of results and a verifier | Run the verification on a clean machine, not only your own |
+
+Three points cause most of the delay at this stage, and all three are
+cheaper to handle early.
+
+- **Raw data and their provenance.** The package starts from the analysis
+  file. A reviewer starts from the raw files and wants the code that turns
+  one into the other. Keep raw data read-only, write every transformation
+  as code, and record where and when each source was obtained.
+- **Data you cannot share.** Confidential and licensed data do not exempt a
+  paper from the policy. They change what is deposited: the code, a
+  description of the access procedure precise enough for someone else to
+  follow, and where possible a synthetic or public extract on which the
+  code runs.
+- **Randomness and environment.** Set seeds for anything stochastic and
+  record them. Pin package versions. If a result takes days to compute, say
+  so and provide intermediate files.
+
+The earlier chapters each ended with a checklist for a design. This one is
+for the paper as a whole.
+
+## Checklist
+
+1. **Every number in a table or figure comes from code.** Tables are built
+   from result objects by `sp.regtable` or its Stata counterparts, and
+   numbers quoted in the text are generated, not typed.
+2. **Each table answers the five questions.** Outcome and units, estimate
+   and uncertainty, what was held fixed, how standard errors were computed,
+   how many observations and whether weighted.
+3. **Star thresholds are stated, or stars are omitted.** Intervals or
+   standard errors are always shown.
+4. **Each figure has its data saved next to it.**
+5. **Headline results were run in a second program** on the same analysis
+   file, and compared from stored values to at least six digits. The
+   comparison is in the replication package.
+6. **Claims of agreement are specific.** "Matches Stata's `reghdfe`
+   (version, date) to $10^{-8}$" and not "validated against Stata". For
+   library functions, cite the evidence grade and what it covers.
+7. **Disagreements were traced, in order:** data, model, design coding,
+   variance convention, algorithm settings. The convention used is named in
+   the table note.
+8. **Design decisions hidden in coding are explicit.** When treatment
+   starts, who the comparison group is, which period is the baseline.
+9. **References were retrieved, not composed.** Every entry comes from a
+   verified bibliography or a DOI lookup; unresolved ones are listed.
+10. **The replication package exists now,** is rebuilt when results change,
+    and passes its own verification on a clean environment.
+11. **The README and the data availability statement are written** to the
+    target journal's current policy, including what cannot be shared and
+    how to get it.
