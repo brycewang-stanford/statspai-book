@@ -13,3 +13,10 @@
 - Python environment: `requirements.txt`, pinned to the versions that produced `_freeze/`. Jupyter kernel name: `statspai-book`.
 - Manual deploy (only if CI is down): `quarto publish gh-pages --no-render --no-prompt` after `quarto render`.
 - Old-outline URLs are redirected by `tools/redirects.py` (post-render hook); add an entry there when a published page is renamed or removed.
+
+## Chinese edition (`zh/`)
+
+- English is the primary edition. Day-to-day work changes only the English files; do **not** update `zh/` alongside an English change unless the user asks for it. The Chinese pages are brought up to date in periodic sync passes.
+- Translated so far: `zh/index.qmd` (preface and contents), `zh/part-start.qmd` and chapters 1–3 (`zh/01-…`, `zh/02-…`, `zh/03-…`). Each zh page's front matter has `zh-source:`, the English commit it was translated from; a sync pass diffs the English file from that commit (`git diff <commit> -- chapters/<file>`), ports the changes and updates `zh-source`.
+- Zh pages are unnumbered (`第 N 章` is written in the heading) so English chapter numbers are unchanged. Their `fig-`/`sec-`/`tbl-`/`eq-` labels carry a `zh-` prefix (`fig-zh-dags`), and links to other chapters are plain Markdown links, not `@sec-` references. The setup cell adds CJK fonts to `font.family`. To add a translated page, list it in `ZH_PAGES` in `tools/outline.py` and in `_quarto.yml`, and link it from the contents in `zh/index.qmd`.
+- Chinese cover: `cover/make_cover.py` draws `cover/cover-zh.png` alongside the English cover.

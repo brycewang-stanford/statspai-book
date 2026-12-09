@@ -1,0 +1,131 @@
+---
+lang: zh
+zh-source: "37990f6"
+---
+
+# 第一部分　问题、工具与第一次分析 {.unnumbered}
+
+[English](../chapters/part-start.qmd) | **简体中文**
+
+一个因果问题可以写成潜在结果，可以画成因果图，也可以写成一项试验的方案。这一部分介绍这三种写法，配置 StatsPAI、Stata 和编程智能体，并用它们各做一遍同一个分析。
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED } from "../theme/widgets.js"
+```
+
+::: {.interactive}
+**动手试一试：用三种语言表述同一个问题。** 八名失业工人、一门培训课程，以及一年后是否就业。选择工人如何参加课程，并多抛几次硬币。下面的表格、因果图和试验方案会一起变化，因为它们描述的是同一件事。
+
+```{ojs}
+//| echo: false
+viewof ps_mode = Inputs.radio(["工人自己选择", "抛硬币决定"],
+  {value: "工人自己选择", label: "谁参加课程？"})
+viewof ps_toss = {
+  const form = html`<form class="book-scrubber"><button type="button">再抛一次硬币</button></form>`;
+  form.value = 0;
+  form.querySelector("button").onclick = () => {
+    form.value += 1;
+    form.dispatchEvent(new CustomEvent("input", {bubbles: true}));
+  };
+  return form;
+}
+```
+
+```{ojs}
+//| echo: false
+ps_workers = [
+  {x: 1, y0: 1, y1: 1}, {x: 1, y0: 1, y1: 1}, {x: 1, y0: 0, y1: 1}, {x: 1, y0: 0, y1: 0},
+  {x: 0, y0: 0, y1: 0}, {x: 0, y0: 0, y1: 1}, {x: 0, y0: 1, y1: 1}, {x: 0, y0: 0, y1: 0}
+]
+ps_ate = d3.mean(ps_workers, w => w.y1 - w.y0)
+ps_diff = d => d3.mean(ps_workers.filter((w, i) => d[i]), w => w.y1) -
+  d3.mean(ps_workers.filter((w, i) => !d[i]), w => w.y0)
+// 从八名工人中选出四人，共 70 种选法。
+ps_all = {
+  const out = [];
+  for (let m = 0; m < 256; m++) {
+    const d = d3.range(8).map(i => (m >> i) & 1);
+    if (d3.sum(d) === 4) out.push(d);
+  }
+  return out;
+}
+ps_d = ps_mode === "工人自己选择"
+  ? ps_workers.map(w => w.x)
+  : ps_all[(3 + 23 * ps_toss) % 70]
+```
+
+```{ojs}
+//| echo: false
+{
+  const coin = ps_mode === "抛硬币决定";
+  const cell = (v, seen) => seen
+    ? `<td style="text-align:center"><b>${v}</b></td>`
+    : `<td style="text-align:center;opacity:.35">${v}</td>`;
+  const rows = ps_workers.map((w, i) => `<tr>
+    <td style="text-align:center">${i + 1}</td>
+    <td style="text-align:center">${w.x ? "是" : "否"}</td>
+    <td style="text-align:center;color:${ps_d[i] ? BLUE : ORANGE}">${ps_d[i] ? "参加课程" : "未参加"}</td>
+    ${cell(w.y0, !ps_d[i])}${cell(w.y1, ps_d[i])}</tr>`).join("");
+  const table = `<table class="table table-sm" style="font-size:.85rem;margin:0">
+    <thead><tr><th style="text-align:center">工人</th><th style="text-align:center">去年有工作，X</th>
+    <th style="text-align:center">处理，D</th><th style="text-align:center">Y(0)</th><th style="text-align:center">Y(1)</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+  const node = (x, y, label, sub) => `<g>
+    <rect x="${x - 62}" y="${y - 20}" width="124" height="40" rx="6" fill="none" stroke="currentColor"/>
+    <text x="${x}" y="${y - 2}" text-anchor="middle" font-weight="600">${label}</text>
+    <text x="${x}" y="${y + 13}" text-anchor="middle" font-size="11" opacity=".75">${sub}</text></g>`;
+  const graph = `<svg viewBox="0 0 330 190" style="width:100%;max-width:360px;font:13px var(--bs-font-sans-serif)" fill="currentColor">
+    <defs><marker id="ps-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+    <marker id="ps-arrow-open" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="${ORANGE}"/></marker></defs>
+    ${node(165, 30, "X", "去年有工作")}
+    ${node(70, 150, "D", "培训课程")}
+    ${node(260, 150, "Y", "一年后就业")}
+    <line x1="132" y1="150" x2="196" y2="150" stroke="currentColor" stroke-width="1.5" marker-end="url(#ps-arrow)"/>
+    <line x1="195" y1="50" x2="246" y2="128" stroke="currentColor" stroke-width="1.5" marker-end="url(#ps-arrow)"/>
+    ${coin
+      ? `<line x1="135" y1="50" x2="84" y2="128" stroke="${MUTED}" stroke-width="1.5" stroke-dasharray="3 4" opacity=".6"/>
+         <text x="62" y="92" text-anchor="middle" fill="${MUTED}">箭头被</text>
+         <text x="62" y="106" text-anchor="middle" fill="${MUTED}">硬币删去</text>`
+      : `<line x1="135" y1="50" x2="84" y2="128" stroke="${ORANGE}" stroke-width="2.5" marker-end="url(#ps-arrow-open)"/>
+         <text x="62" y="92" text-anchor="middle" fill="${ORANGE}">后门</text>
+         <text x="62" y="106" text-anchor="middle" fill="${ORANGE}">路径</text>`}
+  </svg>`;
+  const protocol = `<table class="table table-sm" style="font-size:.85rem;margin:0">
+    <tbody>
+    <tr><th>入选条件</th><td>失业的成年人</td></tr>
+    <tr><th>处理策略</th><td>参加课程；不参加课程</td></tr>
+    <tr><th>分配方式</th><td style="color:${coin ? BLUE : ORANGE}">${coin
+      ? "抛硬币：从八人中随机选出四人"
+      : "工人自行报名。假定在 X 相同的工人之中，报名与否如同随机"}</td></tr>
+    <tr><th>结果</th><td>零时点后十二个月是否就业</td></tr>
+    <tr><th>比较</th><td>就业率之差：参加课程减去不参加课程</td></tr>
+    </tbody></table>`;
+  const head = t => `<div style="font-size:.8rem;text-transform:uppercase;letter-spacing:.05em;opacity:.7;margin:.2rem 0 .3rem">${t}</div>`;
+  return html`<div style="display:flex;flex-wrap:wrap;gap:1rem 1.6rem;align-items:flex-start">
+    <div style="flex:1 1 300px">${head("潜在结果")}${table}</div>
+    <div style="flex:1 1 280px">${head("因果图")}${graph}</div>
+    <div style="flex:1 1 100%">${head("目标试验方案")}${protocol}</div>
+  </div>`;
+}
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>真实平均效应（全部八名工人）</small><b>${ps_ate.toFixed(2)}</b></div>
+  <div><small>观测到的就业率之差</small><b>${ps_diff(ps_d).toFixed(2)}</b></div>
+  <div><small>这一差值在全部 70 种硬币分配下的均值</small><b>${d3.mean(ps_all, ps_diff).toFixed(2)}</b></div>
+</div>`
+```
+
+每名工人都有两个潜在结果，但只显示其中一个，即加粗的那个。淡色的数字永远观测不到。由工人自己选择时，去年有工作的人会报名，而即使不上课，他们就业的比例本来也更高。这种比较得到 0.50，而真实效应是 0.25。由硬币决定时，单独一次抛掷仍可能偏离，但对所有可能的抛掷结果取平均，得到的正是真实效应。
+:::
+
+**本部分内容**
+
+- [第 1 章](01-causal-questions.qmd)：把同一个问题分别写成潜在结果、因果图和试验方案，并立下全书的规则：每一个估计值都要与实验作比较。
+- [第 2 章](02-setup.qmd)：安装 StatsPAI、连接 Stata，并为 Claude Code 或 Codex 配置一个保护原始数据的项目结构。
+- [第 3 章](03-first-analysis.qmd)：用三种方式跑同一个回归，即 StatsPAI、Stata 和智能体，并把三份输出放在一起解读。

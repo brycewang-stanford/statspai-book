@@ -1,0 +1,1037 @@
+---
+lang: zh
+zh-source: "b7de0f6"
+---
+
+# 第 1 章　用三种语言表述因果问题 {#sec-zh-causal-questions .unnumbered}
+
+[English](../chapters/01-causal-questions.qmd) | **简体中文**
+
+因果问题问的是：如果改变某种处理，结果会发生什么变化？一名工人参加培训课程后，收入会提高吗？人们戒烟后，死亡人数会减少吗？单靠数据回答不了这样的问题。数据必须配上一套说明——人们是如何接受处理的——才能回答它，而本书讲的正是这套说明。
+
+三种研究传统各自为它建立了一种语言。经济学家和统计学家把因果问题写成潜在结果（potential outcomes）；计算机科学家把它画成图；流行病学家则写下他们本想开展的那项试验的方案（protocol）。本章用这三种语言表述同一个问题，并说明三者给出相同的结论。本章还确立了全书遵循的规则：每一个估计值都要与实验给出的结果作比较。
+
+```{python}
+#| label: setup
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+```
+
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, pnorm, qnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 相关不等于因果：一份数据，两个答案
+
+政府为失业成年人提供一门职业培训课程。我们想知道：这门课程能让参加者次年的收入提高多少。
+
+我们模拟 10,000 名工人，这样就知道真实答案。每名工人在课程开始前一年有一笔收入 `prior`，单位是千美元。每名工人在课程之后的一年还有两种可能的收入：不参加课程时为 `y0`，参加时为 `y1`。我们在构造数据时让课程平均使收入提高 2 千美元。
+
+```{python}
+#| label: population
+rng = np.random.default_rng(2026)
+n = 10_000
+
+prior = rng.gamma(shape=4, scale=3.5, size=n)      # 上一年的收入
+y0 = 6 + 0.9 * prior + rng.normal(0, 3, n)         # 不参加课程时的收入
+y1 = y0 + 2 + rng.normal(0, 1, n)                  # 参加课程时的收入
+
+print(f"课程的平均效应：{(y1 - y0).mean():.2f}")
+```
+
+现在，用两种不同的方式决定这 10,000 名工人中谁参加课程。第一种方式由工人自己选择。上一年收入低的工人花几周时间坐在教室里，损失也较小，因此他们报名更多。第二种方式由抛硬币决定。
+
+```{python}
+#| label: two-assignments
+# 低收入者更常报名：报名概率从 0.9 降到 0.1。
+p_enrol = 0.1 + 0.8 / (1 + np.exp((prior - 12) / 3))
+chose = rng.binomial(1, p_enrol)
+coin = rng.binomial(1, 0.5, n)
+
+# 我们只能观测到与实际所受处理相对应的那份收入。
+obs = pd.DataFrame({"prior": prior, "training": chose,
+                    "earnings": np.where(chose == 1, y1, y0)})
+rct = pd.DataFrame({"prior": prior, "training": coin,
+                    "earnings": np.where(coin == 1, y1, y0)})
+```
+
+这两条规则只有一处不同：接受培训的机会是否因人而异。@fig-zh-enrol-rule 画出了两条规则。在第一条规则下，上一年收入 5 千美元的工人报名概率接近 0.8，收入 2.5 万美元的工人报名概率接近 0.1。在第二条规则下，每名工人的概率都是 0.5。图中的点是我们数据中实际报名的比例，按上一年收入每 3 千美元分为一档。这些点都落在规则曲线上。
+
+```{python}
+#| label: fig-zh-enrol-rule
+#| fig-cap: "决定谁参加课程的两条规则。线是模拟中设定的概率；点是数据中按上一年收入分档后接受培训的比例。"
+#| fig-alt: "工人自己选择时，报名概率是一条下降的 S 形曲线，从上一年收入低时的约 0.85 降到收入高时的 0.1；抛硬币决定时，是一条位于 0.5 的水平线。观测到的比例（点）落在这两条线上。"
+GREEN = "#2a9d6f"
+band_edges = np.arange(0, 39.1, 3)
+band_mid = (band_edges[:-1] + band_edges[1:]) / 2
+band = pd.cut(prior, band_edges)
+curve_x = np.linspace(0, 39, 200)
+
+fig, ax = plt.subplots(figsize=(7, 3))
+ax.plot(curve_x, 0.1 + 0.8 / (1 + np.exp((curve_x - 12) / 3)),
+        color=INK, linewidth=2)
+ax.axhline(0.5, color=GREEN, linewidth=2)
+for assignment, colour in [(chose, INK), (coin, GREEN)]:
+    share = pd.Series(assignment).groupby(band, observed=False).mean()
+    ax.plot(band_mid, share, "o", color=colour, markersize=6,
+            markeredgecolor="white", markeredgewidth=1.5)
+ax.annotate("工人自己选择", (15.5, 0.42), color=INK, va="center")
+ax.annotate("抛硬币决定", (27, 0.56), color=GREEN, va="center")
+ax.set_ylim(0, 1)
+ax.set_xlim(0, 39)
+ax.set_xlabel("上一年收入（千美元）")
+ax.set_ylabel("接受培训的概率")
+fig.tight_layout()
+plt.show()
+```
+
+`obs` 是一份观察数据（observational data），`rct` 是一项随机实验。两者包含同一批人，课程对每个人的效应也相同。受训工人与未受训工人的平均收入之差，就是收入对 `training` 作回归（不加其他变量）时 `training` 的系数。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: naive
+by_choice = sp.regress("earnings ~ training", obs, robust="hc2")
+by_coin = sp.regress("earnings ~ training", rct, robust="hc2")
+
+pd.DataFrame({
+    "difference in means": [by_choice.params["training"],
+                            by_coin.params["training"]],
+    "std. error": [by_choice.std_errors["training"],
+                   by_coin.std_errors["training"]],
+}, index=["workers choose", "a coin decides"]).round(2)
+```
+
+## Stata
+
+```stata
+* 同样的两个回归，obs 和 rct 已存为 .dta 文件
+use obs, clear
+regress earnings training, vce(hc2)
+
+use rct, clear
+regress earnings training, vce(hc2)
+```
+
+:::
+
+工人自己选择时，受训工人比未受训工人*少*挣约 4 千美元。抛硬币决定时，他们多挣约 2.2 千美元；以这个估计值为中心、左右各两个标准误的区间包含了真实值 2。第一个数字的符号是错的。课程并没有伤害任何人，而是受训者和未受训者在课程开始之前就已经不同。
+
+回归只是把两个均值相减的一种便捷做法。均值本身列在下表中，这个减法可以手工核对。
+
+```{python}
+#| label: group-means
+def describe(d):
+    return d.groupby("training").agg(
+        workers=("earnings", "size"),
+        mean_earnings=("earnings", "mean"),
+        mean_prior=("prior", "mean"))
+
+pd.concat({"workers choose": describe(obs),
+           "a coin decides": describe(rct)}).round(2)
+```
+
+工人自己选择时，受训者平均收入为 17.20，未受训者为 21.25，差为 $-4.05$。抛硬币决定时，两组均值分别为 20.65 和 18.45，差为 2.20。最后一列给出了原因：在自己选择的情形下，受训者在课程前一年的收入为 10.25，未受训者为 16.93；在抛硬币的情形下，两组的这项收入相同。
+
+```{python}
+#| label: fig-zh-prior
+#| fig-cap: "课程开始前一年的收入，按是否参加课程分组。模拟数据。"
+#| fig-alt: "两幅直方图。工人自己选择时，受训组上一年的收入远低于未受训组。抛硬币决定时，两组的分布重合。"
+fig, axes = plt.subplots(1, 2, figsize=(8, 3), sharex=True, sharey=True)
+bins = np.linspace(0, 45, 46)
+for ax, d, title in [(axes[0], obs, "工人自己选择"),
+                     (axes[1], rct, "抛硬币决定")]:
+    for value, colour, label in [(1, ORANGE, "受训"), (0, BLUE, "未受训")]:
+        ax.hist(d.loc[d.training == value, "prior"], bins=bins, density=True,
+                histtype="step", linewidth=2, color=colour, label=label)
+    means = d.groupby("training")["prior"].mean()
+    ax.set_title(f"{title}\n均值：受训 {means[1]:.1f}，"
+                 f"未受训 {means[0]:.1f}", fontsize=10, loc="left", color=INK)
+    ax.set_xlabel("上一年收入（千美元）")
+axes[0].set_ylabel("密度")
+axes[0].legend(frameon=False)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-prior 说明了原因。工人自己选择时，报名者上一年的收入比未报名者低约 40%。上一年收入能预测之后的收入，所以无论是否参加课程，未受训组的收入都会更高。抛硬币决定时，两组上一年的收入相同，其他一切因素——无论是否被测量——也都相同。
+
+### 需要多强的选择才会出问题
+
+误差的大小取决于上一年收入对报名的影响有多强。为了看清这一点，我们给报名规则装一个旋钮。把 @fig-zh-enrol-rule 中那条下降的曲线记为 $L$，并重新缩放，使它从 $+0.4$ 降到 $-0.4$。工人报名的概率为
+
+$$
+\Pr[\text{enrol}] = 0.5 + s \times L(\text{prior}).
+$$
+
+$s = 1$ 时就是我们一直使用的规则；$s = 0$ 时就是抛硬币；$s = -1$ 时规则反转，高收入者更常报名。每名工人在所有 $s$ 值下都保留同一个固定的随机数，当它低于报名概率时就报名。因此，$s$ 变化时改变的只是规则，而不是运气。
+
+```{python}
+#| label: selection-strength
+rng_s = np.random.default_rng(11)
+u_s = rng_s.uniform(size=n)                        # 每名工人一个固定的随机数
+tilt = 0.8 / (1 + np.exp((prior - 12) / 3)) - 0.4  # 从 +0.4 降到 -0.4
+
+def at_strength(s):
+    d_s = (u_s < 0.5 + s * tilt).astype(int)
+    return {"strength": s,
+            "share": d_s.mean(),
+            "prior_trained": prior[d_s == 1].mean(),
+            "prior_untrained": prior[d_s == 0].mean(),
+            "bias": y0[d_s == 1].mean() - y0[d_s == 0].mean(),
+            "diff": y1[d_s == 1].mean() - y0[d_s == 0].mean()}
+
+sel = pd.DataFrame([at_strength(s) for s in np.round(np.linspace(-1, 1, 41), 2)])
+ojs_define(sel_grid=sel.to_dict("list"),
+           sel_coin=float(by_coin.params["training"]))
+sel[sel["strength"].isin([-1, -0.5, 0, 0.5, 1])].round(2)
+```
+
+表中，`share` 是报名工人的比例；`bias` 是下一节定义的选择偏差（selection bias），即两组人在不参加课程时本会获得的收入之差；`diff` 是均值之差。$s = 0$ 时，均值之差为 1.98。$s$ 每变化 0.5，它就移动约 3 千美元：$s = 0.5$ 时为 $-0.88$，$s = 1$ 时为 $-3.92$。（这里的 $-3.92$ 不同于第一张表中的 $-4.05$，是因为工人的随机数换了一组，规则并没有变。）规则反转，误差也随之反转。$s = -1$ 时，均值之差为 7.80，接近真实效应的四倍，读到这项研究的人会以为这门课程大获成功。选择既可能造成符号错误，也可能造成讨好的夸大，而数据不会告诉你是哪一种。
+
+::: {.interactive}
+**动手试试：调高或调低选择强度。** 滑块设定 $s$。左图显示报名规则，右图显示这条规则在我们的 10,000 名工人中产生的均值之差。绿色线是本章的实验结果，它不随 $s$ 变化。
+
+```{ojs}
+//| echo: false
+viewof sel_s = Inputs.range([-1, 1], {value: 1, step: 0.05, label: "选择强度 s"})
+```
+
+```{ojs}
+//| echo: false
+sel_rows = sel_grid.strength.map((s, i) => ({
+  s,
+  diff: sel_grid.diff[i],
+  bias: sel_grid.bias[i],
+  share: sel_grid.share[i],
+  prior1: sel_grid.prior_trained[i],
+  prior0: sel_grid.prior_untrained[i]
+}))
+```
+
+```{ojs}
+//| echo: false
+sel_now = sel_rows[Math.round((sel_s + 1) * 20)]
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>上一年收入，受训组</small><b>${sel_now.prior1.toFixed(1)}</b></div>
+<div><small>上一年收入，未受训组</small><b>${sel_now.prior0.toFixed(1)}</b></div>
+<div><small>选择偏差</small><b>${sel_now.bias.toFixed(2)}</b></div>
+<div><small>均值之差</small><b>${sel_now.diff.toFixed(2)}</b></div>
+<div><small>实验</small><b>${sel_coin.toFixed(2)}</b></div>
+<div><small>真实效应</small><b>2.00</b></div>
+</div>`
+```
+
+```{ojs}
+//| echo: false
+html`<div style="display:flex;flex-wrap:wrap;gap:10px">${Plot.plot({
+  width: 320, height: 240, marginLeft: 44,
+  x: {domain: [0, 40], label: "上一年收入（千美元）"},
+  y: {domain: [0, 1], label: "接受培训的概率"},
+  marks: [
+    Plot.ruleY([0.5], {stroke: GREEN, strokeWidth: 2}),
+    Plot.line(d3.range(0, 40.5, 0.5).map(x => ({x, p: 0.5 + sel_s * (0.8 / (1 + Math.exp((x - 12) / 3)) - 0.4)})),
+      {x: "x", y: "p", stroke: "currentColor", strokeWidth: 2.5}),
+    Plot.text([{x: 39, y: 0.5, t: "抛硬币"}], {x: "x", y: "y", text: "t", fill: GREEN, dy: -9, textAnchor: "end"}),
+    Plot.text([{x: 39, y: 0.96, t: "工人自己选择"}], {x: "x", y: "y", text: "t", textAnchor: "end"})
+  ]
+})}${Plot.plot({
+  width: 320, height: 240, marginLeft: 44,
+  x: {domain: [-1, 1], label: "选择强度 s"},
+  y: {domain: [-5, 9], label: "均值之差", grid: true},
+  marks: [
+    Plot.ruleY([2], {stroke: MUTED, strokeDasharray: "4 3"}),
+    Plot.ruleY([sel_coin], {stroke: GREEN, strokeWidth: 2}),
+    Plot.line(sel_rows, {x: "s", y: "diff", stroke: "currentColor", strokeWidth: 1.5, strokeOpacity: 0.55}),
+    Plot.ruleX([sel_now], {x: "s", y1: 2, y2: "diff", stroke: ORANGE, strokeWidth: 2}),
+    Plot.dot([sel_now], {x: "s", y: "diff", r: 6, fill: ORANGE, stroke: "currentColor"}),
+    Plot.text([{x: -0.97, y: sel_coin, t: "实验"}], {x: "x", y: "y", text: "t", fill: GREEN, dy: 10, textAnchor: "start"}),
+    Plot.text([{x: 0.97, y: 2, t: "真实效应"}], {x: "x", y: "y", text: "t", fill: MUTED, dy: -8, textAnchor: "end"})
+  ]
+})}</div>`
+```
+:::
+
+在默认值 $s = 1$ 处，橙色点位于 $-4$ 附近，橙色竖条就是误差，长约 6 千美元。把滑块拖到 0，竖条缩为零：左图的曲线变平，两组上一年的收入相同，这一比较就是一项实验。右图的线几乎是直的，所以误差大致与选择强度成正比。不存在一个阈值，使得低于它的选择就无害。在 $s = 0.1$ 时——这条规则让旁观者很难与抛硬币区分开——均值之差为 1.40，已经比真实效应低 0.6。
+
+这里的教训并不是观察数据毫无用处，而是：只有在关于处理如何分配的某个假设成立时，均值之差才能回答因果问题。下面三种语言，就是写下这一假设的三种方式。
+
+## 潜在结果：经济学与统计学的语言
+
+上面的模拟已经用到了这种语言。对每名工人 $i$，有两个潜在结果：$Y_i(1)$ 是接受培训时的收入，$Y_i(0)$ 是不接受培训时的收入。课程对工人 $i$ 的效应是 $Y_i(1) - Y_i(0)$。这一思想可以追溯到 Neyman 1923 年关于农业试验的工作；1974 年，Rubin 把它推广到观察研究。
+
+```{python}
+#| label: science-table
+table = pd.DataFrame({"prior": prior, "y0": y0, "y1": y1,
+                      "effect": y1 - y0, "training": chose})
+table["observed earnings"] = np.where(chose == 1, y1, y0)
+table.head(6).round(1)
+```
+
+在模拟中，我们能同时看到 `y0` 和 `y1`。在真实数据中，每个人我们只能看到其中一个：受训者的 `y1` 和未受训者的 `y0`。另一个——反事实（counterfactual）——是缺失的。没有任何数据集包含个体效应。这就是因果推断的基本问题（fundamental problem of causal inference）。它是一个数据缺失的问题，而不是样本量的问题。
+
+把上面列出的六名工人看作一个可以手工核对的小世界。
+
+```{python}
+#| label: six-workers
+six = table.head(6)
+six_trained = six.loc[six["training"] == 1, "observed earnings"]
+six_untrained = six.loc[six["training"] == 0, "observed earnings"]
+
+print(f"六个个体效应的均值：          {six['effect'].mean():.2f}")
+print(f"观测收入均值，2 名受训者：    {six_trained.mean():.2f}")
+print(f"观测收入均值，4 名未受训者：  {six_untrained.mean():.2f}")
+print(f"均值之差：                    "
+      f"{six_trained.mean() - six_untrained.mean():.2f}")
+```
+
+课程提高了这六个人中每个人的收入，平均提高 1.94。其中两人报了名，即第二人和第四人。数据集中只有这两人的 `y1` 和其余四人的 `y0`，而受训的两人比未受训的四人*少*挣 0.65。在六个人的世界里符号出错，原因与在 10,000 人的世界里相同：报名的两人即使不报名，收入本来也会低于其他人。他们的 `y0` 分别为 12.8 和 14.6，低于其余四人 `y0` 的均值。
+
+@fig-zh-science-table 把两张表并排画出。左边那张表是模拟才有、任何研究都不会有的表：每一行都有两个潜在结果，因此每一行都有效应。右边那张是实际作为数据到手的表：是否报名决定了每一行两个单元格中哪一个被揭示，另一个是空白。没有哪一行两个单元格都有值，所以效应一列从上到下全是空白。
+
+```{python}
+#| label: fig-zh-science-table
+#| fig-cap: "六名工人。左：两个潜在结果都已知，这只是因为数据是模拟的。右：同样六个人在数据集中的样子。每个人只显示一个潜在结果，无法计算任何个体效应。"
+#| fig-alt: "两张六名工人的表。左表逐人列出不参加课程时的收入、参加课程时的收入以及两者之差。右表中，每一行两个收入单元格中都有一个被替换成带阴影的问号，效应一列全是问号。"
+def draw_table(ax, title, columns, cells, colours, shaded):
+    ax.set_xlim(0, len(columns))
+    ax.set_ylim(len(cells) + 1.15, -0.9)
+    ax.axis("off")
+    ax.text(0, -0.55, title, fontsize=10.5, color=INK, fontweight="bold")
+    for j, name in enumerate(columns):
+        ax.text(j + 0.5, 0.5, name, ha="center", va="center", color=MUTED,
+                fontsize=9.5)
+    ax.plot([0, len(columns)], [1, 1], color="#bbbbbb", linewidth=1)
+    for i, row in enumerate(cells):
+        y = i + 1.5
+        if i == len(cells) - 1:
+            ax.plot([0, len(columns)], [i + 1, i + 1], color="#bbbbbb",
+                    linewidth=1)
+        for j, text in enumerate(row):
+            if (i, j) in shaded:
+                ax.add_patch(plt.Rectangle((j + 0.06, i + 1.08), 0.88, 0.84,
+                                           color="#e9e9ee", linewidth=0))
+            ax.text(j + 0.5, y, text, ha="center", va="center",
+                    color=colours.get((i, j), INK), fontsize=10)
+
+full, seen, seen_colour, seen_shaded = [], [], {}, set()
+for i, row in six.reset_index(drop=True).iterrows():
+    trained = row["training"] == 1
+    full.append([str(i + 1), f"{row['y0']:.1f}", f"{row['y1']:.1f}",
+                 f"{row['effect']:.1f}"])
+    seen.append([str(i + 1), "是" if trained else "否",
+                 "?" if trained else f"{row['y0']:.1f}",
+                 f"{row['y1']:.1f}" if trained else "?", "?"])
+    seen_colour[(i, 3 if trained else 2)] = ORANGE if trained else BLUE
+    seen_colour[(i, 1)] = ORANGE if trained else BLUE
+    seen_shaded |= {(i, 2 if trained else 3), (i, 4)}
+full.append(["均值", f"{six['y0'].mean():.1f}", f"{six['y1'].mean():.1f}",
+             f"{six['effect'].mean():.1f}"])
+seen.append(["均值", "", f"{six_untrained.mean():.1f}",
+             f"{six_trained.mean():.1f}", "?"])
+seen_colour[(6, 2)], seen_colour[(6, 3)] = BLUE, ORANGE
+seen_shaded.add((6, 4))
+
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 3.5),
+                         gridspec_kw={"width_ratios": [4, 5]})
+draw_table(axes[0], "模拟所知道的",
+           ["工人", "$Y(0)$", "$Y(1)$", "效应"], full, {}, set())
+draw_table(axes[1], "数据集所包含的",
+           ["工人", "受训", "$Y(0)$", "$Y(1)$", "效应"],
+           seen, seen_colour, seen_shaded)
+fig.tight_layout()
+plt.show()
+```
+
+右表最下面一行就是数据集能提供的全部内容：在未受训者中取的 $Y(0)$ 均值，以及在受训者中取的 $Y(1)$ 均值。这两个均值来自不同的人。它们的差能否说明课程的作用，取决于这两个均值背后的人是否相似，而这是一个关于空白是如何被选出来的问题。
+
+我们仍然可以了解平均值。平均处理效应（ATE）为
+
+$$
+\text{ATE} = E[Y(1) - Y(0)] = E[Y(1)] - E[Y(0)].
+$$
+
+第二个等号比看上去更重要。差的平均等于平均的差，所以我们不需要任何个体效应。我们需要的是总体上的两个平均值：如果每个人都参加课程时的平均收入，以及如果没有人参加时的平均收入。在 @fig-zh-science-table 的左表中，它们就是两列的列均值。问题由此缩小了：每一列都有一半是空白，我们需要一种办法，从已填好的那一半中得知整列的均值。
+
+数据给出的是 $E[Y \mid D = 1]$，即受训者的平均收入，以及 $E[Y \mid D = 0]$，即未受训者的平均收入，其中 $D$ 是实际接受的处理。两者之差可以拆成两部分：
+
+$$
+\underbrace{E[Y \mid D=1] - E[Y \mid D=0]}_{\text{difference in means}}
+= \underbrace{E[Y(1) - Y(0) \mid D=1]}_{\text{effect on the treated}}
++ \underbrace{E[Y(0) \mid D=1] - E[Y(0) \mid D=0]}_{\text{selection bias}}.
+$$
+
+选择偏差是两组人在不参加课程时本会获得的收入之差。由于我们模拟了两个潜在结果，每一部分都可以算出来。
+
+```{python}
+#| label: decomposition
+def decompose(d):
+    effect_on_treated = (y1 - y0)[d == 1].mean()
+    selection_bias = y0[d == 1].mean() - y0[d == 0].mean()
+    return [effect_on_treated, selection_bias, effect_on_treated + selection_bias]
+
+pd.DataFrame(
+    [decompose(chose), decompose(coin)],
+    index=["workers choose", "a coin decides"],
+    columns=["effect on the treated", "selection bias", "difference in means"],
+).round(2)
+```
+
+工人自己选择时，处理组效应（effect on the treated）为 2，选择偏差约为 $-6$，两者之和就是我们估计出的 $-4$。抛硬币决定时，选择偏差约为 0.2。这点余量来自偶然：换一个随机种子，会得到另一个很小的数，而估计值的标准误衡量的正是这类数通常有多大。
+
+@fig-zh-decomposition 画出了这一分解。在每幅图中从左边开始，先看未受训者的平均收入，这是数据中可见的。接着一步走到受训者在不参加课程时本会获得的收入：这一步是选择偏差，它是两群人之间的差距，与课程毫无关系。再一步走到受训者实际获得的收入：这一步是处理组效应，即课程作用于同一群人的结果。数据显示的是第一个水平和最后一个水平。中间的水平是 $Y(0)$ 一列中空白单元格的平均值，一切都取决于它落在哪里。在自己选择的情形下，它比第一个水平低 6；在抛硬币的情形下，它与第一个水平齐平，因此均值之差全部是效应。
+
+```{python}
+#| label: fig-zh-decomposition
+#| fig-cap: "把均值之差看作两步。中间的水平——受训者在不参加课程时本会获得的收入——从未被观测到。在自己选择的情形下，它远低于未受训者的均值；在抛硬币的情形下，它与之相同。"
+#| fig-alt: "两幅图，每幅图有三个表示平均收入的水平线段，由箭头相连。工人自己选择时，一支标为选择偏差的长箭头向下，从未受训者的均值指向受训者在不参加课程时不可观测的均值；一支标为处理组效应的较短箭头向上，指向受训者的均值。抛硬币决定时，前两个水平几乎重合，只能看到一支约为 2 的向上箭头。"
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 3.6), sharey=True)
+for ax, d, title in [(axes[0], chose, "工人自己选择"),
+                     (axes[1], coin, "抛硬币决定")]:
+    a, b, c = y0[d == 0].mean(), y0[d == 1].mean(), y1[d == 1].mean()
+    ax.plot([0, 0.8], [a, a], color=BLUE, linewidth=3)
+    ax.plot([1.2, 2.0], [b, b], color=ORANGE, linewidth=3, linestyle=(0, (2, 1.2)))
+    ax.plot([2.4, 3.2], [c, c], color=ORANGE, linewidth=3)
+    ax.plot([0.8, 3.75], [a, a], color=BLUE, linewidth=0.8, linestyle=":")
+    arrow = dict(arrowstyle="-|>", color=INK, linewidth=1.3,
+                 shrinkA=0, shrinkB=0, mutation_scale=11)
+    ax.annotate("", (1.0, b), (1.0, a), arrowprops=arrow)
+    ax.annotate("", (2.2, c), (2.2, b), arrowprops=arrow)
+    ax.annotate("", (3.6, c), (3.6, a), arrowprops={**arrow, "color": MUTED})
+    for x, level, text in [(0.4, a, f"{a:.2f}"), (1.6, b, f"{b:.2f}"),
+                           (2.8, c, f"{c:.2f}")]:
+        ax.annotate(text, (x, level), xytext=(0, 5), textcoords="offset points",
+                    ha="center", color=INK, fontsize=9)
+    if d is chose:
+        ax.annotate("选择\n偏差", (1.07, (a + b) / 2 + 0.6), color=INK,
+                    fontsize=8.5, va="center")
+        ax.annotate("处理组\n效应", (2.27, (b + c) / 2 - 0.25),
+                    color=INK, fontsize=8.5, va="center")
+    ax.set_xticks([0.4, 1.6, 2.8, 3.6],
+                  ["未受训\n$Y(0)$\n已观测", "受训\n$Y(0)$\n未观测",
+                   "受训\n$Y(1)$\n已观测", "均值\n之差"],
+                  fontsize=8.5)
+    ax.tick_params(axis="x", length=0)
+    ax.set_xlim(-0.2, 4.1)
+    ax.set_title(f"{title}\n选择偏差 {b - a:+.2f}，处理组效应 "
+                 f"{c - b:+.2f}，\n均值之差 {c - a:+.2f}",
+                 fontsize=9.5, loc="left", color=INK)
+axes[0].set_ylim(14, 22.5)
+axes[0].set_ylabel("平均收入（千美元）")
+fig.tight_layout()
+plt.show()
+```
+
+在这个模拟中，课程对报名者的平均效应与对未报名者的相同，所以处理组效应等于 ATE。但情况未必总是如此。[第 4 章](../chapters/04-potential-outcomes.qmd)会把两者区分开。
+
+### 标准误是什么东西的标准差
+
+抛硬币给出的是 2.20，而不是 2.00。要看清这是哪一类误差，就再抛一次硬币。10,000 名工人及其潜在结果保持不变，只重新抽取处理分配：在每条规则下各重抽 400 次，每次都计算均值之差。
+
+```{python}
+#| label: rerandomize
+rng_r = np.random.default_rng(1)
+
+def diff_in_means(d):
+    return y1[d == 1].mean() - y0[d == 0].mean()
+
+again_coin = np.array([diff_in_means(rng_r.binomial(1, 0.5, n))
+                       for _ in range(400)])
+again_choice = np.array([diff_in_means(rng_r.binomial(1, p_enrol))
+                         for _ in range(400)])
+ojs_define(rr_coin=again_coin.tolist(), rr_choice=again_choice.tolist())
+
+pd.DataFrame({
+    "mean": [again_choice.mean(), again_coin.mean()],
+    "std. deviation": [again_choice.std(ddof=1), again_coin.std(ddof=1)],
+    "smallest": [again_choice.min(), again_coin.min()],
+    "largest": [again_choice.max(), again_coin.max()],
+}, index=["workers choose, 400 times", "a coin decides, 400 times"]).round(2)
+```
+
+这 400 次实验给出 400 个不同的答案。它们以 2.00 为中心，标准差为 0.13。标准误估计的正是这个标准差。我们那一次实验旁边报告的 0.14，仅由那一次实验本身算出，它与这 400 个结果的离散程度很接近。我们的 2.20 是从这个分布中抽出的一个值，比分布中心高出约一个半标准差。
+
+400 次观察研究同样给出 400 个不同的答案，它们并不比实验结果更分散，但中心在 $-3.95$。400 个结果中没有一个高于 $-3.5$。
+
+::: {.interactive}
+**动手试试：一次又一次重新分配。** 按下 ▶ 播放，把 400 次重新分配逐一加入。绿色柱统计抛硬币得到的估计值，灰色柱统计工人自己选择得到的估计值。虚线是真实效应。图形初始显示前 100 次。
+
+```{ojs}
+//| echo: false
+viewof rr_k = scrubber(d3.range(1, 401), {label: "分配次数", delay: 50, initial: 99, play: "▶ 播放", pause: "❚❚ 暂停"})
+```
+
+```{ojs}
+//| echo: false
+rr_shown = ({
+  coin: rr_coin.slice(0, rr_k),
+  choice: rr_choice.slice(0, rr_k)
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>已完成的分配次数</small><b>${rr_k}</b></div>
+<div><small>抛硬币：最新一次</small><b>${rr_shown.coin[rr_k - 1].toFixed(2)}</b></div>
+<div><small>抛硬币：均值</small><b>${mean(rr_shown.coin).toFixed(2)}</b></div>
+<div><small>抛硬币：标准差</small><b>${rr_k > 1 ? sd(rr_shown.coin).toFixed(2) : "–"}</b></div>
+<div><small>自己选择：最新一次</small><b>${rr_shown.choice[rr_k - 1].toFixed(2)}</b></div>
+<div><small>自己选择：均值</small><b>${mean(rr_shown.choice).toFixed(2)}</b></div>
+<div><small>自己选择：标准差</small><b>${rr_k > 1 ? sd(rr_shown.choice).toFixed(2) : "–"}</b></div>
+</div>`
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 44,
+  x: {domain: [-5, 3], label: "均值之差（千美元）"},
+  y: {domain: [0, 90], label: "分配次数", grid: true},
+  marks: [
+    Plot.rectY(rr_shown.choice, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-5, 3.001, 0.05), fill: MUTED})),
+    Plot.rectY(rr_shown.coin, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-5, 3.001, 0.05), fill: GREEN})),
+    Plot.ruleX([2], {strokeDasharray: "4 3"}),
+    Plot.ruleX([rr_shown.coin[rr_k - 1]], {stroke: GREEN, strokeWidth: 2, y1: 0, y2: 5}),
+    Plot.ruleX([rr_shown.choice[rr_k - 1]], {stroke: "currentColor", strokeWidth: 2, y1: 0, y2: 5}),
+    Plot.ruleY([0]),
+    Plot.text([{x: -3.95, y: 86, t: "工人自己选择"}], {x: "x", y: "y", text: "t"}),
+    Plot.text([{x: 0.75, y: 86, t: "抛硬币决定"}], {x: "x", y: "y", text: "t", fill: GREEN}),
+    Plot.text([{x: 2.08, y: 78, t: "真实效应"}], {x: "x", y: "y", text: "t", textAnchor: "start"})
+  ]
+})
+```
+:::
+
+两堆柱子逐渐堆起，宽窄相差无几。标准误描述的是一堆的宽度，对这堆位于何处则一言不发。一项有 10,000 名工人的观察研究会报告一个很小的标准误，以及围绕 $-4$ 的一个很窄的置信区间，两者都如实描述了偶然性。但 6 的误差不是偶然造成的，任何样本量都消除不了它。一百万名工人只会让灰色那堆变得更窄，而它的位置不会变。
+
+::: {.callout-note title="直观理解"}
+想象一台体重秤。站上去十次，读数会略有波动：这种波动就是标准误，多取几次读数求平均就能缩小它。如果秤本身被调低了 6 公斤，那么每次读数都低 6 公斤，求平均对此毫无帮助。随机分配的作用是把秤归零，样本量只是让指针更稳。
+:::
+
+随机分配之所以能消除选择偏差，是因为硬币不知道任何人的潜在结果。用符号表示，处理独立于潜在结果：
+
+$$
+\big(Y(1), Y(0)\big) \perp D .
+$$
+
+流行病学家称之为*可交换性*（exchangeability）：把受训者和未受训者互换，结果不会改变。经济学家称之为*随机分配*（random assignment）或*独立性*（independence）。在观察数据中，它并不因设计而成立。我们最多只能希望它在某些已测变量 $X$ 取值相同的人群内部成立：
+
+$$
+\big(Y(1), Y(0)\big) \perp D \mid X .
+$$
+
+这就是*条件可交换性*（conditional exchangeability），也称*无混杂性*（unconfoundedness）或*基于可观测变量的选择*（selection on observables）。它是一个关于现实世界的假设，数据无法证实它。
+
+
+### 调整做了什么：同类相比
+
+条件可交换性提示了一种做法。如果在上一年收入相同的工人中，报名等同于随机，那么在这些工人内部，均值之差就是一项实验的均值之差。于是，把工人按上一年收入分成若干收入相近的组，在每组内部比较受训者与未受训者，再把各组内的差距平均起来。这些组称为**层**（strata），这种做法称为**分层**（stratification）。
+
+我们按上一年收入把 10,000 名工人切成五层，每层 2,000 人，从最低的五分之一到最高的五分之一。
+
+```{python}
+#| label: strata
+def stratify(k):
+    stratum = pd.qcut(obs["prior"], k, labels=False) + 1
+    by = obs.groupby([stratum, "training"])
+    earnings, prior_mean, count = (by["earnings"].mean().unstack(),
+                                   by["prior"].mean().unstack(),
+                                   by.size().unstack())
+    out = pd.DataFrame({
+        "mean prior": obs.groupby(stratum)["prior"].mean(),
+        "n trained": count[1], "n untrained": count[0],
+        "earnings, trained": earnings[1], "earnings, untrained": earnings[0],
+        "gap": earnings[1] - earnings[0],
+        "prior gap": prior_mean[1] - prior_mean[0],
+    })
+    out.index.name = "stratum"
+    return out
+
+five = stratify(5)
+print(f"五个层内差距的平均值：{five['gap'].mean():.2f}")
+five.round(2)
+```
+
+看 `gap` 这一列。在每一个五分位层中，受训工人都比上一年收入相近的未受训工人挣得*更多*，多出 1.45 到 2.00 千美元。五个差距的平均值为 1.61。然而在全体工人中，受训者却少挣 4.05。两者都对，人数说明了原因。在最低的五分之一的 2,000 名工人中，1,606 人受训；在最高的五分之一的 2,000 人中，只有 232 人受训。受训者的总体均值主要是低收入者的平均，未受训者的总体均值主要是高收入者的平均。总体比较是拿 @fig-zh-strata 的左边去比右边；分层比较则是拿每个橙色点去比它旁边的蓝色点。
+
+```{python}
+#| label: fig-zh-strata
+#| fig-cap: "按上一年收入划分的五个层中，课程后的平均收入。在每一层内，受训者都挣得更多；但从总体上看他们挣得更少，因为大多数受训者在低收入层，大多数未受训者在高收入层。点的面积与工人数成正比。"
+#| fig-alt: "五对从左向右上升的点。每一对中，受训工人的点比未受训工人的点高约 1.5 到 2。受训者的点在左边大、右边小，未受训者的点正好相反。两条水平虚线标出总体均值：受训者的线低于未受训者的线。"
+fig, ax = plt.subplots(figsize=(7, 3.9))
+for _, s in five.iterrows():
+    ax.plot([s["mean prior"]] * 2,
+            [s["earnings, untrained"], s["earnings, trained"]],
+            color=INK, linewidth=1.2, zorder=1)
+    ax.annotate(f"+{s['gap']:.2f}", (s["mean prior"], s["earnings, trained"]),
+                xytext=(0, 10), textcoords="offset points", ha="center",
+                color=INK, fontsize=9)
+for column, count, colour in [("earnings, untrained", "n untrained", BLUE),
+                              ("earnings, trained", "n trained", ORANGE)]:
+    ax.scatter(five["mean prior"], five[column], s=five[count] / 6,
+               color=colour, edgecolor="white", linewidth=1.2, zorder=2)
+for value, colour, text, dy in [
+        (obs.loc[obs.training == 1, "earnings"].mean(), ORANGE,
+         "全体受训者", -11),
+        (obs.loc[obs.training == 0, "earnings"].mean(), BLUE,
+         "全体未受训者", 6)]:
+    ax.axhline(value, color=colour, linewidth=1.2, linestyle="--", zorder=0)
+    ax.annotate(f"{text}：{value:.2f}", (29.6, value), xytext=(0, dy),
+                textcoords="offset points", ha="right", color=colour,
+                fontsize=9)
+ax.set_xlim(3, 30)
+ax.set_ylim(10, 32)
+ax.set_xlabel("该层上一年的平均收入（千美元）")
+ax.set_ylabel("课程后的平均收入")
+fig.tight_layout()
+plt.show()
+```
+
+一般地，用 $x$ 标记各层，分层估计值为
+
+$$
+\sum_x \Big( E[Y \mid D = 1, X = x] - E[Y \mid D = 0, X = x] \Big) \Pr[X = x].
+$$
+
+用文字说：在每一层内取受训者与未受训者之间的差距，再以各层在总体中所占的比例为权重，对这些差距求平均。我们的五层各占工人的五分之一，所以加权平均就是简单平均。在条件可交换性下，每个层内差距就是该层的平均效应，它们的加权平均就是 ATE。
+
+得到的答案 1.61 比 $-4.05$ 好得多，但仍不到 2。表的最后一列说明了原因。在每个五分位层内，受训者上一年的收入仍低于未受训者，低 0.2 到 0.7 千美元，平均约低 0.4。五分之一的劳动力是一个很宽的区间，选择在其中继续起作用。我们构造数据时，让上一年收入每高 1 千美元，之后的收入就高 0.9，因此上一年收入少 0.4，会把每个差距拉低约 0.4，从 2 降到约 1.6。条件可交换性在上一年收入*相同*的工人中成立，而五分位层只是近似于“相同”。层分得越细，近似得越好。
+
+```{python}
+#| label: strata-finer
+strata_counts = [1, 2, 3, 5, 10, 20, 50]
+finer = {k: stratify(k) for k in strata_counts}
+ojs_define(st_grid={
+    "k": [k for k in strata_counts for _ in range(k)],
+    "x": [v for k in strata_counts for v in finer[k]["mean prior"]],
+    "m1": [v for k in strata_counts for v in finer[k]["earnings, trained"]],
+    "m0": [v for k in strata_counts for v in finer[k]["earnings, untrained"]],
+    "n1": [int(v) for k in strata_counts for v in finer[k]["n trained"]],
+    "n0": [int(v) for k in strata_counts for v in finer[k]["n untrained"]],
+})
+
+pd.DataFrame({
+    "stratified estimate": [finer[k]["gap"].mean() for k in strata_counts],
+    "smallest group": [int(finer[k][["n trained", "n untrained"]].min().min())
+                       for k in strata_counts],
+}, index=pd.Index(strata_counts, name="strata")).round(2)
+```
+
+一层等于完全不调整，返回 $-4.05$。两层（下半部分和上半部分）把它带到 0.08。十层得到 1.87，二十层得到 1.99，五十层得到 2.01。第二列是代价：分成五十层时，参与比较的最小一组只有 17 名工人，而 17 名工人的均值噪声很大。层分得越细，就是用偏差换噪声；如果混杂因素不止一个而是好几个，各组很快就会变空。第四部分的方法是做这种取舍的不同方式。
+
+::: {.interactive}
+**动手试试：更细的分层。** 选择层数。每个点代表一层：该层受训工人的平均收入减去未受训工人的平均收入，也就是 @fig-zh-strata 中竖线段的长度。读数给出分层估计值，即这些点的平均值。
+
+```{ojs}
+//| echo: false
+viewof st_k = Inputs.radio([1, 2, 3, 5, 10, 20, 50], {value: 5, label: "层数"})
+```
+
+```{ojs}
+//| echo: false
+st_rows = st_grid.k
+  .map((k, i) => ({k, x: st_grid.x[i], gap: st_grid.m1[i] - st_grid.m0[i], small: Math.min(st_grid.n1[i], st_grid.n0[i])}))
+  .filter(d => d.k === st_k)
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>层数</small><b>${st_k}</b></div>
+<div><small>分层估计值</small><b>${mean(st_rows.map(d => d.gap)).toFixed(2)}</b></div>
+<div><small>最小差距</small><b>${d3.min(st_rows, d => d.gap).toFixed(2)}</b></div>
+<div><small>最大差距</small><b>${d3.max(st_rows, d => d.gap).toFixed(2)}</b></div>
+<div><small>参与比较的最小组</small><b>${d3.min(st_rows, d => d.small)}</b></div>
+<div><small>真实效应</small><b>2.00</b></div>
+</div>`
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 44,
+  x: {domain: [0, 40], label: "该层上一年的平均收入（千美元）"},
+  y: {domain: [-5, 5], label: "层内受训者减未受训者", grid: true},
+  marks: [
+    Plot.ruleY([0]),
+    Plot.ruleY([2], {stroke: MUTED, strokeDasharray: "4 3"}),
+    Plot.ruleY([mean(st_rows.map(d => d.gap))], {stroke: ORANGE, strokeWidth: 2}),
+    Plot.ruleX(st_rows, {x: "x", y1: 0, y2: "gap", stroke: "currentColor", strokeOpacity: 0.5}),
+    Plot.dot(st_rows, {x: "x", y: "gap", r: st_k > 10 ? 3.5 : 5.5, fill: BLUE}),
+    Plot.text([{x: 39.5, y: 2, t: "真实效应"}], {x: "x", y: "y", text: "t", fill: MUTED, dy: -8, textAnchor: "end"}),
+    Plot.text([{x: 39.5, y: mean(st_rows.map(d => d.gap)), t: "分层估计值"}], {x: "x", y: "y", text: "t", fill: ORANGE, dy: 10, textAnchor: "end"})
+  ]
+})
+```
+:::
+
+只有一层时，只有一个点，位于 $-4.05$。两层时，两个点都在零附近。从十层开始，各点在上一年收入的每个水平上都沿着 2 排成一线，橙色线（它们的平均值）落到虚线上。到五十层时，各点在这条线周围散开：此时每个点都是一次比较，其中较小的一组可能不足 20 名工人。
+
+::: {.callout-note title="直观理解"}
+分层把观察数据看作一摞小实验，上一年收入的每个水平各一项，每项都有自己那枚不均匀的硬币。在其中某一项里，硬币是不公平的：对低收入者，它有 80% 的时候落在“受训”一面；对高收入者，只有 10%。但它仍然是一枚硬币。不管工人来自哪一项实验就把它们混在一起，正是这样才得出了 $-4$。
+:::
+
+## 因果图：计算机科学的语言
+
+第二种语言把假设画出来。有向无环图（directed acyclic graph，DAG）为每个变量设一个节点，并从每个原因向其结果画一条箭头。Pearl 在 1990 年代发展了这套理论，它是计算机科学中因果推断的标准语言。
+
+在我们的观察数据中，上一年收入既影响谁报名，也影响之后的收入；培训影响之后的收入：
+
+```{python}
+#| label: dag-observational
+g = sp.dag("prior -> training; prior -> earnings; training -> earnings")
+print(g.summary("training", "earnings"))
+```
+
+从 `training` 到 `earnings` 有两条路径。一条是因果路径 `training -> earnings`，也就是我们想要的效应。另一条 `training <- prior -> earnings` 是一条*后门路径*（backdoor path）：它以一支指向处理的箭头开头，携带的相关并不是培训的效应。这条路径是开放的，所以均值之差把两者混在了一起。`sp.dag` 报告说，对 `prior` 进行调整可以关闭它。
+
+@fig-zh-paths 描出了这两条路径。相关沿着路径流动，就像水在管道中流动，而且不管箭头指向哪一边。沿因果路径流动的是课程的效应 2。沿后门路径流动的则来自共同原因：上一年收入低，一方面使工人更可能接受培训，另一方面又单独地拉低了该工人之后的收入，于是受训和之后收入低会一同出现。这股流就是上一节的选择偏差 $-6$。一门毫无效果的课程没有因果路径，却仍会显示 $-6$ 的均值之差。数据报告的是两股流之和，即 $-4$。
+
+```{python}
+#| label: fig-zh-paths
+#| fig-cap: "从培训到收入的两条路径，以及调整的作用。因果路径携带效应，经过上一年收入的后门路径携带选择偏差。固定上一年收入会阻断后门路径，同时让因果路径保持开放。"
+#| fig-alt: "同一张因果图画了三遍，节点为 prior、training 和 earnings。第一幅中，从 training 到 earnings 的箭头被高亮。第二幅中，从 prior 出发、分别指向 training 和 earnings 的两支箭头被高亮。第三幅中，prior 被画在方框里，它的两支箭头变成灰色虚线，从 training 到 earnings 的箭头被高亮。"
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+
+FAINT = "#c9ccd3"
+nodes = {"prior": (0.5, 0.85), "training": (0.08, 0.1), "earnings": (0.92, 0.1)}
+
+def draw_graph(ax, title, note, styles, boxed=False):
+    ax.set_xlim(-0.16, 1.16)
+    ax.set_ylim(-0.32, 1.08)
+    ax.axis("off")
+    ax.set_title(title, fontsize=10, loc="left", color=INK)
+    for (a, b), (colour, width, dash) in styles.items():
+        ax.add_patch(FancyArrowPatch(
+            nodes[a], nodes[b], arrowstyle="-|>", mutation_scale=14,
+            color=colour, linewidth=width, linestyle=dash,
+            shrinkA=19, shrinkB=19))
+    for name, (x, y) in nodes.items():
+        square = boxed and name == "prior"
+        ax.add_patch(FancyBboxPatch(
+            (x - 0.16, y - 0.085), 0.32, 0.17,
+            boxstyle="square,pad=0.01" if square else "round,pad=0.01,rounding_size=0.08",
+            facecolor="white", edgecolor=INK if square else "#bbbbbb",
+            linewidth=1.6 if square else 1))
+        ax.text(x, y, name, ha="center", va="center", fontsize=9, color=INK)
+    ax.text(0.5, -0.2, note, ha="center", va="center", fontsize=9, color=MUTED)
+
+fig, axes = plt.subplots(1, 3, figsize=(7.8, 2.9))
+draw_graph(axes[0], "因果路径", "携带效应 2", {
+    ("prior", "training"): (FAINT, 1.2, "-"),
+    ("prior", "earnings"): (FAINT, 1.2, "-"),
+    ("training", "earnings"): (BLUE, 2.6, "-")})
+draw_graph(axes[1], "后门路径，开放", "携带选择偏差 −6", {
+    ("prior", "training"): (ORANGE, 2.6, "-"),
+    ("prior", "earnings"): (ORANGE, 2.6, "-"),
+    ("training", "earnings"): (FAINT, 1.2, "-")})
+draw_graph(axes[2], "对 prior 进行调整", "后门路径被阻断", {
+    ("prior", "training"): (MUTED, 1.2, (0, (3, 2))),
+    ("prior", "earnings"): (MUTED, 1.2, (0, (3, 2))),
+    ("training", "earnings"): (BLUE, 2.6, "-")}, boxed=True)
+fig.tight_layout()
+plt.show()
+```
+
+对 `prior` 进行调整，意思是比较上一年收入相同的工人，这正是上一节分层所做的事。在这样的工人中，上一年收入没有变化，而一个不变化的变量无法让另外两个变量一同变动。管道在它的中间节点处被关闭了。因果图用方框标记被调整的变量，如第三幅图所示。调整并不移动箭头：上一年收入仍然影响报名，我们只是安排了比较的方式，使这一点不再起作用。
+
+随机分配则会改变图本身。如果由硬币决定谁接受培训，上一年收入就不再影响培训，从 `prior` 指向 `training` 的箭头也就消失了。`do` 方法实现了这一改变：
+
+```{python}
+#| label: dag-randomized
+g_rct = g.do("training")
+print(g_rct.summary("training", "earnings"))
+```
+
+只剩下因果路径，调整集为空：不需要对任何变量进行调整。@fig-zh-dags 展示了这两张图。
+
+```{python}
+#| label: fig-zh-dags
+#| fig-cap: "同一个问题画成两张图。随机分配删去所有指向处理的箭头。"
+#| fig-alt: "两张因果图。左图中，上一年收入同时指向培训和收入，培训指向收入。右图中，没有从上一年收入指向培训的箭头。"
+positions = {"prior": (0.5, 0.9), "training": (0.0, 0.0), "earnings": (1.0, 0.0)}
+fig, axes = plt.subplots(1, 2, figsize=(9.5, 3.8))
+g.plot("training", "earnings", positions=positions, ax=axes[0],
+       title="工人自己选择", node_size=0.26, font_size=8)
+g_rct.plot("training", "earnings", positions=positions, ax=axes[1],
+           title="抛硬币决定", node_size=0.26, font_size=8)
+plt.show()
+```
+
+因果图用一幅图说出了条件可交换性用一个公式所说的内容。对这张图而言，“对 `prior` 进行调整会关闭所有后门路径”与“$(Y(1), Y(0)) \perp D \mid \text{prior}$”是同一个论断。因果图额外提供的，是它显示了这一论断*为什么*可能不成立。如果还有第二个我们没有测量的共同原因，比如动机，那就会有第二条后门路径，而且无法关闭它：
+
+```{python}
+#| label: dag-unmeasured
+g_u = sp.dag("prior -> training; prior -> earnings; training -> earnings; "
+             "motivation -> training; motivation -> earnings",
+             latent=["motivation"])
+print("调整集：", g_u.adjustment_sets("training", "earnings"))
+```
+
+列表是空的。在这张图中，没有任何一组已测变量能识别效应。在随机分配的图中，动机无关紧要，因为硬币并不取决于它。这是实验最根本的优势：它能平衡没有人测量过的东西。
+
+### 未测量的共同原因对估计值有什么影响
+
+为了看清问题有多大，我们把动机加入模拟。每名工人得到一个均值为 0、标准差为 1 的动机得分。旋钮 $\gamma$ 设定它的重要程度：动机高一个单位的工人，无论是否参加课程，都多挣 $3\gamma$ 千美元，并且更可能报名。课程的效应保持为 2。$\gamma = 0$ 时，这就是本章的数据，只是重新抽取了报名情况。对每个 $\gamma$，我们计算四个估计值：不调整、对上一年收入调整、对上一年收入和动机调整，以及实验。第三个估计值是没有测量动机的分析者无法得到的；我们之所以计算它，是因为我们能算。
+
+```{python}
+#| label: unmeasured
+rng_m = np.random.default_rng(5)
+motivation = rng_m.normal(0, 1, n)
+u_m = rng_m.uniform(size=n)                    # 每名工人一个固定的随机数
+
+def coef_on_training(y, d, *controls):
+    X = np.column_stack([np.ones(n), d, *controls])
+    return np.linalg.lstsq(X, y, rcond=None)[0][1]
+
+def with_motivation(gamma):
+    extra = 3 * gamma * motivation             # 同时加到两个潜在结果上
+    p = 0.1 + 0.8 / (1 + np.exp((prior - 12) / 3 - gamma * motivation))
+    d = (u_m < p).astype(int)
+    y = np.where(d == 1, y1, y0) + extra
+    y_coin = np.where(coin == 1, y1, y0) + extra
+    return {"gamma": gamma,
+            "unadjusted": coef_on_training(y, d),
+            "adjusted for prior": coef_on_training(y, d, prior),
+            "adjusted for prior and motivation":
+                coef_on_training(y, d, prior, motivation),
+            "experiment": coef_on_training(y_coin, coin)}
+
+hidden = pd.DataFrame([with_motivation(g) for g in np.linspace(0, 1, 11)])
+hidden[hidden["gamma"].round(1).isin([0, 0.5, 1])].round(2)
+```
+
+```{python}
+#| label: fig-zh-unmeasured
+#| fig-cap: "随着未测量的共同原因（动机）变强，课程效应的四个估计值。真实效应始终为 2。只有当动机无关紧要时，对上一年收入进行调整才是对的。"
+#| fig-alt: "一幅折线图。横轴是动机的强度，从 0 到 1。实验估计值以及同时对上一年收入和动机调整的估计值都停留在 2 附近。只对上一年收入调整的估计值从 2 附近开始，稳步上升。未调整的估计值从负 4 附近开始，也在上升。"
+fig, ax = plt.subplots(figsize=(7, 3.6))
+for column, colour, style, text, dy in [
+        ("unadjusted", INK, "-", "未调整", -12),
+        ("adjusted for prior", BLUE, "-", "对上一年收入调整", 26),
+        ("adjusted for prior and motivation", MUTED, "--",
+         "对上一年收入和动机调整", -12),
+        ("experiment", GREEN, "-", "实验", 6)]:
+    ax.plot(hidden["gamma"], hidden[column], color=colour, linewidth=2,
+            linestyle=style)
+    at = 5 if column != "experiment" else 1
+    ax.annotate(text, (hidden["gamma"][at], hidden[column][at]),
+                xytext=(0, dy), textcoords="offset points", color=colour,
+                fontsize=9, ha="left" if column == "experiment" else "center")
+ax.axhline(2, color=MUTED, linewidth=0.8, linestyle=":")
+ax.set_xlabel("未测量的共同原因的强度 γ")
+ax.set_ylabel("课程效应的估计值")
+ax.set_xlim(0, 1)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-unmeasured 画出了这四个估计值。看蓝色线，它是手头有上一年收入数据的分析者会报告的估计值。它从 1.96 开始，在 $\gamma = 0.5$ 时升到 2.37，在 $\gamma = 1$ 时升到 3.55，接近真实效应的两倍。有动机的工人报名更多、挣得也更多，调整后的比较把他们的动机算到了课程头上。在这个过程中，分析者的输出没有任何变化：同样的回归、同样的调整集、和以前一样小的标准误。虚线表明问题不在方法本身：只要补上缺失的变量，它就返回 2。绿色线从来不需要这个变量：实验估计值始终在 2.0 到 2.2 之间。
+
+## 目标试验：流行病学的语言
+
+第三种语言是一份方案。在问数据说了什么之前，先写下能回答这个问题的随机试验。这就是*目标试验*（target trial），这一术语来自 Hernán 和 Robins。一份方案有一组固定的组成部分，每一部分都堵住一种自欺的途径。
+
+```{python}
+#| label: protocol
+protocol = sp.target_trial_protocol(
+    eligibility="18 至 55 岁的失业成年人，上一年未参加培训",
+    treatment_strategies=["参加培训课程", "不参加"],
+    assignment="randomization",
+    time_zero="申请日期",
+    followup_end="申请后 12 个月",
+    outcome="随访 12 个月内的收入",
+    causal_contrast="ITT",
+    analysis_plan="两组之间的平均收入之差",
+)
+print(protocol.summary())
+```
+
+每一行都回答了一个含糊的研究会悬而未决的问题。
+
+- **纳入标准**（eligibility）说明结果是关于谁的。它由开始时对一个人已知的信息确定，绝不取决于此后发生在他身上的事。
+- **处理策略**（treatment strategies）说明拿什么与什么作比较。“培训”不是一种策略；“申请时报名参加这门课程”和“不报名”才是。
+- **分配**（assignment）说明人们如何被归入某一种策略。前两种语言讨论的正是这一行。
+- **零时点**（time zero）说明时钟从何时开始。在试验中，核查纳入标准、分配策略和开始随访发生在同一时刻。
+- **随访**（follow-up）和**结果**（outcome）说明测量什么、在多长时间内测量，并且对两组以同样的方式测量。
+- **因果对比**（causal contrast）说明想要的是哪一种比较。ITT 代表*意向性治疗*（intention to treat）：按照人们被分配到的策略来比较，无论他们是否遵从。[第 8 章](../chapters/08-broken-experiments.qmd)解释其原因。
+- **分析计划**（analysis plan）说明如何估计这一对比，它要在看到数据之前写好。
+
+@fig-zh-trial-timeline 把我们这项试验的各个组成部分排在一条时间轴上。
+
+```{python}
+#| label: fig-zh-trial-timeline
+#| fig-cap: "培训课程的目标试验。纳入标准在零时点之前确定，分配发生在零时点，两组都被随访相同的 12 个月。"
+#| fig-alt: "一条以月为单位的时间轴。第 0 个月之前的阴影带标为纳入标准。第 0 个月处的竖线标为零时点、申请日期，并注明由硬币决定分配。两支平行箭头从第 0 个月延伸到第 12 个月，一支代表报名的工人，一支代表未报名的工人。第 12 个月处的括号标出结果（12 个月内的收入）以及两组之间的对比。"
+fig, ax = plt.subplots(figsize=(7.6, 3.5))
+ax.axvspan(-7, 0, color="#eef0f4", linewidth=0)
+ax.axvline(0, color=INK, linewidth=1.5)
+ax.text(-3.5, 0.5, "纳入标准\n失业，\n18 至 55 岁，\n上一年未参加\n培训",
+        ha="center", va="center", color=INK, fontsize=9)
+ax.text(0.25, 1.58, "零时点：申请日期", ha="left",
+        va="bottom", color=INK, fontsize=9.5, fontweight="bold")
+ax.text(0.25, 0.5, "分配：\n抛硬币", ha="left", va="center", color=INK,
+        fontsize=9)
+for y, colour, text in [(1.05, ORANGE, "策略 1：参加课程"),
+                        (-0.05, BLUE, "策略 2：不参加")]:
+    ax.annotate("", (12, y), (0, y),
+                arrowprops=dict(arrowstyle="-|>", color=colour, linewidth=3,
+                                shrinkA=0, shrinkB=0, mutation_scale=16))
+    ax.text(6.3, y + 0.1, text, ha="center", va="bottom", color=colour,
+            fontsize=9.5)
+ax.text(6.3, 0.5, "随访：12 个月", ha="center", va="center",
+        color=MUTED, fontsize=9)
+ax.plot([12.4, 12.7, 12.7, 12.4], [1.05, 1.05, -0.05, -0.05], color=INK,
+        linewidth=1.2)
+ax.text(13.0, 0.5, "结果\n12 个月内\n的收入\n\n对比\n两组之间的\n均值之差\n（ITT）",
+        ha="left", va="center", color=INK, fontsize=9)
+ax.set_xlim(-7, 17.5)
+ax.set_ylim(-0.6, 1.9)
+ax.set_yticks([])
+ax.set_xticks([-6, 0, 6, 12])
+ax.set_xlabel("自申请起的月数")
+ax.spines["left"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+零时点左边的一切，都可以用来决定谁进入研究，并在仿效（emulation）中决定对什么进行调整；零时点右边的任何东西都不可以。上一年收入位于左边，所以允许对它进行调整。随访第 3 个月的收入位于右边，它部分是课程的结果，对它进行调整会把我们想要测量的效应去掉一部分。
+
+用观察数据，我们无法开展这项试验。我们只能*仿效*（emulate）它：逐行检查方案，说明数据用什么来代替每一个组成部分。
+
+| 组成部分 | 目标试验 | 用观察数据仿效 |
+|---|---|---|
+| 纳入标准 | 18 至 55 岁的失业成年人 | 相同，依据零时点的记录来判断 |
+| 策略 | 参加课程；不参加 | 相同，依据记录 |
+| 分配 | 抛硬币 | 工人自己选择。我们假设在上一年收入相同的工人中，这种选择等同于随机 |
+| 零时点 | 申请日期 | 每名工人有资格申请的日期 |
+| 结果 | 此后 12 个月内的收入 | 相同 |
+| 对比 | 平均收入，参加者对比未参加者 | 相同，在对上一年收入进行调整之后 |
+
+六行中有五行可以照搬。分配这一行不行，假设就落在这里。“在上一年收入相同的工人中等同于随机”，又一次是条件可交换性。
+
+其他各行的重要性，超出了这个小例子所显示的程度。在真实研究中，许多错误来自处理组与未处理组的零时点不一致，或者来自用处理开始之后才发生的事情来界定纳入标准。一份写成文字的方案能让这些错误暴露出来。[第 10 章](../chapters/10-target-trial.qmd)会深入讨论这一点。
+
+## 同一个问题的三种写法
+
+三种语言描述的是同一个假设。
+
+| | 潜在结果 | 因果图 | 目标试验 |
+|---|---|---|---|
+| 效应 | $E[Y(1) - Y(0)]$ | $do(\text{training})$ 对收入的效应 | 两组之间的对比 |
+| 实验 | $(Y(1), Y(0)) \perp D$ | 没有指向处理的箭头 | 用抛硬币分配 |
+| 观察研究 | $(Y(1), Y(0)) \perp D \mid X$ | $X$ 关闭所有后门路径 | 给定 $X$ 时，分配等同于随机 |
+| 如何失败 | 选择偏差 | 存在开放的后门路径 | 对分配的仿效失败 |
+| 最擅长 | 定义估计目标、推导估计量 | 选择对什么调整、不对什么调整 | 正确设定纳入标准和零时点 |
+
+每种语言都有自己最擅长的任务，本书三种都用。潜在结果定义要估计的是什么；因果图决定对哪些变量进行调整；方案确定谁进入研究、时钟从何时开始。
+
+StatsPAI 让你只需声明一次问题，并说明你所主张的研究设计，它就会返回该设计所需要的假设。
+
+```{python}
+#| label: causal-question
+question = sp.causal_question(
+    "training", "earnings", data=obs,
+    population="失业成年人",
+    estimand="ATE",
+    design="selection_on_observables",
+    covariates=["prior"],
+)
+plan = question.identify()
+print("估计量：", plan.estimator)
+print("假设：")
+for a in plan.assumptions:
+    print("  -", a)
+```
+
+这份计划给出了一个估计量（[第 16 章](../chapters/16-doubly-robust.qmd)会讲到它）和三条假设。第一条就是本章一直在讨论的那条。另外两条是正值性（positivity）和无干扰（no interference）。正值性是说，每一类工人都有一定的机会接受培训，也有一定的机会不接受培训；无干扰是说，一名工人接受培训不会改变另一名工人的收入。[第 4 章](../chapters/04-potential-outcomes.qmd)会再讨论这两条。
+
+正值性可以从 @fig-zh-enrol-rule 中读出来。在自己选择的情形下，报名概率从接近 0.9 降到 0.1，始终不会达到 0 或 1，所以在上一年收入的每个水平上，都有受训和未受训的工人可供比较。如果上一年收入超过 3 万美元的工人从不报名，那么 @fig-zh-strata 右侧的各层中就不会有橙色点，再多的数据也说不出课程对高收入者有什么作用。
+
+## 本书的规则：每个估计值都与实验比较
+
+模拟给了我们真实观察研究所缺少的东西：对同一批人做的实验。@fig-zh-benchmark 把三个估计值放在真实效应旁边：观察数据中未经调整的比较、在回归中对上一年收入进行调整后的同一比较，以及实验。
+
+```{python}
+#| label: fig-zh-benchmark
+#| fig-cap: "同一效应的三个估计值，附 95% 置信区间。模拟数据；真实效应为 2。"
+#| fig-alt: "一幅包含三个估计值的点图。未经调整的观察数据估计值在负 4 附近。经过调整的观察数据估计值和实验估计值都在真实效应 2 附近。"
+adjusted = sp.regress("earnings ~ training + prior", obs, robust="hc2")
+rows = [("观察数据，未调整", by_choice),
+        ("观察数据，对上一年收入调整", adjusted),
+        ("实验", by_coin)]
+
+fig, ax = plt.subplots(figsize=(8, 2.6))
+for i, (label, res) in enumerate(rows):
+    est = res.params["training"]
+    lo, hi = res.conf_int().loc["training"]
+    ax.plot([lo, hi], [i, i], color=BLUE, linewidth=2)
+    ax.plot(est, i, "o", color=BLUE, markersize=8,
+            markeredgecolor="white", markeredgewidth=2)
+    ax.annotate(f"{est:.2f}", (lo, i), xytext=(-8, 0),
+                textcoords="offset points", ha="right", va="center", color=INK)
+truth = (y1 - y0).mean()
+ax.axvline(truth, color=MUTED, linewidth=1, linestyle="--")
+ax.annotate("真实效应", (truth, -0.75), xytext=(6, 0),
+            textcoords="offset points", ha="left", va="center", color=MUTED)
+ax.set_xlim(-6.2, 3.6)
+ax.set_yticks(range(len(rows)), [r[0] for r in rows], color=INK)
+ax.set_ylim(len(rows) - 0.4, -1.0)
+ax.set_xlabel("课程对收入的效应估计值（千美元）")
+ax.tick_params(axis="y", length=0)
+fig.tight_layout()
+plt.show()
+```
+
+对上一年收入进行调整，把 $-4$ 变成了约 1.9，接近真实效应，也接近实验结果。它在这里之所以有效，是因为我们构造数据时，让上一年收入成为受训工人与未受训工人之间存在差异的唯一原因。对真实数据，没有人会给你这样的保证；如果旁边没有实验，我们也无法区分第一个估计值和第二个估计值孰对孰错。
+
+回归做的事情与 @fig-zh-strata 中的分层相同，只不过用一把尺子代替了分箱。它为收入随上一年收入的上升拟合一条直线，并把课程的效应读作受训者那条线与未受训者那条线之间的垂直距离。前面分很多层的交互图显示，在上一年收入的每个水平上，差距都约为 2。回归假定所有水平上的差距都相同，并估计这个差距。它的估计值 1.93 介于十层和二十层的答案之间。这里用直线是对的，因为我们把收入构造成了上一年收入的线性函数。当真实关系是弯曲的时候，直线只能部分地对上一年收入进行调整，[第 16 章](../chapters/16-doubly-robust.qmd)会讨论不依赖这一点的估计量。
+
+@fig-zh-benchmark 中调整后的区间也比实验的区间更窄。上一年收入解释了之后收入的大部分变异，去掉这部分变异的比较噪声更小。实验也可以使用同样的手段，[第 6 章](../chapters/06-regression-in-experiments.qmd)会说明怎么做。
+
+这种比较就是本书的规则。对后面各章中的每一种研究设计，我们都做三件事。
+
+1. **说出目标试验。** 每种方法都在代替某一项实验。匹配代替的是在相似人群的组内进行随机分配的实验。工具变量代替的是这样一种实验：鼓励人们接受处理，但并非所有人都遵从。断点回归代替的是对处在临界值附近的人进行的实验。交错双重差分代替的是一项随机决定各地区何时开始处理的试验。
+2. **说明用什么代替随机分配。** 每种设计都用一条假设代替硬币：条件可交换性、排他性约束、临界值处的连续性、平行趋势。我们会说明这条假设是什么、它为什么可能不成立，以及数据中有哪些信息与它有关。
+3. **与实验基准作比较。** 如果针对同一问题存在实验，我们就作比较。[第 13 章](../chapters/13-experimental-benchmark.qmd)的职业培训数据附带一项真实的随机评估，有好几章会回到这份数据。如果不存在这样的实验，我们就模拟一份效应已知、处理以两种方式分配的数据，就像本章这样。
+
+正因为如此，本书先讲实验，而且讲得很完整。第二部分的各章并不是观察方法之前的热身，而是建立起衡量观察方法的标准。回归首次出现在那里，是作为分析实验的工具；工具变量也首次出现在那里，是作为对存在不依从的实验的分析。
+
+## 本书为谁而写，以及如何阅读
+
+本书写给用数据回答因果问题的人：经济学家，流行病学和公共卫生研究者，政治学者，以及开展或分析实验的数据科学家。本书假定读者学过一门统计学入门课程，并有一些使用回归的经验。本书不假定读者会 Python。如果你使用 Stata，StatsPAI 代码旁边给出的 Stata 命令可以供你对照，[附录 A](../chapters/A-translation-table.qmd)列出了所有命令的对应关系。
+
+**代码。** 每项分析都用 Python 和 StatsPAI 运行，页面上的输出就是其上方代码的输出。凡是 Stata 有对应命令的地方，第二个标签页会给出它，正如本章第一节那样。[第 3 章](03-first-analysis.qmd)用两者各跑一个模型，并逐位比较结果。
+
+**智能体。** 本书中的工作既可以手工完成，也可以通过指挥 Claude Code 或 Codex 这样的编程智能体完成。每个研究设计章节都有一节请智能体做分析，并考察智能体在该设计上会在哪里出错。如果把观察数据交给智能体，请它求“培训对收入的效应”，它会毫无异议地给出本章的 $-4$。本书讲授的计量经济学，能让你提出更好的问题，并检查得到的答案。[第 2 章](02-setup.qmd)介绍如何配置这些工具。
+
+**阅读顺序。** 第一至第三部分是基础，最好按顺序阅读。之后，关于调整的部分（第四部分）、关于自然实验的部分（第五部分）和关于随时间变化的处理的部分（第六部分）可以按任意顺序阅读。第八部分讨论模型设定搜索、复现以及与智能体协作，读完第一部分之后随时都可以阅读。
+
+## 小结
+
+- 因果效应比较的是同一批人的两个潜在结果，而两者中永远只有一个能被观测到。
+- 均值之差等于处理组效应加上选择偏差。随机分配使选择偏差在平均意义上为零。
+- 潜在结果、因果图和目标试验，是写下同一个关于处理如何分配的假设的三种方式。
+- 只有当调整变量涵盖了处理组与未处理组之间存在差异的所有原因时，调整才能恢复效应。数据无法证实这一点。
+- 在本书中，每一种研究设计都要说出它的目标试验，说明用什么代替随机分配，并与实验基准作比较。

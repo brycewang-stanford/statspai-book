@@ -1,0 +1,809 @@
+---
+lang: zh
+zh-source: "b7de0f6"
+---
+
+# 第 2 章　环境配置：StatsPAI、Stata 与编程智能体 {#sec-zh-setup .unnumbered}
+
+[English](../chapters/02-setup.qmd) | **简体中文**
+
+本章配置本书用到的工具。只有第一节是必需的：一个装有 StatsPAI 的 Python
+环境就能运行书中的全部分析。Stata 面向想跟着 Stata 代码操作、或想用它核对结果的读者。编程智能体用于各章中的智能体小节。
+
+| 你想要 | 你需要 | 小节 |
+|---|---|---|
+| 运行本书中的代码 | Python 和 StatsPAI | 第 1 节 |
+| 同时运行 Stata 代码 | Stata，以及可选的 `stata-code` | 第 2 节 |
+| 让智能体来做分析 | Claude Code 或 Codex，以及 StatsPAI MCP 服务器 | 第 3、4 节 |
+| 让智能体协助撰写论文 | AERS 技能 | 第 4 节 |
+| 维护一个可以复现的项目 | 项目结构、项目指令和版本控制 | 第 5、6 节 |
+
+命令会随版本更新而变化。下面的命令是用 StatsPAI 1.49.0、Claude Code 2.1 和
+Codex CLI 0.164 运行的。如果它们与你看到的不一致，以工具自己的 `--help` 为准。
+
+@fig-zh-setup-architecture 展示了全部安装完成后各部分如何配合。你输入一个请求。编程智能体是你电脑上的一个程序，它把请求发送给语言模型，取回关于下一步操作的提议。智能体用两种方式之一执行这个操作：直接处理项目文件夹；或者调用服务器上的工具——服务器是你电脑上的第二个程序，它运行 StatsPAI 函数或 Stata。除了模型，所有方框都在你的电脑上。
+
+```{python}
+#| label: setup
+#| echo: false
+import json
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+
+def dg_box(ax, x, y, w, h, text, edge=INK, face="white", size=8.5, style="-"):
+    ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0,rounding_size=0.12",
+                                fc=face, ec=edge, lw=1.2, ls=style))
+    ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", color=INK, fontsize=size)
+
+def dg_arrow(ax, p0, p1, text=None, colour=MUTED, both=False, dx=0.0, dy=0.12, ha="center"):
+    ax.annotate("", xy=p1, xytext=p0,
+                arrowprops=dict(arrowstyle="<|-|>" if both else "-|>", color=colour, lw=1.3,
+                                shrinkA=2, shrinkB=2))
+    if text:
+        ax.text((p0[0] + p1[0]) / 2 + dx, (p0[1] + p1[1]) / 2 + dy, text,
+                ha=ha, va="center", color=colour, fontsize=8)
+```
+
+```{python}
+#| label: fig-zh-setup-architecture
+#| echo: false
+#| fig-cap: "本章安装的各个部分，以及它们之间如何通信。智能体只能通过各自的服务器（蓝色）调用 StatsPAI 和 Stata，而对项目文件夹则直接操作（橙色）。"
+#| fig-alt: "方框图。你向编程智能体发送提示词。智能体与语言模型交换上下文和回复，语言模型位于服务商的服务器上，在你的电脑之外。在你的电脑上，智能体调用 StatsPAI MCP 服务器上的工具，该服务器运行 StatsPAI 函数；智能体还调用 stata-code MCP 服务器上的工具，该服务器运行 Stata。智能体也直接读取、编辑和运行项目文件夹中的文件。StatsPAI 和 Stata 从项目文件夹读取数据。"
+fig, ax = plt.subplots(figsize=(7.2, 3.9))
+ax.set_xlim(0, 10); ax.set_ylim(0, 5.3); ax.axis("off")
+
+dg_box(ax, 1.7, 0.15, 8.25, 3.9, "", edge="#bbbbbb", face="#f6f7f9", style="--")
+ax.text(9.8, 3.92, "你的电脑", color=MUTED, fontsize=8.5, va="top", ha="right")
+
+dg_box(ax, 0.05, 1.95, 0.9, 0.8, "你")
+dg_box(ax, 2.1, 1.85, 1.7, 1.0, "编程智能体\nClaude Code\n或 Codex", face="#e4effc", edge=BLUE)
+dg_box(ax, 1.8, 4.45, 2.3, 0.75, "语言模型\n（服务商的服务器）")
+dg_box(ax, 4.9, 2.95, 1.9, 0.7, "StatsPAI\nMCP 服务器", edge=BLUE)
+dg_box(ax, 7.4, 2.95, 2.2, 0.7, "StatsPAI 函数\n（位于 .venv）", edge=BLUE)
+dg_box(ax, 4.9, 1.85, 1.9, 0.7, "stata-code\nMCP 服务器", edge=BLUE)
+dg_box(ax, 7.4, 1.85, 1.2, 0.7, "Stata", edge=BLUE)
+dg_box(ax, 4.9, 0.45, 4.7, 0.8, "项目文件夹：数据、代码、输出", edge=ORANGE, face="#fdeee6")
+
+dg_arrow(ax, (0.95, 2.35), (2.1, 2.35), "提示词", dy=0.17)
+dg_arrow(ax, (2.95, 2.85), (2.95, 4.45), "上下文、\n回复", both=True, dx=0.12, dy=-0.2, ha="left")
+dg_arrow(ax, (3.8, 2.6), (4.9, 3.3), "工具调用", colour=BLUE, dx=-0.25, dy=0.2)
+dg_arrow(ax, (3.8, 2.2), (4.9, 2.2), "工具调用", colour=BLUE, dy=0.15)
+dg_arrow(ax, (6.8, 3.3), (7.4, 3.3), colour=BLUE)
+dg_arrow(ax, (6.8, 2.2), (7.4, 2.2), colour=BLUE)
+dg_arrow(ax, (3.3, 1.85), (4.9, 0.85), "读取、编辑、运行", colour=ORANGE, dx=-0.6, dy=-0.25)
+dg_arrow(ax, (8.0, 1.85), (8.0, 1.25), colour=MUTED)
+dg_arrow(ax, (9.1, 2.95), (9.1, 1.25), "读取\n数据", colour=MUTED, dx=0.1, dy=0.0, ha="left")
+plt.show()
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, BLUE, ORANGE, MUTED } from "../theme/widgets.js"
+```
+
+## 装有 StatsPAI 的 Python 环境
+
+**环境**（environment）是一个文件夹，这里是 `.venv`，其中装有一个 Python
+解释器以及为它安装的软件包。用 `.venv/bin/python` 运行的代码只能看到这些软件包，看不到别的。
+
+没有虚拟环境时，机器上的所有项目共用一套软件包；为新项目升级 StatsPAI，就会改变旧论文所依赖的软件，而旧论文的文件夹里不会留下任何痕迹。
+
+给每个项目建立单独的环境，这样构建它时所用的版本就固定了下来。使用
+[uv](https://docs.astral.sh/uv/)：
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python "statspai==1.49.0" jupyter matplotlib
+```
+
+使用 Python 自带的 `venv` 和 `pip`：
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install "statspai==1.49.0" jupyter matplotlib
+```
+
+在 Windows 上，解释器是 `.venv\Scripts\python.exe`。
+
+固定版本号 `statspai==1.49.0` 是有意为之。论文中的估计值应当与产生它的软件版本绑定在一起。
+
+在 shell 中检查安装：
+
+```bash
+.venv/bin/statspai doctor
+```
+
+```text
+StatsPAI doctor
+  StatsPAI        1.49.0  (installed package)
+  location        /path/to/project/.venv/lib/python3.12/site-packages/statspai
+  interpreter     /path/to/project/.venv/bin/python
+  Python          3.12.11 (CPython, macOS-26.6.2-arm64-arm-64bit)
+  environment     venv  sys.prefix=/path/to/project/.venv
+  ...
+  Rscript         /usr/local/bin/Rscript (4.5.2)
+  Stata           /Applications/Stata/StataMP.app/Contents/MacOS/stata-mp
+```
+
+`doctor` 报告当前是哪个 StatsPAI、哪个 Python，以及是否在机器上找到了 R 和
+Stata。它还会列出你的路径（PATH）上的其他 Python 解释器，以及每个解释器中的 StatsPAI
+版本。一个常见的困惑来源是：旧版 StatsPAI 装在另一个解释器里，而那并不是你以为自己正在使用的解释器；这份列表能把这种情况暴露出来。
+
+然后在 Python 中检查。
+
+```{python}
+#| label: version
+import statspai as sp
+
+print(sp.__version__)
+```
+
+StatsPAI 有一千多个函数，没有人记得住它们的名字。有三个函数可以帮你找到它们。`sp.search_functions`
+按关键词搜索。
+
+```{python}
+#| label: search
+for f in sp.search_functions("regression discontinuity")[:5]:
+    print(f"{f['name']:<12} {f['validation_status']:<10} {f['description'][:58]}")
+```
+
+每个函数都带有一个验证状态。`certified` 表示其结果已与另一种语言或已发表的参考结果核对过。`sp.help`
+先打印验证状态，再往下给出支持这一状态的证据以及参数说明。前几行是：
+
+```{python}
+#| label: help
+print("\n".join(str(sp.help("regress")).splitlines()[:5]))
+```
+
+`sp.describe_function` 和 `sp.function_schema` 以数据形式返回同样的信息。智能体正是通过读取它们来学习如何调用一个函数。
+
+```{python}
+#| label: schema
+schema = sp.function_schema("regress")
+print(schema["description"])
+print(list(schema["parameters"]["properties"])[:8])
+```
+
+## 在 Python 旁边使用 Stata：stata-code
+
+如果你使用 Stata，跟着本书的 Stata 代码操作不需要任何额外准备：把代码复制到 do
+文件中即可。要把数据从 Python 传给 Stata，用
+`df.to_stata("file.dta", write_index=False)` 写出一个 `.dta` 文件。
+
+[stata-code](https://github.com/brycewang-stanford/stata-code) 把 Stata
+接入这套环境的其余部分。它是一个采用 MIT 许可的 Python 软件包，运行 Stata
+代码并以结构化形式返回结果：`r()` 和 `e()` 中的标量和矩阵、日志、图形，以及带类型的错误。它需要
+Python 3.10 或更高版本，以及同一台机器上一份有授权的 Stata：对于 Stata 17
+及以上版本，它通过 Stata 自带的 `pystata` 在内存中驱动 Stata；对于 Stata 13
+及以上版本，则通过批处理后端运行。
+
+```bash
+uv pip install --python .venv/bin/python "stata-code[mcp,kernel]"
+```
+
+结构化形式正是使用它的理由。Stata 的日志是排版给人看的文本。智能体如果能按名称、以全精度取得存储的数值，就能把
+Stata 的估计值和 StatsPAI 的估计值当作两个数字来比较。
+
+它在本书中有三种用途。
+
+- **Jupyter 内核。** `stata-code-kernel install --user` 注册一个名为 Stata
+  的内核，这样笔记本的单元格里就可以写 Stata 命令。
+- **命令行。** `stata-code run` 执行一个 do 文件并打印结构化结果。
+- **MCP 服务器** `stata-code-mcp`，它让编程智能体可以运行 Stata。第 4
+  节会连接它。
+
+默认情况下，`stata-code` 拒绝执行会离开 Stata 或删除文件的命令，例如
+`shell`、`erase` 和 `rm`。这是为无人值守运行的智能体设置的一道防护。它不是沙箱，并且可以通过软件包
+README 中说明的环境变量加以修改。
+
+## Claude Code 与 Codex
+
+编程智能体是这样一种程序：在语言模型的指挥下，它循环地读取你的文件、运行命令、编辑代码，直到完成任务。本书使用其中两种。
+
+- **Claude Code**，来自 Anthropic。安装方法见
+  <https://code.claude.com/docs/en/setup>。在 macOS 和 Linux 上，文档给出的命令是
+  `curl -fsSL https://claude.ai/install.sh | bash`。
+- **Codex**，来自 OpenAI。安装方法见
+  <https://github.com/openai/codex>。
+
+检查它们能否运行：
+
+```bash
+claude --version
+codex --version
+```
+
+### 智能体运行的循环
+
+语言模型只产生文本。智能体是包在模型外面、把文本变成行动的程序。一轮循环如下。
+
+1. 智能体把**上下文**发送给模型：你的请求、项目指令、它的各个工具的描述，以及本次会话中到目前为止读过和做过的一切。
+2. 模型回复一个给你的答案，或者一个操作：读取这个文件、运行这条命令、用这些参数调用这个工具。
+3. 智能体检查这个操作是否被允许；如果不允许，就询问你。
+4. 智能体执行这个操作，并把结果加入上下文。
+
+然后回到第 1 步。由此可以得出两个推论。模型对你的项目的了解，仅限于上下文中的内容；而上下文中的一切都会发送给模型的服务商。如果智能体读取了一个数据文件，或者某个工具返回了其中的若干行，这些行就会被发送出去。处理保密数据时，先查清你的数据使用协议允许做什么。
+
+### 两种智能体的共同点
+
+就本书的用途而言，两者的工作方式相同。你在一个项目文件夹中启动智能体，它处理该文件夹中的文件。两者都会读取一个项目指令文件，都可以通过模型上下文协议（Model
+Context Protocol，MCP）获得工具，也都会在执行你尚未允许的操作之前先询问你。本书中的示例是用
+Claude Code 运行的；Codex 有不同之处时，正文会加以说明。
+
+没有工具的智能体照样可以做计量经济学。它凭记忆写出 Python 或 Stata
+代码并运行。问题在于，你每次都得审查从零写出的代码，包括那些很容易出细微错误的部分：方差估计量、带宽、对照组。下一节的配置给智能体提供经过测试的函数来调用，这样你要审查的只是一次调用及其参数。
+
+## StatsPAI MCP 服务器、技能与插件
+
+MCP 是一种协议，智能体通过它调用别人编写的工具。StatsPAI 自带一个 MCP
+服务器。每个工具对应一个 StatsPAI 函数，其描述足够详细，智能体可以据此选中它并填好参数：`regress`、`did`、`rdrobust`、`audit_result`
+等等。
+
+下面四个词从这里开始会反复出现。它们的区别在于各自是什么，以及何时进入智能体的上下文。
+
+| | 是什么 | 智能体何时看到它 |
+|---|---|---|
+| **MCP 服务器** | 你电脑上一个提供工具的程序 | 会话开始时，看到它的工具列表 |
+| **工具** | 服务器按请求执行、并返回结果的一项操作 | 开始时看到它的描述；被调用时看到它的结果 |
+| **技能**（skill） | 一个装有某类任务书面说明的文件夹；它本身不运行任何东西 | 开始时看到一段简短描述；任务匹配时看到全文 |
+| **插件**（plugin） | 一步安装服务器和技能的软件包 | 插件本身从不进入上下文 |
+
+### 一次工具调用，逐步拆解
+
+一次工具调用由两条消息组成。智能体发送一个请求，指明工具名称并给出参数。服务器运行相应的函数，并发回结果。两者都是
+JSON（一种表示嵌套数据的文本格式），在你电脑上的两个进程之间传递，不经过网络。
+
+我们可以亲手扮演智能体的角色：服务器模块中有一个函数，接收一个请求并返回回复。下面的请求调用
+`regress` 工具，数据是六名工人，其中三名接受了培训，三名没有。这张表足够小，可以直接放进请求里。真实的请求会给出数据文件的路径。
+
+```{python}
+#| label: toolcall
+from statspai.agent import mcp_server
+
+tc_request = {
+    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+    "params": {
+        "name": "regress",
+        "arguments": {
+            "formula": "earnings ~ trained",
+            "robust": "hc2",
+            "data_csv": "earnings,trained\n21,1\n25,1\n26,1\n18,0\n20,0\n19,0",
+        },
+    },
+}
+print(json.dumps(tc_request, indent=2))
+```
+
+现在看服务器的回复。
+
+```{python}
+#| label: toolcall-reply
+tc_reply = json.loads(mcp_server.handle_request(json.dumps(tc_request)))
+tc_out = tc_reply["result"]["structuredContent"]
+
+print("字段：", ", ".join(list(tc_out)[:9]), "...")
+print()
+for key in ["estimand", "estimate", "se", "ci", "n_obs", "replay"]:
+    print(f"{key:<9} {tc_out[key]}")
+print(f"{'data':<9} {tc_out['data_provenance']['n_rows']} 行，"
+      f"sha256 {tc_out['data_provenance']['sha256'][:12]}...")
+```
+
+回复是带有命名字段的数据。
+
+- `estimate`、`se` 和 `ci` 是全精度的数字。只有六行数据，我们可以手工核对。受过培训的工人收入分别为
+  21、25 和 26，均值为 24。其余工人收入分别为 18、20 和 19，均值为 19。差值为 5。两组的样本方差分别为
+  7 和 1，因此差值的标准误为 $\sqrt{7/3 + 1/3} = 1.633$。
+- `replay` 是能重现该结果的 Python 调用。写进脚本的就是它，你要审查的也是它。
+- `data_provenance`（上面打印为 `data`）带有数据的校验和，因此一个估计值可以绑定到产生它的那张确切的数据表。
+
+```{python}
+#| label: toolcall-steps
+#| echo: false
+tc_est, tc_se = tc_out["estimate"], tc_out["se"]
+tc_lo, tc_hi = tc_out["ci"]
+tc_call = tc_out["replay"].split("  #")[0]
+tc_class = tc_out["result_card"]["provenance"]["result_class"].split(".")[-1]
+tc_short = {k: tc_out[k] for k in ["estimand", "estimate", "se", "ci", "n_obs", "replay"]}
+ojs_define(tc_data={
+    "step": [1, 2, 3, 4, 5, 6],
+    "from": [0, 1, 2, 3, 2, 1],
+    "to": [1, 2, 3, 2, 1, 0],
+    "label": ["提示词", "tools/call 请求", "Python 调用", "结果对象",
+              "结构化结果", "总结"],
+    "who": ["你 → 智能体（措辞由我们撰写）", "智能体 → 服务器（即上面的请求）",
+            "服务器 → StatsPAI", "StatsPAI → 服务器",
+            "服务器 → 智能体（上面回复的一部分）",
+            "智能体 → 你（措辞由我们撰写，数字取自回复）"],
+    "body": [
+        "用这张表把 earnings 对 trained 做回归，使用 HC2 标准误。\n\n"
+        "earnings,trained\n21,1\n25,1\n26,1\n18,0\n20,0\n19,0",
+        json.dumps(tc_request, indent=2),
+        tc_call,
+        f"{tc_class}\n  trained 的系数：{tc_est}\n  标准误：{tc_se}\n"
+        f"  观测数：{tc_out['n_obs']}",
+        json.dumps(tc_short, indent=2),
+        f"受过培训的工人平均多挣 {tc_est:.1f}（HC2 标准误 "
+        f"{tc_se:.2f}，95% 置信区间为 {tc_lo:.2f} 至 {tc_hi:.2f}，"
+        f"n = {tc_out['n_obs']}）。\n调用：{tc_call}",
+    ],
+})
+```
+
+::: {.interactive}
+**动手试试：跟踪一次工具调用。** 滑块逐一经过一次调用中的六条消息，下方面板显示高亮消息的内容。第
+2 到第 5 步是上面的代码产生的消息。第 1 步和第 6 步的措辞由我们撰写，数字取自回复。位于智能体背后的模型从不接触数据：它看到的是第
+5 步。
+
+```{ojs}
+//| echo: false
+viewof tc_k = scrubber([1, 2, 3, 4, 5, 6], {label: "步骤", delay: 1800, initial: 1, play: "▶ 播放", pause: "❚❚ 暂停"})
+```
+
+```{ojs}
+//| echo: false
+tc_steps = transpose(tc_data)
+tc_lanes = ["你", "智能体", "StatsPAI MCP 服务器", "StatsPAI"]
+tc_colour = (d) => d.step !== tc_k ? MUTED : (d.to > d.from ? BLUE : ORANGE)
+Plot.plot({
+  height: 300, marginTop: 34, marginBottom: 10, marginLeft: 50, marginRight: 50,
+  x: {domain: [-0.15, 3.15], axis: null},
+  y: {domain: [6.5, 0.3], axis: null},
+  marks: [
+    Plot.ruleX([0, 1, 2, 3], {strokeOpacity: 0.3, strokeDasharray: "3,3"}),
+    Plot.text(tc_lanes, {x: (d, i) => i, y: 0.3, text: (d) => d, dy: -16, fontWeight: 600, fontSize: 12}),
+    Plot.arrow(tc_steps, {x1: "from", x2: "to", y1: "step", y2: "step",
+      stroke: tc_colour, strokeWidth: (d) => d.step === tc_k ? 3 : 1.25, inset: 4}),
+    Plot.text(tc_steps.filter((d) => d.step !== tc_k), {x: (d) => (d.from + d.to) / 2, y: "step",
+      text: (d) => `${d.step}. ${d.label}`, dy: -10, fontSize: 11, fillOpacity: 0.7}),
+    Plot.text(tc_steps.filter((d) => d.step === tc_k), {x: (d) => (d.from + d.to) / 2, y: "step",
+      text: (d) => `${d.step}. ${d.label}`, dy: -10, fontSize: 12, fontWeight: 700})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+{
+  const tc_s = tc_steps[tc_k - 1];
+  const tc_pre = document.createElement("pre");
+  tc_pre.textContent = tc_s.body;
+  tc_pre.style.cssText = "white-space: pre-wrap; font-size: .8rem; min-height: 23em; margin: .4rem 0 0 0;";
+  return html`<div><div class="book-readout"><div><small>第 ${tc_s.step} 步</small><b>${tc_s.who}</b></div></div>${tc_pre}</div>`;
+}
+```
+:::
+
+### 连接服务器
+
+StatsPAI 会打印出在各个客户端中注册其服务器的命令。该命令使用你运行它时所用解释器的绝对路径，因此智能体用到的
+StatsPAI 版本与你的项目相同。
+
+```bash
+.venv/bin/statspai mcp config --client claude-code
+```
+
+```text
+# Register for every project (user scope); drop --scope for this project only.
+claude mcp remove --scope user statspai 2>/dev/null
+claude mcp add --scope user statspai -- /path/to/project/.venv/bin/python -m statspai.agent.mcp_server
+```
+
+对于 Codex，把同一条命令改为 `--client codex`，就会打印出一个用于
+`~/.codex/config.toml` 的条目：
+
+```toml
+[mcp_servers.statspai]
+command = "/path/to/project/.venv/bin/python"
+args = ["-m", "statspai.agent.mcp_server"]
+```
+
+对于把配置保存在 JSON 文件中的客户端，加上 `--write`
+会把条目合并进该文件，并把旧文件保留为备份。
+
+对于会被他人克隆的项目，应在项目作用域注册服务器。这样 Claude Code
+会把条目写入项目根目录下一个名为 `.mcp.json` 的文件，你把它提交到版本库：
+
+```bash
+claude mcp add --scope project statspai -- .venv/bin/python -m statspai.agent.mcp_server
+```
+
+不加 `--scope` 时，这个条目只对你本人和这个项目有效。`.mcp.json`
+中的条目是一条会在任何打开该项目的人的机器上运行的命令，因此 Claude Code
+在启动项目的服务器之前，会请每个人逐一批准。
+
+在 shell 中检查连接，
+
+```bash
+.venv/bin/statspai mcp doctor
+```
+
+```text
+StatsPAI MCP doctor
+  interpreter     /path/to/project/.venv/bin/python (Python 3.12.11)
+  StatsPAI        1.49.0  /path/to/project/.venv/lib/python3.12/site-packages/statspai/__init__.py
+  install         installed package
+  ...
+  client entries  1
+    - claude-code [user]: ~/.claude.json -> 1.49.0
+  ...
+OK
+```
+
+也可以在 Claude Code 中输入 `/mcp` 检查，它会列出已连接的服务器及其工具。
+
+服务器默认提供一组精选的工具。`--profile core` 给出更小的集合，`--profile full`
+给出全部函数。集合越小，智能体上下文中留给你的问题的空间就越多。
+
+这项开销可以度量，因为工具列表就是文本。我们向服务器索取每种配置档（profile）下的工具列表。
+
+```{python}
+#| label: profiles
+tc_profiles = {}
+for tc_name in ["core", "curated", "full"]:
+    _ = mcp_server.set_tool_profile(tc_name)
+    tc_list = json.loads(mcp_server.handle_request(
+        json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})))["result"]["tools"]
+    tc_profiles[tc_name] = (len(tc_list), len(json.dumps(tc_list)))
+    print(f"{tc_name:<8} {len(tc_list):>4} 个工具  {len(json.dumps(tc_list)):>9,} 个字符")
+_ = mcp_server.set_tool_profile("curated")      # 恢复默认配置档
+```
+
+```{python}
+#| label: fig-zh-setup-profiles
+#| echo: false
+#| fig-cap: "在任何工作开始之前，各配置档放进智能体上下文的内容：工具的数量，以及工具描述和模式（schema）的长度。两条坐标轴都是对数刻度。"
+#| fig-alt: "两幅水平条形图，均使用对数坐标轴。左图为工具数量：core 25 个，curated 45 个，full 847 个。右图为工具列表的长度（千字符）：core 47，curated 88，full 2,938。"
+fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.5), sharey=True)
+tc_names = ["full", "curated", "core"]
+tc_cols = [MUTED, BLUE, MUTED]
+tc_labels = ["full", "curated（默认）", "core"]
+for ax, idx, title, fmt in [
+    (axes[0], 0, "列表中的工具数", lambda v: f"{v:,.0f}"),
+    (axes[1], 1, "列表的字符数（千）", lambda v: f"{v:,.0f}"),
+]:
+    vals = [tc_profiles[k][idx] / (1000 if idx else 1) for k in tc_names]
+    ax.barh(tc_labels, vals, color=tc_cols, height=0.6)
+    for yy, v in enumerate(vals):
+        ax.text(v * 1.12, yy, fmt(v), va="center", color=INK)
+    ax.set_xscale("log")
+    ax.set_xlim(10, max(vals) * 4.5)
+    ax.set_title(title, fontsize=10, loc="left", color=INK)
+    ax.tick_params(axis="y", length=0)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-setup-profiles 展示了结果。默认列表有 45 个工具，约 8.8 万个字符。完整列表有
+847 个工具，约 290 万个字符，全部都在你提出第一个问题之前发送出去。使用默认集合不会损失什么：其中包括
+`search_functions`、`describe_function` 和 `call_function`，智能体可以用它们找到并调用任何其他
+StatsPAI 函数。
+
+### 让智能体运行 Stata
+
+如果你安装了 `stata-code`，用同样的方式注册它的服务器：
+
+```bash
+claude mcp add --scope user stata-code -- .venv/bin/stata-code-mcp
+```
+
+`stata-code setup --codex` 会打印出 Codex 所需的条目。之后智能体就有了一个运行 Stata
+代码的工具，[第 3 章](03-first-analysis.qmd)中的 Stata 结果就是这样得到的。
+
+### 技能
+
+工具告诉智能体*如何*调用一个函数。技能告诉它*何时*调用：技能是一组书面说明，当任务匹配时由智能体加载。`statspai-analysis`
+技能描述了本书讲授的工作流程：说明研究设计，拟合之前检查数据，拟合，审计结果，并如实报告诊断结果所说明的问题。它随软件包一起提供。
+
+```bash
+.venv/bin/statspai skill install      # 复制到 ~/.claude/skills
+.venv/bin/statspai skill status       # 已安装的副本是否为最新？
+```
+
+技能是一个装着文本文件的文件夹。软件包中的那个技能是这样的。
+
+```{python}
+#| label: skill-files
+import subprocess, sys
+from pathlib import Path
+
+sk_dir = Path(subprocess.run([sys.executable, "-m", "statspai", "skill", "path"],
+                             capture_output=True, text=True).stdout.strip())
+sk_main = (sk_dir / "SKILL.md").read_text().splitlines()
+sk_refs = sorted(q.name for q in (sk_dir / "references").glob("*.md"))
+
+print(f"SKILL.md       {len(sk_main)} 行")
+print(f"references/    {len(sk_refs)} 个文件：{', '.join(sk_refs[:4])}, ...")
+print()
+print(sk_main[1])
+print(sk_main[2][:95] + " ...")
+```
+
+`SKILL.md` 以名称和描述开头，这是会话开始时智能体上下文中唯一包含的部分。当请求匹配时，智能体加载其余部分，并且只在某一步需要时才打开
+`references/` 中的文件。`audit_result` 工具能够执行审计，却不能迫使智能体去执行审计。“报告之前先审计”这条规则，写在技能里。
+
+### 插件
+
+在 Claude Code 中，插件会同时安装 MCP 服务器和技能。在会话中输入下面两行：
+
+```text
+/plugin marketplace add brycewang-stanford/statspai-plugin
+/plugin install statspai@statspai
+```
+
+插件是最快捷的途径。像上面那样手动注册服务器，则能让智能体使用你项目环境中的
+StatsPAI 版本，而这正是复现包所需要的。
+
+### 论文写作技能：AERS
+
+`statspai-analysis` 技能覆盖的是分析。围绕分析写出论文，则是
+[Auto-Empirical-Research-Skills（AERS）](https://github.com/brycewang-stanford/Auto-Empirical-Research-Skills)
+的任务，这是一套面向实证研究的智能体技能合集。其中的 AER-Skills
+为经济学论文的每个阶段各提供一个技能，包括 `aer-identification`、`aer-robustness`、`aer-tables-figures`、`aer-replication`、`aer-referee-sim`
+和 `aer-rebuttal`，并由 `aer-workflow` 决定下一步用哪一个。第八部分和附录 C
+会用到它们。在 Claude Code 中，它们以插件形式安装：
+
+```text
+/plugin marketplace add brycewang-stanford/Auto-Empirical-Research-Skills
+/plugin install aer-skills@auto-empirical-research-skills
+```
+
+同一个插件市场（marketplace）还提供面向 Python、Stata 和 R
+的分步分析流程，分别是 `empirical-analysis-python`、`empirical-analysis-stata` 和
+`empirical-analysis-r`。对于 Codex，把技能文件夹复制到
+`~/.codex/skills`；仓库中的 `INSTALL.md` 给出了具体步骤。
+
+## 研究项目结构与项目指令
+
+智能体在一个文件夹上工作。如果项目结构把不得改动的内容与可以重建的内容分开，智能体的工作就更容易检查。
+
+```text
+project/
+├── CLAUDE.md          给 Claude Code 的指令
+├── AGENTS.md          给 Codex 的指令
+├── .mcp.json          项目的 MCP 服务器
+├── data/
+│   ├── raw/           原始数据，从不编辑
+│   └── derived/       由代码从 raw 构建
+├── code/              编号脚本：01_build.py、02_estimate.py
+├── output/
+│   ├── tables/
+│   └── figures/
+└── paper/
+```
+
+这种结构所体现的规则是：`data/derived` 和 `output`
+中的一切都可以删除，并通过按顺序运行 `code` 中的脚本重新生成。
+
+@fig-zh-setup-dataflow 画出了这条规则。数据沿一个方向从左向右流动，`data/raw` 与
+`paper` 之间的每个文件夹都由一个脚本写入。没有任何东西被写回 `data/raw`，`output`
+中也没有任何内容是手工输入的。
+
+```{python}
+#| label: fig-zh-setup-dataflow
+#| echo: false
+#| fig-cap: "数据在项目中流动的方向。文件夹为橙色，脚本为蓝色。`data/derived` 和 `output` 都只由它们前面的那个脚本写入，因此两者都可以删除后重建。"
+#| fig-alt: "一排六个方框，由从左到右的箭头相连：data/raw（原始数据，只读）；脚本 code/01_build.py；data/derived（由代码重新生成）；脚本 code/02_estimate.py；output（表格和图形）；以及 paper。"
+fig, ax = plt.subplots(figsize=(7.2, 1.5))
+ax.set_xlim(0, 10); ax.set_ylim(0, 1.5); ax.axis("off")
+dg_items = [("data/raw\n原始数据\n（只读）", True), ("code/\n01_build.py", False),
+            ("data/derived\n由代码\n重新生成", True), ("code/\n02_estimate.py", False),
+            ("output/\n表格、图形", True), ("paper/", True)]
+for dg_i, (dg_text, dg_folder) in enumerate(dg_items):
+    dg_x = 0.03 + dg_i * 1.69
+    dg_box(ax, dg_x, 0.2, 1.47, 1.1, dg_text, size=7.6,
+           edge=ORANGE if dg_folder else BLUE, face="#fdeee6" if dg_folder else "#e4effc")
+    if dg_i:
+        dg_arrow(ax, (dg_x - 0.22, 0.75), (dg_x, 0.75))
+plt.show()
+```
+
+单向流动正是使智能体的工作可以检查的原因。假设智能体被要求“删掉重复的住户”，它打开
+`data/raw` 中的文件，删掉那些行后保存。表格照样能生成，没有任何脚本提到被删掉的行，而原始文件已经不复存在。在这条规则下，同样的请求会变成
+`01_build.py` 中你能读到的一行代码。
+
+每条路径各有一项职责，智能体的权限由此而定。
+
+| 路径 | 存放内容 | 智能体可以 |
+|---|---|---|
+| `data/raw/` | 收到时的原样数据 | 读取 |
+| `data/derived/` | 分析用文件 | 通过运行脚本重建 |
+| `code/` | 脚本 | 读取和编辑；由你审查 diff |
+| `output/` | 表格和图形 | 通过运行脚本重建 |
+| `paper/` | 文本 | 读取和编辑；由你审查 diff |
+| `CLAUDE.md`、`AGENTS.md`、`.mcp.json` | 智能体自己的配置 | 读取 |
+
+之所以有最后一行，是因为能够编辑自己指令的智能体，可以删掉妨碍它的规则。这张表陈述的是意图。下一节会强制执行它的第一行；其余各行则依靠指令文件以及你对每个
+diff 的审查。
+
+项目指令是一个纯文本文件，智能体在每次会话开始时读取它。Claude Code
+读取项目根目录下的 `CLAUDE.md`。Codex 读取 `AGENTS.md`。如果想让两者共用一套指令，就把指令写在
+`AGENTS.md` 中，再让 `CLAUDE.md` 成为一个导入它的单行文件：
+
+```markdown
+@AGENTS.md
+```
+
+指令写得简短、并且只陈述智能体无法从文件中看出的事情时，效果最好。下面是一个实证项目的例子：
+
+```markdown
+# 项目：职业培训与收入
+
+## 环境
+- Python 为 .venv/bin/python。StatsPAI 固定为 1.49.0 版本，不要升级。
+- 用 StatsPAI 函数或 statspai MCP 工具做估计。已有相应的 StatsPAI 函数时，
+  不要手写估计量。
+
+## 数据
+- data/raw 是只读的。永远不要编辑、移动或删除其中的任何内容。
+- 只通过 code/ 中的脚本构建 data/derived。
+
+## 分析规则
+- 研究设计和主模型设定写在 docs/design.md 中。不要改动它们。如果数据看起来
+  需要改动，停下来询问。
+- 除非另有说明，报告按州聚类的标准误。
+- 报告你运行过的每一个模型设定，包括不显著的那些。
+- 报告估计值之前，先运行审计，并说明它标记出了哪些问题。
+
+## 报告
+- 给出估计值、置信区间、样本量，以及产生该结果的确切调用。
+```
+
+分析规则是其中最重要的部分。它们相当于智能体版本的试验方案：在看到结果之前就固定下来的决策。智能体一分钟就能跑很多个模型设定；没有这类规则，只要你提出要求，它就会一直跑下去，直到其中一个显著为止。[第
+31 章](../chapters/31-forking-paths.qmd)展示了这一过程。[附录
+C](../chapters/C-templates.qmd)提供了模板。
+
+指令是上下文中的文本。模型通常会遵守，但并非被迫遵守。一条必须成立的规则，比如关于
+`data/raw` 的那一条，需要背后有一个机制来保证，这正是下一节的主题。
+
+## 保护原始数据：权限与版本控制
+
+智能体可以删除文件。在它运行任何东西之前，有三层防护值得先设置好，每一层只需要一分钟。
+
+这几层防护不是相互替代的。每一层都能阻止某些事故，也会漏掉另一些。下表列出四种事故，以及每一层防护对它们起什么作用。
+
+| 事故 | 只读文件 | 智能体的 deny 规则 | Git |
+|---|---|---|---|
+| 智能体用它的编辑工具修改了 `data/raw` 中的文件 | 阻止 | 阻止 | 看不到（如果原始数据没有提交） |
+| 智能体编写的脚本覆盖了 `data/raw` 中的文件 | 阻止 | 不阻止 | 看不到（如果原始数据没有提交） |
+| 智能体对 `output` 文件夹运行 `rm` | 不阻止 | 阻止（如果是以 `rm` 直接输入的） | 可撤销（对已提交的文件） |
+| 智能体改写了 `code/02_estimate.py`，改变了模型设定 | 不阻止 | 不阻止；这正是它的工作 | 显示在 diff 中，并可撤销 |
+
+第二行是人们容易忽略的。权限规则只在智能体使用它自己的文件工具时接受检查。而一个打开文件的
+Python 脚本是一个独立的程序，只有操作系统会检查它。
+
+**在操作系统层面把原始数据设为只读。** 无论运行的是什么工具，这一层都起作用。
+
+```bash
+chmod -R a-w data/raw
+```
+
+下面的单元格在该项目结构的一个临时副本上演示效果。它记录原始文件的校验和（一个简短的指纹，文件中任何一个字节发生变化，它都会改变），然后让一个粗心的“清理”步骤覆盖该文件，一次不加保护，一次加以保护。
+
+```{python}
+#| label: readonly-demo
+import hashlib, os, tempfile
+
+def checksum(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]
+
+def careless_clean(path):
+    rows = Path(path).read_text().splitlines()
+    Path(path).write_text("\n".join(rows[:-1]) + "\n")     # 删掉最后一行
+
+with tempfile.TemporaryDirectory() as ro_tmp:
+    ro_raw = Path(ro_tmp) / "data" / "raw"
+    ro_raw.mkdir(parents=True)
+    ro_file = ro_raw / "earnings.csv"
+    ro_text = "earnings,trained\n21,1\n25,1\n26,1\n18,0\n20,0\n19,0\n"
+
+    ro_file.write_text(ro_text)
+    print("收到时：      ", checksum(ro_file))
+    careless_clean(ro_file)
+    print("清理后：      ", checksum(ro_file), "  <- 原始文件已不复存在")
+
+    ro_file.write_text(ro_text)                  # 重新开始，这次加以保护
+    os.chmod(ro_file, 0o444)
+    os.chmod(ro_raw, 0o555)                      # 相当于 chmod -R a-w 的效果
+    for ro_label, ro_action in [("覆盖", lambda: careless_clean(ro_file)),
+                                ("删除", lambda: ro_file.unlink())]:
+        try:
+            ro_action()
+            print(f"{ro_label}：成功")
+        except PermissionError:
+            print(f"{ro_label}：PermissionError")
+    print("两次尝试之后：", checksum(ro_file))
+    os.chmod(ro_raw, 0o755)                      # 以便删除临时文件夹
+```
+
+不加保护时，文件被改变了，校验和反映出了这一点。加以保护时，覆盖和删除都失败了，校验和仍是我们一开始的那个。脚本在试图写入的那一行停了下来。
+
+**告诉智能体哪些事情不能做。** 在 Claude Code 中，权限规则位于项目中的
+`.claude/settings.json`。`deny` 规则优先于任何允许性的规则。
+
+```json
+{
+  "permissions": {
+    "deny": [
+      "Edit(/data/raw/**)",
+      "Bash(rm *)"
+    ]
+  }
+}
+```
+
+`Edit` 规则覆盖所有文件编辑工具，以 `/` 开头的路径相对于项目根目录。`Bash`
+规则只是一种便利，而不是安全边界：它能阻止直接输入的 `rm`，但不能阻止删除文件的所有方式。这就是第一层防护之所以重要的原因。
+
+规则分为三个列表。匹配 `deny` 的操作被拒绝，匹配 `ask` 的操作等待你的回答，匹配
+`allow` 的操作不经询问直接运行。`deny` 最先检查，因此 `allow` 规则无法为它开例外。
+
+`allow` 列表同样重要，因为一个每次工具调用前都要询问的智能体，会把你训练成不看内容就批准。一个服务器的工具都以
+`mcp__` 加上服务器名称命名，因此一行就能允许所有 StatsPAI 工具：
+
+```json
+{
+  "permissions": {
+    "allow": ["mcp__statspai"],
+    "deny": [
+      "Edit(/data/raw/**)",
+      "Bash(rm *)"
+    ]
+  }
+}
+```
+
+`.claude/settings.json` 会被提交到版本库，因此这些规则随项目一起流转，并适用于每一位合作者的智能体。
+
+Codex 在沙箱中运行命令，沙箱在启动时选定：
+
+```bash
+codex --sandbox read-only          # 可以读取，不能写入
+codex --sandbox workspace-write    # 可以在项目文件夹内写入
+```
+
+`workspace-write` 是日常工作所用的模式。在存放着无法替代的数据的文件夹中，两种工具都不应在关闭检查的情况下运行。
+
+两种工具划定界线的位置不同。Claude Code 的规则针对的是智能体自身的操作。Codex
+的沙箱针对的是智能体启动的进程：在 `read-only` 模式下，它运行的脚本同样不能写文件。在
+`workspace-write` 模式下，脚本可以写入项目文件夹中的任何位置，包括
+`data/raw`，因此仍然需要第一层防护。
+
+**把项目纳入版本控制。** Git 记录对代码和文本的每一处改动，因此智能体对它们所做的任何事情都可以检查和撤销。
+
+```bash
+git init
+git add -A
+git commit -m "Project skeleton"
+```
+
+在交给智能体每一项任务之前先提交一次。完成之后，`git diff`
+会准确显示它改动了什么，而这个 diff 就是首先要读的东西。原始数据通常不放进版本库，因为它们体积大或需要保密：在
+`.gitignore` 中列出 `data/raw/`，并记下数据的来源以及每个文件的校验和。
+
+一份已提交的校验和列表，对原始数据所起的作用，就如同 Git 对代码所起的作用：重新计算一遍，不一致的文件就是被改动过的。在
+macOS 和 Linux 上，`shasum -a 256 data/raw/*`
+会打印出这些校验和。校验和无法把文件还给你，所以要在项目文件夹之外再保存一份原始数据的副本。
+
+这些措施都不能代替阅读智能体做了什么。它们只是限制一次失误可能造成的损害，并让失误显露出来。
+
+## 检查清单
+
+- `statspai doctor` 显示的是你固定的那个 StatsPAI 版本，并且位于你打算使用的解释器中。
+- 在该解释器中，`import statspai as sp` 能正常运行。
+- 如果使用智能体：`statspai mcp doctor` 以 `OK` 结尾，并且 Claude Code 中的
+  `/mcp` 列出了 `statspai`。
+- 如果通过智能体使用 Stata：`/mcp` 还列出了 `stata-code`。
+- 项目中有写明分析规则的 `CLAUDE.md` 或 `AGENTS.md`。
+- `data/raw` 是只读的，并且项目是一个已有首次提交的 Git 仓库。

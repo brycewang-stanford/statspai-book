@@ -1,5 +1,8 @@
 """Draw the book cover (cover.svg) and render cover.png with rsvg-convert.
 
+`python cover/make_cover.py` also draws the Chinese cover, cover-zh.svg and
+cover-zh.png, from the same layout with the strings in ZH.
+
 Top half: the title on cream. Bottom half: a dark "agent console". A research
 question goes in, the agent's StatsPAI tool calls run in order, and an
 event-study plot comes out: flat, noisy estimates before treatment and a clear
@@ -16,15 +19,27 @@ HERE = Path(__file__).resolve().parent
 W, H = 1600, 2400
 CREAM, INK, MUTED, VERM = "#f4efe4", "#1c2333", "#8b8f99", "#c8452c"
 PANEL2, DIM, VERM_L = "#283147", "#7d8497", "#e8664a"   # tones on the dark panel
-SANS = "'Helvetica Neue', Helvetica, Arial, sans-serif"
+SANS = "'Helvetica Neue', Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', sans-serif"
 MONO = "Menlo, 'JetBrains Mono', monospace"
 
 # each title line is a list of (text, colour) runs
 TITLE = [[("Causal Inference", INK)], [("with ", INK), ("AI Agents", VERM)]]
+TITLE_LEAD, TITLE_TRACK = 170, -4      # baseline step and letter-spacing of the title
 SUBTITLE = "Empirical Analysis in Python with StatsPAI"
 TAGLINE = ("One import, every design", "Checked against Stata and R")
 AUTHORS = ["Bryce Wang", "Scott Rozelle"]
 PROMPT = "Did the policy work? Check the design, then estimate."
+TREATMENT = "treatment"
+
+# Chinese cover: the same picture with these strings in place of the English ones
+ZH = dict(
+    TITLE=[[("用 ", INK), ("AI 智能体", VERM)], [("做因果推断", INK)]],
+    TITLE_LEAD=182, TITLE_TRACK=2,
+    SUBTITLE="用 Python 与 StatsPAI 做实证分析",
+    TAGLINE=("一行导入，覆盖每种研究设计", "与 Stata 和 R 交叉核验"),
+    PROMPT="这项政策有效吗？先检查研究设计，再做估计。",
+    TREATMENT="处理",
+)
 TRACE = ["detect_design", "preflight ✓", "callaway_santanna", "honest_did ✓"]
 # (logo file in cover/logos, fill colour or None to keep the file's own, name)
 AGENTS = [("claude.svg", None, "Claude Code"), ("openai.svg", CREAM, "Codex")]
@@ -56,8 +71,8 @@ def header(s: list[str]) -> None:
     s.append(f'<rect x="140" y="232" width="120" height="6" fill="{VERM}"/>')
     for i, runs in enumerate(TITLE):
         body = "".join(f'<tspan fill="{col}">{txt}</tspan>' for txt, col in runs)
-        s.append(f'<text x="128" y="{440 + i * 170}" font-family="{SANS}" '
-                 f'font-size="164" font-weight="800" letter-spacing="-4" '
+        s.append(f'<text x="128" y="{440 + i * TITLE_LEAD}" font-family="{SANS}" '
+                 f'font-size="164" font-weight="800" letter-spacing="{TITLE_TRACK}" '
                  f'xml:space="preserve">{body}</text>')
     s.append(f'<text x="140" y="745" font-family="{SANS}" font-size="56" '
              f'font-weight="400" fill="{INK}">{SUBTITLE}</text>')
@@ -112,7 +127,7 @@ def plot(s: list[str]) -> None:
     s.append(f'<line x1="{xt:.1f}" y1="{Y0 - 50}" x2="{xt:.1f}" y2="{Y1 + 20}" '
              f'stroke="{CREAM}" stroke-width="3" stroke-dasharray="14 12" opacity="0.35"/>')
     s.append(f'<text x="{xt + 22:.1f}" y="{Y0 - 20}" font-family="{SANS}" '
-             f'font-size="30" font-style="italic" fill="{DIM}">treatment</text>')
+             f'font-size="30" font-style="italic" fill="{DIM}">{TREATMENT}</text>')
     post = [k for k in EST if k >= 0]
     top = " ".join(f"{px(k):.1f},{py(EST[k] + HALF[k]):.1f}" for k in post)
     bot = " ".join(f"{px(k):.1f},{py(EST[k] - HALF[k]):.1f}" for k in reversed(post))
@@ -148,7 +163,7 @@ def footer(s: list[str]) -> None:
                  f'fill="{CREAM}">{name}</text>')
 
 
-def main() -> None:
+def draw(stem: str) -> None:
     s = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
          f'viewBox="0 0 {W} {H}">',
          f'<rect width="{W}" height="{H}" fill="{CREAM}"/>',
@@ -159,11 +174,16 @@ def main() -> None:
     footer(s)
     s.append("</svg>")
 
-    svg = HERE / "cover.svg"
+    svg, png = HERE / f"{stem}.svg", HERE / f"{stem}.png"
     svg.write_text("\n".join(s), encoding="utf-8")
-    subprocess.run(["rsvg-convert", "-w", "1200", str(svg), "-o", str(HERE / "cover.png")],
-                   check=True)
-    print("wrote", svg, HERE / "cover.png")
+    subprocess.run(["rsvg-convert", "-w", "1200", str(svg), "-o", str(png)], check=True)
+    print("wrote", svg, png)
+
+
+def main() -> None:
+    draw("cover")
+    globals().update(ZH)
+    draw("cover-zh")
 
 
 if __name__ == "__main__":
