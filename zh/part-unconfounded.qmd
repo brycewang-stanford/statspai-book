@@ -1,0 +1,99 @@
+---
+lang: zh
+zh-source: "c9049a4"
+---
+
+# 第四部分　模拟条件随机实验 {.unnumbered}
+
+[English](../chapters/part-unconfounded.qmd) | **简体中文**
+
+如果在协变量相同的单位之中，处理如同随机分配，那么一项观察研究就是一项分层实验，只不过各层的分配概率需要估计。这一部分各章的区别只在于对什么建模：结果、处理，或者两者都建模。
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED } from "../theme/widgets.js"
+```
+
+::: {.interactive}
+**动手试一试：两个层，两种调整方法。** 两百名工人，其中一半去年有工作。在每一半之中，处理如同随机分配，概率由你设定。培训课程让去年没有工作的人收入从 20 提高到 30，让去年有工作的人收入从 50 提高到 70，因此平均效应是 15。把两个概率拉开，然后把视图切换为加权。
+
+```{ojs}
+//| echo: false
+viewof pu_p0 = Inputs.range([0.1, 0.9], {value: 0.2, step: 0.05, label: "参加课程的概率（去年无工作）"})
+viewof pu_p1 = Inputs.range([0.1, 0.9], {value: 0.7, step: 0.05, label: "参加课程的概率（去年有工作）"})
+viewof pu_view = Inputs.radio(["按观测到的人", "按 1 / 概率加权"],
+  {value: "按观测到的人", label: "显示"})
+```
+
+```{ojs}
+//| echo: false
+pu_strata = [
+  {name: "去年无工作", p: pu_p0, y0: 20, y1: 30},
+  {name: "去年有工作", p: pu_p1, y0: 50, y1: 70}
+]
+pu_people = pu_strata.flatMap(s => {
+  const k = Math.round(100 * s.p);
+  return d3.range(100).map(i => {
+    const d = i < k ? 1 : 0;
+    return {
+      stratum: s.name, d, col: i % 20, row: Math.floor(i / 20),
+      y: d ? s.y1 : s.y0, w: d ? 100 / k : 100 / (100 - k)
+    };
+  });
+})
+pu_est = {
+  const t = pu_people.filter(w => w.d), c = pu_people.filter(w => !w.d);
+  const wmean = g => d3.sum(g, w => w.w * w.y) / d3.sum(g, w => w.w);
+  return {
+    naive: d3.mean(t, w => w.y) - d3.mean(c, w => w.y),
+    std: d3.mean(pu_strata, s => s.y1 - s.y0),
+    ipw: wmean(t) - wmean(c),
+    share1: d3.mean(t, w => w.stratum === "去年有工作"),
+    share0: d3.mean(c, w => w.stratum === "去年有工作")
+  };
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 200,
+  marginLeft: 10,
+  marginTop: 34,
+  fx: {domain: pu_strata.map(s => s.name), label: null, padding: 0.1},
+  x: {axis: null, domain: d3.range(20)},
+  y: {axis: null, domain: d3.range(5)},
+  color: {domain: ["参加课程", "未参加"], range: [BLUE, ORANGE], legend: true},
+  marks: [
+    Plot.dot(pu_people, {
+      fx: "stratum", x: "col", y: "row",
+      r: d => pu_view === "按观测到的人" ? 4 : 3 * Math.sqrt(d.w),
+      fill: d => d.d ? "参加课程" : "未参加",
+      fillOpacity: pu_view === "按观测到的人" ? 0.9 : 0.7
+    })
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>真实平均效应</small><b>15.0</b></div>
+  <div><small>原始均值之差</small><b>${pu_est.naive.toFixed(1)}</b></div>
+  <div><small>对结果建模：先在层内比较，再取平均</small><b>${pu_est.std.toFixed(1)}</b></div>
+  <div><small>对处理建模：加权均值之差</small><b>${pu_est.ipw.toFixed(1)}</b></div>
+  <div><small>去年有工作者所占比例：处理组 / 未处理组</small><b>${(100 * pu_est.share1).toFixed(0)}% / ${(100 * pu_est.share0).toFixed(0)}%</b></div>
+</div>`
+```
+
+每个圆点是一名工人，同一格中的每个人都取该格的平均收入。两个概率不同时，处理组中来自某一层的工人比未处理组多，原始均值之差就把效应和层与层之间的差距混在了一起。有两种修补办法。一是在每一层内比较，再把两个差值对全体人员取平均：这就是标准化，它需要每一格的结果。二是给每名工人赋予权重 1 /（其所接受处理的概率），让人数少的一方代表人数多的一方：在加权视图中，每一组都同等地填满两个层。这需要知道处理概率。只有两个层时，两种办法都恰好给出 15。协变量很多时，两者都需要建模，而模型可能以不同的方式出错。
+:::
+
+**本部分内容**
+
+- [第 14 章](14-outcome-regression.qmd)：对结果建模：预测每个人在每种处理下的结果，再取平均。
+- [第 15 章](../chapters/15-propensity-score.qmd)：对处理建模：按接受处理的概率做匹配或加权。
+- [第 16 章](../chapters/16-doubly-robust.qmd)：同时使用两个模型，只要其中一个正确，估计就是一致的。
+- [第 17 章](../chapters/17-double-ml.qmd)：让机器学习拟合这两个模型，并用交叉拟合保证推断有效。
+- [第 18 章](../chapters/18-heterogeneous-effects.qmd)：追问谁受益最多，以及据此应当如何分配处理。
+- [第 19 章](../chapters/19-sensitivity.qmd)：追问一个未测量的混杂因素要多强，才能改变结论。
