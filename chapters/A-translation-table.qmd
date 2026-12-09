@@ -1,34 +1,1002 @@
----
-stub: true
----
-
 # Stata to StatsPAI Translation Table {#sec-translation-table}
 
-::: {.callout-note appearance="simple"}
-## Planned for this appendix
+This appendix lists the Stata commands that the chapters of this book
+ran, each beside the StatsPAI call that the chapter set against it, with
+what the chapter found when it compared the two outputs. It is a table of
+what was done, not of what could be done: StatsPAI has many functions the
+book never calls and Stata has many commands it never runs, and neither
+appears here.
 
-- **Data:** none
-- **Functions:** `sp.function_schema`
-- **Stata counterpart:** all commands used in the book
-- **Starting material:** docs/guides/migration-*.md
-:::
+```{python}
+#| label: setup
+import html
+import inspect
+import json
+import re
+import warnings
+from pathlib import Path
+
+import pandas as pd
+import statspai as sp
+
+print("StatsPAI", sp.__version__)
+```
+
+The rows are kept in a small data structure in the source of this page,
+one entry per pairing, written from the "In StatsPAI and in Stata" section
+of each chapter. The code below turns them into tables, and checks each
+row against the chapter it cites before printing it.
+
+```{python}
+#| label: machinery
+#| code-fold: true
+#| code-summary: "Code: read the chapters, check each row against them, print the tables"
+chapter_files = sorted(p for p in Path(".").glob("[0-9][0-9]-*.qmd") if "stub: true" not in p.read_text()[:200])
+chapter_text = {re.search(r"^# .*\{#(sec-[\w-]+)\}", p.read_text(), re.M).group(1): p.read_text()
+                for p in chapter_files}
+
+
+def stata_blocks(text):
+    """Each Stata block of a chapter, and whether a block of output follows it."""
+    blocks = []
+    for m in re.finditer(r"```stata\n(.*?)\n```(\s*\n```text)?", text, re.S):
+        blocks.append((m.group(1), m.group(2) is not None))
+    return blocks
+
+
+def squeeze(s):
+    return re.sub(r"\s+", " ", s.replace("///", " "))
+
+
+def lookup(name):
+    """Resolve 'ope.ips' to sp.ope.ips, or raise."""
+    obj = sp
+    for part in name.split("."):
+        obj = getattr(obj, part)
+    return obj
+
+
+KIND = {"o": "official", "c": "community", "h": "official commands, by hand"}
+ROWS, CHECKED = [], []
+
+
+def row(section, stata, kind, call, sec, note, find=None, where="block"):
+    """One pairing. `find` is a literal piece of the chapter's Stata code."""
+    text = chapter_text[sec]
+    find = find or stata
+    if where == "block":                      # the command is in a Stata block of that chapter
+        hits = [has_output for code, has_output in stata_blocks(text)
+                if squeeze(find) in squeeze("\n".join(l for l in code.split("\n") if not l.lstrip().startswith("*")))]
+        assert hits, f"{sec}: no Stata block contains {find!r}"
+        ran = any(hits)
+    else:                                     # named in the running text or in a comment: not run
+        assert squeeze(find) in squeeze(text), f"{sec}: text does not contain {find!r}"
+        ran = False
+    for name in re.findall(r"sp\.([A-Za-z_][\w.]*)", call):
+        name = name.rstrip(".")
+        lookup(name)                          # the function exists in the installed StatsPAI
+        assert f"sp.{name}" in text, f"{sec}: chapter never names sp.{name}"
+        CHECKED.append(name)
+    ROWS.append(dict(section=section, stata=stata, kind=kind, call=call, sec=sec, note=note, ran=ran))
+
+
+def cell(s):
+    """A pipe inside a table cell would end the cell: write such code spans as HTML."""
+    if "|" not in s:
+        return s
+    as_html = lambda m: "`<code>" + html.escape(m.group(1), quote=False).replace("|", "&#124;") + "</code>`{=html}"
+    return re.sub(r"`([^`]*)`", as_html, s).replace("|", "&#124;")
+
+
+def show(section):
+    print("| Stata | StatsPAI | Chapter | Agreement, or the known difference |")
+    print("|:---|:---|:---|:---|")
+    for r in [r for r in ROWS if r["section"] == section]:
+        status = KIND[r["kind"]] + ("" if r["ran"] else "; **not run**")
+        print(f"| `{cell(r['stata'])}`<br>*{status}* | {cell(r['call'])} | @{r['sec']} | {cell(r['note'])} |")
+```
+
+```{python}
+#| label: rows-experiments
+#| code-fold: true
+#| code-summary: "Code: the rows for experiments and power"
+S = "experiments"
+row(S, "cs got any, or", "o",
+    "`sp.risk_difference(a, b, c, d)`, `sp.relative_risk`, `sp.odds_ratio`, `sp.number_needed_to_treat`",
+    "sec-potential-outcomes",
+    "Risk difference, risk ratio and their intervals identical to the digits shown. The odds-ratio interval "
+    "differs in the third digit: `sp.odds_ratio` uses Woolf's interval and `cs` Cornfield's. "
+    "`cs got any, or woolf` gives the StatsPAI values.")
+row(S, "ttest got, by(any) unequal", "o",
+    '`sp.ttest(df, "got", by="any", unequal=True, reverse=True)`; `sp.difference_in_means(df, "got", "any")`',
+    "sec-randomized-experiments",
+    "Identical standard error and interval. Both programs report control minus treated by default; "
+    "`reverse=True` gives treated minus control. Without `unequal` both pool the variances.")
+row(S, "permute any diff = (r(mu_2) - r(mu_1)), reps(10000) seed(2026): ttest got, by(any)", "o",
+    '`sp.ri_test(df, y="got", treat="any", n_perms=10_000, seed=2026)`',
+    "sec-randomized-experiments",
+    "Same conclusion: none of 10,000 reassignments reaches the observed difference. The draws are not the same draws.",
+    find="permute any diff = (r(mu_2) - r(mu_1)), reps(10000) seed(2026) nodots:")
+row(S, "ritest any _b[any], reps(10000) seed(2026): regress got any", "c",
+    '`sp.ri_test(...)`; with `strata="district"` or `cluster="cluster_id"` for those designs',
+    "sec-randomized-experiments",
+    "`sp.ri_test` lists every assignment when there are few and returns the exact p-value (0.2222 in one village); "
+    "`ritest` always samples (0.2200 there).",
+    find="ritest any _b[any], reps(10000) seed(2026) nodots: regress got any")
+row(S, "regress got i.any##i.dist, vce(hc2)` then `margins, dydx(any)", "o",
+    '`sp.difference_in_means(df, "got", "any", blocks="district")`',
+    "sec-randomized-experiments",
+    "Identical to every digit shown. Stata's interacted regression gives the within-district differences and "
+    "`margins` averages them over the sample.",
+    find="regress got i.any##i.dist, vce(hc2)")
+row(S, "regress got any age male distvct hiv2004, vce(hc2)", "o",
+    '`sp.regress("got ~ any + age + male + distvct + hiv2004", ru, robust="hc2")`',
+    "sec-regression-in-experiments", "Identical on every digit.")
+row(S, "regress got i.any##c.(age_c male_c distvct_c hiv2004_c), vce(hc2)", "o",
+    '`sp.lm_lin(ru, "got", "any", covs)`',
+    "sec-regression-in-experiments",
+    "Identical on every digit. In Stata the covariates are centred on the estimation sample by hand before the interaction.")
+row(S, "power twomeans 0 0.25, cluster k1(20) k2(20) m1(25) m2(25) rho(0.1)", "o",
+    "`sp.power_cluster_rct(n_clusters=40, cluster_size=25, effect_size=0.25, icc=0.10)`",
+    "sec-cluster-block-power", "Power agrees to four digits.")
+row(S, "power twomeans 0, cluster k1(20) k2(20) m1(25) m2(25) rho(0.1) power(0.8)", "o",
+    '`sp.mde("cluster_rct", n=40, cluster_size=25, icc=0.10)`',
+    "sec-cluster-block-power", "Minimum detectable effect agrees to four digits.")
+row(S, "power twomeans 0 0.25, cluster m1(25) m2(25) rho(0.1) power(0.8)", "o",
+    '`sp.power("cluster_rct", effect_size=0.25, power_target=0.80, cluster_size=25, icc=0.10)`',
+    "sec-cluster-block-power",
+    "StatsPAI reports 69 clusters, the smallest total; Stata reports 35 per arm, the smallest equal split.")
+row(S, "power twomeans 0 0.25, n(1000)", "o",
+    '`sp.power("twomeans", n=1000, effect_size=0.25, sigma=1.0)`; `sp.power_rct(n=1000, effect_size=0.25)`',
+    "sec-cluster-block-power",
+    "`sp.power(\"twomeans\", ...)` uses the t distribution and returns Stata's 0.9767. `sp.power_rct` uses the "
+    "normal and gives 0.9769.", where="text")
+row(S, "loneway y cluster_id", "o", '`sp.loneway(trial, "y", "cluster_id")`',
+    "sec-cluster-block-power", "Same intraclass correlation, standard error and interval to the digits shown.")
+row(S, "regress y treatment, vce(cluster cluster_id)", "o",
+    '`sp.regress("y ~ treatment", trial, cluster="cluster_id")`',
+    "sec-cluster-block-power",
+    "The two agree (CR1). `sp.regress` warns when the treatment is constant within a cluster and the standard "
+    "errors are not clustered; Stata prints no warning. `sp.difference_in_means(cluster=)` uses CR2.")
+row(S, "boottest treatment, reps(9999) seed(2026)", "c",
+    '`sp.wild_cluster_bootstrap(small, "y", ["treatment"], "cluster_id", n_boot=9999, seed=2026)`',
+    "sec-cluster-block-power",
+    "With ten clusters both enumerate the 1,024 sign patterns and give 0.131. The SSC binary of `boottest` had "
+    "to be recompiled for Stata 18.")
+row(S, "ritest treatment _b[treatment], cluster(cluster_id) reps(10000) seed(2026): regress y treatment", "c",
+    '`sp.ri_test(small, y="y", treat="treatment", cluster="cluster_id", n_perms=10_000, seed=2026)`',
+    "sec-cluster-block-power",
+    "`sp.ri_test` enumerates the 210 assignments: exact p = 0.110. `ritest` samples them: 0.111.",
+    find="ritest treatment _b[treatment], cluster(cluster_id) reps(10000) seed(2026):")
+row(S, "collapse (mean) y, by(pair village treatment)` ... `ttest y1 == y0", "h",
+    '`sp.cluster_matched_pair(df, y="y", cluster="village", treat="treatment", pair="pair")`',
+    "sec-cluster-block-power", "Same estimate and standard error, 0.345 and 0.097.", find="ttest y1 == y0")
+row(S, "tabulate any followed, row chi2", "o",
+    '`sp.attrition_test(ru, "any", "followed", correction=False)`',
+    "sec-broken-experiments",
+    "Same Pearson chi-square, 12.1954, in the two printed outputs. `correction=False` turns off the continuity correction.")
+row(S, "leebounds numcond any, select(followed)", "c",
+    '`sp.lee_bounds(ru, y="numcond", treat="any", selection="followed", trimming="exact")`',
+    "sec-broken-experiments",
+    "Same bounds with `trimming=\"exact\"`. The default of `sp.lee_bounds` treats ties at the trimming point "
+    "differently and gives another upper bound when many outcomes are tied.")
+row(S, "generate minutes_cuped = minutes - theta * (minutes_before - r(mean))` then `ttest minutes_cuped, by(new_ranking) unequal", "h",
+    '`sp.cuped(ab, "minutes", "new_ranking", ["minutes_before"])`',
+    "sec-online-experiments",
+    "Same estimate, 0.6457, and standard error, 0.2770; the sign is reversed in `ttest`. "
+    "`regress minutes new_ranking minutes_before, vce(hc2)` gives 0.6458.",
+    find="ttest minutes_cuped, by(new_ranking) unequal")
+row(S, "bitesti 19604 9517 0.5", "o", '`sp.srm_test({"control": n0, "treated": n1})`',
+    "sec-online-experiments",
+    "Stata has no command named for the sample-ratio check. The chi-square is two lines of `display`; "
+    "`bitesti` is the exact binomial version and agrees to the first significant digit of the p-value.")
+row(S, "gsbounds, nlooks(5) efficacy(obfleming)", "o", '`sp.group_sequential(5, efficacy="obfleming")`',
+    "sec-online-experiments", "The two tables are identical. `gsbounds` needs Stata 18.")
+```
+
+```{python}
+#| label: rows-regression
+#| code-fold: true
+#| code-summary: "Code: the rows for regression and inference"
+S = "regression"
+row(S, "regress lwage educ exper expersq black south smsa, vce(robust)", "o",
+    '`sp.regress("lwage ~ educ + exper + expersq + black + south + smsa", data=df, robust="hc1")`',
+    "sec-first-analysis",
+    "Largest gap over all coefficients and standard errors about 5e-13, the rounding of the twelve digits Stata "
+    "displayed. `vce(robust)` is HC1.")
+row(S, "regress y x, vce(hc2)", "o", '`sp.regress("y ~ x", df, robust="hc2")`',
+    "sec-experimental-benchmark",
+    "Coefficients and HC2 standard errors agree to the digits Stata prints, on three samples. HC2 with one "
+    "binary regressor is Neyman's standard error (@sec-randomized-experiments).",
+    find="quietly regress re78 treat `x' if grp <= 1, vce(hc2)")
+row(S, "ttest re78 if grp <= 1, by(treat) unequal", "o",
+    '`sp.ttest(d, "re78", by="treat", unequal=True, reverse=True)`',
+    "sec-experimental-benchmark",
+    "Identical on every digit, including the Satterthwaite degrees of freedom. Signs are opposite without `reverse=True`.")
+row(S, "regress got i.any##i.far, vce(hc2)` then `margins far, dydx(any)", "o",
+    '`sp.regress("got ~ any * far", th, robust="hc2")`',
+    "sec-heterogeneous-effects",
+    "Identical to every digit shown. `margins far, dydx(any)` returns the two subgroup effects; in StatsPAI they "
+    "are read from the coefficients.", find="regress got i.any##i.far, vce(hc2)")
+row(S, "cate", "o", "the functions of that chapter, among them `sp.causal_forest` and `sp.metalearner`",
+    "sec-heterogeneous-effects",
+    "Stata 19 adds `cate`. The book was built with Stata 18, where the command does not exist.",
+    find="Stata 19 adds a `cate` command", where="text")
+row(S, "regress l_homicide ever i.sid, notable", "o", '`sp.regress("l_homicide ~ ever + C(sid)", castle)`',
+    "sec-panel-data",
+    "Same coefficient and t statistic. The regressor is collinear with the state dummies; both programs drop "
+    "the last state's dummy, keep the treatment and print a note. `sp.feols` refuses the same model with the state absorbed.")
+row(S, "heckman lnwage course educ, select(employed = course educ kids) twostep", "o",
+    '`sp.heckman(women, y="lnwage", x=["course", "educ"], select="employed", z=["course", "educ", "kids"])`',
+    "sec-bias", "Same coefficient and standard error, 0.1229 and 0.0208.")
+row(S, "heckman lnwage course educ, select(employed = course educ kids)", "o",
+    '`sp.heckman(..., method="ml")`', "sec-bias",
+    "Same estimates and the same log likelihood, −5403.304.")
+row(S, "eivreg earn reported, reliab(reported r)", "o",
+    'the naive slope divided by the reliability; `sp.simex("earn ~ reported", trainees, error_sd={"reported": sigma_u}, extrapolant="nonlinear")`',
+    "sec-bias",
+    "Not the same estimator. `eivreg` gives 0.492; dividing the naive slope by a reliability estimated another "
+    "way gives 0.494; `sp.simex` with the nonlinear extrapolant lands in the same place by simulation.",
+    find="eivreg earn reported, reliab(reported")
+row(S, "simex (earn=) (hours: reported), suuinit(suu) seed(12)", "c", "`sp.simex(...)`", "sec-bias",
+    "Not installed on the machine that built the book; the code is shown as a comment. The quadratic "
+    "extrapolant is the default in both.", where="comment")
+row(S, "dsregress y train, controls(earn-z18_3)", "o",
+    '`sp.rlasso_effect(terms, "y", "train", data=big, method="double selection")`',
+    "sec-double-ml",
+    "Estimate identical to seven digits, 0.9313027; standard errors 0.05079 and 0.05077. The two set the lasso "
+    "penalty by different formulas and happen to select the same four controls.")
+row(S, "xporegress y train, controls(earn-z18_3) xfolds(5) rseed(17)", "o",
+    '`sp.dml(big, y="y", treat="train", covariates=terms, ml_g=sp.RlassoRegressor(), ml_m=sp.RlassoRegressor())`',
+    "sec-double-ml",
+    "0.868 against 0.882. `xporegress` draws its own folds; the gap is what a different split does to the same method.")
+row(S, "ddml init partial, foldvar(fold)` ... `ddml estimate, robust", "c",
+    "`sp.dml(..., fold_indices=big.fold.to_numpy())`", "sec-double-ml",
+    "On shared folds, 0.882435 against 0.882433. `ddml` runs the last regression with a constant and a "
+    "small-sample factor, `sp.dml` with neither. The learner in Stata is `rlasso` from `lassopack`.",
+    find="ddml estimate, robust")
+```
+
+```{python}
+#| label: rows-matching
+#| code-fold: true
+#| code-summary: "Code: the rows for matching, weighting and doubly robust estimation"
+S = "matching"
+row(S, "logit qsmk ...` ... `regress wt82_71 qsmk [pweight = sw], vce(robust)", "h",
+    '`sp.propensity_score`, `sp.ps_weights(ps, nh.qsmk, estimand="ATE", stabilize=True)`, '
+    "`sp.target_trial_emulate(protocol, nh, ..., weights=...)`",
+    "sec-target-trial",
+    "Point estimate and weights identical to every digit shown. Standard errors 0.5255 and 0.5258: "
+    "`sp.target_trial_emulate` uses the HC0 sandwich and `vce(robust)` multiplies it by n/(n−2). Both treat the weights as known.",
+    find="regress wt82_71 qsmk [pweight = sw], vce(robust)")
+row(S, "teffects ra (wt82_71 ...) (qsmk)", "o",
+    '`sp.g_computation(nh, y="wt82_71", treat="qsmk", covariates=covariates, estimand="ATE", by_arm=True, se_method="analytic")`',
+    "sec-outcome-regression",
+    "Identical to every digit shown, estimate and standard error. `by_arm=True` fits a regression in each arm, "
+    "as `teffects ra` does; the default of `sp.g_computation` is one regression and a bootstrap.",
+    find="i.exercise i.active c.wt71##c.wt71) (qsmk)")
+row(S, "teffects ra (wt82_71 ...) (qsmk), atet", "o", '`sp.g_computation(..., estimand="ATT", by_arm=True, se_method="analytic")`',
+    "sec-outcome-regression", "Identical to every digit shown. Stata calls the ATT the ATET.",
+    find="i.exercise i.active c.wt71##c.wt71) (qsmk), atet")
+row(S, "teffects psmatch (re78) (treat age educ ...), atet", "o",
+    '`sp.match(obs, y="re78", treat="treat", covariates=x8, method="psm", se_method="abadie_imbens_2016")`',
+    "sec-propensity-score",
+    "Same estimate and standard error, 2,125.713 and 966.125. `teffects` estimates the ATE unless told `atet`; "
+    "`sp.match` the ATT unless told `estimand=\"ATE\"`. Both use all tied matches. Stata's \"AI robust\" standard "
+    "error is `se_method=\"abadie_imbens_2016\"`, not the default of `sp.match`.",
+    find="teffects psmatch (re78) (treat age educ black hisp married nodegree re74k re75k), atet")
+row(S, "tebalance summarize", "o", '`m.model_info["max_abs_smd_before"]`, `["max_abs_smd_after"]` of the `sp.match` result',
+    "sec-propensity-score",
+    "Stata prints the standardized differences covariate by covariate; the chapter prints the largest from "
+    "`model_info`. The text does not compare them digit by digit.")
+row(S, "teffects ipw (re78) (treat age educ ...), atet", "o",
+    '`sp.ipw(obs, y="re78", treat="treat", covariates=x8, estimand="ATT", se_method="sandwich")`',
+    "sec-propensity-score",
+    "Stata declines: 153 fitted probabilities violate its overlap rule. `sp.ipw` estimates and warns. With the "
+    "weights built by hand in Stata the estimate is 1,758.851 in both; standard errors 917.8 and 916.4, because "
+    "the sandwich accounts for the estimated score and the weighted regression does not.",
+    find="teffects ipw (re78) (treat age educ black hisp married nodegree re74k re75k), atet")
+row(S, "teffects aipw (wt82_71 ...) (qsmk ...)", "o",
+    '`sp.aipw(nh, y="wt82_71", treat="qsmk", covariates=covariates, cross_fit=False, trim=0, se_method="sandwich")`',
+    "sec-doubly-robust",
+    "Estimate 3.373265 in both and the standard error identical to every digit shown. The three arguments are "
+    "all needed: by default `sp.aipw` cross-fits, which gives 3.55 here and a value that moves with the seed.",
+    find="teffects aipw (wt82_71 i.sex i.race c.age##c.age i.education")
+row(S, "teffects ipwra (wt82_71 ...) (qsmk ...)", "o",
+    "none in StatsPAI 1.49; three lines of weighted least squares in the chapter",
+    "sec-doubly-robust", "The hand calculation and Stata agree on 3.357834.",
+    find="teffects ipwra (wt82_71 i.sex i.race c.age##c.age i.education")
+row(S, "eltmle wt82_71 qsmk ..., tmle", "c",
+    '`sp.tmle(nh, y="wt82_71", treat="qsmk", covariates=raw)`', "sec-doubly-robust",
+    "3.40 against 3.41, and not expected to match: each fits the two models with its own library of learners, "
+    "and `eltmle` calls R. Given the same two fitted models through `Q=` and `g1W=`, `sp.tmle` reproduces the hand calculation.",
+    find="smokeyrs sy2 exercise active wt71 wt71_2, tmle")
+```
+
+```{python}
+#| label: rows-iv-rd
+#| code-fold: true
+#| code-summary: "Code: the rows for instrumental variables and regression discontinuity"
+S = "iv-rd"
+row(S, "ivregress 2sls numcond (got = any) if followed, vce(robust) small", "o",
+    '`sp.ivreg("numcond ~ (got ~ any)", followed, robust="hc1")`', "sec-broken-experiments",
+    "Same estimate and standard error. `sp.ivreg` uses the conventions of Stata's `small` option, a t "
+    "distribution and an N − K divisor; without `small`, `ivregress` reports a smaller standard error and z statistics.")
+row(S, "ivregress 2sls lwage (educ = nearc4) exper expersq black south smsa, vce(robust) small", "o",
+    '`sp.ivreg("lwage ~ (educ ~ nearc4) + exper + expersq + black + south + smsa", card, robust="hc1")`',
+    "sec-instrumental-variables", "Same coefficient, 0.1322888, standard error and interval.")
+row(S, "estat firststage", "o", '`iv.diagnostics["First-stage F (educ)"]`, `["Partial R² (educ)"]` of the `sp.ivreg` result',
+    "sec-instrumental-variables", "Same first-stage F, 17.51.")
+row(S, "ivreg2 lwage (educ = nearc4) exper expersq black south smsa, robust small", "c",
+    '`sp.ivreg(...)` and its `diagnostics`', "sec-instrumental-variables",
+    "The Kleibergen-Paap F is the robust first-stage F, 17.513 in all three programs.")
+row(S, "weakiv", "c",
+    '`sp.anderson_rubin_test(card, y="lwage", endog="educ", instruments=["nearc4"], exog=controls, ar_vcov="HC1")`',
+    "sec-instrumental-variables",
+    "Anderson-Rubin set 0.042 to 0.257 in `weakiv`, 0.042 to 0.260 in StatsPAI. `weakiv` computes the LM form "
+    "on 100 grid points; StatsPAI inverts the Wald form of the same test.")
+row(S, "rdrobust y x, c(0) all", "c", '`sp.rdrobust(sen, y="y", x="x", c=0)`', "sec-regression-discontinuity",
+    "Identical on every digit shown: bandwidths, counts and both rows of estimates. `rd.estimate` is the "
+    "bias-corrected estimate; Stata without `all` prints the conventional one beside the robust interval. Say which is reported.")
+row(S, "rdplot y x, c(0) hide", "c", '`sp.rdplot(sen, y="y", x="x", c=0)`', "sec-regression-discontinuity",
+    "Both choose 15 bins below the cutoff and 35 above.")
+row(S, "rdrandinf y x, cutoff(0) wl(-0.75) wr(0.75) reps(10000) seed(21)", "c",
+    '`sp.rdrandinf(sen, y="y", x="x", c=0, wl=-0.75, wr=0.75, n_perms=10_000, seed=21)`',
+    "sec-regression-discontinuity",
+    "Same counts, means and difference. Randomization p-values 0.0007 and 0.001: each program draws its own "
+    "10,000 assignments. `rdrandinf` is in the package `rdlocrand`.")
+row(S, "rddensity x, c(0)", "c", '`sp.rddensity(sen, x="x", c=0)`', "sec-regression-discontinuity",
+    "Same statistic, p-value and bandwidths, and the same binomial tests.")
+row(S, "rdwinselect", "c", "`sp.rdwinselect`", "sec-regression-discontinuity",
+    "Named as the way to choose a window from covariates. The extract has no covariates, so neither was run.",
+    find="Stata's `rdwinselect`", where="text")
+```
+
+```{python}
+#| label: rows-panel
+#| code-fold: true
+#| code-summary: "Code: the rows for panel data, difference-in-differences and synthetic control"
+S = "panel"
+row(S, "xtsum lnw unsafe schooling", "o", "pandas `groupby`; no StatsPAI function is used", "sec-panel-data",
+    "The overall, between and within standard deviations agree.")
+row(S, "reghdfe lwage training, absorb(worker firm year) vce(cluster worker)", "c",
+    '`sp.feols("lwage ~ training | worker + firm + year", jobs, vcov={"CRV1": "worker"})`', "sec-panel-data",
+    "Same coefficient, 0.0099937, and the standard error to the last digit shown. Both drop the 969 singleton rows first.")
+row(S, "xtreg lnw unsafe llength reg, fe vce(cluster id)", "o",
+    '`sp.feols("lnw ~ unsafe + llength + reg | id", sasp, vcov={"CRV1": "id"})`; '
+    '`sp.panel(sasp, spec, entity="id", time="session", method="fe")`', "sec-panel-data",
+    "Identical in every digit. `areg` with the same options gives a larger standard error, because it counts "
+    "the absorbed means as parameters in its small-sample correction.")
+row(S, "xtreg lnw unsafe llength reg, re", "o", '`sp.panel(sasp, spec, entity="id", time="session", method="re")`',
+    "sec-panel-data", "Same θ and coefficients.", find="quietly xtreg lnw unsafe llength reg, re")
+row(S, "hausman fe re", "o", '`sp.hausman_test(sasp, y="lnw", x=xcols, id="id", time="session")`',
+    "sec-panel-data", "Same statistic, 42.05 on three degrees of freedom.")
+row(S, "didregress (rate) (treated) [aweight=set_wt], group(state_id) time(year)", "o",
+    '`sp.did_2x2(two, y="rate", treat="expand", time="post", weights="set_wt", cluster="state")`',
+    "sec-difference-in-differences",
+    "Same estimate, −2.5629. Standard errors 1.989 in Stata and 1.981 in StatsPAI: `didregress` counts the 39 "
+    "state effects in its degrees-of-freedom correction and StatsPAI, like `reghdfe`, does not count effects "
+    "nested in the clusters. Stata's treatment variable is group × post, not the group dummy.")
+row(S, "xtdidregress (rate) (treated) [aweight=set_wt], group(state_id) time(year)", "o",
+    '`sp.feols("rate ~ treated | county_code + year", data=med, weights="set_wt", vcov={"CRV1": "state"})`',
+    "sec-difference-in-differences", "Identical to the last digit shown, −2.5358 with standard error 6.757.")
+row(S, "estat granger", "o", "`sp.pretrends_test(ev)` on the `sp.event_study` result",
+    "sec-difference-in-differences", "The joint test that the pre-period coefficients are zero, in both.")
+row(S, "estat ptrends", "o", "none run in the chapter", "sec-difference-in-differences",
+    "Tests for a difference in linear pre-trends, a different hypothesis. On the same file it passes where "
+    "`estat granger` rejects.")
+row(S, "bacondecomp l_homicide treated, nograph", "c",
+    '`sp.bacon_decomposition(castle, y="l_homicide", treat="treated", time="year", id="sid")`',
+    "sec-staggered-did", "Same weights: 0.908 on comparisons with never-treated states.")
+row(S, "csdid l_homicide, ivar(sid) time(year) gvar(g) long2", "c",
+    '`sp.callaway_santanna(castle, y="l_homicide", g="g", t="year", i="sid")`', "sec-staggered-did",
+    "Overall effect 0.110383 with standard error 0.0387242, identical to every digit shown. `long2` asks "
+    "`csdid` for the fixed base period that StatsPAI uses by default.")
+row(S, "estat simple` and `estat event, window(0 5)", "c",
+    '`sp.aggte(cs, type="simple")`, `sp.aggte(cs, type="dynamic")`', "sec-staggered-did",
+    "Same aggregate and the same effects at each event time.", find="estat event, window(0 5)")
+row(S, "eventstudyinteract l_homicide lead* lag*, cohort(effyear) control_cohort(never) absorb(i.sid i.year) vce(cluster sid)", "c",
+    '`sp.sun_abraham(castle, y="l_homicide", g="g", t="year", i="sid")`', "sec-staggered-did",
+    "The interaction-weighted estimates are those of `sp.sun_abraham`. Stata wants the event-time dummies and "
+    "a never-treated indicator built by hand.",
+    find="eventstudyinteract l_homicide lead* lag*, cohort(effyear) control_cohort(never)")
+row(S, "did_multiplegt_dyn l_homicide sid year treated, effects(5) placebo(4) cluster(sid) graph_off", "c",
+    "none run in the chapter", "sec-staggered-did",
+    "A different estimator, of de Chaisemartin and D'Haultfoeuille. Its average, 0.109, is a third route to the "
+    "same answer. It numbers effects from 1, so `Effect_1` is the adoption year.")
+row(S, "honestdid, pre(3/6) post(7/11) mvec(0(0.25)1)", "c",
+    '`sp.honest_did(es, e=0, method="relative_magnitude", window=(-5, 4), m_grid=[0, 0.25, 0.5, 0.75, 1])`',
+    "sec-staggered-did",
+    "Agree to the third decimal. The intervals come from a test with a simulated critical value and differ by 0.001 or 0.002.")
+row(S, "honestdid, pre(3/6) post(7/11) mvec(0(0.01)0.04) delta(sd)", "c",
+    '`sp.honest_did(es, e=0, method="smoothness", window=(-5, 4), m_grid=[0, 0.01, 0.02, 0.03, 0.04])`',
+    "sec-staggered-did", "Agree to the third decimal.")
+row(S, "synth cigsale beer(1984(1)1988) ..., trunit(3) trperiod(1989) xperiod(1980(1)1988)", "c",
+    '`sp.synth(prop, outcome="cigsale", unit="state", time="year", treated_unit="California", '
+    'treatment_time=1989, special_predictors=adh, v_method="regression")`', "sec-synthetic-control",
+    "Same pre-period RMSPE, 2.03785, and the same four donors with the same weights to three decimals. Average "
+    "gaps −17.969 and −17.964: Stata builds its synthetic path from the rounded weights. `v_method=\"regression\"` "
+    "is Stata's default way of weighting the predictors.",
+    find="trunit(3) trperiod(1989) xperiod(1980(1)1988) keep(synthout, replace)")
+row(S, "sdid cigsale id year treated, vce(placebo) reps(200) seed(1) method(sdid)", "c",
+    '`sp.sdid(prop, ..., method="sdid", seed=1)`; also `method="did"` and `"sc"`', "sec-synthetic-control",
+    "Point estimates agree to the five decimals Stata prints. Placebo standard errors differ, as they must: the "
+    "two programs draw different placebo donors.",
+    find="quietly sdid cigsale id year treated, vce(placebo) reps(200) seed(1)")
+row(S, "synth_runner cigsale ..., trunit(3) trperiod(1989) gen_vars", "c",
+    '`sc.model_info["placebo_table"]` and `sc.pvalue` of the `sp.synth` result', "sec-synthetic-control",
+    "Same five states in the same order with the same pre-period RMSPEs. Stata's post-period RMSPEs are about "
+    "4 per cent larger (it divides by one year fewer), which changes no rank. `synth_runner` reports 0/38; the "
+    "randomization p-value counts California and is 1/39.",
+    find="trunit(3) trperiod(1989) xperiod(1980(1)1988) gen_vars")
+```
+
+```{python}
+#| label: rows-gmethods
+#| code-fold: true
+#| code-summary: "Code: the rows for g-methods, survival and the chapters after them"
+S = "gmethods"
+row(S, "expand 2, generate(arm)` ... `logit stays i.frail ...", "h",
+    '`sp.clone_censor_weight(long, id_col="id", time_col="month", treatment_col="on", strategies=..., censor_covariates=[...])`',
+    "sec-target-trial",
+    "The 24-month risks agree to the digits shown. Stata has no command for cloning, censoring and weighting; "
+    "the block does each step.", find="expand 2, generate(arm)")
+row(S, "stset fu, failure(died) id(id)` then `stsplit post, at(0) after(time = start)", "o",
+    "a person-time split in pandas; `sp.immortal_time_check` flags the problem", "sec-target-trial",
+    "Same deaths, months and rates as the pandas version. `stsplit` gives −1 before the start and 0 after, and "
+    "0 to everyone who never started, which must be recoded.", find="stsplit post, at(0) after(time = start)")
+row(S, "logit A A_lag L` ... `regress Y cumA [pweight = sw] if visit == 3, vce(cluster id)", "h",
+    '`sp.msm(long, y="Y", treat="A", id="id", time="visit", time_varying=["L"], exposure="cumulative", outcome_rows="last")`; '
+    '`sp.stabilized_weights(long, treat="A", id="id", time="visit", time_varying=["L"])`', "sec-g-methods",
+    "Same mean, minimum and maximum of the weights at every visit; same estimate and standard error, 5.318 and "
+    "0.473, to the digits StatsPAI prints.", find="regress Y cumA [pweight = sw] if visit == 3, vce(cluster id)")
+row(S, "sts list, by(qsmk) at(60 120)", "o",
+    '`sp.kaplan_meier(nh, duration="survtime", event="death", group="qsmk")`', "sec-survival",
+    "Same survival, standard errors and intervals in the two printed outputs. `stset` declares time and event "
+    "once; StatsPAI takes them as arguments in every call.")
+row(S, "sts test qsmk", "o", '`sp.logrank_test(nh, duration="survtime", event="death", group="qsmk")`',
+    "sec-survival", "Same chi-squared, 7.73, and p-value in the two printed outputs.")
+row(S, "expand survtime` ... `logit event i.qsmk ... [pweight = sw], cluster(seqn)", "h",
+    '`sp.gformula_survival(nh, duration="survtime", event="death", treat="qsmk", formula=..., weights="sw")`',
+    "sec-survival", "Same survival at 120 months, .8047 and .8067. Stata has no single command for these curves.",
+    find="[pweight = sw], cluster(seqn) nolog")
+row(S, "stteffects ra (sex race age ..., weibull) (qsmk)", "o", "none run in the chapter", "sec-survival",
+    "A different target: the mean time to the event with no upper limit, which here extends a Weibull curve "
+    "fifty years past the data.", find="stteffects ra (sex race age smokeintensity smokeyrs wt71, weibull) (qsmk)")
+row(S, "stci, rmean by(qsmk)", "o", '`sp.rmst(nh, duration="survtime", event="death", group="qsmk", tau=120)`',
+    "sec-survival", "Same restricted means and standard errors in the two printed outputs.")
+row(S, "stcox qsmk, efron", "o", '`sp.cox("survtime ~ qsmk", data=nh, event="death")`', "sec-survival",
+    "Same hazard ratio and interval to the three decimals the chapter prints. `sp.cox` handles ties by Efron's "
+    "method by default and `stcox` by Breslow's, hence the option.")
+row(S, "stset survtime [pweight = sw], failure(death)` then `stcox qsmk", "o",
+    '`sp.cox("survtime ~ qsmk", data=nh, event="death", weights="sw", ties="breslow", robust="hc0", ssc="stata")`',
+    "sec-survival",
+    "Same hazard ratio and robust interval to three decimals. Weights go in `stset`; Stata does not allow Efron "
+    "ties with weights, so the StatsPAI call is set to Breslow to match.",
+    find="stset survtime [pweight = sw], failure(death)")
+row(S, "stcrreg drug, compete(cause == 2)", "o", "none; `sp.cuminc` gives the cumulative incidence by arm",
+    "sec-survival",
+    "The Fine-Gray subdistribution hazard ratio, 1.41. The cause-specific ratio from `stcox drug, efron`, 0.97, "
+    "is the one `sp.cox` gives.")
+```
+
+```{python}
+#| label: rows-beyond
+#| code-fold: true
+#| code-summary: "Code: the rows for mediation, transport and off-policy evaluation"
+S = "beyond"
+row(S, "mediate (gain age) (appetite age) (quit), nointeraction", "o",
+    '`sp.mediate(clean, y="gain", treat="quit", mediator="appetite", covariates=["age"], inference="robust")`',
+    "sec-mediation",
+    "Same estimates and standard errors to every digit shown. `inference=\"robust\"` is needed: the default of "
+    "`sp.mediate` is a bootstrap. The labels differ (NIE, ACME, `cde`).")
+row(S, "paramed gain, avar(quit) mvar(appetite) cvars(age) ... nointeraction", "c",
+    '`sp.mediate(..., inference="delta")`', "sec-mediation", "Same delta-method standard error, 0.0317.",
+    find="paramed gain, avar(quit) mvar(appetite) cvars(age) a0(0) a1(1) m(0)")
+row(S, "medeff (regress appetite quit age) (regress gain quit appetite age), mediate(appetite) treat(quit) sims(1000) seed(28)", "c",
+    "`sp.mediate(...)`", "sec-mediation",
+    "`medeff` simulates from the fitted models, so its 1.0308 differs from 1.031 in the fourth digit.",
+    find="medeff (regress appetite quit age) (regress gain quit appetite age),")
+row(S, "medsens (regress appetite quit age) (regress gain quit appetite age), mediate(appetite) treat(quit) sims(200)", "c",
+    '`sp.mediate_sensitivity(cohort, y="gain", treat="quit", mediator="appetite", covariates=["age"], rho_range=(-0.9, 0.95), n_grid=75)`',
+    "sec-mediation", "Both put the indirect effect at zero when ρ = 0.867.",
+    find="medsens (regress appetite quit age) (regress gain quit appetite age),")
+row(S, "logit s longterm age` ... `regress y a [pweight = w] if s == 1", "h",
+    '`sp.transport.weights(trial, register, features=["long", "age"], treatment="a", outcome="y", truncate=None)`',
+    "sec-transport",
+    "Same transported effect, 1.0914. Standard errors 0.15701 and 0.15698, Stata's small-sample factor. Both "
+    "take the weights as known.", find="regress y a [pweight = w] if s == 1")
+row(S, "meta set est se, studylabel(site) random(dlaird)` then `meta summarize, predinterval", "o",
+    '`sp.meta_analysis(studies.est, studies.se, labels=..., method="DL")`', "sec-transport",
+    "Every number agrees: τ², the pooled effect with its interval and weights, the prediction interval. "
+    "`random(dlaird)` is needed, because Stata's default is restricted maximum likelihood.",
+    find="meta set est se, studylabel(site) random(dlaird)")
+row(S, "meta regress share_long", "o",
+    '`sp.meta_regression(studies.est, studies.se, {"share_long": studies.share_long})`', "sec-transport",
+    "Coefficients coincide here. The defaults differ: `meta regress` inherits DerSimonian-Laird from `meta set`, "
+    "`sp.meta_regression` uses restricted maximum likelihood; both put the residual τ² at zero in this table.")
+row(S, "generate double w = (action == rule_a) / prob` then `mean w_reward", "h",
+    '`sp.ope.evaluate("IPS", actions=a, rewards=r, pi_b=pi_0, pi_e=pi_a)`; `sp.ope.ips`', "sec-off-policy",
+    "Identical in every digit shown, standard error included. Stata has no command for off-policy evaluation.",
+    find="mean w_reward")
+row(S, "mean reward [pweight = w]", "o", '`sp.ope.evaluate("SNIPS", ...)`', "sec-off-policy",
+    "Same value. Standard errors 0.070615 and 0.070610: Stata's finite-sample factor counts only the rows with "
+    "a positive weight.")
+```
+
+```{python}
+#| label: rows-post
+#| code-fold: true
+#| code-summary: "Code: the rows for post-estimation and tables"
+S = "post"
+row(S, "_b[educ]`, `_se[educ]", "o", '`ols.params["educ"]`, `ols.std_errors["educ"]`', "sec-first-analysis",
+    "Also `e(N)` and `ols.nobs`, `e(r2)` and `ols.r2`. Stata's `_cons` is `Intercept`.",
+    find="_b[educ]", where="text")
+row(S, "lincom treat", "o", '`fit.params["treat"]`, `fit.std_errors["treat"]`', "sec-experimental-benchmark",
+    "Used after `quietly regress` to print one row of the table.")
+row(S, "margins, dydx(qsmk)", "o",
+    '`sp.margins(sp.regress(formula, nh, robust="hc1"), data=nh, variables=["qsmk"])`; '
+    '`sp.g_computation(nh, y=..., treat="qsmk", covariates=..., n_boot=1000, seed=14)`', "sec-outcome-regression",
+    "After a regression with `i.qsmk`, standardization. Same estimate, 3.517, and the same delta-method standard "
+    "error, 0.4808. Write the treatment as `C(qsmk)` in the formula. The bootstrap of `sp.g_computation` gives 0.489.",
+    find="margins, dydx(qsmk)")
+row(S, "margins qsmk", "o", '`sp.margins(sp.logit(formula, nh), data=nh, variables=["qsmk"])`; '
+    '`sp.g_computation(..., outcome_model="logit", contrast="difference")`', "sec-outcome-regression",
+    "After `logit`: the two standardized risks. Stata, `sp.margins` and the hand calculation agree on the "
+    "risks, their difference and its standard error.")
+row(S, "estat firststage", "o", "the `diagnostics` of the `sp.ivreg` result", "sec-broken-experiments",
+    "See the instrumental-variables table.")
+row(S, "sensemakr wt82_71 qsmk ..., treat(qsmk) gbenchmark(age age_sq) gname(age) kd(1 2 3)", "c",
+    '`sp.sensemakr(nh, y="wt82_71", treat="qsmk", controls=covariates, benchmark=families, kd=[1, 2, 3])`',
+    "sec-sensitivity", "Same robustness values and the same three benchmark rows.",
+    find="treat(qsmk) gbenchmark(age age_sq) gname(age) kd(1 2 3) suppress")
+row(S, "evalue rr 1.595, lcl(1.392) ucl(1.827)", "c", '`sp.evalue(rr, ci=(rr_lo, rr_hi), measure="RR")`',
+    "sec-sensitivity",
+    "2.569 against 2.568: the Stata command takes the rounded numbers typed by hand.")
+row(S, "psacalc delta qsmk, rmax(1.3 × R²)", "c", '`sp.oster_bounds(nh, y="wt82_71", treat="qsmk", controls=covariates)`',
+    "sec-sensitivity",
+    "Same δ and adjusted coefficient once `rmax()` is set. `psacalc` sets the maximal R² to 1 unless told; "
+    "`sp.oster_bounds` to 1.3 times the R² with controls.", find="psacalc delta qsmk, rmax(")
+row(S, "rbounds diff, gamma(1 (0.1) 2)", "c",
+    '`sp.rosenbaum_bounds(pairs.y_quit, pairs.y_smoke, method="wilcoxon", gamma_grid=grid)`', "sec-sensitivity",
+    "Same signed-rank bounds and Hodges-Lehmann ranges. `rbounds` has only the signed-rank test; "
+    "`sp.rosenbaum_bounds` also has `method=\"sign\"`.")
+row(S, "regress", "o", "`sp.negative_control_outcome`", "sec-sensitivity",
+    "The chapter notes that a negative-control check in Stata is a `regress` of the control outcome on "
+    "treatment and covariates, and the linear proximal estimator is `ivregress 2sls`. Neither was run in Stata.",
+    find="`regress` of the control outcome on treatment and covariates", where="text")
+```
 
 ## How to read the table
 
+Each row has four parts.
+
+- **Stata.** The command as the chapter ran it, shortened with `...` where
+  a variable list is long. Under it is where the command comes from:
+  *official* means it ships with Stata 18; *community* means a
+  user-written package, installed with `ssc install` or from its authors;
+  *official commands, by hand* means Stata has no command for the method
+  and the chapter builds the estimate from several. A row marked **not
+  run** names a command the chapter mentions or shows as code and did not
+  execute. Every other row has real output in the chapter, from Stata
+  18 MP.
+- **StatsPAI.** The call the chapter made, with the arguments that make
+  the two programs compute the same thing. Arguments that only name
+  columns are sometimes shortened.
+- **Chapter.** Where the two were run side by side, on the same rows: the
+  chapter writes its data frame to a `.dta` file and Stata opens it
+  (@sec-datasets).
+- **Agreement, or the known difference.** What the chapter's text says
+  about the two outputs.
+
+```{python}
+#| label: checks
+names = sorted(set(CHECKED))
+print(f"{len(ROWS)} rows from {len({r['sec'] for r in ROWS})} chapters; "
+      f"{sum(r['ran'] for r in ROWS)} with Stata output in the chapter, {sum(not r['ran'] for r in ROWS)} not run")
+print(f"community commands: {sum(r['kind'] == 'c' for r in ROWS)} rows, "
+      f"{sum(r['kind'] == 'c' and not r['ran'] for r in ROWS)} of them not run")
+print(f"{len(names)} distinct sp functions named; all exist in StatsPAI {sp.__version__} "
+      f"and all are named in the chapter cited")
+```
+
+Those counts come from the checks the page ran while building its tables.
+For every row, the Stata code was found in a Stata block of the chapter
+cited, and the block is followed by a block of output, unless the row is
+marked not run. Every `sp.` name was looked up in the installed package
+and found in the text of that chapter. A row that failed either check
+would have stopped the build.
+
+Three conventions from @sec-first-analysis govern the last column.
+
+**"Identical" means identical to the digits shown.** For ordinary least
+squares the two programs solve the same equations in double precision, and
+@sec-first-analysis found a largest gap of about $5 \times 10^{-13}$ over
+all coefficients and standard errors. Most rows were compared at the four
+to seven digits that Stata prints, and the table says "to the digits
+shown" for those.
+
+**The commands are matched, not the defaults.** The StatsPAI call in each
+row is the one that estimates the same thing with the same options. It is
+often not the shortest call. Stata's `vce(robust)` is HC1 and has to be
+asked for as `robust="hc1"`; the Neyman standard error of an experiment is
+`vce(hc2)` and `robust="hc2"` in both. Without either argument both
+programs report classical standard errors.
+
+**A difference in a default is a difference in the question.** When two
+implementations disagree in the third decimal place, neither is wrong, and
+the thing to find is the default that caused it. The table's rows contain
+four kinds.
+
+- *A different estimand.* `teffects psmatch` estimates the ATE unless told
+  `atet`, and `sp.match` the ATT. `rd.estimate` is the bias-corrected
+  discontinuity where Stata's `rdrobust` prints the conventional one
+  first. `stteffects` targets a mean survival time that the data cannot
+  support.
+- *A different estimator under one name.* `sp.aipw` cross-fits by default
+  and `teffects aipw` does not. `sp.cox` uses Efron's method for ties and
+  `stcox` Breslow's. `sp.odds_ratio` uses Woolf's interval and `cs`
+  Cornfield's.
+- *A different small-sample factor.* The estimates agree and the standard
+  errors differ in the third or fourth digit: HC0 against HC1 in a
+  weighted regression, fixed effects counted or not counted in the degrees
+  of freedom, a t or a normal reference distribution.
+- *Different random draws.* Permutation tests, placebo standard errors and
+  cross-fitting folds use random numbers, and a seed in one program is not
+  the same stream in the other. Estimates that depend on draws agree only
+  in what they say. Where the folds can be shared, as with `ddml`, the
+  estimates agree to five digits.
+
+The StatsPAI defaults that the tables keep overriding can be read from
+the package. `sp.function_schema(name)` returns the description that an
+agent sees for a function, including each argument's default.
+
+```{python}
+#| label: tbl-tt-defaults
+#| tbl-cap: "Defaults of the installed StatsPAI for arguments that the tables set explicitly, read with `sp.function_schema`."
+#| output: asis
+#| echo: false
+overridden = [("regress", "robust", '`"hc1"` for `vce(robust)`, `"hc2"` for `vce(hc2)`'),
+              ("ttest", "unequal", "`True` for `ttest, unequal`"),
+              ("ttest", "reverse", "`True` for treated minus control"),
+              ("odds_ratio", "method", "Stata's `cs` uses Cornfield's interval"),
+              ("lee_bounds", "trimming", '`"exact"` for `leebounds`'),
+              ("g_computation", "by_arm", "`True` for `teffects ra`"),
+              ("ipw", "estimand", '`"ATT"` for `teffects ipw, atet`'),
+              ("aipw", "cross_fit", "`False` for `teffects aipw`"),
+              ("aipw", "se_method", '`"sandwich"` for `teffects aipw`'),
+              ("cox", "ties", '`stcox` defaults to Breslow; add `efron` there or `ties="breslow"` here'),
+              ("callaway_santanna", "base_period", "`csdid` needs `long2` to match"),
+              ("mediate", "inference", '`"robust"` for `mediate`, `"delta"` for `paramed`'),
+              ("meta_analysis", "method", "`meta set` needs `random(dlaird)` to match"),
+              ("meta_regression", "method", "`meta regress` inherits the method of `meta set`"),
+              ("simex", "extrapolant", "the same default as Stata's `simex`")]
+print("| Function | Argument | Default in StatsPAI | To match Stata |")
+print("|:---|:---|:---|:---|")
+for fn, arg, note in overridden:
+    default = sp.function_schema(fn)["parameters"]["properties"][arg]["default"]
+    assert default == inspect.signature(getattr(sp, fn)).parameters[arg].default
+    print(f"| `sp.{fn}` | `{arg}` | `{default!r}` | {note} |")
+```
+
 ## Experiments and power
+
+```{python}
+#| label: tbl-tt-experiments
+#| tbl-cap: "Experiments and power: Chapters 4 to 9."
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("experiments")
+```
+
+Three things in these chapters have no Stata side. `sp.randomize` and
+`sp.balance_table` in @sec-randomized-experiments, `sp.spillover` in
+@sec-broken-experiments and the always-valid test `sp.msprt` in
+@sec-online-experiments are shown in StatsPAI only.
 
 ## Regression and inference
 
+```{python}
+#| label: tbl-tt-regression
+#| tbl-cap: "Regression, selection, measurement error and lasso-based inference."
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("regression")
+```
+
 ## Matching, weighting and doubly robust
+
+```{python}
+#| label: tbl-tt-matching
+#| tbl-cap: "Outcome regression, matching, weighting and doubly robust estimation: Chapters 10 and 14 to 16."
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("matching")
+```
+
+Stata's `teffects` commands refuse to estimate when fitted probabilities
+come too close to 0 or 1. StatsPAI estimates and warns. On the NSW data
+with the PSID comparison group, `teffects ipw`, `teffects aipw` and
+`teffects ipwra` all stop with the same message, and @sec-doubly-robust
+calls that refusal the more honest output. A translated call that runs
+where the Stata command stopped has not fixed the overlap problem.
 
 ## Instrumental variables and regression discontinuity
 
+```{python}
+#| label: tbl-tt-iv-rd
+#| tbl-cap: "Instrumental variables and regression discontinuity: Chapters 8, 20 and 21."
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("iv-rd")
+```
+
 ## Panel data, difference-in-differences and synthetic control
+
+```{python}
+#| label: tbl-tt-panel
+#| tbl-cap: "Panel data, difference-in-differences and synthetic control: Chapters 22 to 25."
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("panel")
+```
+
+Apart from `didregress` and `xtdidregress`, every difference-in-differences
+and synthetic control command in this table is a community package. That
+matters for replication: the version installed decides the answer, and
+@sec-panel-data records the version of `reghdfe` it ran.
 
 ## G-methods and survival
 
+```{python}
+#| label: tbl-tt-gmethods
+#| tbl-cap: "Target trial emulation, g-methods and survival analysis: Chapters 10, 26 and 27."
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("gmethods")
+```
+
+For most of this table Stata has no command, and the Stata column is a
+short program: expand the data, fit a model for treatment or censoring,
+multiply probabilities into weights, fit a weighted model. The StatsPAI
+function does the same steps, and the agreement in the last column is a
+check that it does.
+
+### Mediation, transport and off-policy evaluation
+
+```{python}
+#| label: tbl-tt-beyond
+#| tbl-cap: "Mediation, transport and off-policy evaluation: Chapters 28 to 30."
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("beyond")
+```
+
 ## Post-estimation and tables
+
+```{python}
+#| label: tbl-tt-post
+#| tbl-cap: "Reading results after estimation, and sensitivity analysis."
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("post")
+```
+
+Publication tables are the subject of @sec-tables-replication. The
+chapters so far print them with `sp.regtable(m1, m2, stats=["N", "R2"])`
+and show no Stata command beside it.
+
+### StatsPAI functions the book uses with no Stata command beside them
+
+The tables above start from Stata. Going the other way, these are the
+`sp.` functions that the chapters call in executed code and that no row
+above names, listed under the first chapter that calls each. For these
+the chapter shows no Stata counterpart. Data loaders and generators are
+left out; they are in @sec-datasets.
+
+```{python}
+#| label: unpaired
+called = {}
+for sec, text in chapter_text.items():
+    cells = "\n".join(re.findall(r"```\{python\}\n(.*?)\n```", text, re.S))
+    for name in set(re.findall(r"\bsp\.([a-z_][\w.]*)\s*\(", cells)):
+        called.setdefault(name, []).append(sec.replace("sec-", ""))
+in_tables = set(CHECKED)
+helpers = re.compile(r"datasets\.|load_dataset|dgp_|dag_simulate|california_prop99|silence|help$|function_schema|search_functions")
+unpaired = {n: secs for n, secs in called.items() if n not in in_tables and not helpers.match(n)}
+by_chapter = {}
+for n, secs in unpaired.items():
+    by_chapter.setdefault(secs[0], []).append(n)
+order = [s.replace("sec-", "") for s in chapter_text]
+for chapter in sorted(by_chapter, key=order.index):
+    print(f"{chapter}: {', '.join(sorted(by_chapter[chapter]))}")
+```
 
 ## R equivalents
 
+The book does not run R. The table below names the R package and function
+that is the usual counterpart of each family, for readers arriving from R.
+None of these was run for the book, so the table makes no claim about
+agreement, and it lists only pairings that are standard.
+
+| Family | StatsPAI | R package and function |
+|---|---|---|
+| OLS with robust or clustered standard errors | `sp.regress` | `lm` with `sandwich::vcovHC`, `sandwich::vcovCL` |
+| Regression with many fixed effects | `sp.feols` | `fixest::feols` |
+| Two-stage least squares | `sp.ivreg` | `AER::ivreg`; `fixest::feols` |
+| Matching | `sp.match` | `MatchIt::matchit` |
+| Propensity score and balancing weights | `sp.ipw`, `sp.ebalance` | `WeightIt::weightit` |
+| Double machine learning | `sp.dml` | the `DoubleML` package |
+| Causal forest | `sp.causal_forest` | `grf::causal_forest` |
+| Regression discontinuity | `sp.rdrobust`, `sp.rddensity` | `rdrobust::rdrobust`, `rddensity::rddensity` |
+| Staggered difference-in-differences | `sp.callaway_santanna`, `sp.aggte` | `did::att_gt`, `did::aggte` |
+| Sensitivity of parallel trends | `sp.honest_did` | the `HonestDiD` package |
+| Synthetic control | `sp.synth` | `Synth::synth` |
+| Sensitivity to unmeasured confounding | `sp.sensemakr`, `sp.evalue` | `sensemakr::sensemakr`; the `EValue` package |
+| Survival | `sp.kaplan_meier`, `sp.cox` | `survival::survfit`, `survival::coxph` |
+
+: R counterparts by family. Not run for this book. {tbl-colwidths="[34,30,36]"}
+
+Several StatsPAI datasets are extracts of the copies that ship with these
+R packages, and their `attrs` say so: `lee_2008_senate` records
+`rdrobust::rdrobust_RDsenate` as its origin and `nsw_lalonde` records
+`MatchIt::lalonde` (@sec-datasets).
+
+### Migration helpers: sp.from_stata, sp.from_r and sp.stata
+
+StatsPAI ships three helpers for people who think in another language.
+`sp.from_stata` takes one Stata command and returns a dictionary with the
+StatsPAI call it proposes, notes on conventions, and a list of anything it
+could not carry over. It translates the text of a command. It does not
+run Stata, and it does not see the data.
+
+```{python}
+#| label: from-stata-one
+out = sp.from_stata("teffects aipw (y x1 x2) (d x1 x2)")
+print(json.dumps(out, indent=2))
+```
+
+The proposed call sets `cross_fit=False` and `se_method="sandwich"`, two
+of the three arguments that @sec-doubly-robust needed to reproduce
+`teffects aipw`; the third was `trim=0`.
+Here is the translator on commands taken from the tables above, shortened
+to a few variables.
+
+```{python}
+#| label: from-stata-many
+commands = [
+    "regress lwage educ exper, vce(robust)",
+    "ttest got, by(any) unequal",
+    "ivregress 2sls lwage (educ = nearc4) exper, vce(robust) small",
+    "rdrobust y x, c(0)",
+    "reghdfe lwage training, absorb(worker firm year) vce(cluster worker)",
+    "csdid l_homicide, ivar(sid) time(year) gvar(g) long2",
+    "teffects psmatch (re78) (treat age educ), atet",
+    "didregress (rate) (treated) [aweight=set_wt], group(state_id) time(year)",
+    "ritest any _b[any], reps(10000) seed(2026): regress got any",
+]
+for command in commands:
+    out = sp.from_stata(command)
+    print(command)
+    if out["ok"]:
+        print("   ->", out["python_code"])
+        for note in out["notes"]:
+            print("      note:", note[:150])
+    else:
+        print("   refused:", out["error"][:170])
+    print()
+```
+
+Three things in that output are worth reading closely. The translator
+knows the conventions the chapters found by comparison: `csdid` with
+`long2` becomes the universal base period, and `teffects psmatch` becomes
+the Abadie-Imbens standard error. Its choice of function is not always
+the chapter's: it proposes `sp.hdfe_ols` for `reghdfe` where
+@sec-panel-data used `sp.feols`. And it refuses instead of guessing. It
+will not drop the weights of the `didregress` command, and it explains
+that `ritest` wraps another command and names `sp.ri_test`. A translated
+call is a proposal to check, in the way every row of this appendix was
+checked: run both and compare.
+
+`sp.from_r` does the same for one R expression.
+
+```{python}
+#| label: from-r
+for expression in ["feols(y ~ x | id + year, data = df, cluster = ~id)",
+                   "att_gt(yname = 'y', tname = 't', idname = 'id', gname = 'g', data = df)",
+                   "rdrobust(y, x, c = 0)"]:
+    out = sp.from_r(expression)
+    print(expression, "\n   ->", out["python_code"] if out["ok"] else "refused: " + out["error"][:150], "\n")
+```
+
+`sp.stata` goes one step further and executes Stata syntax on a data
+frame, inside StatsPAI. It is StatsPAI's estimator reached through Stata's
+grammar, and no Stata is involved, so it is a convenience for typing and
+not an independent check. On the regression of @sec-first-analysis it
+returns the numbers of that chapter.
+
+```{python}
+#| label: sp-stata
+card = sp.datasets.card_1995()
+fit = sp.stata("regress lwage educ exper expersq black south smsa, vce(robust)", card)
+print(f"educ: {fit.params['educ']:.12f}   se {fit.std_errors['educ']:.12f}")
+```
+
 ## MCP tool names
+
+An agent connected to the StatsPAI MCP server (@sec-setup) does not type
+`sp.regress`. It calls a tool named `regress`. The server offers a short
+list of named tools and reaches every other function through one general
+tool, `call_function`. The list below is what the installed server
+answers to the request `tools/list`, the request an agent's client sends
+when a session starts. For each tool the table says whether an `sp.`
+function of the same name exists, and which chapters call that function
+in their code. @sec-mcp-reference describes the tools in full.
+
+```{python}
+#| label: tbl-tt-mcp
+#| tbl-cap: "The tools of the StatsPAI MCP server, from the installed package's own tools/list reply."
+#| tbl-colwidths: [20,16,24,40]
+#| output: asis
+#| echo: false
+from statspai.agent import mcp_server
+
+reply = json.loads(mcp_server.handle_request(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})))
+tools = reply["result"]["tools"]
+
+
+def first_sentence(text):
+    text = " ".join(text.split())
+    text = re.split(r"(?<! al)(?<!e\.g)(?<!i\.e)[.:;] (?=[A-Z`'(2])| -- ", text)[0]
+    return text if len(text) <= 95 else text[:95].rsplit(" ", 1)[0] + " ..."
+
+
+def chapter_list(secs, most=4):
+    refs = [f"@sec-{s}" for s in secs[:most]]
+    return ", ".join(refs) + (f" and {len(secs) - most} more" if len(secs) > most else "")
+
+
+print("| Tool | Same-named function | Chapters that call it | The tool's own description, first sentence |")
+print("|:---|:---|:---|:---|")
+for t in sorted(tools, key=lambda t: (not hasattr(sp, t["name"]), t["name"])):
+    name = t["name"]
+    same = hasattr(sp, name)
+    chapters = chapter_list(called.get(name, [])) if same else ""
+    print(f"| `{name}` | {'`sp.' + name + '`' if same else 'none'} | {chapters or '—'} | "
+          f"{cell(first_sentence(t['description']))} |")
+```
+
+```{python}
+#| label: mcp-counts
+same_named = [t["name"] for t in tools if hasattr(sp, t["name"])]
+print(f"{len(tools)} tools; {len(same_named)} have an sp function of the same name, {len(tools) - len(same_named)} do not")
+print("without one:", ", ".join(sorted(t["name"] for t in tools if not hasattr(sp, t["name"]))))
+print(f"functions described by sp.all_schemas(): {len(sp.all_schemas())}")
+```
+
+The tools without a same-named function fall into three groups, as their
+descriptions say. `load_data`, `describe_data` and `transform_data` manage
+data handles, the `data_id` that @sec-first-analysis saw returned by
+`load_data` and passed to `regress`. The tools ending in `_result`,
+`interpret_result`, `plot_from_result`, `vcov_from_result` and
+`sensitivity_from_result` work on a fitted result held by the server.
+`pipeline_did`, `pipeline_iv` and `pipeline_rd` run several steps in a
+row. `sensitivity` gathers several of the measures of @sec-sensitivity
+under one name. `call_function` runs any registered function by name, for
+everything that has no tool of its own, and `route_estimator` suggests
+calls from a description of the design.
+
+A tool call and the Python call are the same computation. The reply to a
+tool call carries a `replay` field, the line of Python that reproduces it
+(@sec-first-analysis). So the tables of this appendix serve an agent's
+transcript as well: find the Stata command, read the StatsPAI call beside
+it, and compare its arguments with the arguments in the tool call the
+agent made.
