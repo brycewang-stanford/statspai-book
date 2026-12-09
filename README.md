@@ -5,7 +5,8 @@
 *Empirical Analysis in Python with StatsPAI*
 
 Source of the online book, built with [Quarto](https://quarto.org/).
-Work in progress: the table of contents is in place and the chapters are stubs.
+All 34 chapters and the four appendices are written; the book is still being revised.
+Read it at <https://brycewang-stanford.github.io/statspai-book/>.
 
 - Table of contents: [`OUTLINE.md`](OUTLINE.md), generated from `tools/outline.py`
   (edit the outline there, then run `python tools/outline.py`; stubs with
