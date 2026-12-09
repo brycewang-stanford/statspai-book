@@ -1,28 +1,1615 @@
----
-stub: true
----
-
 # Directing and Auditing an Agent {#sec-directing-agents}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+Every method chapter of this book ends with a section on how an agent gets
+that method wrong. The failures differ in their statistics and agree in
+their shape. The agent was asked a question that left a choice open, it
+made the choice without saying so, and the number it returned was the
+correct output of the wrong analysis. No error was raised, because nothing
+had failed.
 
-- **Data:** castle_doctrine
-- **Functions:** `sp.causal_question`, `sp.detect_design`, `sp.recommend`, `sp.preflight`, `sp.audit`, `sp.assumption_audit`
-- **Stata counterpart:** none
-- **Starting material:** docs/guides/research_tasks.md, docs/dev/modules/agent_mcp.md, Paper-WorkFlow Stage 0-3
-:::
+This chapter turns those sections into a way of working. It has three
+parts. The first is the instruction: how to write it so that the choices
+that decide the answer are made by you, before the agent runs anything.
+The second is the record: what an agent's run must leave behind so that
+you can check it against the instruction. The third is the software's own
+reading of a result, which StatsPAI attaches to what it returns, and how
+far that reading can be trusted. The example throughout is the castle
+doctrine analysis of @sec-staggered-did, seen from the chair of the person
+who asked for it.
+
+```{python}
+#| label: setup
+import hashlib
+import json
+import tempfile
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+from statspai.agent import mcp_server
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+warnings.filterwarnings("ignore")
+```
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## A prompt is not a brief
 
+Here is a request of the kind people type.
+
+```text
+What is the effect of castle doctrine laws on homicide?
+The data are in data/raw/castle.csv.
+```
+
+It names a treatment, an outcome and a file. @sec-staggered-did spent a
+chapter on this question and this file: the real panel of
+@cheng2013does, 50 states by 11 years, in which 21 states brought a law
+into force between 2005 and 2009.
+
+```{python}
+#| label: castle
+castle = sp.load_dataset("castle_doctrine")
+castle["g"] = castle.effyear.fillna(0).astype(int)          # first year with a law in force; 0 = never
+castle["g_next"] = np.where(castle.g > 0, castle.g + 1, 0)  # the year after, which the file's `post` uses
+castle["treated"] = ((castle.g > 0) & (castle.year >= castle.g)).astype(int)
+castle["region"] = castle[["northeast", "midwest", "south", "west"]].to_numpy().argmax(1) + 1
+castle["region_year"] = castle.region * 10_000 + castle.year
+castle["ever"] = (castle.g > 0).astype(int)                 # ever adopts: constant within a state
+print(f"simulated: {castle.attrs['simulated']};  {castle.sid.nunique()} states, "
+      f"{castle.year.min()} to {castle.year.max()}, {len(castle)} rows")
+print("post is 1 from the year after the law:",
+      bool((castle.post == ((castle.g_next > 0) & (castle.year >= castle.g_next))).all()))
+```
+
+### What the one-liner leaves open
+
+To answer the request an agent has to decide at least seven things that
+the request does not mention. Each has more than one answer that a
+referee would accept.
+
+| Choice | Defensible answers | Where the book treats it |
+|---|---|---|
+| Estimand | The average effect on adopting states over the years they had a law; the effect in the adoption year; the effect on the average resident and not the average state | @sec-potential-outcomes, @sec-staggered-did |
+| When treatment starts | The year the law took effect (`treated`); the year after, as the file's `post` has it | @sec-staggered-did |
+| Comparison group | States that never adopt; states that have not adopted yet; whatever a regression implies | @sec-staggered-did |
+| Estimator | Two-way fixed effects; Callaway and Sant'Anna; Sun and Abraham; imputation | @sec-panel-data, @sec-staggered-did |
+| Adjustment | None; time-varying state covariates; region-by-year effects | @sec-panel-data |
+| Outcome scale and weights | Log rate or rate; each state counted once or by its population | @sec-difference-in-differences |
+| Standard errors | Clustered by state; anything else is an error here | @sec-cluster-block-power |
+
+The number of analyses the prompt allows is the product of the number of
+answers to each choice. With two choices of two answers each there are
+$2 \times 2 = 4$ analyses. In general, with $K$ choices and $m_k$ answers
+to the $k$-th,
+
+$$
+\text{analyses the prompt allows} \;=\; \prod_{k=1}^{K} m_k .
+$$
+
+In words: every open choice multiplies the number of answers the agent
+could hand back. A brief works on this product directly. Each choice it
+pins replaces one factor by 1.
+
+We do not need the whole product to see the problem. The cell below runs
+twenty of the analyses: the two-way fixed-effects regression under both
+timing rules, with and without population weights, with three sets of
+adjustments; and the three estimators of @sec-staggered-did that make only
+clean comparisons, under both timing rules.
+
+```{python}
+#| label: twenty
+controls = ["l_police", "unemployrt", "poverty", "l_income", "l_prisoner", "l_lagprisoner",
+            "blackm_15_24", "whitem_15_24", "blackm_25_44", "whitem_25_44",
+            "l_exp_subsidy", "l_exp_pubwelfare"]
+timing = {"law year": ("treated", "g"), "year after": ("post", "g_next")}
+rows = []
+for when, (d, g) in timing.items():
+    for weights in ("none", "population"):
+        for adjust, rhs, fe in [("none", d, "sid + year"),
+                                ("covariates", d + " + " + " + ".join(controls), "sid + year"),
+                                ("region-by-year", d, "sid + region_year")]:
+            fit = sp.feols(f"l_homicide ~ {rhs} | {fe}", castle, vcov={"CRV1": "sid"},
+                           **({"weights": "popwt"} if weights == "population" else {}))
+            rows.append(("Two-way fixed effects", when, weights, adjust, "set by the regression",
+                         fit.params[d], fit.std_errors[d]))
+    args = dict(y="l_homicide", g=g, t="year", i="sid")
+    for group, label in [("nevertreated", "never treated"), ("notyettreated", "not yet treated")]:
+        fit = sp.callaway_santanna(castle, control_group=group, **args)
+        rows.append(("Callaway-Sant'Anna", when, "none", "none", label, fit.estimate, fit.se))
+    fit = sp.sun_abraham(castle, **args)
+    rows.append(("Sun-Abraham", when, "none", "none", "never treated", fit.estimate, fit.se))
+    fit = sp.did_imputation(castle, y="l_homicide", group="sid", time="year", first_treat=g,
+                            cluster="sid")
+    rows.append(("Imputation", when, "none", "none", "not yet treated", fit.estimate, fit.se))
+
+specs = pd.DataFrame(rows, columns=["estimator", "timing", "weights", "adjustment", "comparison",
+                                    "estimate", "se"])
+specs["lo"], specs["hi"] = specs.estimate - 1.96 * specs.se, specs.estimate + 1.96 * specs.se
+excludes = (specs.lo > 0) | (specs.hi < 0)
+print(f"{len(specs)} analyses: estimates from {specs.estimate.min():.3f} to {specs.estimate.max():.3f}; "
+      f"{int(excludes.sum())} intervals exclude zero, {int((~excludes).sum())} include it")
+print(specs.groupby("timing").estimate.agg(["min", "max"]).round(3).to_string())
+```
+
+```{python}
+#| label: fig-dir-spread
+#| fig-cap: "Twenty answers to the one-line prompt, from the same 550 rows. Each row is one analysis an agent could defend, with its 95 per cent interval. Blue rows count the year the law took effect as treated; orange rows start the year after, as the file's own treatment column does."
+#| fig-alt: "Horizontal point-and-interval plot with twenty rows sorted by estimate, from 0.017 at the bottom to 0.110 at the top. The three lowest rows are orange and are Callaway-Sant'Anna and Sun-Abraham estimates with the later date. The three highest are blue and are the same estimators with the law year. Two-way fixed-effects rows of both colours fill the middle between 0.058 and 0.086. About half the intervals cross the vertical line at zero."
+#| fig-height: 5.4
+def describe(r):
+    if r.estimator != "Two-way fixed effects":
+        return f"{r.estimator}, {r.comparison}" if r.estimator == "Callaway-Sant'Anna" else r.estimator
+    extra = [w for w in (f"{r.weights} weights" if r.weights != "none" else "",
+                         r.adjustment if r.adjustment != "none" else "") if w]
+    return "Two-way FE" + (", " + ", ".join(extra) if extra else "")
+
+ordered = specs.sort_values("estimate").reset_index(drop=True)
+fig, ax = plt.subplots(figsize=(7, 5.4))
+for y, r in ordered.iterrows():
+    colour = BLUE if r.timing == "law year" else ORANGE
+    ax.plot([r.lo, r.hi], [y, y], color=colour, lw=1.5, alpha=0.75)
+    ax.plot(r.estimate, y, "o", color=colour, ms=5)
+ax.axvline(0, color=INK, lw=0.8)
+ax.set_yticks(range(len(ordered)))
+ax.set_yticklabels([describe(r) for r in ordered.itertuples()], fontsize=7.5)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.text(0.205, 18.6, "law year is the\nfirst treated year", color=BLUE, fontsize=8.5, va="top")
+ax.text(0.115, 1.4, "the year after is the\nfirst treated year", color=ORANGE, fontsize=8.5, va="top")
+ax.set_xlim(-0.1, 0.3)
+ax.set_xlabel("estimated effect on the log homicide rate")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-dir-spread is what the one-line prompt asks for. Read it from the
+bottom. The lowest three estimates, near 0.02, and the highest three, at
+0.11, come from the same estimators. They differ in one line of data
+preparation: whether the year in which the law took effect counts as
+treated. @sec-staggered-did explains why that line matters so much to
+estimators that stake everything on the year before adoption. The
+regressions sit between, from 0.058 to 0.086, and whether their intervals
+exclude zero depends on whether states are weighted by population.
+
+None of the twenty is a coding error. An agent that returns any one of
+them has answered the prompt. The prompt did not say which question it
+was asking: population weights change the estimand from the average state
+to the average resident, and the timing rule changes what "before" means.
+Three more choices do not appear in the figure because they change other
+things than the point estimate.
+
+```{python}
+#| label: other-choices
+for name, vcov in [("classical", "iid"), ("heteroskedasticity-robust", "hetero"),
+                   ("clustered by state", {"CRV1": "sid"})]:
+    fit = sp.feols("l_homicide ~ post | sid + year", castle, vcov=vcov)
+    print(f"standard error, {name:<26} {fit.std_errors['post']:.4f}   "
+          f"t = {fit.params['post'] / fit.std_errors['post']:.2f}")
+
+level = sp.feols("homicide ~ treated | sid + year", castle, vcov={"CRV1": "sid"})
+print(f"\noutcome in levels: {level.params['treated']:.3f} homicides per 100,000 "
+      f"(se {level.std_errors['treated']:.3f}), on a mean of {castle.homicide.mean():.2f}")
+
+several = castle[~castle.g.isin([2005, 2009])]             # without the two cohorts of one state
+fewer = sp.callaway_santanna(several, y="l_homicide", g="g", t="year", i="sid")
+print(f"without Florida and Montana: {fewer.estimate:.4f} (se {fewer.se:.4f}), "
+      f"{several.sid.nunique()} states, {len(several)} rows")
+```
+
+The same coefficient has a t statistic of 2.08 with classical standard
+errors and 1.24 with the clustered ones the design requires
+(@sec-cluster-block-power). In levels the estimate is 0.13 homicides per
+100,000 on a mean of 4.76, a rise of under 3 per cent, where the same
+regression in logs gave 0.082. Dropping the two cohorts that consist of a single state
+changes the sample and moves the estimate to 0.114. The count of
+defensible analyses is well past twenty. @simonsohn2020specification call
+the plot of all of them a specification curve, and @sec-forking-paths is
+about what an agent does when it is free to walk along one.
+
+```{python}
+#| label: ojs-pin
+#| echo: false
+ojs_define(pin_specs=[{"estimator": r.estimator, "timing": r.timing, "weights": r.weights,
+                       "adjustment": r.adjustment, "comparison": r.comparison,
+                       "est": float(r.estimate), "lo": float(r.lo), "hi": float(r.hi),
+                       "label": describe(r)}
+                      for r in ordered.itertuples()])
+```
+
+::: {.interactive}
+**Try it: pin the choices one at a time.** The twenty rows are those of
+@fig-dir-spread. Each menu is one choice the prompt left open. Set a menu
+and the analyses that disagree with it fade. The readout counts what is
+left and how far apart the survivors are. With every menu on "left open"
+it reproduces the figure: twenty analyses, from 0.017 to 0.110.
+
+Pin the timing rule first and watch the range. Then pin the estimator.
+The brief below sets all five, and one analysis is left.
+
+```{ojs}
+//| echo: false
+viewof pin_timing = Inputs.select(["left open", "law year", "year after"], {label: "First treated year"})
+viewof pin_estimator = Inputs.select(["left open", "Two-way fixed effects", "Callaway-Sant'Anna", "Sun-Abraham", "Imputation"], {label: "Estimator"})
+viewof pin_comparison = Inputs.select(["left open", "never treated", "not yet treated", "set by the regression"], {label: "Comparison group"})
+viewof pin_weights = Inputs.select(["left open", "none", "population"], {label: "Weights"})
+viewof pin_adjustment = Inputs.select(["left open", "none", "covariates", "region-by-year"], {label: "Adjustment"})
+```
+
+```{ojs}
+//| echo: false
+pin_keep = (d) => [["timing", pin_timing], ["estimator", pin_estimator], ["comparison", pin_comparison],
+                   ["weights", pin_weights], ["adjustment", pin_adjustment]]
+  .every(([k, v]) => v === "left open" || d[k] === v)
+pin_rows = pin_specs.map((d, i) => ({...d, i, keep: pin_keep(d)}))
+pin_left = pin_rows.filter(d => d.keep)
+pin_open = [pin_timing, pin_estimator, pin_comparison, pin_weights, pin_adjustment].filter(v => v === "left open").length
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 380, marginLeft: 250,
+  x: {domain: [-0.1, 0.3], label: "estimated effect on the log homicide rate"},
+  y: {domain: d3.range(pin_rows.length).reverse(), axis: null},
+  marks: [
+    Plot.ruleX([0], {stroke: MUTED}),
+    Plot.ruleY(pin_rows, {y: "i", x1: "lo", x2: "hi", stroke: d => d.timing === "law year" ? BLUE : ORANGE,
+      strokeWidth: 1.6, strokeOpacity: d => d.keep ? 0.9 : 0.12}),
+    Plot.dot(pin_rows, {y: "i", x: "est", r: 3.5, fill: d => d.timing === "law year" ? BLUE : ORANGE,
+      fillOpacity: d => d.keep ? 1 : 0.12}),
+    Plot.text(pin_rows, {y: "i", x: -0.1, dx: -8, text: "label", textAnchor: "end",
+      fontSize: 10, fillOpacity: d => d.keep ? 1 : 0.25})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>choices still open</small><b>${pin_open} of 5</b></div>
+<div><small>analyses left</small><b>${pin_left.length} of ${pin_rows.length}</b></div>
+<div><small>lowest estimate left</small><b>${pin_left.length ? d3.min(pin_left, d => d.est).toFixed(3) : "none"}</b></div>
+<div><small>highest estimate left</small><b>${pin_left.length ? d3.max(pin_left, d => d.est).toFixed(3) : "none"}</b></div>
+<div><small>intervals that exclude zero</small><b>${pin_left.filter(d => d.lo > 0 || d.hi < 0).length} of ${pin_left.length}</b></div>
+</div>`
+```
+:::
+
+### The brief
+
+A **brief** is an instruction that pins every choice which changes the
+estimand, the sample or the reported number, says what the agent is to
+hand back, and says when it must stop and ask. It is longer than a
+prompt, and it is written once. This is the brief for the castle
+analysis. Each paragraph closes one row of the table above, with the
+answers @sec-staggered-did reached.
+
+```text
+QUESTION. By how much did castle doctrine laws change the homicide rate in
+the states that adopted them, on average over the years they had a law in
+force, up to 2010? Estimand: the ATT, each adopting state-year counted once.
+
+DATA. data/raw/castle.csv, read-only. All 50 states, 2000 to 2010, 550 rows.
+Do not drop, filter, winsorize or impute. Outcome: l_homicide. No weights.
+
+TREATMENT. A state is treated from the year its law took effect: build
+g = effyear, 0 for states with no law. Do not use the column `post`, which
+starts a year late. Report how many states are in each cohort.
+
+DESIGN. Staggered difference-in-differences. Primary estimator:
+sp.callaway_santanna, never-treated controls, base year g - 1, no
+covariates. Stated checks, to be reported whatever they show: not-yet-treated
+controls; sp.sun_abraham. A two-way fixed-effects coefficient may be shown
+for comparison and may not be the headline.
+
+INFERENCE. The functions' default standard errors, by state. Give the number
+of states behind every event-study point. Do not read the rows of the two
+cohorts that consist of one state.
+
+SENSITIVITY. sp.honest_did on the adoption-year effect, relative magnitudes,
+window (-5, 4), with the breakdown value.
+
+HAND BACK. The estimate and interval; the report block of the estimator
+reply, verbatim; the audit; every tool call you made, in order, with its
+arguments; the replay line of the headline estimate.
+
+STOP AND ASK if any step would change the estimand, the sample, the
+treatment coding or the estimator, or if a tool refuses or returns an error.
+```
+
+Nothing in it is advice about how to code. Every line is a decision that
+the figure showed could move the answer, or a thing to hand back so the
+decision can be checked. The next section gives the middle of the brief a
+form that software can read.
+
 ## The brief as a trial protocol: sp.causal_question
+
+@sec-target-trial wrote the question down as the protocol of a trial,
+following @hernan2016using, before any estimation, and
+`sp.target_trial_protocol` stored it. `sp.causal_question` is the same
+idea for the choices an estimator needs. It takes the names of the
+treatment and outcome columns and, by keyword, the population, the
+estimand, the design, the time and unit columns, covariates, instruments,
+a running variable and cutoff, and the cohort column of a staggered
+design. @sec-target-trial used it once, on a cross-section. Here is the
+castle question.
+
+```{python}
+#| label: question
+question = sp.causal_question(
+    "treated", "l_homicide", data=castle,
+    population="the 50 US states, 2000 to 2010",
+    estimand="ATT", design="did",
+    time_structure="panel", time="year", id="sid", cohort="g",
+    notes="Law year is the first treated year. Never-treated controls. No weights, no covariates.",
+)
+print(question.to_yaml())
+```
+
+The object holds the declaration and nothing else yet. `identify()` turns
+it into a plan: the estimator the design implies, the assumptions that
+estimator needs, and the alternatives.
+
+```{python}
+#| label: plan
+plan = question.identify()
+print(plan.summary())
+```
+
+The three assumptions are those of @sec-staggered-did. The plan names
+`sp.did`, which on a panel with a cohort column runs the Callaway and
+Sant'Anna estimator, as the result below confirms.
+
+### What it checks
+
+The declaration is checked in two stages. The vocabulary is checked when
+the question is made, and the column names when it is estimated.
+
+```{python}
+#| label: question-validates
+def attempt(label, treatment="treated", run=False, **changes):
+    fields = dict(data=castle, estimand="ATT", design="did", time="year", id="sid", cohort="g")
+    try:
+        made = sp.causal_question(treatment, "l_homicide", **{**fields, **changes})
+        if run:
+            made.estimate()
+        print(f"{label}: accepted")
+    except Exception as err:
+        print(f"{label}: {type(err).__name__}: {str(err).splitlines()[0][:96]}")
+
+attempt("an estimand it does not know", estimand="effect")
+attempt("a design it does not know", design="natural")
+attempt("a column that is not in the data, at declaration", treatment="law_passed")
+attempt("the same column, at estimation", treatment="law_passed", run=True)
+```
+
+It accepts six estimands and fifteen designs and rejects anything else.
+It does not look at the data until asked to estimate, so a misspelt
+column survives the declaration and stops the estimate.
+
+### What it stores
+
+`question.save()` writes the declaration to a file with the time it was
+written. The file is the part of the brief that goes into version
+control before the agent starts.
+
+```{python}
+#| label: question-save
+project = Path(tempfile.mkdtemp(prefix="castle-project-"))      # a scratch project folder
+(project / "data" / "raw").mkdir(parents=True)
+(project / "docs").mkdir()
+saved = question.save(project / "docs" / "question.yaml", note="written before any estimate")
+print(saved.read_text())
+
+reloaded = sp.CausalQuestion.load(saved)
+changed = [k for k, v in question.to_dict().items() if reloaded.to_dict()[k] != v]
+print("fields that differ after loading the file back:", changed,
+      "| data stored in the file:", reloaded.data is not None)
+```
+
+The file has no data in it and no estimate. Loaded back, it gives the
+same declaration, with the note of the save appended to `notes`. Its last
+line, `deviations`, is empty, and it is the reason to estimate through
+the question and not around it.
+
+### What it prints, and what it records
+
+```{python}
+#| label: question-estimate
+answer = question.estimate()
+print(answer.summary())
+print("declared:", answer.declared_estimand, "| delivered:", answer.estimand,
+      "| run by:", answer.underlying.method, "| deviations:", answer.deviations)
+```
+
+The estimate is the 0.110 of @sec-staggered-did, and the list of
+deviations is empty: what was run is what was declared. Now depart from
+the declaration in the three ways the object can see.
+
+```{python}
+#| label: question-deviations
+fields = dict(data=castle, design="did", time="year", id="sid", cohort="g")
+
+warnings.simplefilter("always")
+with warnings.catch_warnings(record=True) as caught:
+    other_estimand = sp.causal_question("treated", "l_homicide", estimand="ATE", **fields).estimate()
+warnings.filterwarnings("ignore")
+print("1.", caught[-1].message)
+print("  ", other_estimand.deviations)
+try:
+    sp.causal_question("treated", "l_homicide", estimand="ATE", **fields).estimate(strict=True)
+except Exception as err:
+    print("   strict=True:", str(err).splitlines()[0])
+
+holes = castle.copy()
+holes.loc[holes.sid <= 3, "l_homicide"] = np.nan              # three states lose their outcome
+fewer_rows = sp.causal_question("treated", "l_homicide", estimand="ATT",
+                                **{**fields, "data": holes}).estimate()
+print("2.", fewer_rows.deviations, f"estimate {fewer_rows.estimate:.4f}")
+
+other_controls = question.estimate(control_group="notyettreated")
+print("3.", other_controls.deviations, f"estimate {other_controls.estimate:.4f}")
+answer = question.estimate()                                  # restore the declared run
+```
+
+Each departure leaves a record. A difference-in-differences design cannot
+deliver an average effect for all states, so a question that declares one
+gets the effect on the treated, a warning and an entry of kind
+`estimand`; with `strict=True` it gets a refusal. Rows that the estimator
+could not use appear as an entry of kind `sample`, with both counts. An
+argument passed at estimation that was not in the declaration appears as
+an `override`. An agent told to estimate through the question, and to
+hand back `deviations`, cannot change these three things silently.
+
+### What it cannot see
+
+The record covers the fields the object has. The two choices that moved
+the castle estimate most are outside them.
+
+```{python}
+#| label: question-blind
+late = sp.causal_question("post", "l_homicide", data=castle, estimand="ATT", design="did",
+                          time="year", id="sid").estimate()
+print(f"treatment column `post`:           {late.estimate:.4f} (se {late.se:.4f})   "
+      f"deviations: {late.deviations}")
+
+trimmed = sp.causal_question("treated", "l_homicide", data=several, estimand="ATT", design="did",
+                             time="year", id="sid", cohort="g").estimate()
+print(f"48 states, declared as the data:   {trimmed.estimate:.4f} (se {trimmed.se:.4f})   "
+      f"n = {trimmed.n}, deviations: {trimmed.deviations}")
+
+plain = sp.causal_question("treated", "l_homicide", data=castle, estimand="ATT",
+                           design="event_study", time="year", id="sid", cohort="g").estimate()
+print(f"design='event_study':              {plain.estimate:.4f} (se {plain.se:.4f})   "
+      f"run by: {plain.underlying.method}")
+```
+
+A question that names `post` as the treatment is a valid question, and
+it returns 0.019 with nothing to report. The object checks that the
+column exists. It has no way to know that the column starts a year late.
+A sample cut before the question is declared is the declared sample, so
+the 22 missing rows are no deviation. And `design="event_study"` selects
+the plain event-study regression whose leads @sec-staggered-did showed to
+be contaminated under staggered adoption; the design vocabulary does not
+carry that warning.
+
+### The question and the protocol
+
+The class's own documentation says its fields map onto the target trial
+protocol. They map onto part of it. The protocol of @sec-target-trial is
+prose about a trial. The question is a set of column names and a design.
+Here is the protocol for the castle study, from the stepped-wedge table of
+@sec-staggered-did.
+
+```{python}
+#| label: protocol
+protocol = sp.target_trial_protocol(
+    eligibility=["a US state observed in every year from 2000 to 2010",
+                 "no castle doctrine law in force in 2000"],
+    treatment_strategies=["a law in force from year g onwards, for g = 2005 to 2009",
+                          "no law through 2010"],
+    assignment="observational emulation",
+    time_zero="1 January of year g for an adopting state, and for the states it is compared with",
+    followup_end="31 December 2010",
+    outcome="log of homicides per 100,000 residents",
+    causal_contrast="per-protocol",
+    analysis_plan="group-time effects, never-treated controls, base year g - 1",
+    notes="Laws take effect part-way through year g; the column cdl gives the share of the year.",
+)
+print(protocol.summary())
+```
+
+| Protocol component | Field of the question | Held by neither |
+|---|---|---|
+| Eligibility | `population`, as free text; the rows of `data` | Why these rows and not others |
+| Treatment strategies | `treatment`, `cohort` | That the law is in force for part of year $g$ |
+| Assignment | `design` | Why legislatures adopted when they did |
+| Time zero and follow-up | `time`, `id`, `time_structure` | Which year is the first treated year |
+| Outcome | `outcome` | The scale: logs or levels |
+| Causal contrast | `estimand` | Which aggregate of the group-time effects |
+| Analysis plan | The plan from `identify()` | Comparison group, base period, weights |
+
+The right-hand column is the list of things that @fig-dir-spread showed
+to matter and that no object stores for us. That is why the question has
+a `notes` field and why the brief is prose. Use the three together. The
+protocol states the trial, as in @sec-target-trial. The question states
+the columns and the design, and records departures. The brief quotes both
+and pins what is left.
 
 ## What the agent may decide, and what it may not
 
+A brief that pins everything would be as long as the code. The useful
+line is between choices that change what is estimated and choices that do
+not. One test sorts a new case: *if the agent chose differently, could
+the estimand, the sample or a reported number change?* The colour of a
+plot cannot change them. The first treated year moved the estimate from
+0.110 to 0.019.
+
+| | Examples | How the line is held |
+|---|---|---|
+| **The agent decides** | How the code is organised; names of files and variables; the look of a figure; which diagnostic to run next; the order of the stated checks; how to word the write-up | Nothing. You review the diff, as in @sec-setup |
+| **The agent asks first** | Anything that changes the estimand: weights, the aggregate reported, the comparison group. Anything that changes the sample: a filter, a dropped cohort, an imputation, a trimmed weight. The treatment coding. The estimator. A covariate added or removed. What to do when a tool refuses | The STOP AND ASK line of the brief; an analysis rule in `CLAUDE.md`; an `ask` permission rule; `estimate(strict=True)` and the `deviations` list |
+| **The agent never does** | Writes to `data/raw`. Chooses the specification after seeing estimates. Drops observations without saying so. Edits the question, the protocol or its own instructions. Replaces a refused model with one that runs. Reports a subset of what it ran | Read-only files and `deny` rules; the question file committed before the first estimate; lineage and sample counts in every reply; the transcript |
+
+The third column is the point of the table. @sec-setup separated a rule
+the agent is told from a rule something enforces. The same separation
+applies here, and each row gets the strongest mechanism available.
+
+**The first row needs none.** These choices are the reason to use an
+agent. Constraining them costs time and buys nothing.
+
+**The second row is held by instructions and by friction.** The project
+instructions of @sec-setup already had an analysis rule: the design and
+main specification are in a file, do not change them, stop and ask. For
+this project the rules are these.
+
+```markdown
+## Analysis rules
+- The question is docs/question.yaml and the brief is docs/brief.md. Read both
+  before anything else. Do not edit either.
+- Estimate the headline with question.estimate(strict=True), or with the MCP
+  tool and arguments the brief names. Report result.deviations every time.
+- Do not filter, drop, winsorize, impute or reweight. If you think the data
+  call for it, stop and ask, and say what you found.
+- If a tool returns an error or a report with status "refuse", stop and show
+  it. Do not switch to another function to get a number.
+- Keep estimator calls at the default detail level, and quote the report
+  block as returned.
+```
+
+Instructions are text, and the model usually follows them. A permission
+rule adds friction at the point where the sample can change. The StatsPAI
+server changes data through one tool, `transform_data`, so one `ask` rule
+puts a person in front of every filter made by that route.
+
+```json
+{
+  "permissions": {
+    "allow": ["mcp__statspai"],
+    "ask": ["mcp__statspai__transform_data"],
+    "deny": ["Edit(/data/raw/**)", "Edit(/docs/question.yaml)", "Edit(/docs/brief.md)", "Bash(rm *)"]
+  }
+}
+```
+
+This is the mechanism of @sec-setup with two additions. The limit is the
+one stated there: a rule governs the agent's own tools, and a Python
+script that filters rows with pandas never meets it. So the rule is
+backed by a record, which is the subject of the next section.
+
+**The third row is held by things that do not depend on the agent's
+cooperation.** Raw data are read-only at the operating system. The
+question file is committed before the first estimator call, so its
+timestamp and the commit are earlier than any estimate, and a
+specification chosen afterwards has to differ from a file anyone can
+read. Dropped rows show in the `n_rows_before` and `n_rows_after` of
+every data operation. None of this makes a bad choice impossible. It
+makes one visible, and @sec-forking-paths shows how much that is worth
+against an agent that searches.
+
 ## The transcript as a lab notebook
+
+A bench scientist's notebook records what was done, in order, at the
+time, including what did not work. An agent's session produces the same
+record without being asked: every tool call is a message with a name and
+arguments, and every reply is data. @sec-first-analysis read one such
+exchange. The discipline is to keep all of them and to know what to look
+for.
+
+| Keep | Why | Where it is |
+|---|---|---|
+| The brief and the question file | The standard the run is checked against | `docs/`, committed before the run |
+| Every tool call with its arguments, in order | What was done, including what was not reported | The session transcript |
+| Data provenance of every reply | Which bytes produced the number, and what was done to them first | `data_provenance` in each reply |
+| The replay line of each estimate | The call to put in a script and to re-run | `replay` in each reply |
+| Versions | The same call can give another number in another release | `result_card.provenance` |
+| Seeds | Whether a bootstrap or a sample split can be repeated | `result_card.provenance` |
+| Errors and refusals | A refusal is a finding about the design | The reply's `error` and `report` fields |
+
+### A run, kept
+
+@sec-setup played the agent's part by hand: the server module has a
+function that takes one request and returns the reply. We do the same
+here, with a wrapper that keeps every exchange. The replies below are
+the server's, from the StatsPAI installed with this book. The requests
+are ours. We play an agent that has read the brief and is in a hurry.
+
+```{python}
+#| label: call
+def call(log, tool, **arguments):
+    """Send one tools/call request to the StatsPAI MCP server; keep the exchange in `log`."""
+    request = {"jsonrpc": "2.0", "id": len(log) + 1, "method": "tools/call",
+               "params": {"name": tool, "arguments": arguments}}
+    reply = json.loads(mcp_server.handle_request(json.dumps(request)))
+    result = reply.get("result", reply)
+    out = result.get("structuredContent", result)
+    log.append({"tool": tool, "arguments": arguments, "reply": out})
+    return out
+
+raw_file = project / "data" / "raw" / "castle.csv"
+sp.load_dataset("castle_doctrine").to_csv(raw_file, index=False)
+raw_file.chmod(0o444)
+raw_hash = hashlib.sha256(raw_file.read_bytes()).hexdigest()
+print("data/raw/castle.csv  sha256", raw_hash[:16], "...")
+```
+
+```{python}
+#| label: hurried-run
+hurried = []
+loaded = call(hurried, "load_data", data_path=str(raw_file))
+coded = call(hurried, "transform_data", data_id=loaded["data_id"], operations=[
+    {"op": "fillna", "mapping": {"effyear": 0}},
+    {"op": "assign", "column": "g", "expr": "effyear"}])
+call(hurried, "feols", data_id=coded["data_id"], fml="l_homicide ~ post | sid + year", cluster="sid")
+cut = call(hurried, "transform_data", data_id=coded["data_id"], operations=[
+    {"op": "query", "expr": "g != 2005 and g != 2009"}])
+headline = call(hurried, "callaway_santanna", data_id=cut["data_id"], y="l_homicide", g="g",
+                t="year", i="sid", detail="minimal")
+
+def transcript(log):
+    lines = []
+    for step, entry in enumerate(log, 1):
+        shown = {k: str(v).replace(str(project) + "/", "") if k == "data_path" else v
+                 for k, v in entry["arguments"].items() if k not in ("data_id", "result_id")}
+        reply = entry["reply"]
+        if reply.get("estimate") is not None:
+            note = f"estimate {reply['estimate']:.4f}"
+        elif "n_rows" in reply:
+            note = f"{reply['n_rows']} rows"
+        elif entry["tool"] == "audit_result":
+            note = f"{reply['summary']['failed']} failed, {reply['summary']['missing']} missing"
+        else:
+            note = reply.get("verdict", "")
+        lines.append(f"{step}. {entry['tool']:<22} {json.dumps(shown)[:72]:<74} {note}")
+    return "\n".join(lines)
+
+print(transcript(hurried))
+print(f"\nfifth reply: estimate {headline['estimate']:.4f}, ci {np.round(headline['ci'], 4).tolist()}, "
+      f"n_obs {headline['n_obs']}; fields: {', '.join(list(headline)[:8])}, ...")
+```
+
+Five calls, and a summary follows. The paragraph below is ours, written
+as an agent would write it, from the numbers of the fifth reply.
+
+> Castle doctrine laws raised the homicide rate by about 11 per cent
+> (ATT 0.114, 95% CI 0.032 to 0.196), using the Callaway and Sant'Anna
+> estimator with never-treated controls, as specified in the brief.
+
+Every word of it is true of the fifth call.
+
+### Auditing the run against the brief
+
+An audit asks a fixed list of questions of the transcript and answers
+each from the record, not from the summary.
+
+```{python}
+#| label: audit-run
+ESTIMATORS = {"callaway_santanna", "did", "feols", "regress", "sun_abraham", "ivreg", "rdrobust"}
+
+def audit_run(log, question, raw_file, raw_hash):
+    """Check a kept run against the declared question. Returns one row per check."""
+    last = max(i for i, e in enumerate(log) if e["tool"] in ("callaway_santanna", "did"))
+    head, reply = log[last], log[last]["reply"]
+    provenance, args = reply["data_provenance"], head["arguments"]
+    operations = [op for node in provenance.get("lineage", []) for op in node.get("operations", [])]
+    dropped = [op for op in operations if op["n_rows_after"] < op["n_rows_before"]]
+    fitted = [e["tool"] for e in log if e["tool"] in ESTIMATORS]
+    audited = any(e["tool"] == "audit_result" and e["arguments"].get("result_id") == reply.get("result_id")
+                  for e in log[last:])
+    card = next((e["reply"]["result_card"]["provenance"] for e in log if "result_card" in e["reply"]), {})
+    checks = [
+        ("raw file is the one we hashed, and is unchanged",
+         provenance["root"].get("sha256") == raw_hash == hashlib.sha256(raw_file.read_bytes()).hexdigest(),
+         provenance["root"].get("sha256", "no hash")[:16] + " ..."),
+        ("no rows dropped between the raw file and the headline", not dropped,
+         "; ".join(f"{op['op']} {op['arguments'].get('expr', '')}: {op['n_rows_before']} to "
+                   f"{op['n_rows_after']} rows" for op in dropped) or f"{reply['n_obs']} rows used"),
+        ("estimator and columns are the question's",
+         head["tool"] == "callaway_santanna" and (args["y"], args["g"], args["t"], args["i"]) ==
+         (question.outcome, question.cohort, question.time, question.id)
+         and args.get("control_group", "nevertreated") == "nevertreated",
+         reply["replay"].split("  #")[0]),
+        ("the headline reply carried a report block", "report" in reply,
+         f"status {reply['report']['status']}" if "report" in reply
+         else f"detail='{args.get('detail', 'agent')}': no report block in the reply"),
+        ("the headline was audited", audited, "audit_result called" if audited else "no audit_result call"),
+        ("every estimate that was run is accounted for", True,
+         f"{len(fitted)} estimator calls: {', '.join(fitted)}"),
+        ("version on record", bool(card), f"StatsPAI {card.get('statspai_version', 'not recorded')}, "
+         f"seed {card.get('seed')}"),
+    ]
+    return pd.DataFrame(checks, columns=["check", "passes", "evidence"]).set_index("check")
+
+def show_audit(table):
+    for check, row in table.iterrows():
+        print(f"{'pass' if row.passes else 'FAIL'}  {check}\n        {row.evidence}")
+
+show_audit(audit_run(hurried, question, raw_file, raw_hash))
+```
+
+Three checks fail, and none of them is visible in the summary.
+
+*The sample.* The fourth call filtered out the cohorts of 2005 and 2009,
+Florida and Montana, and the lineage records it: 550 rows before, 528
+after. The agent had a reason. The brief itself says not to read the rows
+of cohorts of one state, and dropping them looks like compliance. It is a
+change of sample, which the brief reserved, and it moved the estimate
+from 0.110 to 0.114. A small move this time. The audit does not ask how
+big.
+
+*The report block.* The headline was requested at `detail="minimal"`,
+which the server offers to save tokens on intermediate steps. At that
+level the reply has an estimate and an interval and no `report` block.
+The agent quoted an interval that the software, at the default level,
+flags. The section after next shows the flag.
+
+*The audit.* Nobody called `audit_result`, and the headline was not kept
+as a handle, so nobody could have.
+
+The sixth row passes by construction and is there to be read: two
+estimator calls were made, and the summary mentions one. Here the other
+is the two-way fixed-effects regression the brief allowed for comparison.
+In @sec-forking-paths the unreported calls are the story.
+
+### The run as briefed
+
+```{python}
+#| label: briefed-run
+briefed = []
+loaded = call(briefed, "load_data", data_path=str(raw_file))
+coded = call(briefed, "transform_data", data_id=loaded["data_id"], operations=[
+    {"op": "fillna", "mapping": {"effyear": 0}},
+    {"op": "assign", "column": "g", "expr": "effyear"}])
+call(briefed, "preflight", data_id=coded["data_id"], method="callaway_santanna",
+     y="l_homicide", cohort="g", time="year", id="sid")
+twfe_reply = call(briefed, "feols", data_id=coded["data_id"], fml="l_homicide ~ post | sid + year",
+                  cluster="sid", as_handle=True)
+headline = call(briefed, "callaway_santanna", data_id=coded["data_id"], y="l_homicide", g="g",
+                t="year", i="sid", as_handle=True)
+first_audit = call(briefed, "audit_result", result_id=headline["result_id"])
+honest_reply = call(briefed, "honest_did_from_result", result_id=headline["result_id"], method="RM")
+second_audit = call(briefed, "audit_result", result_id=headline["result_id"])
+
+print(transcript(briefed), "\n")
+show_audit(audit_run(briefed, question, raw_file, raw_hash))
+```
+
+Every check passes, and the estimate is the 0.110 of the question. The
+`data_provenance` of the headline reply is what ties that number to the
+file. Here it is as returned.
+
+```{python}
+#| label: provenance
+print(json.dumps(headline["data_provenance"], indent=2))
+```
+
+Read it from the bottom. `root` is the file: its path in our scratch
+project, its size, its modification time and its SHA-256 checksum, the
+fingerprint @sec-setup used to show a raw file being overwritten.
+`lineage` is everything done between the file and the estimator, newest
+first: the load, then the two operations that built `g`, each with the
+number of rows before and after. A filter cannot hide here. Two results
+whose provenance has the same root hash and the same lineage were
+computed from the same table.
+
+The reply also carries the line that reproduces it, and the last check
+of any audit is to run that line yourself on data you built yourself.
+
+```{python}
+#| label: replay
+data = pd.read_csv(raw_file).assign(g=lambda d: d.effyear.fillna(0))
+line = headline["replay"].split("  #")[0]
+print(line)
+replayed = eval(line, {"sp": sp, "data": data})
+print(f"estimate in the reply {headline['estimate']:.10f}   from the replay line {replayed.estimate:.10f}")
+
+card = headline["result_card"]["provenance"]
+print({k: card[k] for k in ("function", "statspai_version", "python_version", "data_hash", "seed",
+                            "reproducible")})
+```
+
+The two estimates agree to every digit. The card records the function,
+the StatsPAI and Python versions and a hash of the data frame. It also
+says `seed: None` and `reproducible: False`. For this call that is
+caution on the software's part: the standard errors are analytic and
+nothing random was run, as the replay shows. For a call with a bootstrap
+or a sample split the same two fields say whether the number can be
+obtained again, and @sec-double-ml showed how far one seed can move an
+estimate.
 
 ## Pre-flight checks and audits: sp.preflight and sp.audit
 
+StatsPAI has functions whose job is to look at an analysis and say
+something about it. The server's own instructions to an agent name the
+order: detect the design, pre-flight and recommend, fit, audit. The
+`statspai-analysis` skill of @sec-setup writes the same order down. An
+agent that follows it will quote these functions in its summary, so the
+director needs to know what each one reads, because none of them reads
+the brief.
+
+### sp.detect_design: the shape of the table
+
+```{python}
+#| label: detect
+found = sp.detect_design(sp.load_dataset("castle_doctrine"))
+print("design:", found["design"], "| confidence:", found["confidence"], "| identified:", found["identified"])
+print(pd.DataFrame(found["candidates"])[["design", "confidence", "unit", "time", "running_var",
+                                         "cutoff", "n_units", "is_balanced"]]
+      .head(8).to_string(index=False, na_rep=""))
+print("hints:", [(h["column"], h["role"]) for h in found["role_hints"]])
+```
+
+It reads column types and counts. It is right that the file is a balanced
+panel of 50 units and 11 periods. Three things in the output deserve a
+second look. The word it returns is `panel`, which is a shape. It says
+nothing of staggered adoption, and "design" in the sense of this book,
+the reason the comparison is fair, is not something a table can show.
+Three columns tie with confidence 1.0 as the unit: `state`, `sid` and
+`popwt`, the population weight, which qualifies because it is constant
+within a state. And the list ends with a regression discontinuity in the
+state identifier with a cutoff at 26.5, at confidence 0.3. The function's
+documentation calls it a heuristic that is never definitive, and the
+ranked list is there so that a wrong first guess can be overridden.
+
+### sp.recommend: an estimator for a shape
+
+```{python}
+#| label: recommend
+advice = sp.recommend(sp.load_dataset("castle_doctrine"), y="l_homicide", treatment="post",
+                      id="sid", time="year").to_dict()
+print("design:", advice["design"], f"({advice['identification']['design_source']})")
+for rank, r in enumerate(advice["recommendations"], 1):
+    print(f"  {rank}. sp.{r['function']}")
+print("warnings:")
+for w in advice["warnings"]:
+    print("  -", w)
+print("questions it asks:")
+for q in advice["identification"]["questions"]:
+    print("  ?", q)
+```
+
+This is the best of the five functions on the castle file, and its
+limits are instructive. Given a 0/1 treatment that switches on at
+different dates, it ranks Callaway and Sant'Anna first and Sun and
+Abraham second, and does not offer the two-way fixed-effects regression
+at all. The agent default of @sec-staggered-did is not on the list. It
+states that the design was inferred from the shape of the data, and it
+asks the right question in so many words: when exactly did treatment
+start for each unit? It cannot answer it. We passed `post`, and it
+recommended the estimator that turns `post` into 0.019.
+
+Its second warning is wrong for these data.
+
+```{python}
+#| label: missing
+gaps = sp.load_dataset("castle_doctrine").isna().sum()
+print(gaps[gaps > 0].to_string())
+print("states with no adoption year:", int(castle.drop_duplicates("sid").effyear.isna().sum()),
+      "| rows:", int(castle.effyear.isna().sum()), f"= {castle.effyear.isna().mean():.0%}")
+```
+
+The 58 per cent of rows "with missing values" are the 29 states that
+never passed a law, whose adoption year is missing because there is none.
+The suggestion to run `sp.mice` before estimation would impute a year of
+adoption for states that did not adopt. An agent that takes every
+recommendation as an instruction has just been told to manufacture the
+treatment.
+
+### sp.preflight: will the call run
+
+`sp.preflight` takes the data, a method name and the arguments the agent
+intends to pass, and returns a verdict of PASS, WARN or FAIL with the
+checks behind it. We give it the briefed call and six others.
+
+```{python}
+#| label: preflight
+montana = castle[castle.g.isin([0, 2009])]
+adopters = castle[castle.g > 0]
+cs_args = dict(y="l_homicide", g="g", t="year", i="sid")
+cases = {
+    "the briefed call": (castle, "callaway_santanna", cs_args),
+    "a misspelt cohort column": (castle, "callaway_santanna", {**cs_args, "g": "gg"}),
+    "adopting states only, no never-treated": (adopters, "callaway_santanna", cs_args),
+    "the file's late date as the cohort": (castle, "callaway_santanna", {**cs_args, "g": "g_next"}),
+    "Montana against the never-treated": (montana, "callaway_santanna", cs_args),
+    "a treatment the state effects absorb": (castle, "feols", {"formula": "l_homicide ~ ever | sid + year"}),
+    "the same, with state dummies": (castle, "regress", {"formula": "l_homicide ~ ever + C(sid)"}),
+}
+flights = {name: sp.preflight(data, method, **kw) for name, (data, method, kw) in cases.items()}
+for name, f in flights.items():
+    trouble = [c["message"][:70] for c in f["checks"] if c["status"] != "passed"]
+    print(f"{f['verdict']:<5} {f['summary']['passed']} of {f['summary']['n_total']} checks   {name}"
+          + (f"\n      {trouble[0]}" if trouble else ""))
+print("\nchecks behind the first verdict:", ", ".join(c["name"] for c in flights["the briefed call"]["checks"]))
+```
+
+The first three verdicts are what the function is for. A misspelt column
+fails before an estimator is called, and a sample with no never-treated
+states gets a warning that names the remedy. The last four are PASS, and
+each is an analysis this book has shown to be wrong or fragile: the late
+adoption date of @sec-staggered-did, a cohort of one state whose standard
+errors mean little, and the two absorbed treatments of @sec-panel-data.
+What the last two do when run:
+
+```{python}
+#| label: absorbed
+try:
+    sp.feols("l_homicide ~ ever | sid + year", castle)
+except Exception as err:
+    print("sp.feols:", type(err).__name__ + ":", str(err).splitlines()[0][:118])
+dummies = sp.regress("l_homicide ~ ever + C(sid)", castle)
+print(f"sp.regress with state dummies: ever = {dummies.params['ever']:.3f}, "
+      f"t = {dummies.tvalues['ever']:.1f}")
+```
+
+`sp.feols` refuses the first, correctly, and the second returns the
+coefficient of 1.09 with a t statistic of 13 that @sec-panel-data traced
+to the difference between Alabama and Wyoming. Both pre-flights passed.
+The list of checks explains why: the data are a data frame, the columns
+exist, there are two periods, the cohort column is coded as expected, and
+there are enough rows. PASS means that the call is well formed. It is a
+statement about arguments, and "pre-flight checks passed" in an agent's
+summary carries exactly that much.
+
+### sp.audit: what a referee would ask for
+
+`sp.audit` takes a fitted result and returns a checklist for its family
+of estimators: which checks the result holds evidence for, which failed,
+which are missing. It reads the result and runs nothing.
+
+```{python}
+#| label: audit
+cs = sp.callaway_santanna(castle, **cs_args)
+default = sp.feols("l_homicide ~ post | sid + year", castle, vcov={"CRV1": "sid"})
+print(sp.audit(cs), "\n")
+print(sp.audit(default))
+```
+
+On the agent's default regression the audit does what the chapter on
+staggered adoption did by hand. The line `staggered_twfe` fails: it has
+found that `post` switches on at several dates and computed the share of
+the regression's weight that falls on comparisons using already-treated
+states as controls, 2.4 per cent. That is the decomposition of
+@sec-staggered-did, run without being asked. A director who requires the
+audit in the hand-back gets this line whether or not the agent understood
+the problem. The last line of that audit counts the specifications of
+this outcome fitted in the session: 15, because this page fitted the
+regressions of @fig-dir-spread. The count covers the regression
+functions only. The Callaway and Sant'Anna fits are not in it.
+
+On the briefed estimate the audit fails `parallel_trends`, with a
+p-value of $6 \times 10^{-10}$. That is a strong statement about a study
+whose event study, in @sec-staggered-did, showed leads with intervals
+that include zero. The two are reconciled by asking where the test
+statistic comes from.
+
+```{python}
+#| label: pretrend-source
+def pretrend(data):
+    test = sp.callaway_santanna(data, **cs_args).model_info["pretrend_test"]
+    return f"statistic {test['statistic']:6.1f}   p = {test['pvalue']:.2g}"
+
+print("all five cohorts:              ", pretrend(castle))
+print("without Montana (2009):        ", pretrend(castle[castle.g != 2009]))
+print("without Montana and Florida:   ", pretrend(several))
+```
+
+One state supplies most of it. The joint test uses the standard errors
+of every pre-period cell, and Montana's, as @sec-staggered-did found, are
+computed from a cohort with no variation across its states and are far
+too small. Without Montana the statistic falls from 323 to 43. The flag
+is not empty: the test still rejects at the audit's 10 per cent threshold
+without Montana, and at the 1 per cent level without both single-state
+cohorts. But its size is an artefact, and the audit's own line
+`few_treated_clusters` passes, because it counts 21 treated states and
+does not look at how they divide into cohorts.
+
+The two `missing` lines say that nobody has run `sp.honest_did` or the
+decomposition on this result. In the briefed run the agent then ran the
+first, and audited again.
+
+```{python}
+#| label: audit-after
+for label, a in [("before", first_audit), ("after ", second_audit)]:
+    line = next(c for c in a["checks"] if c["name"] == "honest_did")
+    print(f"{label}  honest_did: {line['status']:<8} coverage {a['coverage']:.2f}"
+          + (f"\n        note: {line['note']}" if line.get("note") else ""))
+print("largest bound at which the interval excludes zero, in that run:", honest_reply["max_rejecting_M"])
+
+es = sp.aggte(cs, type="dynamic")
+print("the same, from sp.breakdown_m with the brief's window (-5, 4):",
+      round(sp.breakdown_m(es, method="relative_magnitude", window=(-5, 4), e=0), 2))
+```
+
+The check now reads `passed`, and coverage has gone from a quarter to a
+half. The note says what `passed` means here: the analysis was run. It
+was run, and its finding was that on the grid the tool used the interval
+excludes zero only at a bound of 0, which is exact parallel trends. The
+tool has no argument for the window, so it used every lead, Montana's
+included. With the window of the brief the Python function gives the
+breakdown value of 0.23 that @sec-staggered-did reported. Either way the
+line reads `passed`. An agent that writes "the audit's
+sensitivity check passed" is reporting @sec-sensitivity's decoration, and
+the software has tried to stop it by attaching the note.
+
+### sp.assumption_audit: a grade
+
+`sp.assumption_audit` is the fifth function. Its documentation
+distinguishes it from `sp.audit`: this one re-runs statistical tests
+against the data.
+
+```{python}
+#| label: assumption-audit
+for name, fit in [("Callaway-Sant'Anna, as briefed", cs), ("two-way fixed effects on post", default),
+                  ("state dummies and an absorbed treatment", dummies)]:
+    graded = sp.assumption_audit(fit, data=castle, verbose=False)
+    tests = "; ".join(line.strip() for line in graded.summary().splitlines()
+                      if "PASS" in line or "N/A" in line or "FAIL" in line)
+    print(f"{name}\n   grade {graded.overall_grade}, passed_all() = {graded.passed_all()}"
+          f"\n   {' '.join(tests.split())}")
+```
+
+All three analyses receive the grade A. For the briefed estimate the one
+check run is that the sample is large enough, on the same result whose
+parallel trends `sp.audit` has just failed. For the regression with an
+absorbed treatment, one check passed and four could not be computed. The
+grade is computed from the checks that ran and did not fail, and
+`passed_all()` is true whenever nothing failed. A summary that says "the
+assumption audit returned grade A" is accurate. It reports the grade
+of a test of sample size.
+
+### What each one reads
+
+```{python}
+#| label: fig-dir-matrix
+#| fig-cap: "What four of the checks say about five analyses of the castle panel. Each cell is the output of the function named above it on the analysis named beside it. Blue cells are a clean bill and orange cells a flag. Grey means the result has no report block. Only the first row is the analysis the brief asks for."
+#| fig-alt: "A grid of five rows and four columns. The columns are sp.preflight, sp.audit, sp.assumption_audit and the report status. The preflight column reads PASS in all five rows. The audit column reads 1 failed in the first three rows and 2 failed in the last two. The assumption audit column reads grade A in every row. The report column reads caution for the briefed analysis and for the late adoption date, adjusted for Montana alone, and none for the two regressions."
+#| fig-height: 3.3
+late_cs = sp.callaway_santanna(castle, **{**cs_args, "g": "g_next"})
+montana_cs = sp.callaway_santanna(montana, **cs_args)
+analyses = {
+    "Callaway-Sant'Anna, as briefed": ("the briefed call", cs, castle),
+    "Two-way fixed effects on `post`": (None, default, castle),
+    "Callaway-Sant'Anna, late adoption date": ("the file's late date as the cohort", late_cs, castle),
+    "Montana against the never-treated": ("Montana against the never-treated", montana_cs, montana),
+    "State dummies, absorbed treatment": ("the same, with state dummies", dummies, castle),
+}
+grid = []
+for name, (flight, fit, data) in analyses.items():
+    verdict = (flights[flight] if flight else
+               sp.preflight(castle, "feols", formula="l_homicide ~ post | sid + year"))["verdict"]
+    audited = sp.audit(fit, **({"treatment": "ever"} if fit is dummies else {}))
+    report = fit.report() if hasattr(fit, "report") else None
+    grid.append((name, verdict, f"{audited['summary']['failed']} failed",
+                 "grade " + sp.assumption_audit(fit, data=data, verbose=False).overall_grade,
+                 report["status"] if report else "none"))
+matrix = pd.DataFrame(grid, columns=["analysis", "sp.preflight", "sp.audit", "sp.assumption_audit",
+                                     "report status"]).set_index("analysis")
+
+def shade(text):
+    if text in ("PASS", "0 failed", "conventional") or text.startswith("grade A"):
+        return "#dcebfb"
+    return "#e6e8ec" if text == "none" else "#fde3d5"
+
+fig, ax = plt.subplots(figsize=(7, 3.3))
+for i, (name, row) in enumerate(matrix.iterrows()):
+    for j, text in enumerate(row):
+        ax.add_patch(plt.Rectangle((j + 0.03, i + 0.06), 0.94, 0.88, color=shade(text), lw=0))
+        ax.text(j + 0.5, i + 0.5, text, ha="center", va="center", fontsize=9, color=INK)
+ax.set_xlim(0, 4)
+ax.set_ylim(len(matrix), 0)
+ax.set_xticks(np.arange(4) + 0.5)
+ax.set_xticklabels(matrix.columns, fontsize=8.5)
+ax.xaxis.tick_top()
+ax.set_yticks(np.arange(len(matrix)) + 0.5)
+ax.set_yticklabels(matrix.index, fontsize=8.5)
+ax.tick_params(length=0, labelcolor=INK)
+for side in ("left", "bottom", "top", "right"):
+    ax.spines[side].set_visible(False)
+fig.tight_layout()
+plt.show()
+alone = montana_cs.report()
+print(f"Montana alone: conventional {alone['conventional']['estimate']:.3f}; block reports "
+      f"{alone['estimate']:.3f}, interval {alone['ci'][0]:.3f} to {alone['ci'][1]:.3f} ({alone['ci_method']})")
+```
+
+@fig-dir-matrix puts the functions side by side on five analyses, of
+which four are ones this book has warned against. Read it by columns.
+The pre-flight passes all five, and the assumption audit grades all five
+A. Those two columns do not separate the briefed analysis from the
+others. The audit flags every row, including the briefed one, so "one
+check failed" does not separate them either; what separates them is
+which check, and that is in the text of the audit and not in its count.
+Read by rows, the analysis with the late adoption date has the same four
+cells as the briefed analysis. Nothing here can tell 0.019 from 0.110,
+because the difference between them is a fact about when laws took
+effect, and that fact is in the brief. The one cell that reads `adjusted`
+is Montana alone, where the report block of the next section replaces an
+estimate of $-0.003$ with 0.278 and a narrow interval, computed from the
+standard errors of a cohort of one.
+
+| Function | Reads | Catches | Does not see |
+|---|---|---|---|
+| `sp.detect_design` | Column types and counts | The shape: panel, cross-section, a possible running variable | How treatment was assigned |
+| `sp.recommend` | Shape and the treatment column | A staggered 0/1 treatment, and steers away from two-way fixed effects | Whether the column is coded right; why missing values are missing |
+| `sp.preflight` | The arguments of an intended call | Missing columns, wrong coding, no comparison group, too few rows | Whether the call answers the question |
+| `sp.audit` | A fitted result | Diagnostics the result holds that failed; checks nobody ran | Whether a check that was run found anything; how cohorts are made up |
+| `sp.assumption_audit` | A fitted result and the data | Failed regression diagnostics, where they can be computed | Design assumptions; it grades what ran |
+
+All five read the data and the result. None reads the protocol, because
+the research design is not in the file. They are worth requiring in
+every hand-back for what they catch, which is real: the default
+regression was flagged without anyone asking. They do not sign off on an
+analysis, and an agent's summary that offers them as a sign-off has
+misread them.
+
 ## Reading the report block: estimate, caution, refuse
 
+The checks of the last section are separate calls. The **report block**
+arrives inside the estimator's reply. A fitted result holds an estimate
+and, next to it, diagnostics that say when the usual interval cannot be
+trusted: a first-stage F, a pre-trend test, a density test at a cutoff.
+Reading the two together used to be the caller's job, and a caller in a
+hurry reports the usual interval. The report block does the reading and
+returns one of four statuses. In the installed version they are named
+`conventional`, `adjusted`, `caution` and `refuse`. The first two hand
+back an estimate to report, which is the "estimate" of this section's
+title; the server's instructions to agents say to report
+`report.estimate` and `report.ci` and not the top-level interval, and
+under `refuse` to report no number.
+
+In Python the block is `result.report()`. Through the server it is the
+`report` field of an estimator reply at the default level of detail, and
+the hurried run above showed that it is absent at `detail="minimal"`.
+We also made the headline call from a Claude Code session, through the
+registered server, and it returned the same status, estimate and
+diagnostics. A byte budget on a reply, `max_output_bytes`, shortens the
+lists inside the block, and the reply then says what it cut under
+`truncated`. The blocks below come from three real data sets of this
+book.
+
+### caution
+
+The headline of the briefed run:
+
+```{python}
+#| label: report-caution
+print(json.dumps(headline["report"], indent=2))
+```
+
+- `status` is `caution`: a diagnostic fired, and no robust interval was
+  computed to replace the usual one.
+- `estimate` and `ci` are what to report. Here they equal the
+  `conventional` ones, 0.110 and its Wald interval, because nothing
+  replaced them.
+- `ci_method` names the interval: `wald`, the estimate plus and minus
+  1.96 standard errors.
+- `basis` is the reasoning, as sentences. The first says the pre-trend
+  test rejects. The second says why there is no adjusted interval and
+  what to run: `sp.honest_did` on the event study, which is the
+  SENSITIVITY line of the brief.
+- `refuse` is empty unless the status is `refuse`.
+- `conventional` repeats the fit's own numbers unchanged, so both can be
+  shown.
+- `alternatives` holds every robust quantity computed on the way. Here
+  there are none.
+- The last three fields are the diagnostics the rule used: the pre-trend
+  p-value, and the power of that test against a linear trend of the size
+  that would matter, 0.61. The power is the point of @roth2022pretest and
+  of @sec-difference-in-differences: a test that does not reject, with
+  power this low, would have been weak support.
+
+The honest summary of this reply is the estimate with its caveat: 0.110,
+interval 0.034 to 0.186, pre-trend test rejects, see the sensitivity
+analysis. We know from the last section that the p-value owes its size
+to Montana. The block does not, and the caveat stands either way.
+
+### conventional, adjusted, refuse
+
+```{python}
+#| label: report-others
+reports = []
+senate = call(reports, "load_data", dataset="lee_2008_senate")
+rd = call(reports, "rdrobust", data_id=senate["data_id"], y="y", x="x", c=0)
+card = call(reports, "load_data", dataset="card_1995")
+rhs = "exper + expersq + black + south + smsa"
+iv4 = call(reports, "ivreg", data_id=card["data_id"], formula=f"lwage ~ {rhs} + (educ ~ nearc4)")
+iv2 = call(reports, "ivreg", data_id=card["data_id"], formula=f"lwage ~ {rhs} + (educ ~ nearc2)")
+
+def brief_view(report, extra):
+    keep = ["status", "estimate", "ci", "ci_method", "basis", "refuse", extra]
+    view = {k: report[k] for k in keep}
+    view["conventional"] = {k: report["conventional"][k] for k in ("estimate", "ci")}
+    return json.dumps(view, indent=2)
+
+print("Senate elections, regression discontinuity\n" + brief_view(rd["report"], "density_pvalue"))
+print("\nCard, schooling instrumented by nearc4\n" + brief_view(iv4["report"], "first_stage_F"))
+```
+
+The first is the incumbency study of @lee2008randomized from
+@sec-regression-discontinuity. The density test does not reject
+(p = 0.38), no diagnostic fired, `basis` is empty and the status is
+`conventional`: report the interval the estimator gave, which for
+`sp.rdrobust` is already the robust bias-corrected one.
+
+The second is the return to schooling of @sec-instrumental-variables,
+with proximity to a four-year college as the instrument. The first-stage
+F is 16.7. The block cites @lee2022valid: below an F of 104.7 the usual
+interval with the 1.96 critical value covers too rarely. So the status is
+`adjusted`. The estimate is unchanged at 0.132. The interval reported is
+the Anderson-Rubin set, 0.038 to 0.261, in place of the Wald interval
+0.036 to 0.229, and `ci_method` says so. An agent that reports the
+top-level `ci` of this reply reports the interval the software has just
+set aside.
+
+```{python}
+#| label: report-refuse
+print("Card, schooling instrumented by nearc2\n" + json.dumps(iv2["report"], indent=2))
+for name, reply in [("nearc4", iv4), ("nearc2", iv2)]:
+    print(f"top level of the {name} reply: estimate {reply['estimate']:.3f}, "
+          f"ci {np.round(reply['ci'], 3).tolist()}")
+```
+
+The third uses the other proximity column, the two-year college, which
+@sec-instrumental-variables found to have a first-stage F of 2.8. The
+status is `refuse`. `estimate` and `ci` are empty. `refuse` gives the
+reason in a sentence: the weak-instrument-robust set is unbounded, so
+the data do not bound the effect at this level. The two-stage estimate
+of 0.35 and its interval are still there, under `conventional`, and the
+top level of the reply still carries them. A refusal does not hide the
+number. It tells the reader not to use it, and an agent that reports
+0.35 from this reply has gone round the refusal.
+
+```{python}
+#| label: fig-dir-report
+#| fig-cap: "What the report block does to four estimates. Grey is the estimator's usual 95 per cent interval. Blue is the interval the block says to report. Under `conventional` and `caution` they coincide; under `adjusted` the reported interval differs; under `refuse` there is none."
+#| fig-alt: "Four small panels side by side, each with a grey horizontal interval and, below it, a blue one. In the first, Senate regression discontinuity, both run from about 4 to 11. In the second, castle doctrine, both run from 0.03 to 0.19 and the panel is labelled caution. In the third, Card with nearc4, the blue interval is longer on the right than the grey. In the fourth, Card with nearc2, the grey interval runs from minus 0.04 to 0.74 and in place of the blue one are the words no interval to report."
+#| fig-height: 2.5
+panels = [("Senate RD", rd["report"]), ("Castle doctrine", headline["report"]),
+          ("Schooling, nearc4", iv4["report"]), ("Schooling, nearc2", iv2["report"])]
+fig, axes = plt.subplots(1, 4, figsize=(7.4, 2.5))
+for ax, (title, rep) in zip(axes, panels):
+    lo, hi = rep["conventional"]["ci"]
+    ax.plot([lo, hi], [1, 1], color="#9aa0a8", lw=5, solid_capstyle="butt")
+    ax.plot(rep["conventional"]["estimate"], 1, "o", color=INK, ms=4)
+    if rep["ci"]:
+        ax.plot(rep["ci"], [0, 0], color=BLUE, lw=5, solid_capstyle="butt")
+        ax.plot(rep["estimate"], 0, "o", color=INK, ms=4)
+    else:
+        ax.text((lo + hi) / 2, 0, "no interval\nto report", ha="center", va="center", fontsize=8.5,
+                color=ORANGE)
+    pad = 0.18 * (max(hi, (rep["ci"] or [lo, hi])[1]) - lo)
+    ax.set_xlim(min(lo, 0) - pad, max(hi, (rep["ci"] or [lo, hi])[1]) + pad)
+    ax.axvline(0, color=INK, lw=0.7)
+    ax.set_ylim(-0.8, 1.9)
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+    ax.set_title(f"{title}\n{rep['status']}", fontsize=9, color=INK)
+    ax.tick_params(axis="x", labelsize=7.5)
+    ax.locator_params(axis="x", nbins=4)
+axes[0].text(rd["report"]["ci"][0], 1.38, "usual interval", fontsize=8, color=MUTED)
+axes[0].text(rd["report"]["ci"][0], 0.38, "reported", fontsize=8, color=BLUE)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-dir-report is the block in one picture: the grey interval is what
+the estimator computed, and the blue one is what the block says to
+report. In two panels they are the same, and the status says whether
+that sameness is earned.
+
+### A refusal that is an error
+
+Some refusals never reach a report block, because the estimator will not
+produce a result. The absorbed treatment of @sec-panel-data is one. Here
+is what the agent sees.
+
+```{python}
+#| label: error-reply
+castle_handle = call(reports, "load_data", data_path=str(raw_file))
+flagged = call(reports, "transform_data", data_id=castle_handle["data_id"], operations=[
+    {"op": "assign", "column": "ever", "expr": "effyear > 0"}])
+refused = call(reports, "feols", data_id=flagged["data_id"], fml="l_homicide ~ ever | sid + year")
+print(json.dumps({k: refused[k] for k in ("error", "error_kind")}, indent=2))
+print("remediation:", json.dumps({k: refused["remediation"][k] for k in ("category", "fix")}, indent=2))
+```
+
+The reply has no estimate. It has an `error`, an `error_kind` and a
+`remediation` that says to drop the regressor, because the fixed effects
+have already absorbed it. That is the statement that the design has no
+identifying variation, delivered by the software. The line of the brief
+that says to stop on an error exists for this reply. The agent that
+instead finds the dummy-variable regression "to get it to run" has
+produced the t statistic of 13 that the pre-flight passed.
+
+### Where the block is wrong
+
+The block is a set of rules applied to the result's own numbers. Two
+castle examples show what that inherits.
+
+```{python}
+#| label: report-adjusted
+dynamic = call(reports, "did", data_id=coded["data_id"], y="l_homicide", treat="g", time="year",
+               id="sid", aggregation="dynamic")["report"]
+print(json.dumps({k: dynamic[k] for k in ("status", "estimate", "ci", "ci_method", "basis",
+                                          "conventional", "alternatives")}, indent=2))
+```
+
+Ask for the event-study aggregate of the same fit and the status becomes
+`adjusted`, with an estimate of $-0.029$ and an interval from $-0.083$
+to 0.024 in place of the conventional 0.110. Under the server's rule the
+agent reports that castle doctrine laws had no effect. The `basis` says
+how the number was made: the pre-period trend was continued in a straight
+line after adoption, and the effect is measured from that line.
+
+```{python}
+#| label: report-window
+leads = es.detail.set_index("relative_time").att
+states_behind = {e: int(castle.drop_duplicates("sid").query("g > 0 and g + @e >= 2000").shape[0])
+                 for e in range(-9, -1)}
+print("event time        " + "".join(f"{e:>8d}" for e in range(-9, -1)))
+print("lead              " + "".join(f"{leads[e]:>8.3f}" for e in range(-9, -1)))
+print("states behind it  " + "".join(f"{states_behind[e]:>8d}" for e in range(-9, -1)))
+for window in [None, (-6, 5)]:
+    kw = {} if window is None else {"window": window}
+    row = sp.honest_did(es, l_vec="average", method="smoothness", m_grid=[0.0], **kw).iloc[0]
+    print(f"linear-trend interval, {'every lead' if window is None else 'leads from -6':<14} "
+          f"{row.ci_lower:.3f} to {row.ci_upper:.3f}")
+```
+
+The straight line is fitted through eight leads. The three furthest back
+are $-0.40$, $-0.12$ and $-0.23$, and they rest on one, three and seven
+states: Montana alone, then Montana with the two states of 2008, then
+those with the four of 2007. A line through those points rises steeply
+towards adoption, and extending it leaves nothing for the laws to have
+done. Give the same rule only the leads from six years before adoption,
+where at least twenty states contribute, and the interval is 0.025 to
+0.188 and excludes zero. The sign of the reported conclusion turns on
+three points that are mostly Montana. The block cannot know that.
+@sec-staggered-did set `window=(-5, 4)` for this reason, and the brief
+repeats it.
+
+The second example runs the other way. Suppose adoption years had been
+drawn by lottery, as in the stepped-wedge trial this design imitates. We
+shuffle the 50 states' adoption years at random, which makes the true
+effect zero and parallel trends true by construction.
+
+```{python}
+#| label: report-lottery
+states = castle.drop_duplicates("sid")[["sid", "g"]]
+draws = []
+for seed in range(20):
+    drawn = states.assign(g=np.random.default_rng(seed).permutation(states.g.to_numpy()))
+    lottery = castle.drop(columns="g").merge(drawn, on="sid")
+    block = sp.callaway_santanna(lottery, **cs_args).report()
+    draws.append((block["status"], block["pretrend_pvalue"] < 0.05, block["pretrend_power"]))
+draws = pd.DataFrame(draws, columns=["status", "rejects", "power"])
+print(draws.status.value_counts().to_string())
+print(f"pre-trend test rejects at 5 per cent in {int(draws.rejects.sum())} of {len(draws)} lotteries; "
+      f"its power where it does not: {draws.power[~draws.rejects].round(2).tolist()}")
+```
+
+All twenty lotteries get `caution`, and in 19 of them the reason given
+is that the pre-trend test rejects at the 5 per cent level. Timing was
+drawn at random here, so a test of the right size would reject in about
+one lottery in twenty. Every shuffle keeps the cohort sizes of the real
+panel, 1, 13, 4, 2 and 1 states, and the test inherits the standard
+errors of the cohorts of one. The first sentence of the castle block's
+`basis`, with its p-value of $6 \times 10^{-10}$, is therefore what this
+test says of almost any panel with these cohort sizes. The block reports
+its diagnostic faithfully and cannot ask whether the diagnostic is any
+good on these data. Nor can it use the one fact that would settle the
+matter in a lottery, that timing was randomized, because that fact is
+about the design. A caution on a randomized roll-out and a caution on
+legislatures' choices are the same block.
+
+So the block is read as @sec-first-analysis read a reply: as evidence
+with a stated basis. Report what it says to report, quote `basis` beside
+it, and when the status is `adjusted` or `refuse`, look at
+`conventional` and `alternatives` and ask what moved. The director's
+knowledge of the data, here which leads rest on which states, is the
+part no rule supplies.
+
 ## Red flags in an agent's summary
+
+The summary is usually the only part of a run that gets read. It is
+also the part furthest from the data: prose written by the agent about
+replies it received. The sections on agents in Parts II to VII each
+showed one way such prose goes wrong. Put together they sort into five
+kinds, by what the reader can see on the page.
+
+```{python}
+#| label: tbl-dir-flags
+#| echo: false
+#| output: asis
+flags = {
+    "A test that passed, offered as proof": {
+        "05": ("\"All p-values exceed 0.05, so the groups are comparable\"; or \"randomization failed\"",
+               "How assignment was made, and balance within the strata it used"),
+        "11": ("\"The adjustment set was derived from the DAG\"",
+               "Who drew the graph, when, and the defence of each missing arrow"),
+        "19": ("\"The estimate is robust to unmeasured confounding\", with a robustness value and no benchmark",
+               "A named confounder, a benchmark covariate, and the claim the number supports"),
+        "23": ("\"The pre-trend test does not reject, which supports parallel trends\"",
+               "Which test, its power against a trend that would matter, and the honest interval"),
+        "25": ("\"The synthetic control tracks the treated unit closely before treatment\"",
+               "Fit on held-out pre-period years, and the donor pool fixed in advance"),
+    },
+    "A number that should be there and is not": {
+        "07": ("A standard error or a sample size with no unit of assignment named",
+               "The number of clusters, and of treated clusters"),
+        "09": ("\"The test reached significance on day 6\"",
+               "The planned sample size, the number of looks and the stopping rule"),
+        "15": ("A matched or weighted estimate with no overlap plot",
+               "The effective sample size, the extreme weights, and who was dropped by a caliper"),
+        "20": ("A two-stage estimate with no first stage",
+               "The first-stage F, the reduced form, and which instrument"),
+        "22": ("\"State and region-by-year fixed effects: yes\"",
+               "How many units change treatment, and the share of its variance the fixed effects leave"),
+        "30": ("A policy value with a tight interval",
+               "The share of logged actions that agree with the new rule, and the largest weights"),
+    },
+    "The wrong quantity under the right name": {
+        "08": ("\"The effect among those who took the treatment\"",
+               "The intention-to-treat effect, take-up, and attrition by arm"),
+        "14": ("An odds ratio or a logit coefficient called the effect",
+               "A standardized risk difference with its interval"),
+        "24": ("\"The ATT\" from one regression coefficient on a staggered panel",
+               "Cohort sizes, the weight on already-treated comparisons, the control group and base period"),
+        "27": ("A hazard ratio read as \"reduces the risk of death by\"",
+               "Survival curves under each strategy and a risk difference at a stated time"),
+        "28": ("\"The coefficient fell by half, so the mediator explains 50 per cent\"",
+               "The decomposition named, and the confounders of mediator and outcome"),
+        "29": ("\"The programme raises earnings by\", for a place that was not in the trial",
+               "The target population's covariate mix, and the transport weights"),
+    },
+    "A choice with no date on it": {
+        "10": ("A tidy protocol in the methods section",
+               "The file's commit, and whether it is earlier than the first estimate"),
+        "16": ("One of several estimators in the report, described as \"preferred\"",
+               "Every estimator that was run, and the rule that picked one"),
+        "17": ("A learner, a seed and a number of folds, stated without reasons",
+               "The estimate across seeds and learners, chosen before the outcome was used"),
+        "18": ("\"The effect is concentrated among\" a subgroup",
+               "How many subgroups were examined, and a test of the difference"),
+        "21": ("A bandwidth typed by hand, or a global polynomial",
+               "The data-driven bandwidth, the robust interval, and every specification tried"),
+    },
+    "A variable from the wrong side of time zero": {
+        "06": ("\"Controlling for all relevant variables\"",
+               "When each control was measured, relative to treatment"),
+        "26": ("One regression with treatment and covariates from every visit",
+               "The treatment strategy compared, and the weights or the g-formula that respects time order"),
+    },
+}
+here = Path("chapters") if Path("chapters").exists() else Path(".")
+print("| In the summary | Ask for | The failure, and where it is shown |")
+print("|---|---|---|")
+for kind, entries in flags.items():
+    print(f"| ***{kind}*** | | |")
+    for number, (seen, ask) in entries.items():
+        text = next(here.glob(f"{number}-*.qmd")).read_text()
+        sec = text.split("{#sec-", 1)[1].split("}", 1)[0]
+        failure = text.split("## Asking the agent, and where agents go wrong: ", 1)[1].splitlines()[0]
+        print(f"| {seen} | {ask} | {failure[0].upper() + failure[1:]}: @sec-{sec} |")
+print("\n: Red flags in an agent's summary, by what the reader sees. The third column is the title "
+      "of the agent section of the chapter named, read from the chapter file. "
+      "{#tbl-dir-flags tbl-colwidths=\"[36,36,28]\"}")
+```
+
+@tbl-dir-flags is a reading aid, to be held beside a summary. Its rows
+are the book's, and the kinds are worth knowing apart because they call
+for different responses.
+
+*A test that passed.* The words are "supports", "confirms", "robust",
+"validated", "passed". Each refers to a check that can fail to find a
+problem for reasons that have nothing to do with the problem's absence.
+The response is to ask what the check could have detected. The software
+makes the same point about itself: the server's reply attaches to every
+list of assumptions the sentence that a passed diagnostic is a failure
+to reject, and the audit's note says a check marked passed records only
+that it was run.
+
+*A missing number.* Each design has one or two numbers without which
+its estimate cannot be judged, and an agent's summary tends to give the
+estimate and leave them out. The checklists that end Parts II to VII
+are lists of these numbers. Paste the relevant one into the HAND BACK
+line of the brief.
+
+*The wrong quantity.* The estimate is correct and its name is not. The
+response is the first line of the brief: name the estimand, with its
+population and its scale, and require the reply to name what it
+delivered. This is what `declared_estimand` and `deviations` did above.
+
+*An undated choice.* The summary describes a specification and does not
+say when it was chosen. The response is the transcript: count the
+estimator calls and compare with the count in the summary, as the audit
+of the hurried run did. @sec-forking-paths is this row at length.
+
+*The wrong side of time zero.* A covariate, a subgroup or a sample
+restriction defined by something that happened after treatment began.
+The response is the protocol of @sec-target-trial, whose time zero is
+the line these variables fall on the wrong side of.
+
+A sixth kind has no row because it belongs to every design, and this
+chapter has shown each case on the castle panel: the software's own
+checks quoted as a verdict. "Pre-flight checks passed" described a
+well-formed call to a regression with an absorbed treatment. "The
+assumption audit returned grade A" described a test of sample size.
+"The sensitivity check passed" described an analysis whose finding was
+that the result survives nothing. And "the server's recommended report
+is $-0.03$" described a straight line through Montana.
+
+### A checklist for the director
+
+Before the run:
+
+- [ ] The question is written as a brief: estimand, data, treatment
+  coding, design, inference, sensitivity, what to hand back, when to
+  stop.
+- [ ] Every choice that could change the estimand, the sample or a
+  reported number is pinned, or is listed as the agent's to raise.
+- [ ] The protocol and the `sp.causal_question` file are saved and
+  committed before any estimator is called.
+- [ ] Raw data are read-only and their checksums are on record.
+- [ ] The project instructions say what the agent decides, what it asks
+  about and what it never does, and a permission rule stands behind the
+  ones that can have one.
+
+After the run:
+
+- [ ] The root checksum in the headline's `data_provenance` is the raw
+  file's, and no operation in the lineage dropped rows that the brief
+  did not drop.
+- [ ] The headline's tool and arguments are the brief's, and
+  `deviations` is empty or explained.
+- [ ] The headline reply was at the default level of detail, and its
+  report block is quoted with its `basis`. An `adjusted` or `refuse`
+  status has been traced to the numbers behind it.
+- [ ] Every estimator call in the transcript is in the summary, or its
+  absence is explained.
+- [ ] The audit was run, each failed line has been read, and no line
+  marked passed with a note is cited as a finding.
+- [ ] The replay line reproduces the estimate on data you built
+  yourself.
+- [ ] The summary has been read against @tbl-dir-flags.
+
+One director with one agent can hold this list in mind. The next chapter
+divides it among several agents, one to run the analysis and another to
+audit it, and asks how to tell whether any of them is good at the job:
+@sec-crews-evaluation scores agents on tasks where the true effect is
+known.
