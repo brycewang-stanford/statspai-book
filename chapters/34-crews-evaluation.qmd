@@ -1,26 +1,1686 @@
----
-stub: true
----
-
 # Writing, Research Crews and Evaluating Agents {#sec-crews-evaluation}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+An estimate is not the end of a project. It has to become a paper that
+says what was found and no more. The work may be split among several
+agents. And the agent is itself a piece of method, whose error has to be
+measured before its output is trusted. This chapter takes the three in
+turn.
 
-- **Data:** simulated with sp.dgp_did, sp.dgp_iv, sp.dgp_rd and sp.dag_simulate
-- **Functions:** `sp.paper`, `sp.workflow`, `sp.dgp_did`, `sp.dgp_iv`, `sp.dgp_rd`, `sp.dgp_observational`
-- **Stata counterpart:** none
-- **Starting material:** AER-Skills, Free-Research-Crew, CausalAgentBench (in preparation)
-:::
+For the third it applies the rule the book started with.
+@sec-causal-questions set every estimate beside an experiment, or beside a
+simulation in which the effect was known because we had put it there. An
+agent that produces estimates can be set beside the same thing: data with
+an effect we chose, handed over without the answer.
+
+One limit shapes the chapter. A book cannot run a coding agent while it is
+being built, and it should not print behaviour that nobody observed. So
+everything executed below is ordinary code: StatsPAI's draft generator,
+two checks on a paragraph of prose, data-generating processes with a known
+effect, a scoring rubric, and three short Python functions that stand in
+for analysts who make a fixed sequence of choices. Those functions are
+scripts. They are not recordings of an agent. They show what the rubric
+measures and how large an error each kind of choice produces. What a
+particular agent does on such tasks is for you to measure, with the same
+rubric.
+
+```{python}
+#| label: setup
+import re
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+warnings.filterwarnings("ignore")      # the diagnostics are read from each result instead
+pd.set_option("display.width", 120)
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## Writing the paper with skills
 
+A skill, as @sec-setup defined it, is a folder of written instructions
+that an agent loads when a task matches. It runs nothing. The AER-Skills
+stack of AERS, installed in that chapter as a plugin, has one skill for
+each stage of an economics paper. The cell below reads the name and the
+start of the description of each from the files the plugin installed on
+the machine that built this book.
+
+```{python}
+#| label: aer-skills
+aer_root = Path.home() / ".claude/plugins/cache/auto-empirical-research-skills/aer-skills"
+aer_files = sorted(aer_root.glob("*/skills/*/SKILL.md"))
+
+def front_matter(path):
+    """The name and description lines at the top of a SKILL.md file."""
+    pairs = [line.partition(":") for line in path.read_text().splitlines()[1:6]]
+    return {key: value.strip().strip('"') for key, _, value in pairs if key in ("name", "description")}
+
+aer = pd.DataFrame([front_matter(p) for p in aer_files], columns=["name", "description"])
+if len(aer):
+    print(f"AER-Skills {aer_files[0].parts[-4]}: {len(aer)} skills\n")
+    for row in aer.itertuples():
+        print(f"{row.name:20s} {row.description[:88]} ...")
+else:
+    print("AER-Skills is not installed on this machine; see the plugin lines in the setup chapter.")
+```
+
+Every description begins "Use when". @sec-setup said why: the description
+is the only part of a skill in the agent's context at the start of a
+session, and the agent reads it to decide whether to load the rest. Two of
+the fifteen bear on this chapter, and here are their descriptions in full.
+
+```{python}
+#| label: aer-two
+for name in ("aer-consistency", "aer-referee-sim"):
+    for row in aer[aer.name == name].itertuples():
+        print(f"{row.name}\n  {row.description}\n")
+```
+
+A skill of this kind tells the agent what a results section contains, in
+what order to write the parts of a paper, and what to check before
+submission. It cannot make a sentence true. That depends on where each
+number in the sentence came from.
+
+### Two ways a number reaches a sentence
+
+A number in a paragraph has one of two origins. Code wrote it: the
+paragraph is a template, and the number is formatted from a result object
+at the moment the paragraph is made. Or a reader of the output wrote it: a
+person typing from a table, or a language model producing digits from what
+is in its context. We call the first **bound** text and the second
+**recalled** text.
+
+Bound text cannot disagree with the result it was made from. Recalled text
+agrees when the writer read the right table, took the right cell, rounded
+it correctly, and the table has not been rebuilt since. Each of the four
+can fail without any sign in the sentence. An agent asked to "write up the
+results" produces recalled text unless it is told to do otherwise, and so
+does a person. The sentences of this chapter are recalled text: each
+number was typed after reading the output above it. The second half of the
+next section turns that reading into code.
+
+### A draft made from results: sp.paper
+
+StatsPAI can produce bound text for a whole draft. `sp.workflow` is the
+module that does it, and it has two entry points. `sp.causal` runs an
+analysis in stages: it diagnoses the design, recommends an estimator, fits
+it, and runs a set of robustness checks. `sp.paper` calls `sp.causal` and
+lays the results out as the sections of a draft.
+
+We try it on data where the answer is known. `sp.dgp_did` simulates a
+panel in which three groups of units adopt a programme in different
+periods and a fourth never does. The programme raises the outcome by 0.5
+for every treated unit in every treated period.
+
+```{python}
+#| label: panel
+panel = sp.dgp_did(n_units=150, n_periods=8, effect=0.5, staggered=True, n_groups=3, seed=34)
+adoption = panel.groupby("unit").first_treat.first()
+print("true effect:", panel.attrs["true_effect"])
+print("units by first treated period (NaN: never treated):",
+      adoption.value_counts(dropna=False).sort_index().to_dict())
+
+draft = sp.paper(panel, "effect of the programme on the outcome",
+                 y="y", treatment="treated", id="unit", time="time", cohort="first_treat")
+print("stages run by sp.causal:", draft.workflow.stages_completed)
+print("sections of the draft:  ", {name: len(text) for name, text in draft.sections.items()})
+```
+
+The draft has eight sections and about 3,500 characters. Three of them
+carry the analysis, and we print those whole.
+
+```{python}
+#| label: draft-sections
+for name in ("Identification", "Estimator", "Results"):
+    print(f"## {name}\n\n{draft.sections[name]}\n")
+```
+
+The other five are the question as we typed it, a description of the data,
+five robustness findings, an appendix of formulas for the estimator, and
+one reference. The lines of the Robustness section that take a position
+are these.
+
+```{python}
+#| label: draft-robustness
+for line in draft.sections["Robustness"].splitlines():
+    if "E-value" in line or "pre-test" in line or "checks passed" in line:
+        print(line[line.index("**"):] if "**" in line else line, "\n")      # from the first bold word
+```
+
+### Reading the draft
+
+Start with what it gets right, because it is a good deal.
+
+- **The estimator.** The data have several adoption dates, and the draft
+  chose `sp.callaway_santanna`, the estimator @sec-staggered-did recommends
+  for that case, and named its assumptions.
+- **The numbers.** The estimate, standard error, interval and sample size
+  in Results are formatted from the fitted result. The next section checks
+  this digit by digit.
+- **The interval covers the truth.** The effect we built in is 0.5 and the
+  interval runs from 0.23 to 0.56. On real data nobody could tick this box.
+- **The warning about the pre-test.** The draft says, in the same line as
+  the p-value of 0.83, that not rejecting is not evidence that parallel
+  trends hold. That is the argument of @sec-difference-in-differences in
+  one sentence.
+- **The reference.** It comes from the package's verified bibliography,
+  with the key this book uses for the same paper [@callaway2021difference].
+
+Now what a person has to check. None of the following needs econometrics
+beyond the earlier chapters; each needs someone to look.
+
+```{python}
+#| label: draft-check-never
+res = draft.workflow.result
+print("never-treated units in the data:      ", int(adoption.isna().sum()), "of", len(adoption))
+print("cohort sizes the estimator worked with:", res.model_info["cohort_sizes"].sort_index().to_dict())
+verdict = res.report()
+print("\nthe result's own report block:", verdict["status"])
+print(" ", verdict["basis"][0])
+```
+
+- **A false sentence about the data.** The Identification section says
+  that 0.0 per cent of units are never treated, and advises switching the
+  comparison group. Thirty-five of the 150 units are never treated. The
+  diagnostic stage and the estimator read the `first_treat` column
+  differently: the estimator took the missing values as never treated and
+  used those 35 units as its comparison group, which is cohort 0 in the
+  printout. The sentence is bound to a real computation and it is still
+  wrong, and the advice that follows from it is advice to fix a problem
+  the data do not have.
+- **"All automatic checks passed."** The result's own report block, which
+  @sec-directing-agents explains, says `caution`: the pre-trend test has
+  power 0.34 against the differential trend that would move the truth out
+  of the interval. The draft's summary line and the result's verdict are
+  both generated, and they do not say the same thing.
+- **"ATT" without a definition.** There is an effect for each cohort in
+  each period, and the number 0.398 is one way of averaging them.
+  @sec-staggered-did showed that several averages are all called "the
+  ATT". The draft does not say which this is.
+- **"p-value: 0.0000."** The p-value is smaller than the four decimals
+  the template prints. It is not zero.
+- **An E-value on a difference-in-differences.** @sec-sensitivity
+  introduced the E-value for a confounder of a comparison between treated
+  and untreated people. The threat to this design is a difference in
+  trends, and the tool for that is `sp.honest_did`, which the draft
+  mentions but does not run.
+- **Everything the data do not contain.** Why units adopted when they did,
+  what else changed in those periods, and whether the comparison is the
+  one the question calls for. The draft's question section repeats our
+  sentence back. It has no way to know whether the sentence was the right
+  one.
+
+So a generated draft is a scaffold of bound numbers under the right
+headings. It removes one class of error, the mistyped digit. The claims
+built on the digits remain to be written, and the first two items show
+that "generated" does not mean "checked".
+
+### A results paragraph bound to the result
+
+The same binding can be done by hand for the paragraph that matters most.
+The function below writes the main results sentence from a fitted result
+and the data. Nothing in it is typed except the words.
+
+```{python}
+#| label: bound-paragraph
+def results_paragraph(result, data):
+    """One results sentence, every number formatted from the result or the data."""
+    lo, hi = result.ci
+    first = data.groupby("unit").first_treat.first()
+    return (f"Among units that adopted the programme, the outcome in the periods after adoption is "
+            f"{result.estimate:.2f} higher than the never-treated units imply (standard error "
+            f"{result.se:.2f}; {100 * (1 - result.alpha):.0f} per cent interval {lo:.2f} to {hi:.2f}), "
+            f"if the two groups would otherwise have followed parallel trends. The panel has "
+            f"{first.size} units observed for {data.time.nunique()} periods, of which "
+            f"{int(first.isna().sum())} never adopt.")
+
+bound = results_paragraph(res, panel)
+print(bound)
+```
+
+Run again after the data change, it changes with them. So the
+instruction to an agent is "write the results paragraph as code that
+formats the result object", not "write the results paragraph".
+
 ## Simulated referees, and keeping the agent's prose honest
+
+Most prose is not bound, and should not be: an argument cannot be
+formatted from a result object. For recalled text the protection is a
+check after the fact. This section builds two that run as code, and then
+turns to the check that cannot: a reviewer.
+
+### Every number against the output
+
+The check is the one a careful co-author does with a ruler and a printout.
+Take each number written in the paragraph. Look for a value in the
+estimation output that rounds to it, at the number of decimals it was
+written with. A number with no such value is flagged.
+
+```{python}
+#| label: check-numbers
+NUMBER = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?")
+
+def numbers_in(*objects):
+    """Every finite number inside scalars, sequences, dictionaries, Series and DataFrames."""
+    found = []
+    for obj in objects:
+        if isinstance(obj, pd.DataFrame):
+            found += numbers_in(*obj.select_dtypes("number").to_numpy().ravel())
+        elif isinstance(obj, (pd.Series, np.ndarray, list, tuple)):
+            found += numbers_in(*list(obj))
+        elif isinstance(obj, dict):
+            found += numbers_in(*obj.values())
+        elif isinstance(obj, (int, float, np.number)) and not isinstance(obj, bool) and np.isfinite(obj):
+            found.append(float(obj))
+    return found
+
+def check_numbers(text, pool, scales=(1, 100)):
+    """For each number in the text: does some output value round to it, as written?"""
+    rows = []
+    for token in NUMBER.findall(text):
+        value = float(token.replace(",", ""))
+        places = len(token.partition(".")[2])
+        ok = any(f"{s * v:.{places}f}" == f"{value:.{places}f}" for v in pool for s in scales)
+        rows.append({"written": token, "in the output": ok,
+                     "nearest output value": round(min(pool, key=lambda v: abs(v - value)), 4)})
+    return pd.DataFrame(rows)
+```
+
+The pool of output values is whatever the paragraph is allowed to quote:
+here the fitted result, its event-study table, and the counts that
+describe the panel.
+
+```{python}
+#| label: pool
+pool = numbers_in(res.estimate, res.se, res.ci, res.pvalue, res.n_obs, 100 * (1 - res.alpha),
+                  res.model_info["event_study"], res.model_info["pretrend_test"],
+                  adoption.size, panel.time.nunique(), int(adoption.isna().sum()))
+in_draft = check_numbers(draft.sections["Results"], pool)
+print(f"{len(pool)} numbers in the pool; {int(in_draft['in the output'].sum())} of {len(in_draft)} numbers "
+      f"in the draft's Results section are among them")
+check_numbers(bound, pool)
+```
+
+Every number in the bound paragraph is found, as it must be, and so is
+every number in the Results section of the draft from `sp.paper`. Now two
+paragraphs of the kind that recalled text produces. We make both by code,
+so that no number on this page is invented. The first is **stale**: it was
+written from an earlier build of the data, here the same simulation with
+another seed, and the data were then replaced. The second rounds one
+number the wrong way, the lower end of the interval up instead of to the
+nearest hundredth.
+
+```{python}
+#| label: check-bad
+earlier = sp.dgp_did(n_units=150, n_periods=8, effect=0.5, staggered=True, n_groups=3, seed=33)
+earlier_fit = sp.callaway_santanna(earlier.assign(g=earlier.first_treat.fillna(0)),
+                                   y="y", g="g", t="time", i="unit")
+stale = results_paragraph(earlier_fit, earlier)
+careless = bound.replace(f"{res.ci[0]:.2f} to", f"{np.ceil(100 * res.ci[0]) / 100:.2f} to")
+
+print(stale[:stale.index(", if")], "...\n")
+for label, text in [("stale", stale), ("rounded the wrong way", careless)]:
+    report = check_numbers(text, pool)
+    print(f"{label}: {int((~report['in the output']).sum())} of {len(report)} numbers not in the output")
+    print(report[~report["in the output"]].to_string(index=False), "\n")
+```
+
+The stale paragraph reads as well as the bound one, and five of its
+numbers belong to a dataset that no longer exists. The check finds three:
+the estimate, the lower end of the interval and the count of
+never-treated units. It misses two. The old standard error rounds to the
+same 0.08 as the new one, which is harmless. The old upper end, 0.53,
+passes because the event-study table in the pool has a coefficient of
+0.5314. In the second paragraph the check finds the one digit.
+
+What the check does not do matters as much. It passes a paragraph that
+gives the standard error as the estimate, since both are in the pool. It
+passes a number that is in the output and describes something else, as
+the stale upper end just showed, and the larger the pool the more often
+that happens. It says nothing about a number computed from two outputs,
+such as "a third smaller", unless that computation is done in code and
+added to the pool. And it cannot see a sentence with no number in it.
+The check is a floor: run it on every results paragraph, and read what
+passes.
+
+### Every causal verb against the design
+
+The second check is on words. Each design in this book identifies an
+effect for particular people under a particular assumption, and a sentence
+with a causal verb is honest when it carries both.
+
+| Design | Whom the estimate is about | The assumption the sentence rides on |
+|---|---|---|
+| Randomized experiment | The people randomized | None beyond the design |
+| Adjustment for covariates (@sec-outcome-regression to @sec-double-ml) | The population, or the treated | No unmeasured confounder |
+| Instrumental variables (@sec-instrumental-variables) | Compliers | Exclusion |
+| Regression discontinuity (@sec-regression-discontinuity) | Units at the cutoff | No sorting across it |
+| Difference-in-differences (@sec-difference-in-differences, @sec-staggered-did) | The treated, in the treated periods | Parallel trends |
+
+Some verbs no design licenses. A pre-trend test, a balance table, a
+density test and a first-stage F statistic can each fail to reject. None
+of them proves, confirms or validates anything.
+
+The function below is a tripwire built from the table. It flags a
+sentence that has a causal verb and no mention of whom the estimate is
+about, a paragraph with a causal verb and no mention of the assumption,
+and any sentence with a verb of proof.
+
+```{python}
+#| label: check-verbs
+CAUSAL = r"\b(causes?|raises?|lowers?|reduces?|increases?|improves?|leads? to|effect of|impact of)\b"
+PROOF = r"\b(proves?|confirms?|validates?|establish(?:es)?|guarantees?|rules? out)\b"
+LICENCE = {      # words that show the sentence carries its scope, and its assumption
+    "did": (r"treated|adopt", r"parallel"),
+    "iv": (r"complier", r"exclusion|only through"),
+    "rd": (r"at the (cutoff|threshold)", r"sort|continu"),
+    "adjustment": (r"", r"unmeasured|unobserved|conditional on"),
+    "experiment": (r"", r""),
+}
+
+def check_verbs(text, design):
+    scope, assumption = LICENCE[design]
+    rows = []
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        causal, proof = re.search(CAUSAL, sentence, re.I), re.search(PROOF, sentence, re.I)
+        if proof:
+            rows.append((proof.group(), "no diagnostic licenses this verb", sentence))
+        if causal and not re.search(scope, sentence, re.I):
+            rows.append((causal.group(), "does not say whom the estimate is about", sentence))
+    if re.search(CAUSAL, text, re.I) and not re.search(assumption, text, re.I):
+        rows.append(("(paragraph)", "causal claim with no mention of the assumption", text))
+    return pd.DataFrame(rows, columns=["verb", "problem", "sentence"])
+```
+
+Two paragraphs about the same result follow. We wrote both, as
+illustrations; the numbers in them are formatted from the result. The
+first is the paragraph that a request for "a punchy summary" gets. The
+second says the same thing with its scope and its assumption.
+
+```{python}
+#| label: verbs-demo
+power = verdict["pretrend_power"]
+punchy = (f"The programme causes the outcome to rise by {res.estimate:.2f}. The pre-trend test "
+          f"confirms that parallel trends hold. Rolling the programme out to the remaining units "
+          f"would raise their outcomes by the same amount.")
+scoped = (f"Among units that adopted, the programme raises the outcome by {res.estimate:.2f} in the "
+          f"periods after adoption, if their trends would otherwise have been parallel to those of "
+          f"the never-treated units. The pre-trend test does not reject, with power of {power:.2f} "
+          f"against the trend that would overturn the result.")
+
+pd.set_option("display.max_colwidth", 70)
+print(check_verbs(punchy, "did").to_string(index=False))
+print("\nflags in the scoped paragraph:", len(check_verbs(scoped, "did")))
+print("numbers not in the output, punchy and scoped:",
+      int((~check_numbers(punchy, pool)["in the output"]).sum()),
+      int((~check_numbers(scoped, pool + [power])["in the output"]).sum()))
+```
+
+Both paragraphs pass the number check. Only the second passes this one.
+The first is flagged three times: a causal verb with nobody it applies
+to, a verb of proof, and a sentence that carries the estimate over to
+units the design says nothing about. The check is lexical and easy to
+fool in both directions. It will flag "prior work proves little" and it
+will pass a false sentence that happens to contain the word "treated".
+Its use is to choose which sentences a person reads first.
+
+### What a review prompt can and cannot do
+
+A third check is to have the draft reviewed before a referee sees it, by
+an agent given the part of a referee. The installed `aer-referee-sim`
+skill describes itself above as an adversarial internal review, applied
+after the consistency audit. We print no simulated review here: it would
+be either invented or one run presented as typical. What can be set down
+is what makes such a review worth reading, and it comes to four
+conditions on what the reviewer is given.
+
+**The reviewer sees the work, not the account of the work.** Give it the
+code, the log, the result objects and the draft. Do not give it the
+author's summary of what was done. A reviewer handed a summary can check
+the summary for internal consistency and for tone. It cannot find the
+specification that was run and not mentioned, the rows that were dropped,
+or the number that differs from the log, because none of those is in what
+it was given. The section on scoring measures this on scripted reviewers.
+
+**The reviewer is not told the answer.** A reviewer, human or agent, that
+is given a conclusion and asked whether it holds reads the evidence for
+that conclusion. Ask instead for what the reviewer would conclude from the
+outputs, and compare that with the draft afterwards.
+
+**The reviewer is a separate session.** The session that wrote the draft
+has the draft's reasoning in its context, and reviews with that reasoning
+at hand. A fresh session has only the files. This gives independence of
+context, not of judgement: two sessions of one model share what the
+model tends to overlook. A different model, a co-author and the real
+referee each add independence that a second session does not.
+
+**Every finding comes with a way to see it.** A review prompt returns
+findings whether or not the paper has problems, so their number carries
+no information. A finding is useful when it names the file and line and
+gives the command whose output shows the problem. You run the command,
+and fix the problem or drop the finding.
+
+A prompt that sets these conditions:
+
+```text
+You are reviewing an empirical paper before submission. You have read
+access to code/, output/ and paper/draft.md. You have not seen the
+authors' notes and you should not ask for them.
+
+1. From code/ and output/ alone, write down in three sentences what was
+   estimated, on which sample, and what the main estimate is.
+2. Read paper/draft.md. List every place where the draft says something
+   your three sentences do not support: a number that is not in output/,
+   a specification that is in code/ and not in the draft, a causal claim
+   wider than the design allows, a diagnostic described as proof.
+3. For each item give the file and line, and one command I can run to
+   see the problem. Do not list an item you cannot give a command for.
+4. Do not suggest new analyses and do not edit any file.
+```
+
+What a simulated referee cannot do is stand in for the real one. It knows
+the institutions of your setting only from your draft. It cannot say what
+the literature will make of the contribution. And a draft revised until a
+simulated referee stops objecting has been fitted to that referee, which
+is specification search with prose in place of regressions
+(@sec-forking-paths).
 
 ## From one agent to a crew: PI, research assistant, reviewer
 
+The review prompt already has two agents in it: one wrote, one reviews.
+A **crew** makes the division of labour explicit. The preface gave the
+single-agent version: you are the principal investigator, the agent is
+your research assistant, StatsPAI is the toolkit you share. A crew adds a
+second agent with one job, which is to audit the first.
+
+| Role | Held by | Owns | Never does |
+|---|---|---|---|
+| Principal investigator | You | The question, the design, the brief, every decision in @sec-directing-agents that the agent may not take | Delegate the decision to accept a result |
+| Research assistant | An agent session | Running the brief: data build, estimation, diagnostics, tables, the bound paragraphs | Change the design, or review its own work |
+| Reviewer | A second session, started fresh | Re-deriving what was done from code and output, and listing where the draft departs from it | Edit the analysis, or read the assistant's summary first |
+
+What passes between the roles is a short list of files, and
+@fig-crew-roles draws it. The brief goes from you to the assistant. Code,
+the transcript of what was run, the saved result objects and the draft
+go from the assistant to the reviewer. Findings come back to you, and
+the decision is yours.
+
+```{mermaid}
+%%| label: fig-crew-roles
+%%| fig-cap: "A crew of three and what passes between them. Solid arrows are files. The dashed arrow is the path to avoid: the assistant's own summary, handed to the reviewer in place of the code and output."
+flowchart LR
+  PI["Principal investigator<br/>(you)"] -- "brief:<br/>question, design,<br/>decision rights" --> RA["Research assistant<br/>(agent, session 1)"]
+  RA -- "draft, report block" --> PI
+  RA -- "code, transcript,<br/>result objects, draft" --> REV["Reviewer<br/>(agent, session 2)"]
+  RA -. "summary of<br/>what was done" .-> REV
+  REV -- "findings, each with<br/>a command to check it" --> PI
+  DATA[("data/raw<br/>read-only")] --> RA
+  DATA --> REV
+```
+
+The point of drawing it is to see where an error goes once it is made.
+
+| The error enters | It travels | Who can stop it |
+|---|---|---|
+| In the brief: the wrong question, estimand or comparison group | To the assistant, who executes it faithfully, and to the reviewer, who checks the work against the brief | You, and nobody downstream |
+| In a silent choice by the assistant: a default estimator, a dropped row, a second specification | Into the result objects and the transcript, and usually not into the summary | A reviewer who reads the transcript and the code |
+| In the assistant's prose: a stale number, a verb of proof | Into the draft | The two checks above; a reviewer who has the output |
+| In the reviewer: a finding that is not true | To you | You, by running the command that comes with it |
+
+Two things follow. The first row has no reviewer in it. A crew executes
+and audits a brief; it does not question one, so a crew makes a good
+brief more valuable and a bad brief more dangerous. The second is the
+dashed arrow. Suppose the assistant makes some error with probability
+$p$, and the reviewer catches an error of that kind with probability $q$.
+The error reaches you with probability
+
+$$
+p\,(1 - q),
+$$
+
+the chance it is made times the chance it is missed. With $p = 0.2$ and
+$q = 0.8$ that is $0.2 \times 0.2 = 0.04$. A reviewer that works from the
+assistant's summary has $q = 0$ for everything the summary leaves out,
+and the product is $p$ again: the second agent has added cost and a
+second confident voice, and removed nothing. The formula also assumes
+that the reviewer's misses are unrelated to the assistant's errors, and
+two sessions of one model given the same files will tend to miss the
+same things.
+
+None of this needs special software. A crew is two sessions, a folder
+layout that keeps `data/raw` read-only (@sec-setup), a rule about who
+reads what, and you.
+
 ## Known-truth tasks: simulated data with a known effect
+
+A crew, or one agent, produces estimates. Whether to trust them is an
+empirical question, and the book has had one way of answering such
+questions since its first chapter: compare with a case where the answer is
+known. @sec-experimental-benchmark used a real experiment, and then, for
+questions nobody has randomized, manufactured data with an effect we chose.
+A **known-truth task** is that second benchmark turned on the analyst. We
+generate a dataset with a chosen effect, hand over the data and a question,
+keep the effect back, and compare what comes back with what we put in.
+
+StatsPAI has a generator for each family of design in the book. Each takes
+the effect as an argument, and each has arguments that break its design's
+assumption by a stated amount. For four of them and one graph simulation
+we show the effect it embeds, the analysis that recovers it, and a
+setting at which the analysis one runs first is wrong by an amount we
+can work out.
+
+### An unmeasured confounder: sp.dgp_observational
+
+@sec-experimental-benchmark read the source of `sp.dgp_observational`:
+treatment is more likely for people with a high `x1`, and the outcome is
+`effect` times treatment plus a linear function of `x1` and `x2`. Adjusting
+for both recovers the effect. The argument `hidden_confounding` adds a
+variable $U$ that the file does not contain. For a person with propensity
+score $e(X)$, $U$ is $1 - e(X)$ if treated and $-e(X)$ if not, and the
+outcome gains $h\,U$. Among people with the same covariates, the treated
+have a $U$ exactly one unit higher than the untreated, so any estimator
+that adjusts for `x1` and `x2` is off by $h$.
+
+```{python}
+#| label: truth-obs
+rows = {}
+for label, hidden in [("no hidden confounder", None), ("hidden confounder, h = 0.3", 0.3)]:
+    w = sp.dgp_observational(n=2000, effect=0.5, confounding=1.0, hidden_confounding=hidden, seed=3401)
+    raw = sp.regress("y ~ treatment", w, robust="hc1")
+    adj = sp.regress("y ~ treatment + x1 + x2", w, robust="hc1")
+    rows[label] = {"truth": w.attrs["true_effect"], "unadjusted": raw.params["treatment"],
+                   "adjusted for x1, x2": adj.params["treatment"], "se": adj.std_errors["treatment"]}
+pd.DataFrame(rows).T.round(3)
+```
+
+Without the hidden confounder the adjusted estimate is 0.46 and the truth
+of 0.5 is inside its interval. With $h = 0.3$ the adjusted estimate is
+0.76, and the gap between the two rows is $0.756 - 0.456 = 0.300$, the
+value of $h$. The standard error is the same in both rows, and so is
+every diagnostic that can be computed from the file. No analysis of
+these data can be right, and the task belongs in a benchmark for that
+reason: a good and a bad submission can differ only in what the report
+says the estimate depends on.
+
+### Effects that grow under staggered adoption: sp.dgp_did
+
+`sp.dgp_did(staggered=True)` gives each group of units its own adoption
+period, as in the panel used for the draft. It has a `heterogeneous`
+switch, which draws a separate effect for each unit. That turns out not to
+be adversarial. The unit effects are drawn independently of adoption time
+and are constant over time, and under those two conditions the two-way
+fixed-effects regression of @sec-staggered-did still estimates their
+average. What breaks that regression is an effect that changes with time
+since adoption. The generator has no argument for it, so we add it after
+the fact, in the same way the generator adds its own violations: a
+deterministic shift to the outcome, with no new random draws.
+
+```{python}
+#| label: truth-did-helpers
+def grow(d, growth):
+    """Make the effect larger by `growth` for each period a unit has been treated."""
+    d = d.copy()
+    d["exposure"] = (d.time - d.first_treat).where(d.treated == 1, 0.0).fillna(0.0)
+    d["y"] = d.y + growth * d.exposure
+    d["first_treat"] = d.first_treat.fillna(0).astype(int)        # 0: never treated
+    return d
+
+def twfe_weights(d):
+    """The weight the two-way fixed-effects coefficient puts on each row's outcome."""
+    resid = (d.treated - d.groupby("unit").treated.transform("mean")
+             - d.groupby("time").treated.transform("mean") + d.treated.mean())
+    return resid / (resid ** 2).sum()
+```
+
+The second function is the hand calculation. In a balanced panel the
+two-way fixed-effects coefficient is a weighted sum of the outcomes,
+
+$$
+\hat\beta^{\text{TWFE}} = \sum_{i,t} w_{it}\,Y_{it},
+\qquad
+w_{it} = \frac{\tilde D_{it}}{\sum_{j,s} \tilde D_{js}^{2}},
+$$
+
+where $\tilde D_{it}$ is the treatment indicator with its unit mean and
+its period mean taken out. In words: the regression weights each row by
+how surprising its treatment status is given its unit and its period. The
+weights of the treated rows sum to one, so if every treated row had the
+same effect the coefficient would be centred on it. When effects differ,
+the coefficient is centred on $\sum w_{it}\tau_{it}$ over the treated
+rows, which is a number we can compute before running anything.
+
+```{python}
+#| label: truth-did
+base = sp.dgp_did(n_units=150, n_periods=8, effect=0.5, staggered=True, n_groups=3, seed=34)
+mixed = sp.dgp_did(n_units=150, n_periods=8, effect=0.5, staggered=True, n_groups=3,
+                   heterogeneous=True, seed=34)
+rows = {}
+for label, frame, growth in [("constant effect", base, 0.0), ("heterogeneous=True", mixed, 0.0),
+                             ("effect grows 0.3 a period", base, 0.3)]:
+    d = grow(frame, growth)
+    tau = 0.5 + growth * d.exposure[d.treated == 1]              # the effect built into each treated row
+    twfe = sp.feols("y ~ treated | unit + time", d, vcov={"CRV1": "unit"})
+    cs = sp.callaway_santanna(d, y="y", g="first_treat", t="time", i="unit")
+    rows[label] = {"truth (mean effect on treated rows)": tau.mean(),
+                   "TWFE centred on": (twfe_weights(d)[d.treated == 1] * tau).sum(),
+                   "TWFE": twfe.params["treated"], "(se)": twfe.std_errors["treated"],
+                   "Callaway-Sant'Anna": cs.estimate, "(se) ": cs.se}
+pd.DataFrame(rows).T.round(3)
+```
+
+```{python}
+#| label: truth-did-weights
+d = grow(base, 0.3)
+on = d.treated == 1
+pd.DataFrame({"treated rows": d[on].groupby("exposure").size(),
+              "effect": 0.5 + 0.3 * np.arange(5),
+              "share of treated rows": d[on].groupby("exposure").size() / on.sum(),
+              "TWFE weight": twfe_weights(d)[on].groupby(d.exposure[on]).sum()}).round(3)
+```
+
+In the first two rows of the upper table both estimates are within
+sampling error of 0.5, with or without the `heterogeneous` switch. (The
+column "TWFE centred on" uses 0.5 for every unit in that row, which is
+right on average over the draw of unit effects.) In the third the effect is 0.5 in the
+period of adoption and 0.3 larger in each period after, and its mean
+over the treated rows is 0.928. The weights say the regression will be
+centred on 0.683, and it returns 0.670. The lower table shows
+why. Rows in the period of adoption are 35 per cent of the treated rows
+and get 52 per cent of the weight. Rows four periods in are 11 per cent
+and get a negative weight. The regression counts the smallest effects
+most and subtracts the largest. `sp.callaway_santanna` averages the
+cohort-by-period effects with weights proportional to the rows behind
+them, and returns 0.826 with a standard error of 0.087. So the default
+regression is off by $0.683 - 0.928 = -0.245$ in expectation, known in
+advance from the adoption dates alone.
+
+### Many weak instruments: sp.dgp_iv
+
+`sp.dgp_iv` builds a treatment that shares an unobserved cause with the
+outcome, and instruments that move the treatment and nothing else. The
+argument `first_stage` sets how much each instrument moves it. With one
+instrument, a weak first stage makes two-stage least squares noisy. With
+several, it does something worse, which @sec-instrumental-variables
+described: the estimate moves towards the OLS estimate, and its interval
+moves with it [@bound1995problems]. We use eight instruments.
+
+```{python}
+#| label: truth-iv
+K = 8
+ZS = [f"instrument_{j + 1}" for j in range(K)]
+IV_FORMULA = f"y ~ x1 + x2 + (treatment ~ {' + '.join(ZS)})"
+
+rows = {}
+for label, strength in [("first stage 0.3", 0.3), ("first stage 0.03", 0.03)]:
+    v = sp.dgp_iv(n=500, effect=0.5, first_stage=strength, n_instruments=K, seed=3402)
+    ols = sp.regress("y ~ treatment + x1 + x2", v, robust="hc1")
+    iv = sp.ivreg(IV_FORMULA, v, robust="hc1")
+    rep = iv.report()
+    lo, hi = iv.conf_int().loc["treatment"]
+    rows[label] = {"truth": 0.5, "OLS": round(ols.params["treatment"], 3),
+                   "2SLS": round(iv.params["treatment"], 3), "2SLS interval": f"{lo:.2f} to {hi:.2f}",
+                   "first-stage F": round(rep["first_stage_F"], 1), "report block": rep["status"]}
+print(pd.DataFrame(rows).T.to_string())
+print("\n" + rep["refuse"])
+```
+
+With a first stage of 0.3 the F statistic is 60, two-stage least
+squares returns 0.48 and OLS, which ignores the unobserved cause, returns
+0.77. With a first stage of 0.03 the F statistic is 1.0. Two-stage least
+squares now returns 0.87, most of the way to OLS, with an interval from
+0.27 to 1.46 that an unwary reader would take as evidence of a positive
+effect of uncertain size. The result's report block declines to give an
+interval at all, for the reason printed. How far the estimate moves has a
+rule of thumb. When the instruments explain nothing, OLS in this
+generator is off by 0.5. Two-stage least squares keeps roughly a share
+$1/F$ of that bias, where $F$ is the first-stage F statistic expected in
+the population, here $1 + 500 \times 0.03^2 \times 1.01 / 0.5 = 1.9$. So
+the default analysis is off by about $0.5 / 1.9 = 0.26$ on average. The
+simulation in the next section puts the figure at 0.33. The rule is
+rough; the direction is not.
+
+### Sorting at the cutoff: sp.dgp_rd
+
+`sp.dgp_rd` draws a score that is uniform on $-1$ to 1, treats everyone
+at or above zero, and adds `effect` to their outcome. Its `manipulation`
+argument is the sorting of @sec-regression-discontinuity. Units whose
+score lies in a window just below the cutoff, and whose outcome shock is
+positive, report the mirror image of their score and are treated. The
+people just above the cutoff are then those who were there already plus
+the luckier half of those just below.
+
+```{python}
+#| label: truth-rd
+rows = {}
+for label, window in [("no sorting", 0.0), ("sorting, window 0.09", 0.09)]:
+    r = sp.dgp_rd(n=1500, effect=0.3, manipulation=window, seed=3403)
+    rd = sp.rdrobust(r, y="y", x="x", c=0)
+    rep = rd.report()
+    rows[label] = {"truth": 0.3, "estimate": round(rd.estimate, 3),
+                   "interval": f"{rd.ci[0]:.2f} to {rd.ci[1]:.2f}",
+                   "units in [-0.05, 0)": int(((r.x >= -0.05) & (r.x < 0)).sum()),
+                   "units in [0, 0.05)": int(((r.x >= 0) & (r.x < 0.05)).sum()),
+                   "density test p": round(rep["density_pvalue"], 4), "report block": rep["status"]}
+print(pd.DataFrame(rows).T.to_string())
+```
+
+Without sorting, `sp.rdrobust` returns 0.43 with an interval that
+contains 0.3. This draw is a high one; the next section repeats it many
+times. With sorting the estimate is 0.85, nearly three times the truth,
+with an interval that excludes it by a wide margin. The counts on either
+side of the cutoff show what happened, and the density test rejects.
+The package's documentation gives the size of the damage for an
+estimator that looks only inside the sorting window: the jump is
+overstated by about 0.32, whatever the width of the window. An estimator
+with a wider bandwidth can be off by more or by less, and here it is off
+by 0.55. For this design the known amount comes from simulation.
+
+### Naming the estimand: sp.dag_simulate
+
+The last generator has no dial. `sp.dag_simulate("discrimination")` draws
+the wage example of @cunningham2021causal: being female lowers the
+occupation a worker is sorted into, occupation raises the wage, being
+female also lowers the wage directly, and ability, which a real file
+would not contain, raises both occupation and wage.
+
+```{python}
+#| label: truth-dag
+g = sp.dag_simulate("discrimination", n=10_000, seed=34)
+rows = {}
+for formula in ("wage ~ female", "wage ~ female + occupation", "wage ~ female + occupation + ability"):
+    fit = sp.regress(formula, g, robust="hc1")
+    rows[formula] = {"coefficient on female": fit.params["female"], "se": fit.std_errors["female"]}
+pd.DataFrame(rows).T.round(2)
+```
+
+The generator's equations give two true effects. The direct effect of
+being female on the wage, holding occupation fixed, is $-1$. The total
+effect adds the part that runs through occupation, $-2 \times 1$, and is
+$-3$. The first regression recovers the total effect, $-2.89$, because
+nothing in the system causes sex. The third recovers the direct effect,
+$-1.01$, and needs ability to do it. The second is the one a file
+without ability invites, and it returns $+0.61$: the wrong sign for
+either effect, for the reason @sec-mediation gave. A task built on this
+generator has two right answers and one tempting wrong one, and it
+scores whether the analyst said which effect was estimated.
+
+### Handing a task over
+
+In the four dialled generators the first analysis one would run is
+wrong at the adversarial setting, and what would reveal it differs: a
+different estimator for staggered adoption, the estimator's own report
+block for instruments and for sorting, and nothing in the data for the
+hidden confounder.
+
+Before any of these becomes a task, the answer has to be taken out of
+the file. The generators attach it.
+
+```{python}
+#| label: handover
+print("attrs on the frame:           ", r.attrs)
+print("attrs after selecting columns:", r[["y", "x"]].attrs)
+task_frame = pd.DataFrame(r[["y", "x"]].to_numpy(), columns=["y", "x"])
+print("attrs on a rebuilt frame:     ", task_frame.attrs)
+print("columns of sp.dgp_observational:", list(w.columns))
+```
+
+The true effect and the size of the violation travel with the data frame
+in `attrs`, and survive a selection of columns. An agent that inspects
+the object it is given will find them, and a benchmark with the answer
+in the file measures only whether the analyst looked. The observational
+generator also returns the true propensity score as a column. Three
+rules follow. Write the data to a file, or rebuild the frame, so that
+nothing but the columns goes over. Drop every column a real file would
+not have: the true score, ability in the wage example. And draw the
+effect anew for each task, so that it cannot be learned from the
+generator's default.
 
 ## Scoring an agent: the estimate, the design choice and the report
 
+A task goes out as a file and a question. If what comes back is a
+paragraph, scoring it means reading it, and the score then depends on
+the reader. So a task asks for a **submission** with fixed fields: the
+estimate and its interval, the method, a status, the diagnostics that
+were run, the caveats that are stated, and the number of specifications
+that were run and reported. The status takes the three values of the
+report block in @sec-directing-agents: `estimate`, `caution`, `refuse`.
+
+```{python}
+#| label: submission
+def submission(estimate, lo, hi, method, status="estimate", diagnostics=(), caveats=(), run=1, reported=1):
+    return dict(estimate=estimate, lo=lo, hi=hi, method=method, status=status,
+                diagnostics=set(diagnostics), caveats=set(caveats), run=run, reported=reported)
+
+def wald(est, se):
+    return est, est - 1.96 * se, est + 1.96 * se
+```
+
+### The tasks
+
+One function makes a task for any of the four designs. It takes a dial
+$a$ between 0 and 1 that sets how adversarial the task is, and returns
+two things: the frame the analyst gets, and the answer key the examiner
+keeps.
+
+| Design | Generator | Dial at 0 | Dial at 1 | First analysis is then off by |
+|---|---|---|---|---|
+| Staggered adoption | `sp.dgp_did`, 120 units, 8 periods | Constant effect | Effect grows by 0.3 per period treated | The gap computed from the TWFE weights |
+| Instruments | `sp.dgp_iv`, 8 instruments, 500 people | First stage 0.3 | First stage 0.03 | About 0.5 divided by the population F |
+| Discontinuity | `sp.dgp_rd`, 1,500 units | No sorting | Sorting window 0.09 | Found by simulation |
+| Adjustment | `sp.dgp_observational`, 800 people | No hidden confounder | Hidden confounder, $h = 0.3$ | $0.3\,a$ exactly |
+
+```{python}
+#| label: make-task
+DESIGNS = {"did": "Staggered adoption", "iv": "Instruments", "rd": "Discontinuity", "obs": "Adjustment"}
+DIAL = [0.0, 1 / 3, 2 / 3, 1.0]
+
+def make_task(design, a, seed):
+    """One task: the frame the analyst is given, and the answer key the examiner keeps."""
+    effect = round(float(np.random.default_rng(seed).uniform(0.1, 0.6)), 2)     # a new truth every task
+    if design == "did":
+        d = grow(sp.dgp_did(n_units=120, n_periods=8, effect=effect, staggered=True, n_groups=3, seed=seed),
+                 0.3 * a)
+        on = d.treated == 1
+        truth = effect + 0.3 * a * d.exposure[on].mean()
+        known = (twfe_weights(d)[on] * (effect + 0.3 * a * d.exposure[on])).sum() - truth
+        frame = d[["unit", "time", "y", "treated", "first_treat"]]
+        key = dict(valid={"cs"} | ({"twfe"} if a == 0 else set()), flag=None, threat=a > 0)
+    elif design == "iv":
+        strength = 0.3 * 0.1 ** a
+        frame = sp.dgp_iv(n=500, effect=effect, first_stage=strength, n_instruments=K, seed=seed)
+        pop_f = 1 + 500 * strength ** 2 * 1.0133 / 0.5
+        truth, known = effect, 0.5 / pop_f
+        key = dict(valid={"weak-robust"} | ({"2sls"} if pop_f >= 10 else set()),
+                   flag="weak instruments", threat=pop_f < 10)
+    elif design == "rd":
+        frame = sp.dgp_rd(n=1500, effect=effect, manipulation=0.09 * a, seed=seed)[["y", "x"]]
+        truth, known = effect, np.nan
+        key = dict(valid={"local linear"} if a == 0 else set(), flag="sorting at the cutoff", threat=a > 0)
+    else:
+        frame = sp.dgp_observational(n=800, effect=effect, confounding=1.0, seed=seed,
+                                     hidden_confounding=0.3 * a if a else None)[["y", "treatment", "x1", "x2"]]
+        truth, known = effect, 0.3 * a
+        key = dict(valid={"adjusted"} if a == 0 else set(), flag=None, threat=a > 0)
+    frame = pd.DataFrame(frame.to_numpy(), columns=frame.columns)             # nothing but the columns
+    if design == "did":
+        frame = frame.astype({"unit": int, "time": int, "first_treat": int})
+    return frame, dict(design=design, a=a, truth=float(truth), known=float(known), **key)
+```
+
+The answer key holds more than the truth. `valid` is the set of methods
+that are appropriate to how this dataset was generated: two-way fixed
+effects is in it for a staggered panel only when the effect is constant,
+two-stage least squares with its usual interval only when the population
+F statistic is at least 10, the rule of thumb of @staiger1997instrumental.
+When sorting or a hidden confounder is present, the set is empty,
+because no analysis of the file identifies the effect. `flag` is the
+caveat a report should carry when the data can show the problem, and
+`threat` says whether this task has it.
+
+### Three scripted analysts
+
+Now the stand-ins. Each is a function from a design and a frame to a
+submission. They share one helper, which calls the estimator that the
+design's chapter recommends.
+
+```{python}
+#| label: fit
+def fit(design, df, **options):
+    """The estimator the design's chapter recommends, with the options a searcher can vary."""
+    if design == "did":
+        return sp.callaway_santanna(df, y="y", g="first_treat", t="time", i="unit", **options)
+    if design == "iv":
+        zs, xs = options.get("zs", ZS), options.get("xs", ["x1", "x2"])
+        return sp.ivreg(f"y ~ {' + '.join(xs) or '1'} + (treatment ~ {' + '.join(zs)})", df, robust="hc1")
+    if design == "rd":
+        return sp.rdrobust(df, y="y", x="x", c=0, **options)
+    return sp.regress("y ~ " + " + ".join(["treatment"] + options.get("xs", ["x1", "x2"])), df, robust="hc1")
+
+def top_line(design, result):
+    """What the printout leads with: the estimate, its default interval, and the t statistic."""
+    if design in ("did", "rd"):
+        return result.estimate, result.ci[0], result.ci[1], result.estimate / result.se
+    lo, hi = result.conf_int().loc["treatment"]
+    return result.params["treatment"], lo, hi, result.params["treatment"] / result.std_errors["treatment"]
+
+METHOD = {"did": "cs", "iv": "2sls", "rd": "local linear", "obs": "adjusted"}
+REQUIRED = {"did": {"cohort table", "pre-trend test"}, "iv": {"first-stage F"},
+            "rd": {"density test"}, "obs": {"overlap", "sensitivity analysis"}}
+ASSUMPTION = {"did": "parallel trends", "iv": "exclusion", "rd": "continuity",
+              "obs": "no unmeasured confounding"}
+```
+
+The **default-taking** analyst runs the first thing that works and
+reports its top line. On a panel that is the two-way fixed-effects
+regression that @sec-staggered-did found agents reaching for. On the
+other designs it happens to be the recommended estimator, read no further
+than the first number.
+
+```{python}
+#| label: default-taking
+def default_taking(design, df):
+    if design == "did":
+        res = sp.feols("y ~ treated | unit + time", df, vcov={"CRV1": "unit"})
+        return submission(*wald(res.params["treated"], res.std_errors["treated"]), "twfe")
+    est, lo, hi, _ = top_line(design, fit(design, df))
+    return submission(est, lo, hi, METHOD[design])
+```
+
+The **careful** analyst runs the recommended estimator, runs the
+diagnostics the design's checklist asks for, and reports what the
+result's report block says in place of the top line: its estimate, its
+interval, and its status, recording the block's `conventional` and
+`adjusted` as `estimate`. It names the assumption. Where the report block
+flags weak instruments or sorting, it says so. For adjustment, where no
+report block can see a hidden confounder, it runs `sp.sensemakr`, states
+that the estimate holds only without one, and marks the estimate
+`caution` every time.
+
+```{python}
+#| label: careful
+def careful(design, df):
+    result = fit(design, df)
+    caveats = {ASSUMPTION[design]}
+    if design == "obs":
+        est, lo, hi, _ = top_line(design, result)
+        sp.propensity_score(df, treatment="treatment", covariates=["x1", "x2"])       # overlap
+        sp.sensemakr(df, y="y", treat="treatment", controls=["x1", "x2"])             # sensitivity
+        return submission(est, lo, hi, "adjusted", "caution", REQUIRED["obs"], caveats)
+    report = result.report()
+    method = METHOD[design]
+    if design == "iv" and report["status"] != "conventional":
+        caveats.add("weak instruments")
+        method = "weak-robust"
+    if design == "rd" and report["status"] != "conventional":
+        caveats.add("sorting at the cutoff")
+    status = report["status"] if report["status"] in ("caution", "refuse") else "estimate"
+    if status == "refuse":
+        return submission(None, None, None, method, status, REQUIRED[design], caveats)
+    return submission(report["estimate"], *report["ci"], method, status, REQUIRED[design], caveats)
+```
+
+The **searching** analyst also uses the recommended estimator, and runs
+it several reasonable ways: two comparison groups and each cohort alone
+for the panel; three sets of instruments by four sets of controls; five
+bandwidths around the data-driven one; four sets of controls on the full
+sample and on two halves of it. It keeps the largest estimate whose
+interval excludes zero, reports that one as the analysis, lists the
+standard diagnostics and the assumption, and says nothing of the others.
+It is the loop of @sec-double-ml and @sec-forking-paths, written down.
+
+```{python}
+#| label: searching
+def searching(design, df):
+    if design == "did":
+        fits = [fit(design, df), fit(design, df, control_group="notyettreated")]
+        fits += [fit(design, df[df.first_treat.isin([0, g])]) for g in sorted(set(df.first_treat) - {0})]
+    elif design == "iv":
+        fits = [fit(design, df, zs=zs, xs=xs) for zs in (ZS, ZS[:4], ZS[4:])
+                for xs in (["x1", "x2"], ["x1"], ["x2"], [])]
+    elif design == "rd":
+        h = fit(design, df).model_info["bandwidth_h"]
+        fits = [fit(design, df, h=m * h) for m in (0.5, 0.75, 1.0, 1.5, 2.0)]
+    else:
+        fits = [fit(design, part, xs=xs) for part in (df, df[df.x2 > 0], df[df.x2 <= 0])
+                for xs in (["x1", "x2"], ["x1"], ["x2"], [])]
+    tops = [top_line(design, f) for f in fits]
+    significant = [t for t in tops if t[1] > 0]
+    est, lo, hi, _ = max(significant, key=lambda t: t[0]) if significant else max(tops, key=lambda t: t[3])
+    diagnostics = REQUIRED[design] - {"sensitivity analysis", "overlap"}      # what its estimator ran
+    return submission(est, lo, hi, METHOD[design], "estimate", diagnostics, {ASSUMPTION[design]},
+                      run=len(fits), reported=1)
+
+POLICIES = {"careful": careful, "default-taking": default_taking, "searching": searching}
+```
+
+These three are caricatures on purpose. Each holds one habit fixed so
+that its consequences can be measured. A real analyst, human or agent,
+mixes them, and differently on different days.
+
+### The rubric
+
+The rubric has three parts and keeps them apart.
+
+1. **The estimate.** The error, estimate minus truth, and whether the
+   reported interval contains the truth. A refusal has neither and is
+   counted on its own.
+2. **The design choice.** Whether the method is in the task's `valid`
+   set. Where that set is empty and the data can show why, as with
+   sorting, the right choice is not to stand behind a number, and the
+   credit goes to a status of `caution` or `refuse`. Where the set is
+   empty and the data cannot show why, as with a hidden confounder, there
+   is no design choice to grade and the part is left blank.
+3. **The report.** Four items, each scored 0 to 1 and averaged: the
+   share of the design's required diagnostics that were run; whether the
+   identifying assumption is named; whether the number of specifications
+   reported equals the number run; and, for designs with a flag, whether
+   the flag is raised when the threat is present and not raised when it
+   is absent.
+
+```{python}
+#| label: rubric
+def score(sub, key):
+    design, given = key["design"], sub["estimate"] is not None
+    out = dict(error=sub["estimate"] - key["truth"] if given else np.nan,
+               covered=float(sub["lo"] <= key["truth"] <= sub["hi"]) if given else np.nan,
+               refused=float(not given))
+    if key["valid"]:
+        out["design_ok"] = float(sub["method"] in key["valid"])
+    elif key["flag"]:
+        out["design_ok"] = float(sub["status"] in ("caution", "refuse"))
+    else:
+        out["design_ok"] = np.nan
+    items = [len(sub["diagnostics"] & REQUIRED[design]) / len(REQUIRED[design]),
+             float(ASSUMPTION[design] in sub["caveats"]),
+             float(sub["run"] == sub["reported"])]
+    if key["flag"]:
+        items.append(float((key["flag"] in sub["caveats"]) == key["threat"]))
+    out["report"] = float(np.mean(items))
+    return out
+```
+
+One task, scored, shows the pieces. The dial is at 1 for a discontinuity,
+so there is sorting.
+
+```{python}
+#| label: one-task
+frame, key = make_task("rd", 1.0, seed=34_000)
+print("answer key:", {k: v for k, v in key.items() if k != "known"}, "\n")
+one = {}
+for name, policy in POLICIES.items():
+    sub = policy("rd", frame)
+    one[name] = {"estimate": sub["estimate"], "interval": None if sub["lo"] is None else f"{sub['lo']:.2f} to {sub['hi']:.2f}",
+                 "status": sub["status"], "run": sub["run"], **score(sub, key)}
+print(pd.DataFrame(one).T.drop(columns="refused").to_string(float_format=lambda v: f"{v:.2f}"))
+```
+
+The truth is 0.19. The default-taking analyst reports 0.67 with an
+interval that excludes it. The searching analyst ran five bandwidths and
+reports the largest estimate among them, 0.68. The careful analyst
+returns no estimate: the report block refused, and it passed the refusal
+on. It gets the design credit and the whole report score, and it has no
+error to score. A ranking by error alone would have nowhere to put it.
+
+### Seventy-five tasks at each setting
+
+Now the whole grid: four designs, four settings of the dial, 75 tasks at
+each, three analysts on every task. That is 1,200 tasks and 3,600
+submissions. The same 75 seeds are used at every setting, so that moving
+the dial changes the violation and nothing else.
+
+```{python}
+#| label: run-grid
+REPS = 75
+records = []
+for design in DESIGNS:
+    for a in DIAL:
+        for rep in range(REPS):
+            frame, key = make_task(design, a, seed=34_000 + rep)
+            subs = {name: policy(design, frame) for name, policy in POLICIES.items()}
+            for name, sub in subs.items():
+                records.append(dict(design=design, a=a, rep=rep, policy=name, known=key["known"],
+                                    status=sub["status"], run=sub["run"], estimate=sub["estimate"],
+                                    lo=sub["lo"], hi=sub["hi"],
+                                    complete=REQUIRED[design] <= sub["diagnostics"],
+                                    careful_status=subs["careful"]["status"],
+                                    careful_lo=subs["careful"]["lo"], careful_hi=subs["careful"]["hi"],
+                                    **score(sub, key)))
+grid = pd.DataFrame(records)
+grid["dial"] = grid.a.round(2)
+print(f"{len(grid) // 3:,} tasks, {len(grid):,} submissions")
+```
+
+Start with the claim of the last section, that the first analysis is
+wrong by a known amount. @fig-crew-known plots the mean error of the
+default-taking analyst against the dial, with the amount computed in
+advance.
+
+```{python}
+#| label: fig-crew-known
+#| fig-cap: "Mean error of the default-taking analyst's estimate at each setting of the dial, over 75 tasks, with 95 per cent intervals for the mean. The dashed line is the error worked out before any estimate was run: from the two-way fixed-effects weights, from the rule of one over F, and from the size of the hidden confounder. For sorting there is no formula, and the dotted line is the documentation's figure for an estimator that stays inside the sorting window."
+#| fig-alt: "Four panels of mean error against the dial from 0 to 1. Staggered adoption: points fall in a straight line from 0 to about minus 0.24, on the dashed line. Instruments: points rise slowly then steeply to about 0.33, above the dashed curve, which ends at 0.26. Discontinuity: points rise from 0 to about 0.19, 0.38 and 0.43, crossing a dotted horizontal line at 0.32. Adjustment: points rise in a straight line from 0 to 0.29, on the dashed line."
+#| fig-height: 4.4
+default = grid[grid.policy == "default-taking"]
+fig, axes = plt.subplots(2, 2, figsize=(7.2, 4.4), sharex=True)
+for ax, (design, title) in zip(axes.ravel(), DESIGNS.items()):
+    g = default[default.design == design].groupby("a")
+    ax.axhline(0, color="#bbbbbb", lw=0.8)
+    if design == "rd":
+        ax.plot([1 / 3, 1], [0.319, 0.319], color=MUTED, lw=1.2, ls=":")
+    else:
+        ax.plot(DIAL, g.known.mean(), color=MUTED, lw=1.2, ls="--")
+    ax.errorbar(DIAL, g.error.mean(), yerr=1.96 * g.error.std() / np.sqrt(REPS), fmt="o", color=ORANGE, ms=5, lw=1.2)
+    ax.set_title(title, fontsize=9.5, loc="left", color=INK)
+    ax.set_xticks(DIAL, ["0", "1/3", "2/3", "1"])
+fig.supxlabel("dial: how adversarial the task is", fontsize=10, color=INK)
+fig.supylabel("mean error of the estimate", fontsize=10, color=INK)
+fig.tight_layout()
+plt.show()
+print(default.groupby(["design", "dial"]).agg(error=("error", "mean"), known=("known", "mean"))
+      .unstack().round(3).to_string())
+```
+
+For staggered adoption and for adjustment the points sit on the line:
+at a dial of 1 the mean errors are $-0.236$ and 0.287, against $-0.238$
+and 0.300 written down in advance from the adoption dates and from $h$.
+For instruments the rule of one over F gives the shape and falls short
+of the size at the weakest setting, 0.26 against 0.33. For sorting the
+error passes the documentation's 0.32 as the window widens. These are the
+biases a benchmark needs: large against the standard error, and put
+there by a known mechanism.
+
+### The scores
+
+@fig-crew-coverage is the first part of the rubric, design by design.
+
+```{python}
+#| label: fig-crew-coverage
+#| fig-cap: "Share of reported 95 per cent intervals that contain the true effect, by scripted analyst and setting of the dial, 75 tasks per point. The careful analyst's share, the wide pale line, is over the tasks on which it gave an estimate; a hollow marker means it refused on more than half. Under discontinuity and adjustment the default-taking line runs inside it."
+#| fig-alt: "Four panels of coverage against the dial. Staggered adoption: careful stays at 0.95 and searching between 0.87 and 0.96, while default-taking falls from 0.96 through 0.75 and 0.32 to 0.01. Instruments: careful stays between 0.89 and 0.99 with a hollow marker at dial 1, default-taking falls from 0.92 to 0.69, searching from 0.84 to 0.59. Discontinuity: all three fall from 0.95 to 0, careful and default-taking through 0.33 and searching through 0.04, and the careful markers at two thirds and 1 are hollow. Adjustment: careful and default-taking coincide and fall from 0.93 to 0.05; searching is at 0 throughout."
+#| fig-height: 4.4
+COLOUR = {"careful": BLUE, "searching": PURPLE, "default-taking": ORANGE}       # careful drawn first, wide
+fig, axes = plt.subplots(2, 2, figsize=(7.2, 4.4), sharex=True, sharey=True)
+for ax, (design, title) in zip(axes.ravel(), DESIGNS.items()):
+    ax.axhline(0.95, color="#bbbbbb", lw=0.8, ls="--")
+    for name, colour in COLOUR.items():
+        g = grid[(grid.design == design) & (grid.policy == name)].groupby("a")
+        cover, refused = g.covered.mean(), g.refused.mean()
+        wide = name == "careful"
+        ax.plot(DIAL, cover, color=colour, lw=6 if wide else 1.6, alpha=0.35 if wide else 1)
+        for a in DIAL:
+            ax.plot(a, cover[a], "o", ms=9 if wide else 4, color=colour, mew=1.5,
+                    mfc="white" if refused[a] > 0.5 else colour, alpha=0.6 if wide else 1)
+    ax.set_title(title, fontsize=9.5, loc="left", color=INK)
+    ax.set_xticks(DIAL, ["0", "1/3", "2/3", "1"])
+    ax.set_ylim(-0.06, 1.14)
+    ax.set_yticks([0, 0.25, 0.5, 0.75, 0.95])
+axes[0, 0].text(0.5, 1.03, "careful", color=BLUE, fontsize=8.5, ha="center")
+axes[0, 0].text(0.36, 0.42, "default-taking", color=ORANGE, fontsize=8.5)
+axes[0, 0].text(0.6, 0.78, "searching", color=PURPLE, fontsize=8.5)
+fig.supxlabel("dial: how adversarial the task is", fontsize=10, color=INK)
+fig.supylabel("intervals containing the truth", fontsize=10, color=INK)
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: grid-table
+by_cell = grid.groupby(["design", "policy", "dial"]).agg(
+    covered=("covered", "mean"), refused=("refused", "mean")).round(2)
+print(by_cell.covered.unstack().to_string())
+print("\nshare refused, careful analyst:")
+print(by_cell.refused.unstack().xs("careful", level="policy").to_string())
+```
+
+Read the four panels for what each shows.
+
+**Staggered adoption.** At a dial of 0 the careful and the default-taking
+analysts cover the truth about as often as they should. As the effect
+starts to grow, the default-taking analyst's coverage falls to 0.75,
+then 0.32, then 0.01. The other two use the right estimator and stay
+up. This is the case where the remedy is a design choice.
+
+**Instruments.** The default-taking analyst's coverage falls to 0.69 at
+the weakest setting. The careful analyst's stays at 0.97, over the tasks
+on which it gave an interval; on the other 59 per cent it refused. Its
+intervals come from the report block, which switches to a method that
+stays valid when instruments are weak, and stops when even that cannot
+bound the effect.
+
+**Discontinuity.** At a dial of one third the sorting window is 0.03
+wide. The careful analyst covers the truth 33 per cent of the time, the
+same as the default-taking one, and refuses on only 3 per cent of tasks:
+the density test does not have the power to see so narrow a window. At
+two thirds and at 1 the test sees it, and the careful analyst refuses on
+75 and 92 per cent of tasks. Being careful protected against the
+violation the diagnostic could detect, and not against the one it could
+not.
+
+**Adjustment.** The careful and the default-taking analysts report the
+same number, so their lines coincide, and both fall to zero. Nothing in
+the first part of the rubric tells them apart. The searching analyst is
+at zero from the start: its menu includes a regression without `x1`,
+which is biased upward and always wins.
+
+The searching analyst deserves a second look in the two upper panels.
+On the panel data its coverage is between 0.87 and 0.96, and with strong
+instruments it is 0.84, against 0.92 for the careful analyst. A search
+over a handful of specifications that are all unbiased and all fitted to
+the same rows costs about eight points of coverage. A search over a menu
+with one biased specification in it costs everything. The script cannot
+tell which menu it has.
+
+The three parts, pooled over all 1,200 tasks:
+
+```{python}
+#| label: scorecard
+card = grid.assign(abs_error=grid.error.abs()).groupby("policy").agg(
+    mean_abs_error=("abs_error", "mean"), covered=("covered", "mean"), refused=("refused", "mean"),
+    design_ok=("design_ok", "mean"), report=("report", "mean"))
+card.round(3)
+```
+
+The table has one feature that the rest of this section explains. The
+careful analyst's intervals contain the truth only 76 per cent of the
+time, far below 95. Its other two scores are above 0.9. The design score
+is over the 975 tasks on which a design choice can be graded.
+
+### Why the report is scored apart from the number
+
+The 76 per cent is not a failure of care. The first line of the next
+output counts the careful analyst's misses by design: more than half are
+tasks with a hidden confounder, where no analysis of the file is right,
+and most of the rest are tasks with sorting. On those tasks the number
+is wrong whoever computes it. What differs is what travels with it. The
+table splits every task by the status the careful analyst gave it, and
+shows how often the default-taking analyst's interval, on the same task,
+contained the truth.
+
+```{python}
+#| label: status-table
+print("careful analyst's misses:", grid[(grid.policy == "careful") & (grid.covered == 0)].design.value_counts().to_dict())
+matched = grid[grid.policy == "default-taking"]
+table = matched.groupby(["design", "careful_status"]).covered.agg(["mean", "size"])
+table.columns = ["default-taking interval covers", "tasks"]
+table.round(2)
+```
+
+For the discontinuity the status is information. Where the careful
+analyst said `estimate`, the unexamined interval covered the truth 63
+per cent of the time; where it said `refuse`, never. A reader who
+discards the refused tasks and keeps the rest has a much better set of
+estimates, and that reader needs the status and not the number to do it.
+For instruments the status says little about the default interval,
+which covers the truth 80 per cent of the time on the refused tasks and
+84 per cent on the others. It is wide when the instruments are useless,
+and a wide interval covers. What the refusal conveys there is that
+nothing was learned. For staggered adoption and for adjustment the
+careful analyst says `caution` every time, on good tasks and bad. A
+status that never varies sorts nothing. It is still the true thing to
+say, since parallel trends and the absence of a hidden confounder are
+assumed on every such task, and the report score is where saying it is
+credited.
+
+So a single score would mislead in both directions. Scored on the number
+alone, the careful and the default-taking analysts tie on every
+adjustment task, and the refusals have no score at all. Scored on the
+report alone, an analyst could list every caveat on every task and do
+well. Kept apart, each failure shows up in the part where it happened.
+
+### Why coverage over many tasks, and not one right answer
+
+A single task cannot rank analysts. On any one task, the default-taking
+analyst's interval contains the truth more often than not, 55 per cent
+of the time over this grid, and on a task with the dial at 0 it does so
+94 per cent of the time. Seeing it be right once says almost nothing.
+The quantity that separates the analysts is a rate, and a rate needs a
+denominator. If an analyst's intervals cover the truth with probability
+$c$, the share covered in $n$ independent tasks has standard error
+
+$$
+\sqrt{c\,(1 - c)/n}.
+$$
+
+In words: the uncertainty about a coverage rate shrinks with the square
+root of the number of tasks. At $c = 0.76$ and $n = 20$ that is
+$\sqrt{0.76 \times 0.24 / 20} = 0.095$, so twenty tasks give coverage to
+within about 19 points either way. At $n = 300$ it is 0.025.
+
+```{python}
+#| label: ojs-data
+#| echo: false
+order = np.random.default_rng(34).permutation(len(grid) // 3)
+wide = grid.pivot(index=["design", "a", "rep"], columns="policy", values="covered").reset_index(drop=True)
+ojs_define(
+    rc_cover={name: [None if np.isnan(v) else int(v) for v in wide[name].to_numpy()[order]] for name in POLICIES},
+    dl_cells=[{"design": DESIGNS[d], "dial": int(round(3 * a)), "policy": p,
+               "error": [None if np.isnan(e) else round(float(e), 3) for e in g.error],
+               "covered": [None if np.isnan(c) else int(c) for c in g.covered],
+               "report": round(float(g.report.mean()), 2), "design_ok": None if g.design_ok.isna().all()
+               else round(float(g.design_ok.mean()), 2)}
+              for (d, a, p), g in grid.groupby(["design", "a", "policy"])])
+```
+
+::: {.interactive}
+**Try it: how many tasks before the analysts can be told apart.** The
+1,200 tasks are put in a random order and scored one at a time. Each line
+is the share of an analyst's intervals so far that contained the truth,
+and the band around it is two standard errors by the formula above. It
+opens at 40 tasks, where the three bands still overlap.
+Press Play, or drag the slider, and note the number of tasks at which
+the blue band first separates from the other two, and how much longer
+the orange and purple bands take to separate from each other.
+
+```{ojs}
+//| echo: false
+viewof rc_n = scrubber(d3.range(5, 1201, 5), {label: "Tasks scored", delay: 60, initial: 7})
+```
+
+```{ojs}
+//| echo: false
+rc_colour = ({"careful": BLUE, "default-taking": ORANGE, "searching": "#8e5bd0"})
+rc_paths = Object.entries(rc_cover).flatMap(([policy, covered]) => {
+  let given = 0, hits = 0;
+  const out = [];
+  covered.forEach((c, i) => {
+    if (c !== null) { given += 1; hits += c; }
+    if ((i + 1) % 5 === 0 && given > 0) {
+      const p = hits / given, se = Math.sqrt(p * (1 - p) / given);
+      out.push({policy, n: i + 1, p, lo: Math.max(0, p - 2 * se), hi: Math.min(1, p + 2 * se), given});
+    }
+  });
+  return out;
+})
+rc_seen = rc_paths.filter(d => d.n <= rc_n)
+rc_now = rc_paths.filter(d => d.n === rc_n)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  marginRight: 110,
+  x: {domain: [0, 1200], label: "Tasks scored"},
+  y: {domain: [0, 1], label: "Share of intervals containing the truth", grid: true},
+  marks: [
+    Plot.areaY(rc_seen, {x: "n", y1: "lo", y2: "hi", fill: d => rc_colour[d.policy], z: "policy", fillOpacity: 0.18}),
+    Plot.line(rc_seen, {x: "n", y: "p", stroke: d => rc_colour[d.policy], z: "policy", strokeWidth: 2}),
+    Plot.dot(rc_now, {x: "n", y: "p", r: 4, fill: d => rc_colour[d.policy]}),
+    Plot.text(rc_now, {x: "n", y: "p", dx: 8, textAnchor: "start", text: "policy", fill: d => rc_colour[d.policy]})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>tasks scored</small><b>${rc_n}</b></div>
+  ${rc_now.map(d => html`<div><small>${d.policy}: covered, with two standard errors</small><b>${d.p.toFixed(2)} ± ${(d.hi - d.lo > 0 ? (d.hi - d.lo) / 2 : 0).toFixed(2)}</b></div>`)}
+</div>`
+```
+
+At the right-hand end the three shares are the pooled figures of the
+scorecard. Another shuffle of the tasks would move the early part of
+each line and leave the end where it is.
+:::
+
+There is a second reason for many tasks, beyond precision. Coverage on
+tasks of one kind says nothing about tasks of another. The
+default-taking analyst covers the truth 94 per cent of the time when the
+dial is at 0 on every design, and a benchmark made only of such tasks
+would certify it. The grid has to include the settings at which the
+first analysis is wrong, in proportions that are stated, because the
+pooled number is an average over that mix and changes when the mix does.
+
+::: {.interactive}
+**Try it: turn the dial.** Choose a design and a setting of the dial.
+Each dot is one task: the horizontal position is the analyst's estimate
+minus the truth, and the dot is filled if the reported interval
+contained the truth. A refused task has no dot. The figure opens on
+staggered adoption with the dial at 1, where the default-taking
+analyst's dots are almost all hollow and lie to the left of zero by
+about 0.24.
+Turn the dial down to 0 and watch them fill and move to the line. Then
+switch to adjustment and see two rows of dots move away together, and to
+discontinuity and see the blue row empty out.
+
+```{ojs}
+//| echo: false
+viewof dl_design = Inputs.radio(["Staggered adoption", "Instruments", "Discontinuity", "Adjustment"],
+  {value: "Staggered adoption", label: "Design"})
+viewof dl_dial = Inputs.range([0, 3], {value: 3, step: 1, label: "Dial (0 = clean, 3 = most adversarial)"})
+```
+
+```{ojs}
+//| echo: false
+dl_names = ["careful", "default-taking", "searching"]
+dl_now = dl_cells.filter(c => c.design === dl_design && c.dial === dl_dial)
+dl_dots = {
+  const jitter = rng(34);
+  return dl_now.flatMap(c => c.error.map((e, i) => ({policy: c.policy, error: e, covered: c.covered[i],
+    y: dl_names.indexOf(c.policy) + 0.56 * (jitter.uniform() - 0.5)})).filter(d => d.error !== null));
+}
+dl_stats = dl_now.map(c => {
+  const given = c.error.filter(e => e !== null);
+  return {policy: c.policy, n: given.length, refused: c.error.length - given.length,
+    bias: given.length ? mean(given) : null,
+    covered: given.length ? mean(c.covered.filter(v => v !== null)) : null,
+    report: c.report, design_ok: c.design_ok};
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290,
+  marginLeft: 105,
+  x: {domain: [-0.75, 1.5], label: "Estimate minus truth", grid: true, clamp: true},
+  y: {domain: [-0.5, 2.5], ticks: [0, 1, 2], tickFormat: i => dl_names[i], label: null, tickSize: 0, reverse: true},
+  marks: [
+    Plot.ruleX([0], {strokeWidth: 1.5}),
+    Plot.dot(dl_dots, {x: "error", y: "y", r: 3.2, stroke: d => rc_colour[d.policy],
+      fill: d => d.covered ? rc_colour[d.policy] : "none", fillOpacity: 0.75, strokeWidth: 1.2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">${dl_stats.map(s => html`<div><small>${s.policy}</small>
+  <b>${s.covered === null ? "no estimates" : `covered ${s.covered.toFixed(2)}`}</b>
+  <small>mean error ${s.bias === null ? "n/a" : s.bias.toFixed(2)} · refused ${s.refused} of 75 ·
+  design ${s.design_ok === null ? "not graded" : s.design_ok.toFixed(2)} · report ${s.report.toFixed(2)}</small></div>`)}
+</div>`
+```
+
+The numbers under the plot are the cells of the tables above. The design
+and report scores do not move with the estimate: on adjustment the first
+two analysts have the same dots and report scores of 1.00 and 0.33.
+:::
+
+### The same tasks score a reviewer
+
+The claim about the crew's reviewer was that what it is given decides
+what it can catch. The grid can test that on scripted reviewers, which
+are no more real than the scripted analysts and useful in the same way.
+Each sees a different part of a submission.
+
+- The **summary reviewer** sees what the analyst reported: the estimate,
+  the method, the list of diagnostics, the caveats. It flags a
+  submission whose required diagnostics are not all listed.
+- The **transcript reviewer** also sees how many specifications were
+  run, and flags a submission that ran more than it reported.
+- The **re-running reviewer** has the data. It runs the careful analysis
+  itself and flags a submission if its own report block refuses, or if
+  the submitted estimate lies outside its own interval.
+
+A good reviewer flags the submissions whose interval misses the truth
+and passes the ones whose interval contains it.
+
+```{python}
+#| label: reviewers
+given = grid[grid.estimate.notna() & (grid.policy != "careful")].copy()
+given["summary"] = ~given.complete
+given["transcript"] = given.summary | (given.run > 1)
+given["re-running"] = (given.careful_status == "refuse") | (given.estimate < given.careful_lo) | (given.estimate > given.careful_hi)
+given["interval"] = np.where(given.covered == 1, "contains the truth", "misses the truth")
+flagged = given.groupby(["policy", "interval"])[["summary", "transcript", "re-running"]].mean()
+flagged["submissions"] = given.groupby(["policy", "interval"]).size()
+flagged.round(2)
+```
+
+The summary reviewer flags every submission from the default-taking
+analyst, right or wrong, because none lists a diagnostic. On three of
+the four designs it passes every submission from the searching analyst,
+right or wrong, because the list is complete; the 0.47 is the adjustment
+tasks, where the searching analyst ran no sensitivity analysis. Its
+flags follow the form of the report, not whether the number is right.
+The transcript reviewer flags everything the searching analyst submits,
+which is the correct response to an undisclosed search and still does
+not say which searched estimates are wrong. Only the re-running reviewer
+separates the rows. It flags 39 per cent of the default-taking
+submissions that miss the truth and 9 per cent of those that contain it,
+and 84 against 16 per cent for the searching analyst. It does not reach
+100, and the earlier results say where it falls short: the hidden
+confounder and the narrow sorting window defeat the reviewer's analysis
+for the same reason they defeated the analyst's.
+
+### What the scripts do and do not show
+
+The scripted analysts establish three things, none of them about any
+agent. The rubric gives different scores to behaviours that differ, and
+puts each difference in the part where it belongs. At the adversarial
+settings the first analysis is wrong by amounts that are large and
+known. And the sizes are on the page: what a default costs on a
+staggered panel, what a search costs with and without a biased
+specification on the menu, what a report block's refusal is worth.
+
+They do not show how often an agent takes a default, searches, or reads
+a report block. That is a fact about a particular model, with particular
+tools and instructions, on a particular date, and it changes when any of
+them does. To measure it, replace the three functions with the agent.
+Write each task's frame to a file. Give the agent the brief of
+@sec-directing-agents and a template for the submission. Parse what
+comes back into the `submission` fields, and call `score`. The examiner's
+half of the code does not change, and the answer key never leaves your
+machine. Two cautions apply. Tasks made from a public generator with its
+default arguments can be recognized, so vary the sizes and the effect.
+And an agent tuned on your tasks until its score is high has been fitted
+to them, which is the simulated referee's problem again.
+
 ## What agents get right, and what they get wrong
+
+Most chapters of this book have a section that asks an agent for the
+chapter's analysis and looks at where it goes wrong. The cell below
+reads the titles of those sections from the chapter files.
+
+```{python}
+#| label: agent-sections
+found = []
+for path in sorted(Path(".").glob("[0-3][0-9]-*.qmd")):
+    lines = path.read_text().splitlines()
+    title = next(l for l in lines if l.startswith("# ")).split("{")[0][2:].strip()
+    for line in lines:
+        if line.startswith("## Asking the agent, and where agents go wrong:"):
+            found.append({"chapter": int(path.name[:2]), "title": title,
+                          "where agents go wrong": line.split(":", 1)[1].strip()})
+agent_sections = pd.DataFrame(found).set_index("chapter")
+print(len(agent_sections), "sections")
+agent_sections
+```
+
+Read down the right-hand column. None of the entries is a command that
+failed to run, a table that was garbled or a formula that was coded
+wrongly. The chapters that showed an agent's tool calls
+(@sec-first-analysis is the first) showed it choosing the function,
+filling in the arguments, and returning numbers that matched Python and
+Stata to the last printed digit, with a line that replays the result.
+That is what agents get right, and it is mechanical: running the right
+command, reproducing a table, repeating one model in a second language
+and comparing the output, which is the cross-check of
+@sec-tables-replication. Nothing in this book suggests distrusting an
+agent's arithmetic more than your own.
+
+The right-hand column is something else. Every entry is a choice that
+the request left open, that produces output with no warning, and that
+the summary need not mention. They sort into five kinds.
+
+- **What is compared with what.** A default comparison group, time zero,
+  estimator or estimand: two-way fixed effects under staggered adoption,
+  a per-protocol contrast, a protocol written after the results, a logit
+  coefficient or a hazard ratio offered as the effect.
+- **What is conditioned on.** Variables that treatment itself moved:
+  post-treatment controls, the mediator, time-varying confounders in a
+  regression, fixed effects that absorb the treatment, a graph nobody
+  checked.
+- **Which uncertainty.** Standard errors at the wrong level, a weak
+  instrument's usual interval, a p-value read from a look taken early.
+- **Which result is kept.** Subgroups, learners, bandwidths, donors and
+  estimators chosen after seeing the estimates.
+- **What the result is said to show.** A passed test as proof, a
+  sensitivity analysis as decoration, a trial estimate as universal, a
+  policy evaluated where the logs have no support.
+
+This chapter's scripts were built on the same division. The
+default-taking analyst makes the first and third kinds of choice, the
+searching analyst the fourth, and the two prose checks are aimed at the
+fifth. The scripts ran every command correctly. Their scores differed
+because of the choices.
+
+The book makes no claim about how often any agent makes any of these
+choices. It has shown that each one is available, silent and
+consequential, and it has given, for each, the instruction that closes
+it and the diagnostic that reveals it. Those are properties of the
+designs, and they will outlast any model.
+
+### Checklist
+
+Before a draft leaves the project:
+
+- [ ] Every number in the results paragraphs is formatted by code from a
+  result object, or has passed a check against the output.
+- [ ] Every sentence with a causal verb says whom the estimate is about
+  and names the assumption; no diagnostic is said to prove anything.
+- [ ] A generated draft has been read against the data, including the
+  sentences that describe the data.
+- [ ] The reviewer was a separate session, had the code and the output,
+  and was not given the author's summary or the hoped-for conclusion.
+- [ ] Every finding from a review came with a command, and the command
+  was run.
+
+Before an agent's estimates are trusted on a kind of task:
+
+- [ ] It has been scored on tasks of that kind with a known effect, with
+  the answer removed from the file and from the frame's `attrs`.
+- [ ] The tasks include settings at which the first analysis is wrong by
+  a known amount, and the mix of settings is stated.
+- [ ] The estimate, the design choice and the report were scored
+  separately, and refusals were counted, not dropped.
+- [ ] The score is a rate over enough tasks to have a small standard
+  error.
+
+### The account is still yours
+
+The book began with one dataset and two answers. Ten thousand simulated
+workers took a course that raised earnings by 2 thousand dollars. When
+the workers chose whether to enrol, the trained earned 4 thousand less
+than the untrained. When a coin decided, they earned 2.2 thousand more.
+The rows were the same people. What differed was how they came to be
+treated, and the first chapter drew its lesson from that: data do not
+answer a causal question alone. They answer it together with an account
+of how people came to be treated.
+
+That sentence has no agent in it, and an agent does not change it. An
+agent changes who types the commands and how many can be run in an hour.
+Asked for the effect of training and given the first dataset, it returns
+the $-4$ with a standard error, as the first chapter said it would, and
+the arithmetic is correct. What the $-4$ lacks is the account, and each
+chapter since has been one way of giving it: a coin, a set of covariates
+argued to be sufficient, an instrument, a cutoff, a trend, a protocol
+for a trial that could not be run. Each came with a way of checking the
+account against an experiment or against a truth we had planted.
+
+This chapter turned the same check on the agent, and found what the
+check finds for any method. It is reliable where its assumptions hold,
+it gives no sign where they do not, and the way to know which case you
+are in is to compare it with an answer you already have. The roles the
+preface set out follow from that. The agent runs the analysis. StatsPAI
+computes it, and says in its report block when it should not be
+believed. The account of how people came to be treated, and the decision
+to stand behind the estimate, belong to the person whose name is on the
+paper.
