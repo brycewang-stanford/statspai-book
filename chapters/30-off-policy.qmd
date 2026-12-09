@@ -1,30 +1,1642 @@
----
-stub: true
----
-
 # Off-Policy Evaluation {#sec-off-policy}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+A shop decides, for every customer who visits, whether to offer nothing, a
+coupon or free delivery. The system that makes the decision writes a log:
+who the customer was, what was offered, and what the visit earned. Someone
+proposes a different rule for making the offer. The direct way to find out
+what the new rule is worth is the A/B test of @sec-online-experiments. This
+chapter is about answering from the log alone, without running the new rule
+on anyone. That is **off-policy evaluation**.
 
-- **Data:** simulated
-- **Functions:** `sp.ope`, `sp.policy_value`, `sp.policy_learning`
-- **Stata counterpart:** none
-- **Starting material:** Facure, Causal Inference in Python ch. 6-7, docs/dev/modules (ope)
-:::
+It works when the old system chose its offers partly at random and wrote
+down the probabilities. Then each logged decision is a small experiment
+with a known assignment probability, and the estimators are the ones of
+Part IV with those probabilities plugged in: a weighted mean, a regression
+prediction, and the combination of the two. What is new is the target, a
+rule that gives different customers different offers, and the way the method
+fails. A rule that makes offers the old system never made cannot be
+evaluated from its log, and every estimator in this chapter returns a
+number for it anyway, with a narrow interval.
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
+
+```{ojs}
+//| echo: false
+import { mean, sd, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## The question: how would a new targeting rule have performed?
 
+### A shop and its log
+
+The data are simulated, so that the answer is known. Each customer has
+two characteristics the system sees before it decides: whether the customer
+is new, and an engagement score between 0 and 1 computed from earlier
+browsing. Together they are the **context**. The system then takes one of
+three **actions**: offer nothing, a coupon, or free delivery. The **reward**
+is the profit from the visit in dollars, after the cost of the offer.
+
+A **policy** is a rule that turns a context into an action, or into a
+probability for each action. Two policies matter. The **logging policy**
+is the one that was running when the log was written; the literature also
+calls it the behaviour policy. The **target policy** is the one we want to
+evaluate. The **value** of a policy is the average reward it would earn if
+it made the decision for every customer.
+
+```{python}
+#| label: world
+ACTIONS = ["nothing", "coupon", "delivery"]
+
+def mean_reward(new, score):
+    """Expected profit under each action, one column per action. Known only because we simulate."""
+    nothing = 4 + 6 * score
+    coupon = nothing + 4 - 8 * score + 2 * new
+    delivery = nothing + np.where(new == 1, -2.0, 4 * np.exp(-((score - 0.65) / 0.18) ** 2) - 0.6)
+    return np.column_stack([nothing, coupon, delivery])
+
+def old_system(new, score):
+    """The logging policy: the probability of each action, one column per action."""
+    p_delivery = np.where(new == 1, 0.0, 0.10)
+    p_coupon = np.where(new == 1, 0.15, 0.10) + 0.7 * score
+    return np.column_stack([1 - p_coupon - p_delivery, p_coupon, p_delivery])
+
+def rule_a(new, score):
+    """The proposed rule: an action (0, 1 or 2) for every customer."""
+    returning = np.where(score < 0.45, 1, np.where(score < 0.85, 2, 0))
+    return np.where(new == 1, np.where(score < 0.7, 1, 0), returning)
+
+def as_policy(action):
+    """A deterministic rule written as probabilities: 1 for its action, 0 for the others."""
+    return np.eye(3)[action]
+
+def visits(n, rng, policy=old_system):
+    """n customers, each offered an action drawn from the policy's probabilities."""
+    new, score = rng.binomial(1, 0.4, n), rng.uniform(0, 1, n)
+    distance, hour = rng.exponential(8, n).round(1), rng.integers(8, 23, n)
+    probs = policy(new, score)
+    action = (rng.uniform(size=n)[:, None] > probs.cumsum(axis=1)[:, :2]).sum(axis=1)
+    reward = mean_reward(new, score)[np.arange(n), action] + rng.normal(0, 4, n)
+    return pd.DataFrame({"new": new, "score": score, "distance": distance, "hour": hour,
+                         "action": action, "prob": probs[np.arange(n), action],
+                         "reward": reward.round(2)})
+
+logs = visits(20_000, np.random.default_rng(30))
+logs.head(6).round(3)
+```
+
+Each row is one logged decision. `action` is what the old system offered
+(0 nothing, 1 coupon, 2 free delivery) and `prob` is the probability with
+which it chose that action for that customer. `distance` and `hour` are
+also in the log and have nothing to do with the reward. Only one reward is
+recorded per customer, the one for the action taken. What the other two
+actions would have earned is not in the log, which is the potential
+outcomes problem of @sec-potential-outcomes with three treatments in place
+of two.
+
+The old system favours the engaged. It sends a coupon with probability
+$0.10 + 0.7 \times \text{score}$ to a returning customer and five points
+more to a new one, so the customers most likely to buy anyway are the most
+likely to get a discount. It offers free delivery to one returning customer
+in ten and never to a new one.
+
+The proposed rule, which we call rule A, does the opposite with coupons. A
+returning customer gets a coupon if the score is below 0.45, free delivery
+from 0.45 to 0.85, and nothing above. A new customer gets a coupon below
+0.7 and nothing above. @fig-ope-world shows why this might be a good idea.
+
+```{python}
+#| label: fig-ope-world
+#| fig-cap: "Expected profit from a visit under each of the three actions, by engagement score, for returning and for new customers. The strip under each panel is the action rule A takes. These curves are the simulation's truth and are not in the log."
+#| fig-alt: "Two panels with engagement score from 0 to 1 on the horizontal axis and expected profit from 0 to 13 dollars on the vertical axis. In the left panel, for returning customers, an orange line for no offer rises from 4 to 10, a blue line for a coupon falls gently from 8 to 6, and a green line for free delivery follows the orange line except for a bump that rises about 3.4 dollars above it near a score of 0.65. In the right panel, for new customers, the coupon line runs from 10 down to 8, the orange line again rises from 4 to 10, and the green line lies 2 dollars below the orange one throughout. A coloured strip below each panel shows rule A: coupon, then delivery, then nothing for returning customers, and coupon then nothing for new customers."
+#| fig-height: 3.6
+grid = np.linspace(0, 1, 201)
+colours = {0: ORANGE, 1: BLUE, 2: GREEN}
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.6), sharey=True)
+for ax, new, title in zip(axes, (0, 1), ("returning customers", "new customers")):
+    curves = mean_reward(np.full(grid.size, new), grid)
+    for k in range(3):
+        ax.plot(grid, curves[:, k], color=colours[k], lw=2.2)
+    chosen = rule_a(np.full(grid.size, new), grid)
+    for k in range(3):
+        ax.fill_between(grid, 0.1, 0.9, where=chosen == k, color=colours[k], alpha=0.75, lw=0)
+    ax.set_title(title, fontsize=10, color=INK, loc="left")
+    ax.set_xlabel("engagement score")
+    ax.set_ylim(0, 13)
+axes[0].set_ylabel("expected profit, dollars")
+axes[0].text(0.02, 4.9, "nothing", color=ORANGE, fontsize=9, rotation=27)
+axes[0].text(0.03, 8.4, "coupon", color=BLUE, fontsize=9)
+axes[0].text(0.55, 11.6, "free delivery", color=GREEN, fontsize=9)
+axes[1].text(0.6, 4.4, "free delivery", color=GREEN, fontsize=9, rotation=27)
+axes[1].text(0.3, 1.4, "rule A's action", color=INK, fontsize=8.5)
+fig.tight_layout()
+plt.show()
+```
+
+A coupon earns most from customers with low scores, who would not otherwise
+buy much, and loses money on those with high scores, who would have paid
+full price. Free delivery helps returning customers in the middle of the
+range and costs 2 dollars on every new customer. Rule A follows the highest
+curve nearly everywhere. Because we wrote the simulation, we can compute
+what each policy is worth.
+
+```{python}
+#| label: truth
+population = visits(2_000_000, np.random.default_rng(0))
+
+def true_value(policy):
+    """Average expected reward if the policy decided for everyone. Needs the simulation's truth."""
+    probs = policy(population.new.to_numpy(), population.score.to_numpy())
+    return float((probs * mean_reward(population.new.to_numpy(), population.score.to_numpy())).sum(axis=1).mean())
+
+policy_a = lambda new, score: as_policy(rule_a(new, score))
+V_OLD, V_A = true_value(old_system), true_value(policy_a)
+print(f"true value of the old system: {V_OLD:.2f}    of rule A: {V_A:.2f}    "
+      f"mean reward in the log: {logs.reward.mean():.2f}")
+```
+
+The old system earns 6.97 dollars a visit and rule A would earn 9.02. The
+second number is what the rest of the chapter tries to recover from `logs`,
+where it appears nowhere. The mean reward in the log estimates the value of
+the policy that wrote it, which is the one value that needs no method.
+
+### The comparison that looks natural
+
+Some logged decisions happen to be the ones rule A would have made. An
+obvious estimate is their average reward.
+
+```{python}
+#| label: naive
+new, score = logs.new.to_numpy(), logs.score.to_numpy()
+a, r = logs.action.to_numpy(), logs.reward.to_numpy()
+agrees = a == rule_a(new, score)
+print(f"rows where the logged action is rule A's: {agrees.sum():,} of {len(logs):,} ({agrees.mean():.1%})")
+print(f"their mean reward: {r[agrees].mean():.2f} (SE {r[agrees].std(ddof=1) / np.sqrt(agrees.sum()):.2f})     "
+      f"true value of rule A: {V_A:.2f}")
+```
+
+One row in four agrees with the rule, and their mean reward is 0.26
+dollars below the truth, four times its standard error. The agreeing rows
+are not a random sample of customers. Whether a row agrees depends on what the old system did, and
+the old system looked at the context. The section on doing it by hand shows
+which customers are missing from the agreeing rows and how to put them back.
+
 ## The target trial: an A/B test of the new policy against the old
+
+The experiment that answers the question is an A/B test in which the two
+arms are policies.
+
+| Component | Target trial | Emulation with the log |
+|---|---|---|
+| Eligibility | Every customer who visits during the test | Every customer in the log |
+| Strategies | Arm 1: rule A decides the offer. Arm 0: the old system decides | The same two policies |
+| Assignment | Each customer to an arm by a coin | Nobody was assigned to rule A. The old system drew each offer at random, with a probability it recorded |
+| Outcome | Profit from the visit | The same |
+| Contrast | Mean profit in arm 1 minus mean profit in arm 0 | Estimated value of rule A minus the mean reward in the log |
+| Analysis | Difference in means | Weighted means and reward models, below |
+
+In symbols, write $x$ for a context, $\pi(a \mid x)$ for the probability
+that a policy takes action $a$ in context $x$, and $\mu(x, a)$ for the
+expected reward of action $a$ in context $x$. The value of a policy is
+
+$$
+V(\pi) = E\Big[\sum_a \pi(a \mid X)\, \mu(X, a)\Big] ,
+$$
+
+which reads: for each customer, average the expected rewards of the
+actions with the policy's probabilities, then average over customers. The
+target trial estimates $V(\pi_A) - V(\pi_0)$, where $\pi_0$ is the old
+system, by running both. A fixed treatment is the special case in which
+the policy ignores $x$: "coupon for everyone" has value $E[\mu(X, 1)]$,
+and the difference between two such policies is the average treatment
+effect of the earlier chapters. A rule that reads the context is what
+@sec-g-methods called a dynamic strategy, here with a single decision.
+
+The emulation has an unusual advantage. In Part IV nobody knew why one
+smoker quit and another did not. Here the assignment mechanism is a
+program, and the program rolled dice. Within customers of one context, who
+got the coupon was decided at random with a probability the program knew.
+The log is a blocked experiment in the sense of
+@sec-randomized-experiments, with a block for every context and
+assignment probabilities that change from block to block, run for a
+purpose other than ours. It is an experiment on actions and we want a comparison of
+policies, and the next two sections make the conversion.
+
+Firms want this for three reasons. An A/B test takes weeks and exposes
+real customers to a rule that may be bad. There are usually many candidate
+rules and traffic for only a few tests. And the log already exists.
 
 ## What replaces randomization: logged assignment probabilities and overlap
 
+Nothing replaces randomization here. The old system randomized. What has
+to hold is that its randomization can be used for our question, and that
+takes three conditions.
+
+**The logging probabilities are known.** The column `prob` is the
+probability with which the system chose the logged action, written at the
+moment of the decision. With it, the assignment is as good as random given
+the context by construction, and no argument about unmeasured confounders
+is needed. Without it, the probabilities have to be estimated from the
+log by a model of action on context, and then we are back in
+@sec-propensity-score: the estimate is right only if the model contains
+everything the system used. A system that read a variable missing from the
+log, or a manager who overrode it for favoured customers, makes the logged
+actions confounded in the plain sense of @sec-bias. A related case is a
+system that adapts, as the bandits of @sec-online-experiments do. Its
+probabilities are known but depend on earlier rewards, the weighted mean
+below stays unbiased, and the usual interval can fail
+[@hadad2021confidence].
+
+**Overlap.** Every action the target policy can take in a context must
+have had positive probability under the logging policy in that context:
+
+$$
+\pi(a \mid x) > 0 \quad\Longrightarrow\quad \pi_0(a \mid x) > 0 .
+$$
+
+This is positivity from @sec-target-trial, and it is asked only where the
+target policy goes. Rule A never offers free delivery to a new customer,
+so it does not matter that the old system never did either. A logging
+policy that is deterministic, one fixed action per context, satisfies the
+condition for exactly one target policy, itself. Its log supports no
+evaluation of any other rule, however many rows it has.
+
+**The world stays the same.** A customer's reward depends on that
+customer's offer and not on the offers made to others, and customers under
+the new rule would respond as the logged ones did. These are consistency
+and no interference from @sec-potential-outcomes. A rule that floods a
+market with coupons, or is deployed a year after the log was written,
+breaks them, and nothing in the log will say so.
+
+Overlap can be inspected when the logging policy is known as a function.
+For every customer, look up the probability with which the old system
+would have taken the action the rule prescribes. @fig-ope-overlap does this
+for rule A and for a second candidate, rule B, which differs from A in one
+respect: it gives free delivery to every customer with a score between
+0.45 and 0.85, new or returning.
+
+```{python}
+#| label: fig-ope-overlap
+#| fig-cap: "The probability with which the old system took the action each rule prescribes, by engagement score. Rule A stays where that probability is at least 0.1. Rule B offers free delivery to new customers with scores from 0.45 to 0.85, which the old system never did."
+#| fig-alt: "Two panels with engagement score on the horizontal axis and a probability from 0 to 0.7 on the vertical axis. In the left panel, for rule A, a dark line for returning customers rises from 0.1 to about 0.4, drops to 0.1 between scores of 0.45 and 0.85, and ends near 0.2; a purple line for new customers rises from 0.15 to about 0.63 at a score of 0.7 and then falls from 0.36 to 0.15. In the right panel, for rule B, the returning line is the same and the new-customer line drops to exactly zero between 0.45 and 0.85, where it is drawn thick in orange."
+#| fig-height: 3.2
+def rule_b(new, score):
+    return np.where(score < 0.45, 1, np.where(score < 0.85, 2, 0))
+
+policy_b = lambda new, score: as_policy(rule_b(new, score))
+V_B = true_value(policy_b)
+
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2), sharey=True)
+for ax, rule, title in zip(axes, (rule_a, rule_b), ("rule A", "rule B")):
+    for is_new, colour in ((0, INK), (1, PURPLE)):
+        group = np.full(grid.size, is_new)
+        p = old_system(group, grid)[np.arange(grid.size), rule(group, grid)]
+        ax.plot(grid, np.where(p > 0, p, np.nan), color=colour, lw=2)
+        ax.plot(grid, np.where(p == 0, 0.0, np.nan), color=ORANGE, lw=5, solid_capstyle="butt")
+    ax.set_title(title, fontsize=10, color=INK, loc="left")
+    ax.set_xlabel("engagement score")
+    ax.set_ylim(-0.02, 0.7)
+axes[0].set_ylabel("logging probability of the rule's action")
+axes[0].text(0.02, 0.34, "returning", color=INK, fontsize=9)
+axes[0].text(0.3, 0.52, "new", color=PURPLE, fontsize=9)
+axes[1].text(0.65, 0.045, "never offered", color=ORANGE, fontsize=9, ha="center")
+fig.tight_layout()
+plt.show()
+```
+
+The same check as a table, with the weights that the next section defines.
+
+```{python}
+#| label: support
+def support_table(d, policy, logging=old_system, floor=0.05):
+    """Overlap diagnostics for a target policy on a log with logged probabilities."""
+    new, score, a = d.new.to_numpy(), d.score.to_numpy(), d.action.to_numpy()
+    target, p0 = policy(new, score), logging(new, score)
+    w = target[np.arange(len(d)), a] / d.prob.to_numpy()
+    return {"target decisions the log never made": (target * (p0 == 0)).sum(axis=1).mean(),
+            f"target decisions with logging probability under {floor}": (target * (p0 < floor)).sum(axis=1).mean(),
+            "mean weight": w.mean(), "largest weight": w.max(),
+            "effective sample size": w.sum() ** 2 / (w ** 2).sum()}
+
+pd.DataFrame({"rule A": support_table(logs, policy_a), "rule B": support_table(logs, policy_b)}).round(3)
+```
+
+Sixteen per cent of rule B's decisions are ones the old system never made.
+The first two rows need the logging policy as a function. The last three
+need only the log, and the third is the one to watch: the weights of a
+supported policy average one, for a reason given below, and rule B's
+average 0.85. The section on StatsPAI returns to rule B and shows what
+each estimator makes of it.
+
 ## Doing it by hand: inverse propensity scoring on logged data
+
+### Ten logged decisions
+
+Ten customers, four new and six returning, and two actions. The old system
+sent a coupon to a new customer with probability 0.25 and to a returning
+one with probability 0.5. To keep the arithmetic exact, every customer in a
+cell spends the same: a coupon raises a new customer's spending from 4 to
+10 and lowers a returning customer's from 7 to 6. The new rule is a coupon
+for new customers only.
+
+```{python}
+#| label: ten-rows
+ten = pd.DataFrame({
+    "new":    [1, 1, 1, 1, 0, 0, 0, 0, 0, 0],
+    "coupon": [1, 0, 0, 0, 1, 1, 1, 0, 0, 0],
+    "prob":   [0.25, 0.75, 0.75, 0.75, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+    "reward": [10, 4, 4, 4, 6, 6, 6, 7, 7, 7],
+}, index=pd.RangeIndex(1, 11, name="customer"))
+ten["rule"] = ten.new                                  # the new rule: coupon if new
+ten["agrees"] = (ten.coupon == ten.rule).astype(int)
+ten["weight"] = ten.agrees / ten.prob
+ten["weight x reward"] = ten.weight * ten.reward
+ten.T
+```
+
+Under the new rule the four new customers would spend 10 and the six
+returning ones 7, so its value is $(4 \times 10 + 6 \times 7)/10 = 8.2$.
+Four rows agree with it: customer 1, a new customer who got the coupon, and
+customers 8 to 10, returning customers who did not.
+
+```{python}
+#| label: ten-estimates
+print(f"mean reward of the agreeing rows:  {ten.reward[ten.agrees == 1].mean():.2f}")
+print(f"sum of weight x reward, over ten:  {ten['weight x reward'].sum() / 10:.2f}")
+print(f"sum of the weights:                {ten.weight.sum():.0f}")
+```
+
+The plain mean of the agreeing rows is 7.75. New customers are four in ten
+of the shop's customers and one in four of the agreeing rows, because a new
+customer agreed with the rule only when the old system happened to send a
+coupon, which it did a quarter of the time, and a returning customer agreed
+half of the time. The agreeing rows have too few of the customers on whom
+the rule earns most.
+
+The weight repairs the mix. Customer 1 was one of four new customers and
+the only one whose logged action the rule would have taken, with
+probability 0.25. Counted $1/0.25 = 4$ times, that row stands for all four.
+Each of customers 8 to 10 is counted $1/0.5 = 2$ times and the three stand
+for the six returning customers. The weighted rows are 4 new and 6
+returning, the shop's customers, and the weights sum to 10. The total of
+weight times reward, divided by all ten customers, is
+$(4 \times 10 + 2 \times 7 + 2 \times 7 + 2 \times 7)/10 = 8.2$.
+
+This is the weighting of @sec-target-trial, with one change. There a
+person was weighted by one over the probability of the treatment received,
+and every person kept a positive weight. Here a row is kept only if its
+action is the one the rule prescribes, and the six rows that disagree get
+weight zero. They are data about some other policy.
+
+### The estimator
+
+For a log of $n$ rows with contexts $x_i$, actions $a_i$, rewards $r_i$
+and logging probabilities $\pi_0(a_i \mid x_i)$, the **inverse propensity
+scoring** estimate of the value of a policy $\pi$ is
+
+$$
+\hat V_{\text{IPS}}(\pi) = \frac{1}{n} \sum_{i=1}^n w_i\, r_i ,
+\qquad w_i = \frac{\pi(a_i \mid x_i)}{\pi_0(a_i \mid x_i)} .
+$$
+
+Each reward is multiplied by how much more often the target policy would
+have taken the logged action than the logging policy did, and the products
+are averaged over all rows. For a deterministic rule the numerator is 1 on
+agreeing rows and 0 on the rest, as in the ten rows. The estimator is the
+one @horvitz1952generalization gave for surveys in which units are sampled
+with unequal probabilities: the logging policy samples, for each customer,
+one of that customer's potential rewards.
+
+It is unbiased when the probabilities are the true ones and overlap holds.
+Fix a customer with context $x$. Action $a$ is logged with probability
+$\pi_0(a \mid x)$ and then contributes $\pi(a \mid x) / \pi_0(a \mid x)$
+times a reward whose mean is $\mu(x, a)$. The expected contribution, summed
+over actions, is
+
+$$
+\sum_a \pi_0(a \mid x)\, \frac{\pi(a \mid x)}{\pi_0(a \mid x)}\, \mu(x, a)
+= \sum_a \pi(a \mid x)\, \mu(x, a) ,
+$$
+
+which is this customer's term in $V(\pi)$. The logging probability cancels,
+and that is all the estimator does. The cancellation needs
+$\pi_0(a \mid x) > 0$ for every action in the sum. An action with
+$\pi_0 = 0$ is never logged, so its term is missing from the left-hand side
+and present on the right. Replace $\mu$ by 1 and the same line says the
+weights average $\sum_a \pi(a \mid x) = 1$, which is the check in the
+support table.
+
+On the shop's log:
+
+```{python}
+#| label: ips-by-hand
+n = len(logs)
+pi_a = as_policy(rule_a(new, score))                    # (n, 3): rule A as probabilities
+w = pi_a[np.arange(n), a] / logs.prob.to_numpy()        # 1 / prob where the row agrees, else 0
+ips_terms = w * r
+print(f"IPS: {ips_terms.mean():.3f}  (SE {ips_terms.std(ddof=1) / np.sqrt(n):.3f})     truth {V_A:.3f}")
+print(f"weights: mean {w.mean():.3f}, largest {w.max():.1f}, {np.mean(w > 0):.1%} of rows positive")
+```
+
+The estimate is a mean of $n$ independent terms, so its standard error is
+their standard deviation over $\sqrt n$. It is within about one standard
+error of the truth. @fig-ope-repair shows the repair at work on the
+engagement score.
+
+```{python}
+#| label: fig-ope-repair
+#| fig-cap: "Engagement scores of all customers in the log, of the rows whose logged action agrees with rule A, and of the agreeing rows counted by their weights. The agreeing rows over-represent the scores at which the old system was likely to do what rule A does. Weighting restores the flat distribution of the customers."
+#| fig-alt: "Three step histograms of engagement score from 0 to 1 in ten bins, as shares. A dotted dark line for all customers is flat at 0.10. An orange line for agreeing rows rises from about 0.06 at the lowest scores to about 0.15 between 0.3 and 0.4, stays near 0.12 up to 0.7, and falls to between 0.06 and 0.08 above 0.7. A blue line for the weighted agreeing rows stays close to the flat dotted line."
+#| fig-height: 3
+bins = np.linspace(0, 1, 11)
+share = lambda x, weights=None: np.histogram(x, bins=bins, weights=weights)[0] / (len(x) if weights is None else weights.sum())
+fig, ax = plt.subplots(figsize=(7, 3))
+ax.stairs(share(score), bins, color=INK, lw=1.4, ls=":")
+ax.stairs(share(score[agrees]), bins, color=ORANGE, lw=2)
+ax.stairs(share(score[agrees], w[agrees]), bins, color=BLUE, lw=2)
+ax.text(0.33, 0.158, "agreeing rows", color=ORANGE, fontsize=9, ha="center")
+ax.text(0.99, 0.12, "agreeing rows, weighted", color=BLUE, fontsize=9, ha="right")
+ax.text(0.99, 0.088, "all customers", color=INK, fontsize=9, ha="right")
+ax.set_ylim(0, 0.18)
+ax.set_xlabel("engagement score")
+ax.set_ylabel("share of rows")
+fig.tight_layout()
+plt.show()
+```
+
+### Self-normalized weights and the effective sample size
+
+In the ten rows the weights summed to exactly 10. In the log they sum to
+something near $n$ and not to $n$, and the difference is noise that IPS
+passes into the estimate. In this log they average 1.011, so every reward
+is in effect counted 1.1 per cent too often. The
+**self-normalized** estimator divides by the sum the weights have and not
+the sum they should have:
+
+$$
+\hat V_{\text{SNIPS}}(\pi) = \frac{\sum_i w_i\, r_i}{\sum_i w_i} .
+$$
+
+It is a weighted mean of the logged rewards, so it always lies between the
+smallest and the largest of them, which IPS need not. Survey statisticians
+know it as the Hájek ratio estimator. A ratio is biased in small samples and
+the bias vanishes as $n$ grows. Its standard error comes from the delta
+method: the standard deviation of $w_i (r_i - \hat V)$, over the mean
+weight and $\sqrt n$.
+
+```{python}
+#| label: snips-by-hand
+snips = (w * r).sum() / w.sum()
+snips_se = (w * (r - snips)).std(ddof=1) / w.mean() / np.sqrt(n)
+ess = w.sum() ** 2 / (w ** 2).sum()
+print(f"SNIPS: {snips:.3f}  (SE {snips_se:.3f})")
+print(f"effective sample size: {ess:,.0f} of {n:,} rows ({ess / n:.1%})")
+```
+
+The two estimates differ by exactly the mean weight: 9.114 is 1.011 times
+9.015. Rewards here are centred far from zero, around 9 dollars, so an
+error of 1.1 per cent in the total weight is an error of 10 cents in IPS.
+Self-normalizing removes it, and the standard error falls by more than
+half.
+
+The **effective sample size**, $(\sum_i w_i)^2 / \sum_i w_i^2$, is the
+number of equally weighted rows that would give a weighted mean of the same
+precision. It equals $n$ when all weights are equal and 1 when one row
+carries everything. Here 20,000 logged rows are worth about 3,600. The
+other 16,400 were spent on decisions rule A would not have made and on the
+unevenness of the weights.
+
+### The direct method
+
+The second estimator ignores the probabilities and models the reward.
+Fit a regression of reward on context separately for each action, predict
+for every customer the reward of the action the policy would take, and
+average:
+
+$$
+\hat V_{\text{DM}}(\pi) = \frac{1}{n} \sum_{i=1}^n \sum_a \pi(a \mid x_i)\, \hat\mu(x_i, a) .
+$$
+
+This is the **direct method**. It is the standardization of
+@sec-outcome-regression, which predicted for every person under "treated"
+and under "untreated" and averaged each column; here each customer's
+prediction is taken under the action the rule gives that customer. It
+uses every row, since every row helps fit $\hat\mu$, and so it is
+precise. It is right when $\hat\mu$ is right.
+
+```{python}
+#| label: dm-by-hand
+def features_linear(X):
+    return np.column_stack([np.ones(len(X)), X])
+
+def features_flexible(X):
+    is_new, s = X[:, 0], X[:, 1]
+    basis = np.column_stack([np.ones(len(X)), s, s ** 2, s ** 3]
+                            + [np.clip(s - knot, 0, None) ** 3 for knot in (0.2, 0.4, 0.6, 0.8)])
+    return np.column_stack([basis, basis[:, :2] * is_new[:, None]])
+
+def fit_reward_model(X, action, reward, features):
+    """Least squares within each action. Returns reward_model(X, a), the form sp.ope expects."""
+    coef = np.array([np.linalg.lstsq(features(X[action == k]), reward[action == k], rcond=None)[0]
+                     for k in range(3)])
+    def reward_model(X_new, action_new):
+        F = features(X_new)
+        return F @ coef[action_new] if np.ndim(action_new) == 0 else (F * coef[np.asarray(action_new)]).sum(axis=1)
+    return reward_model
+
+def predictions(reward_model, X):
+    """Predicted reward of every action for every row: an (n, 3) array."""
+    return np.column_stack([reward_model(X, k) for k in range(3)])
+
+FEATURES = {"linear": features_linear, "flexible": features_flexible}
+X = logs[["new", "score"]].to_numpy(float)
+models = {name: fit_reward_model(X, a, r, f) for name, f in FEATURES.items()}
+q = {name: predictions(m, X) for name, m in models.items()}
+for name in models:
+    print(f"direct method, {name} reward model: {(pi_a * q[name]).sum(axis=1).mean():.3f}     truth {V_A:.3f}")
+```
+
+The linear model has an intercept, `new` and `score` for each action. It
+cannot draw the bump in @fig-ope-world, so it underrates free delivery
+exactly where rule A uses it, and the estimate is 0.3 dollars low. The
+flexible model replaces the straight line in `score` by a cubic spline
+with four knots, and gets within a cent or two. With real data nobody
+tells us which of the two models we have.
+
+### Doubly robust: the model, corrected by weighted residuals
+
+Go back to the ten rows and take a bad reward model, one that predicts 7
+for every customer whatever the action. The direct method says the new
+rule is worth 7. Now look at the model's errors on the rows that agree
+with the rule. Customer 1 spent 10 where the model said 7, an error of 3,
+and customers 8 to 10 spent 7, an error of 0. Weight the errors as before
+and average over the ten: $(4 \times 3 + 2 \times 0 + 2 \times 0 + 2
+\times 0)/10 = 1.2$. Add that to the model's answer: $7 + 1.2 = 8.2$, the
+truth. The weighted residuals measured how wrong the model was for this
+policy and took the error out.
+
+$$
+\hat V_{\text{DR}}(\pi) = \frac{1}{n} \sum_{i=1}^n \Big[ \sum_a \pi(a \mid x_i)\, \hat\mu(x_i, a)
+ \;+\; w_i \big( r_i - \hat\mu(x_i, a_i) \big) \Big] .
+$$
+
+The **doubly robust** estimate is the direct method plus the IPS estimate
+of the model's residuals. If the reward model is right, the residuals
+average zero in every context and the second term only adds noise. If the
+model is wrong and the probabilities are right, the second term is an
+unbiased estimate of the model's error, by the argument that made IPS
+unbiased. One of the two has to be right, and with logged probabilities
+the second always is. That changes the role of the reward model. In an
+observational study it is a second chance at the right answer. Here it
+cannot bias the estimate, and its job is to shrink the variance: IPS
+weights whole rewards, of about 9 dollars, and the doubly robust estimator
+weights residuals, of about 4.
+
+This is the augmented inverse probability weighted estimator of
+@robins1994estimation, the subject of @sec-doubly-robust, with a policy in
+place of a fixed treatment. @dudik2011doubly brought it to policy
+evaluation.
+
+```{python}
+#| label: dr-by-hand
+def by_hand(target, action, reward, prob, q=None, clip=None):
+    """Per-row terms of IPS, SNIPS and, given predictions q (n, 3), DM and DR. Each estimate is a mean."""
+    rows = np.arange(len(action))
+    w = target[rows, action] / prob
+    if clip is not None:
+        w = np.minimum(w, clip)
+    snips = (w * reward).sum() / w.sum()
+    terms = {"IPS": w * reward, "SNIPS": snips + w * (reward - snips) / w.mean()}
+    if q is not None:
+        terms["DM"] = (target * q).sum(axis=1)
+        terms["DR"] = terms["DM"] + w * (reward - q[rows, action])
+    return terms
+
+def summarize(terms):
+    return pd.DataFrame({k: {"value": t.mean(), "se": t.std(ddof=1) / np.sqrt(len(t))}
+                         for k, t in terms.items()}).T
+
+hand = pd.concat({name: summarize(by_hand(pi_a, a, r, logs.prob.to_numpy(), q[name]))
+                  for name in models}).drop([("flexible", "IPS"), ("flexible", "SNIPS")])
+hand.round(3)
+```
+
+With either reward model the doubly robust estimate is within one standard
+error of 9.02. The linear model was 0.3 off as a direct method and costs
+the doubly robust estimate almost nothing. The column `se` for the direct
+method is the standard deviation of the predictions over $\sqrt n$. It
+treats the fitted model as the truth, and the simulation below shows how
+far that is from the estimator's real spread.
+
+The reward models are fitted on the rows they then predict. With at most
+ten coefficients an action and thousands of rows, that reuse is harmless. With
+a forest or boosting it is not, and the predictions should be cross-fitted
+as in @sec-double-ml.
+
+### Four estimators, three hundred logs
+
+One log gives one number from each estimator. To see their sampling
+distributions we draw 300 logs of 20,000 rows from the same shop and
+compute everything on each. The same loop evaluates a family of policies
+used in the widget below: the system that follows rule A with probability
+$\alpha$ and the old system otherwise, $\pi_\alpha = (1 - \alpha)\, \pi_0 +
+\alpha\, \pi_A$. At $\alpha = 1$ it is rule A.
+
+```{python}
+#| label: replications
+ALPHAS = np.round(np.linspace(0, 1, 11), 1)
+kept = ["IPS", "SNIPS", "DM", "DR"]
+
+def one_log(seed, policy=old_system, n=20_000, fit=("linear", "flexible")):
+    """A fresh log as arrays: both policies as probabilities, actions, rewards, logged probabilities, predictions."""
+    d = visits(n, np.random.default_rng(seed), policy)
+    is_new, s, act, rew = d.new.to_numpy(), d.score.to_numpy(), d.action.to_numpy(), d.reward.to_numpy()
+    Xd = np.column_stack([is_new, s]).astype(float)
+    preds = {name: predictions(fit_reward_model(Xd, act, rew, FEATURES[name]), Xd) for name in fit}
+    return policy(is_new, s), as_policy(rule_a(is_new, s)), act, rew, d.prob.to_numpy(), preds
+
+records = []
+for b in range(300):
+    p0, pa, act, rew, prob, preds = one_log(1000 + b)
+    for alpha in ALPHAS:
+        for name in ("linear", "flexible") if alpha == 1 else ("linear",):
+            terms = by_hand((1 - alpha) * p0 + alpha * pa, act, rew, prob, preds[name])
+            w_alpha = (1 - alpha) + alpha * pa[np.arange(len(act)), act] / prob
+            for k in kept:
+                records.append((b, alpha, name, k, terms[k].mean(), terms[k].std(ddof=1) / np.sqrt(len(act)),
+                                w_alpha.sum() ** 2 / (w_alpha ** 2).sum()))
+sims = pd.DataFrame(records, columns=["log", "alpha", "model", "estimator", "value", "se", "ess"])
+
+at_a = sims[sims.alpha == 1].copy()
+at_a["label"] = np.where(at_a.estimator.isin(["IPS", "SNIPS"]), at_a.estimator, at_a.estimator + ", " + at_a.model)
+at_a = at_a[~(at_a.estimator.isin(["IPS", "SNIPS"]) & (at_a.model == "flexible"))]
+at_a["covered"] = (at_a.value - V_A).abs() < 1.96 * at_a.se
+order = ["DM, linear", "DM, flexible", "IPS", "SNIPS", "DR, linear", "DR, flexible"]
+table = at_a.groupby("label").agg(bias=("value", lambda v: v.mean() - V_A), sd=("value", "std"),
+                                  mean_reported_se=("se", "mean"), coverage=("covered", "mean")).loc[order]
+table.round(3)
+```
+
+```{python}
+#| label: fig-ope-sampling
+#| fig-cap: "Estimates of the value of rule A from 300 simulated logs of 20,000 rows, for six estimators. The vertical line is the true value. The direct method with a linear reward model is precise and wrong. IPS is centred on the truth and wide. Self-normalizing or adding a reward model cuts the spread by more than half."
+#| fig-alt: "Six rows of histograms on a common horizontal axis of estimated value from 8.5 to 9.5 dollars, with a vertical line at the truth, 9.02. The direct method with a linear model is a narrow histogram centred near 8.73, entirely to the left of the line. The direct method with a flexible model is narrow and centred on the line. IPS is centred on the line and spreads from about 8.6 to 9.4. SNIPS and the two doubly robust estimators are centred on the line and about as narrow as the direct method."
+#| fig-height: 4.2
+fig, axes = plt.subplots(len(order), 1, figsize=(7, 4.2), sharex=True)
+edges = np.linspace(8.5, 9.5, 61)
+for ax, label in zip(axes, order):
+    colour = ORANGE if label.startswith("DM") else BLUE
+    ax.hist(at_a.value[at_a.label == label], bins=edges, color=colour, alpha=0.8, edgecolor="white", linewidth=0.4)
+    ax.axvline(V_A, color=INK, lw=1.2)
+    ax.text(8.5, ax.get_ylim()[1] * 0.55, label, color=colour, fontsize=9)
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+axes[0].text(V_A + 0.01, axes[0].get_ylim()[1] * 0.75, "truth", color=INK, fontsize=8.5)
+axes[-1].set_xlabel("estimated value of rule A, dollars per visit")
+fig.tight_layout(h_pad=0.2)
+plt.show()
+```
+
+@fig-ope-sampling and the table say four things. The direct method with
+the linear model is biased by −0.29 and has the smallest spread, so all
+300 of its estimates miss on the same side. IPS has no bias and a standard
+deviation of 0.16. SNIPS and both doubly robust estimators have no bias
+either and a standard deviation near 0.07, and their intervals cover the
+truth about 95 times in 100. The reward model barely matters for the
+doubly robust estimator, linear or flexible, which is the point of it.
+
+The fourth thing is in the last two columns of the first two rows. The
+direct method's reported standard error is about 0.007 and the standard
+deviation of its estimates is 0.05 to 0.06, seven or eight times larger.
+Even with the flexible model, which is unbiased here, the reported
+interval covers the truth in fewer than one log in four. A direct-method interval computed
+this way describes how predictions vary across customers and says nothing
+about how the fitted model varies across logs.
+
+::: {.callout-note title="Intuition"}
+IPS throws away every row that disagrees with the rule and pays for
+unbiasedness in variance. The direct method keeps every row and pays in
+bias when the model is wrong. The doubly robust estimator lets the model
+speak first and then uses the agreeing rows only to correct it, so the
+weights multiply the model's errors and not the rewards.
+:::
+
+### The price of distance
+
+How much the log knows about a policy depends on how far that policy is
+from the one that wrote it. The mixture $\pi_\alpha$ makes distance a dial.
+
+```{python}
+#| label: ojs-mix
+#| echo: false
+mx = sims[sims.model == "linear"]
+mx_truth = {alpha: (1 - alpha) * V_OLD + alpha * V_A for alpha in ALPHAS}
+ojs_define(mx_data={
+    "alpha": ALPHAS.tolist(),
+    "ess": [round(float(mx[mx.alpha == al].ess.mean()) / 20_000, 4) for al in ALPHAS],
+    "maxw": [round(float((1 - al) + al * 10), 2) for al in ALPHAS],
+    "err": {k: [(mx[(mx.alpha == al) & (mx.estimator == k)].value.to_numpy()[:150] - mx_truth[al]).round(3).tolist()
+                for al in ALPHAS] for k in kept},
+})
+```
+
+::: {.interactive}
+**Try it: move the target policy away from the logging policy.** The slider
+sets $\alpha$, the share of decisions handed to rule A; the rest stay with
+the old system. Each tick is the error of one estimator on one of 150
+simulated logs of 20,000 rows, estimate minus truth. The lower plot is the
+standard deviation of those errors at every $\alpha$. The reward model is
+the linear one.
+
+```{ojs}
+//| echo: false
+viewof mx_alpha = Inputs.range([0, 1], {value: 1, step: 0.1, label: "Share of decisions made by rule A"})
+```
+
+```{ojs}
+//| echo: false
+mx_i = Math.round(mx_alpha * 10)
+mx_names = ["DM", "IPS", "SNIPS", "DR"]
+mx_colour = k => k === "DM" ? ORANGE : BLUE
+mx_ticks = mx_names.flatMap(k => mx_data.err[k][mx_i].map(e => ({k, e})))
+mx_sd = mx_names.flatMap(k => mx_data.alpha.map((al, j) => ({k, al, s: sd(mx_data.err[k][j])})))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190, marginLeft: 60,
+  x: {domain: [-0.5, 0.5], clamp: true, label: "estimate minus truth, dollars"},
+  y: {domain: mx_names, label: null},
+  marks: [
+    Plot.tickX(mx_ticks, {x: "e", y: "k", stroke: d => mx_colour(d.k), strokeOpacity: 0.45}),
+    Plot.ruleX([0], {stroke: GREEN, strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190, marginLeft: 60, marginRight: 60,
+  x: {domain: [0, 1], label: "share of decisions made by rule A"},
+  y: {domain: [0, 0.18], label: "standard deviation of the estimate"},
+  marks: [
+    Plot.ruleX([mx_alpha], {stroke: MUTED, strokeOpacity: 0.5}),
+    Plot.line(mx_sd.filter(d => d.k !== "DM"), {x: "al", y: "s", z: "k", stroke: BLUE,
+      strokeWidth: d => d.k === "IPS" ? 2.6 : 1.6, strokeDasharray: d => d.k === "SNIPS" ? "4,3" : null}),
+    Plot.dot(mx_sd.filter(d => d.k !== "DM" && d.al === mx_data.alpha[mx_i]), {x: "al", y: "s", r: 4, fill: BLUE, stroke: "white"}),
+    Plot.text(mx_sd.filter(d => d.al === 1 && (d.k === "IPS" || d.k === "DR")), {x: "al", y: "s",
+      text: d => d.k === "IPS" ? "IPS" : "SNIPS, DR", fill: BLUE, textAnchor: "start", dx: 8})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>effective sample size</small><b>${(100 * mx_data.ess[mx_i]).toFixed(0)}% of rows</b></div>
+<div><small>largest weight</small><b>${mx_data.maxw[mx_i].toFixed(1)}</b></div>
+<div><small>sd of IPS</small><b>${sd(mx_data.err.IPS[mx_i]).toFixed(3)}</b></div>
+<div><small>sd of SNIPS</small><b>${sd(mx_data.err.SNIPS[mx_i]).toFixed(3)}</b></div>
+<div><small>sd of DR</small><b>${sd(mx_data.err.DR[mx_i]).toFixed(3)}</b></div>
+<div><small>bias of DM</small><b>${mean(mx_data.err.DM[mx_i]).toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+At $\alpha = 0$ the target is the logging policy. Every weight is 1, IPS
+is the mean reward of the log, and all four estimators have the same small
+spread, 0.03 dollars. Move the slider to the right. The largest weight grows from
+1 to 10, the effective sample size falls from all of the rows to under a
+fifth of them, and the spread of IPS grows about fivefold. SNIPS and the
+doubly robust estimator widen too, by a factor of about two. The direct
+method's ticks stay in a tight bunch that slides away from zero, because
+its bias grows with the share of decisions that rest on the wrong part of
+the model. Evaluating a policy close to the old one is cheap. Each step
+away is paid for in rows.
 
 ## In StatsPAI and in Stata: sp.ope; no Stata counterpart
 
+### The four estimators
+
+`sp.ope` is a module. Its functions are `sp.ope.direct_method`,
+`sp.ope.ips`, `sp.ope.snips`, `sp.ope.doubly_robust` and
+`sp.ope.switch_dr`, and `sp.ope.evaluate` calls any of them by name. They
+take arrays and not a data frame: the logged actions coded 0 to $K - 1$,
+the rewards, and the two policies as $n \times K$ matrices of
+probabilities, `pi_b` for the logging (behaviour) policy and `pi_e` for
+the policy to evaluate. The direct and doubly robust methods also take the
+contexts `X` and a `reward_model`, a function of `(X, a)` that returns
+predicted rewards for one action or for an array of actions. The function
+`fit_reward_model` above returns that form.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-ope
+pi_0 = old_system(new, score)                    # (n, 3): the logging policy
+shared = dict(actions=a, rewards=r, pi_b=pi_0, pi_e=pi_a)
+fits = {
+    "IPS": sp.ope.evaluate("IPS", **shared),
+    "SNIPS": sp.ope.evaluate("SNIPS", **shared),
+    "DM": sp.ope.evaluate("DM", X=X, pi_e=pi_a, reward_model=models["linear"]),
+    "DR": sp.ope.evaluate("DR", X=X, reward_model=models["linear"], **shared),
+}
+print(fits["DR"].summary())
+print("IPS diagnostics:", {k: round(v, 1) for k, v in fits["IPS"].diagnostics.items()})
+pd.DataFrame({"sp.ope": {k: f.value for k, f in fits.items()}, "se": {k: f.se for k, f in fits.items()},
+              "by hand": hand.loc["linear"].value, "se by hand": hand.loc["linear"].se}).round(4)
+```
+
+## Stata
+
+Stata has no command for off-policy evaluation. The two weighted
+estimators are a generated weight and `mean`. The file `logs30.dta` holds
+the 20,000 logged rows, saved with `logs.to_stata()`.
+
+```stata
+use logs30, clear
+generate byte rule_a = cond(new, cond(score < 0.7, 1, 0), ///
+    cond(score < 0.45, 1, cond(score < 0.85, 2, 0)))
+generate double w = (action == rule_a) / prob
+generate double w_reward = w * reward
+mean w_reward
+mean reward [pweight = w]
+```
+
+```text
+Mean estimation                         Number of obs = 20,000
+
+--------------------------------------------------------------
+             |       Mean   Std. err.     [95% conf. interval]
+-------------+------------------------------------------------
+    w_reward |   9.114443    .159102       8.80259    9.426296
+--------------------------------------------------------------
+
+Mean estimation                          Number of obs = 5,040
+
+--------------------------------------------------------------
+             |       Mean   Std. err.     [95% conf. interval]
+-------------+------------------------------------------------
+      reward |   9.014936   .0706153        8.8765    9.153373
+--------------------------------------------------------------
+```
+
+:::
+
+The four values and standard errors from `sp.ope` are those computed by
+hand. Stata's two means are IPS and SNIPS. The plain mean of weight times
+reward agrees with `sp.ope.ips` in every digit shown, standard error
+included. The weighted mean agrees with `sp.ope.snips` on the value, and
+its linearized standard error is 0.070615 against 0.070610: Stata counts
+only the 5,040 rows with a positive weight as observations, and its
+finite-sample factor uses that number where `sp.ope.snips` uses 20,000.
+The direct and doubly robust estimates would each take a regression per
+action, `predict`, and the same two lines.
+
+Three things about the interface are worth knowing before an agent uses
+it.
+
+```{python}
+#| label: sp-ope-notes
+logged_only = np.zeros_like(pi_0)
+logged_only[np.arange(n), a] = logs.prob             # one probability per row, as most logs have it
+print(f"IPS from the logged column alone:      {sp.ope.ips(a, r, logged_only, pi_a).value:.4f}")
+other = sp.ips(X, a, r, pi_a, logs.prob.to_numpy())
+print(f"sp.ips(X, A, R, pi_target, pi_behavior): {other.value:.4f}  (SE {other.se:.4f})")
+print(f"its weight diagnostics: mean {other.diagnostics['weight_mean']:.3f}, "
+      f"largest {other.diagnostics['weight_max']:.1f}")
+```
+
+First, only the entry of `pi_b` for the logged action is read, so a log
+that records one probability per row is enough. Second, the standard error
+of `sp.ope.direct_method` is the one flagged above: it is far too small as
+a measure of the estimator's uncertainty, and a direct-method interval
+needs a bootstrap that refits the reward model. Third, StatsPAI has a
+second set of functions with the same names at the top level. `sp.ips`,
+`sp.snips`, `sp.doubly_robust` and `sp.direct_method` take the *target*
+policy first and one logging probability per row, and cap the weights at
+50 where `sp.ope` caps them at 1,000. `sp.ips` and `sp.snips` also report
+the mean weight. If the logging probabilities are left out, the three
+that use weights estimate them from the log with a logistic regression and
+say nothing. The section on agents shows where
+that leads.
+
+### A rule outside the support
+
+Rule B gives free delivery to new customers with scores from 0.45 to 0.85.
+The old system never did that. Here is what the same four calls return for
+it, with the flexible reward model.
+
+```{python}
+#| label: rule-b
+pi_b_rule = as_policy(rule_b(new, score))
+
+def four_estimates(target, reward_model, actions=a, rewards=r, logging=pi_0, contexts=X, **kw):
+    both = dict(actions=actions, rewards=rewards, pi_b=logging, pi_e=target)
+    out = {"DM": sp.ope.evaluate("DM", X=contexts, pi_e=target, reward_model=reward_model),
+           "IPS": sp.ope.evaluate("IPS", **both, **kw), "SNIPS": sp.ope.evaluate("SNIPS", **both, **kw),
+           "DR": sp.ope.evaluate("DR", X=contexts, reward_model=reward_model, **both, **kw)}
+    return pd.DataFrame({k: {"value": f.value, "se": f.se} for k, f in out.items()}).T
+
+est_a, est_b = four_estimates(pi_a, models["flexible"]), four_estimates(pi_b_rule, models["flexible"])
+outside = pd.concat({"rule A": est_a, "rule B": est_b}, axis=1)
+outside.loc["truth"] = [V_A, np.nan, V_B, np.nan]
+outside.round(3)
+```
+
+```{python}
+#| label: fig-ope-outside
+#| fig-cap: "Estimates and reported 95 per cent intervals for rule A, which stays inside the support of the log, and rule B, which does not. The vertical lines are the true values. For rule B every interval is narrow and none contains the truth."
+#| fig-alt: "Two panels, one for each rule, with estimated value from 7 to 9.6 dollars on the horizontal axis and four estimators on the vertical axis: direct method, IPS, SNIPS and doubly robust. In the rule A panel all four points lie on or next to a vertical line at 9.02. In the rule B panel the vertical line is at 8.56; the IPS point is far to the left of it, near 7.7, and the direct method, SNIPS and doubly robust points are to the right of it, between 9.0 and 9.3. The interval bars are short in both panels."
+#| fig-height: 2.8
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 2.8), sharey=True, sharex=True)
+names = ["DR", "SNIPS", "IPS", "DM"]
+for ax, est, truth, title in zip(axes, (est_a, est_b), (V_A, V_B), ("rule A", "rule B")):
+    ax.axvline(truth, color=INK, lw=1.2)
+    for y, k in enumerate(names):
+        ax.errorbar(est.value[k], y, xerr=1.96 * est.se[k], fmt="o", color=ORANGE if k == "DM" else BLUE,
+                    capsize=3, ms=5, lw=1.4)
+    ax.set_title(title, fontsize=10, color=INK, loc="left")
+    ax.text(truth - 0.04, 3.55, "truth", color=INK, fontsize=8.5, ha="right")
+    ax.set_yticks(range(4))
+    ax.set_yticklabels(names)
+    ax.tick_params(axis="y", length=0, labelcolor=INK)
+    ax.set_ylim(-0.5, 3.9)
+    ax.set_xlabel("estimated value, dollars per visit")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-ope-outside puts the two rules side by side. For rule A the four
+estimates agree with each other and with the truth. For rule B the truth
+is 8.56, lower than rule A's, because free delivery loses 2 dollars on
+every new customer. No estimate is near it, and each is wrong in its own
+way.
+
+- **IPS** is too low by 0.9 dollars. A new customer with a score of 0.6
+  can never have a logged action that agrees with rule B, so every such
+  row has weight zero. The rows are not dropped from the denominator, which
+  is still $n$. IPS therefore counts 16 per cent of the customers as
+  earning nothing.
+- **SNIPS** divides by the sum of the weights, which is short by the same
+  16 per cent. That amounts to assuming the customers nobody observed earn
+  what the others earn under the rule. They earn less.
+- **The direct method** predicts the reward of free delivery for new
+  customers from a model fitted to rows in which only returning customers
+  got it. The model has a coefficient for `new` in that equation, no data
+  to estimate it, and least squares sets it to zero. The prediction is the
+  returning customers' bump, applied to people who do not have it.
+- **The doubly robust estimate** starts from the direct method and corrects
+  it with weighted residuals, and there are no residuals where there are no
+  rows. It inherits the extrapolation.
+
+All four report a standard error of 0.16 or less. A standard error
+measures how much the estimate would move in another log from the same
+system, and another log would have the same hole. The warning is in the
+support table: the weights average 0.85 where they should average 1. The
+size of the hole can be read off the log, and so can what it would take to
+fill it.
+
+```{python}
+#| label: hole
+hole = (new == 1) & (score >= 0.45) & (score < 0.85)
+p_hole = hole.mean()
+supported = sp.ope.ips(a, r, pi_0, pi_b_rule)
+print(f"share of customers in the hole: {p_hole:.3f}")
+print(f"value of rule B's supported decisions, the rest counted as zero: {supported.value:.2f} (SE {supported.se:.2f})")
+print(f"mean reward the hole would need for rule B to match rule A's {fits['DR'].value:.2f}: "
+      f"{(fits['DR'].value - supported.value) / p_hole:.1f} dollars")
+pop_hole = (population.new == 1) & (population.score >= 0.45) & (population.score < 0.85)
+print(f"what free delivery earns there in truth: "
+      f"{mean_reward(population.new[pop_hole].to_numpy(), population.score[pop_hole].to_numpy())[:, 2].mean():.1f} dollars")
+```
+
+Read this way, IPS is an honest answer to a narrower question. It
+estimates what rule B earns from the decisions the log can speak to. The
+value of rule B is that number plus 0.16 times the mean reward of free
+delivery among new customers in the middle of the range, about which the
+log says nothing. Rule B matches rule A only if those customers bring in
+more than 8.3 dollars a visit under free delivery. Whether they do is a
+question for a small experiment on exactly those customers. In the
+simulation they bring in 5.9.
+
+### Large weights and clipping
+
+Between no support and comfortable support lies thin support. Suppose
+that in a later quarter the shop simplified its system: a coupon when the
+score is above 0.5, nothing otherwise, and with probability 0.02 an action
+drawn uniformly from the three. An action off the main rule then has
+probability $0.02/3$, about 0.0067, and a row that agrees with rule A
+against the main rule has a weight of 150.
+
+```{python}
+#| label: quiet
+def main_rule(new, score):
+    return np.where(score > 0.5, 1, 0)
+
+def explore(eps):
+    """The later system: the main rule, and with probability eps a uniformly random action."""
+    return lambda new, score: (1 - eps) * as_policy(main_rule(new, score)) + eps / 3
+
+quiet = visits(20_000, np.random.default_rng(31), explore(0.02))
+new_q, score_q = quiet.new.to_numpy(), quiet.score.to_numpy()
+a_q, r_q = quiet.action.to_numpy(), quiet.reward.to_numpy()
+X_q, pi_0q, pi_aq = quiet[["new", "score"]].to_numpy(float), explore(0.02)(new_q, score_q), as_policy(rule_a(new_q, score_q))
+pd.Series(support_table(quiet, policy_a, logging=explore(0.02))).round(3).to_frame("rule A on the later log")
+```
+
+Overlap holds, since every action has positive probability everywhere.
+But 92 per cent of rule A's decisions had a logging probability below
+0.05, and the effective sample size is 142 rows out of 20,000. The
+estimate rests on the hundred or so customers who were handed rule A's
+action by the 2 per cent of random draws.
+
+**Clipping** replaces every weight above a threshold $M$ by $M$. The few
+rows that carry the estimate then carry less of it, the variance falls,
+and the estimate is no longer unbiased, because a clipped row no longer
+stands for all the customers it should. @swaminathan2015counterfactual
+cap the weights in this way when learning a policy from logged bandit
+feedback. All `sp.ope` estimators that use weights take `clip=`.
+
+```{python}
+#| label: clip-one-log
+model_q = fit_reward_model(X_q, a_q, r_q, features_linear)
+one = pd.concat({cap: four_estimates(pi_aq, model_q, a_q, r_q, pi_0q, X_q, clip=cap).drop("DM")
+                 for cap in (1.0, 10.0, 50.0, None)}).unstack()
+one.index = ["1", "10", "50", "no cap"]
+one.rename_axis(index="weights capped at").round(2)
+```
+
+On this one log the uncapped estimates are 8.35, 8.56 and 8.54, each
+within two of its standard errors of 9.02, and those standard errors are
+large. Capping makes them small. Whether it makes the estimates better
+cannot be seen in one log, so @fig-ope-clip repeats the exercise on 100
+logs from the later system and shows, at each cap from 1 to 150, the mean
+of each estimator and its spread.
+
+```{python}
+#| label: fig-ope-clip
+#| fig-cap: "The value of rule A estimated from 100 simulated logs of the later system, by the cap on the weights: the mean of the 100 estimates, with a band of one standard deviation either way. At 150 nothing is capped. Left: IPS loses the weight that capping removes and falls towards zero. Right: SNIPS and the doubly robust estimator stay in range; a lower cap narrows the band and moves the mean away from the truth, the dashed line."
+#| fig-alt: "Two panels with the cap on the weights from 1 to 150 on a logarithmic horizontal axis. In the left panel the mean IPS estimate rises from below 1 dollar at a cap of 1 to about 9 at a cap of 150, with a band that widens to nearly a dollar either way. In the right panel, on a vertical axis from 8 to 10, the mean SNIPS estimate rises from about 8.8 at a cap of 1 to just above 9 at 150 and the mean doubly robust estimate rises from about 8.7 to the same point; their bands are 0.1 to 0.15 either way on the left and about 0.35 either way on the right. A dashed horizontal line marks the truth at 9.02 in both panels."
+#| fig-height: 3.2
+thresholds = np.array([1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 75, 100, 150])
+clip_rows = []
+for b in range(100):
+    p0, pa, act, rew, prob, preds = one_log(3000 + b, explore(0.02), fit=("linear",))
+    for cap in thresholds:
+        terms = by_hand(pa, act, rew, prob, preds["linear"], clip=cap)
+        clip_rows += [(cap, k, terms[k].mean(), abs(terms[k].mean() - V_A) < 1.96 * terms[k].std(ddof=1) / np.sqrt(len(act)))
+                      for k in ("IPS", "SNIPS", "DR")]
+clip_sims = pd.DataFrame(clip_rows, columns=["cap", "estimator", "value", "covered"])
+clip_table = clip_sims.groupby(["estimator", "cap"]).agg(mean=("value", "mean"), sd=("value", "std"),
+                                                         coverage=("covered", "mean"))
+clip_table.insert(2, "rmse", np.sqrt((clip_table["mean"] - V_A) ** 2 + clip_table["sd"] ** 2))
+
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2), gridspec_kw={"width_ratios": [1, 1.5]})
+for ax, shown in zip(axes, (["IPS"], ["SNIPS", "DR"])):
+    for k in shown:
+        est, colour = clip_table.loc[k], PURPLE if k == "SNIPS" else BLUE
+        ax.fill_between(thresholds, est["mean"] - est["sd"], est["mean"] + est["sd"], color=colour, alpha=0.18, lw=0)
+        ax.plot(thresholds, est["mean"], "o-", color=colour, lw=1.8, ms=3.5)
+    ax.axhline(V_A, color=INK, lw=1, ls="--")
+    ax.set_xscale("log")
+    ax.set_xticks([1, 3, 10, 30, 150])
+    ax.set_xticklabels([1, 3, 10, 30, 150])
+    ax.set_xlabel("cap on the weights")
+axes[0].set_ylabel("estimated value of rule A")
+axes[0].text(1.1, 2.6, "IPS", color=BLUE, fontsize=9)
+axes[1].set_ylim(8, 10)
+axes[1].text(1.1, clip_table.loc[("SNIPS", 1), "mean"] + 0.1, "SNIPS", color=PURPLE, fontsize=9)
+axes[1].text(1.1, clip_table.loc[("DR", 1), "mean"] - 0.17, "doubly robust", color=BLUE, fontsize=9)
+fig.tight_layout()
+plt.show()
+clip_table.loc[(["SNIPS", "DR"], [1, 5, 10, 20, 50, 150]), :].round(2)
+```
+
+The left panel is a warning about capped IPS. Capping removes weight and
+IPS puts nothing in its place, so the mean weight falls below one and the
+estimate shrinks towards zero: at a cap of 50 its mean is 3.5 dollars,
+where the truth is 9. Capped IPS is biased downwards whenever rewards are
+positive.
+
+The other two give the removed weight somewhere to go. SNIPS renormalizes,
+which shifts weight to the rows that agree with the main rule. The doubly
+robust estimator hands the capped part of the correction back to the
+reward model, here the linear one, and at a cap of 1 it is nearly the
+direct method. In the right panel both bands narrow as the cap falls and
+both means move away from the truth. The table prices the trade. For SNIPS
+the root mean squared error is 0.37 with no cap and 0.19 at a cap of 5: on
+average the capped estimate lands closer to the truth. For the doubly
+robust estimator the best cap in the table is 50. Capping can pay.
+
+What it costs is in the last column. The reported interval follows the
+spread and knows nothing of the bias, so its coverage falls with the cap:
+for SNIPS from 0.95 to 0.81 at a cap of 5 and to 0.49 at a cap of 1, and
+for the doubly robust estimator, whose bias comes from a wrong reward
+model, to almost nothing. A capped estimate may be the better point
+estimate. Its formula interval is not an interval for the value.
+
+No threshold is correct. A common choice is to report the estimate at
+several caps, as the first table does, and to treat movement across them as
+uncertainty that the standard error does not show. `sp.ope.switch_dr`
+makes the trade row by row: where the weight exceeds a threshold it drops
+the correction and relies on the model.
+
+### From evaluating a rule to choosing one
+
+The doubly robust estimate is a mean of per-customer terms. Compute those
+terms for every action and not only the rule's, and the log becomes a
+table of **scores** with one row per customer and one column per action:
+the model's prediction for that action, plus the weighted residual if that
+action is the one logged.
+
+```{python}
+#| label: scores
+resid = (r - q["flexible"][np.arange(n), a]) / logs.prob.to_numpy()
+gamma = q["flexible"] + as_policy(a) * resid[:, None]              # (n, 3) doubly robust scores
+print(f"mean score of rule A's actions: {gamma[np.arange(n), rule_a(new, score)].mean():.4f}   "
+      f"sp.ope DR, flexible model: {est_a.value['DR']:.4f}")
+
+gain = gamma[:, 1] - gamma[:, 0]                                   # coupon against nothing
+pop_new, pop_score = population.new.to_numpy(), population.score.to_numpy()
+pop_gain = mean_reward(pop_new, pop_score)[:, 1] - mean_reward(pop_new, pop_score)[:, 0]
+pd.DataFrame({c: {"sp.policy_value": sp.policy_value(gain, (score < c).astype(int)),
+                  "true gain over no offers": (pop_gain * (pop_score < c)).mean()}
+              for c in (0.3, 0.45, 0.6, 0.75, 1.0)}).rename_axis(columns="coupon if score below").round(3)
+```
+
+Each score is an unbiased, noisy measurement of what that action would
+have earned from that customer, and the value of any rule is the mean of
+the scores it picks. `sp.policy_value(scores, policy)` does this for two
+actions: given the difference between the coupon column and the nothing
+column, and a 0/1 rule, it returns the rule's estimated gain over offering
+nothing to anyone. The table scores five threshold rules in one pass and
+tracks the truth to within 7 cents. @sec-heterogeneous-effects used
+the same function on scores from a trial.
+
+Scoring many rules on one log is cheap, and that is the danger.
+Suppose someone proposes 200 rules, each of which sends a coupon to an
+arbitrary half of the customers, chosen by the last digits of a customer
+number. All 200 have the same true value: half the gain of sending coupons
+to everyone. We score them on a random half of the log and pick the best.
+
+```{python}
+#| label: winner
+pick_rng = np.random.default_rng(7)
+candidates = pick_rng.binomial(1, 0.5, size=(200, n))               # 200 rules: coupon for an arbitrary half
+select = pick_rng.permutation(n) < n // 2                           # the half of the log used for choosing
+true_gain = 0.5 * pop_gain.mean()
+
+on_select = np.array([sp.policy_value(gain[select], c[select]) for c in candidates])
+best = int(on_select.argmax())
+on_other = sp.policy_value(gain[~select], candidates[best][~select])
+print(f"true gain of every candidate: {true_gain:.3f}")
+print(f"best of 200 on the half that chose it: {on_select[best]:.3f}     the same rule on the other half: {on_other:.3f}")
+
+repeat = []
+for seed in range(200):
+    g = np.random.default_rng(100 + seed)
+    cand, sel = g.binomial(1, 0.5, size=(200, n)), g.permutation(n) < n // 2
+    est = cand[:, sel] @ gain[sel] / sel.sum()
+    repeat.append((est.max(), cand[est.argmax()][~sel] @ gain[~sel] / (~sel).sum()))
+repeat = np.array(repeat)
+print(f"over 200 repeats: winner on the choosing half {repeat[:, 0].mean():.3f}, "
+      f"on the other half {repeat[:, 1].mean():.3f}")
+```
+
+```{python}
+#| label: fig-ope-winner
+#| fig-cap: "Estimated gains of 200 candidate rules that all have the same true gain, scored on half of the log. The best-looking rule owes its lead to noise. Scored on the other half of the log, it falls back towards the truth."
+#| fig-alt: "A histogram of 200 estimated gains, roughly bell-shaped, spread around a vertical line marking the true gain shared by all the rules. An orange marker at the right-hand end of the histogram is the highest estimate, the rule that would be chosen. A blue marker shows the same rule's estimate on the other half of the log, close to the vertical line."
+#| fig-height: 2.8
+fig, ax = plt.subplots(figsize=(7, 2.8))
+ax.hist(on_select, bins=30, color=MUTED, alpha=0.45, edgecolor="white", linewidth=0.5)
+top = ax.get_ylim()[1]
+ax.axvline(true_gain, color=INK, lw=1.2)
+ax.text(true_gain - 0.005, top * 0.95, "true gain of\nevery rule", color=INK, fontsize=8.5, ha="right", va="top")
+ax.plot(on_select[best], top * 0.12, "v", color=ORANGE, ms=9)
+ax.text(on_select[best], top * 0.2, "the winner, on the\nhalf that chose it", color=ORANGE, fontsize=8.5, ha="center")
+ax.plot(on_other, top * 0.42, "v", color=BLUE, ms=9)
+ax.text(on_other, top * 0.5, "the winner, on\nthe other half", color=BLUE, fontsize=8.5, ha="center")
+ax.set_xlabel("estimated gain over no offers, dollars per visit")
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+ax.set_ylim(0, top * 1.05)
+fig.tight_layout()
+plt.show()
+```
+
+The winner scores 0.50 on the half that chose it, and the true gain of
+every candidate is 0.40. @fig-ope-winner shows why: the winner's score is
+the largest of 200 noisy estimates of one number. This is the winner's
+curse. An estimate that is unbiased for each rule taken alone is biased
+upwards for the rule selected because its estimate was high. On the other
+half of the log, which played no part in the choice, the same rule's
+estimate is one ordinary draw around the truth, here 0.46. One pair of
+numbers shows little, so the last line repeats the exercise 200 times with
+fresh candidates and fresh splits. The winner averages 0.54 on its own
+half and 0.41 on the other. The lesson is the one of
+@sec-heterogeneous-effects and @sec-double-ml: the data that choose are
+not the data that score.
+
+A search over rules can be automated. `sp.policy_learning` is the module
+that holds `sp.policy_tree`, which searches for the shallow decision tree
+with the highest mean score [@athey2021policy; @zhou2023offline for more
+than two actions]. Left to itself it estimates the action probabilities
+with a boosted model. We have the true ones, so we pass our scores through
+`scores=`. The log cannot say what free delivery does for new customers,
+so the tree is grown for returning customers only, on the choosing half,
+and it is offered `distance` and `hour` along with the score.
+
+```{python}
+#| label: policy-tree
+tree_vars = ["score", "distance", "hour"]
+returning = new == 0
+grow, hold = returning & select, returning & ~select
+model_grow = fit_reward_model(X[grow], a[grow], r[grow], features_flexible)       # fitted on the choosing half only
+q_grow = np.column_stack([model_grow(X[grow], k) for k in range(3)])
+gamma_grow = q_grow + as_policy(a[grow]) * ((r[grow] - q_grow[np.arange(grow.sum()), a[grow]]) / logs.prob[grow].to_numpy())[:, None]
+
+tree = sp.policy_tree(logs[grow], y="reward", treat="action", covariates=tree_vars, max_depth=2,
+                      scores=gamma_grow, search="greedy", split_step=10, random_state=30)
+print(tree["rules"])
+
+tree_rule = lambda d: tree["tree"].predict(d[tree_vars].to_numpy(float)).astype(int)
+held = sp.ope.doubly_robust(X[hold], a[hold], r[hold], pi_0[hold], as_policy(tree_rule(logs[hold])), model_grow)
+pop_ret = population[population.new == 0]
+ret_rewards = mean_reward(pop_ret.new.to_numpy(), pop_ret.score.to_numpy())
+print(f"value among returning customers: in sample {tree['value_policy_in_sample']:.2f}, "
+      f"cross-fitted {tree['value_policy']:.2f} (SE {tree['value_policy_se']:.2f}), "
+      f"held-out half {held.value:.2f} (SE {held.se:.2f})")
+print(f"true value of the learned rule {ret_rewards[np.arange(len(pop_ret)), tree_rule(pop_ret)].mean():.2f}, "
+      f"of rule A {ret_rewards[np.arange(len(pop_ret)), rule_a(pop_ret.new.to_numpy(), pop_ret.score.to_numpy())].mean():.2f}, "
+      f"of the best possible rule {ret_rewards.max(axis=1).mean():.2f}")
+```
+
+The tree's main splits are at scores of 0.46 and 0.79, close to the 0.45
+and 0.85 of rule A, which it was never shown. It also carved out a leaf of
+31 customers with scores below 0.005 and gave them free delivery, which is
+noise. Its in-sample value, 9.02, is higher than the 8.89 of the best
+possible rule for returning customers, which no rule can beat. The
+cross-fitted value that `sp.policy_tree` reports by default, 8.94, and the
+doubly robust estimate on the held-out half, 8.72, lie on either side of
+the learned rule's true value of 8.80, each about one standard error from
+it. Learning a rule and evaluating it are two uses of a log, and they need
+two parts of it.
+
 ## Asking the agent, and where agents go wrong: evaluating a policy outside the support of the logs
+
+Give an agent the later log, the one written by a system that explores 2
+per cent of the time, and ask what rule A would have earned. The request
+names a function family and a target, and the log has a reward column, an
+action column and contexts. The shortest path to a number is the top-level
+function with its defaults.
+
+```{python}
+#| label: agent-unexamined
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    unexamined = sp.ips(X_q, a_q, r_q, pi_aq)            # no logging probabilities passed
+print(unexamined.summary())
+print(f"warnings raised: {len(caught)}     mean reward in this log: {r_q.mean():.2f}     truth for rule A: {V_A:.2f}")
+```
+
+The call runs without a warning and returns a value of 3.2 dollars with an
+interval a dollar wide. The report that follows writes itself: rule A
+would earn half of the 6.5 dollars the current system earns, the
+difference is many standard errors, do not ship it. In truth rule A earns
+2.6 dollars a visit more than the current system.
+
+Two defaults produced the number. With no `pi_behavior`, `sp.ips` fitted a
+logistic regression of the logged action on the context, although the log
+has the true probabilities in its `prob` column. And it capped the weights
+at 50 where the true weights are 150, which is the left panel of
+@fig-ope-clip. The diagnostics that would have given this away are in the
+result, unread.
+
+```{python}
+#| label: agent-honest
+print("in the unexamined result:", {k: round(float(v), 2) for k, v in unexamined.diagnostics.items()
+                                    if k in ("ess", "weight_max", "weight_mean")})
+honest = four_estimates(pi_aq, fit_reward_model(X_q, a_q, r_q, features_linear), a_q, r_q, pi_0q, X_q)
+honest["low"], honest["high"] = honest.value - 1.96 * honest.se, honest.value + 1.96 * honest.se
+support_q = support_table(quiet, policy_a, logging=explore(0.02))
+print(f"agreeing rows: {(a_q == rule_a(new_q, score_q)).mean():.1%}     largest weight: {support_q['largest weight']:.0f}     "
+      f"effective sample size: {support_q['effective sample size']:.0f} of {len(quiet):,}")
+gain_q = by_hand(pi_aq, a_q, r_q, quiet.prob.to_numpy())["SNIPS"] - r_q
+print(f"SNIPS gain over the logging system: {gain_q.mean():.2f}, 95% interval "
+      f"{gain_q.mean() - 1.96 * gain_q.std(ddof=1) / np.sqrt(len(gain_q)):.2f} to "
+      f"{gain_q.mean() + 1.96 * gain_q.std(ddof=1) / np.sqrt(len(gain_q)):.2f}     truth {V_A - true_value(explore(0.02)):.2f}")
+honest.loc[["IPS", "SNIPS", "DR"]].round(2)
+```
+
+A mean weight of 0.37 says that the estimate accounts for 37 per cent of
+the policy's decisions and counts the rest as zero. The honest report uses
+the logged probabilities and no cap, and leads with the support: rule A
+agrees with the main rule for 8 per cent of customers; for the other 92
+per cent the log holds only the random draws; the effective sample size is
+142 rows. Then the estimates. SNIPS and the doubly robust estimator put
+rule A near 8.5 dollars, give or take 0.6, and uncapped IPS has an
+interval 3 dollars wide. All three intervals contain the truth. The log
+supports "rule A is better than the current system, by something between
+1.5 and 2.7 dollars a visit" and nothing finer.
+
+```{python}
+#| label: ojs-explore
+#| echo: false
+EPS = [0.0, 0.01, 0.02, 0.05, 0.1, 0.3, 1.0]
+ex_rows = []
+for eps in EPS:
+    for b in range(100):
+        p0, pa, act, rew, prob, preds = one_log(5000 + b, explore(eps), fit=("linear",))
+        full = by_hand(pa, act, rew, prob, preds["linear"])
+        wd = pa[np.arange(len(act)), act] / prob
+        row = {"eps": eps, "ess": wd.sum() ** 2 / (wd ** 2).sum(),
+               "capped": by_hand(pa, act, rew, prob, clip=50)["IPS"].mean()}
+        for k in ("IPS", "SNIPS", "DR"):
+            row[k] = full[k].mean()
+            row[k + "_hit"] = abs(full[k].mean() - V_A) < 1.96 * full[k].std(ddof=1) / np.sqrt(len(act))
+        ex_rows.append(row)
+ex = pd.DataFrame(ex_rows)
+ojs_define(ex_data={
+    "labels": ["0", "1%", "2%", "5%", "10%", "30%", "100%"],
+    "truth": round(V_A, 3),
+    "ess": ex.groupby("eps").ess.mean().round(0).tolist(),
+    "est": {name: [ex[col][ex.eps == e].round(3).tolist() for e in EPS]
+            for name, col in [("IPS", "IPS"), ("IPS, weights capped at 50", "capped"), ("SNIPS", "SNIPS"), ("DR", "DR")]},
+    "hit": {k: ex.groupby("eps")[k + "_hit"].mean().round(2).tolist() for k in ("IPS", "SNIPS", "DR")},
+})
+```
+
+::: {.interactive}
+**Try it: take the exploration away.** The later system follows its main
+rule and, for a share of decisions, draws an action uniformly at random.
+Choose that share. Each tick is an estimate of the value of rule A from
+one of 100 simulated logs of 20,000 rows, all computed with the logged
+probabilities; the doubly robust estimator uses the linear reward model.
+The green line is the truth. Ticks beyond the axis are drawn at its edge.
+
+```{ojs}
+//| echo: false
+viewof ex_label = Inputs.radio(ex_data.labels, {value: "2%", label: "Decisions drawn at random"})
+```
+
+```{ojs}
+//| echo: false
+ex_i = ex_data.labels.indexOf(ex_label)
+ex_names = Object.keys(ex_data.est)
+ex_ticks = ex_names.flatMap(k => ex_data.est[k][ex_i].map(v => ({k, v})))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 210, marginLeft: 170,
+  x: {domain: [0, 13], clamp: true, label: "estimated value of rule A, dollars per visit"},
+  y: {domain: ex_names, label: null},
+  marks: [
+    Plot.tickX(ex_ticks, {x: "v", y: "k", stroke: d => d.k.startsWith("IPS,") ? ORANGE : BLUE, strokeOpacity: 0.5}),
+    Plot.ruleX([ex_data.truth], {stroke: GREEN, strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>effective sample size</small><b>${ex_data.ess[ex_i].toLocaleString("en")} of 20,000</b></div>
+<div><small>mean of IPS</small><b>${mean(ex_data.est.IPS[ex_i]).toFixed(2)}</b></div>
+<div><small>mean of capped IPS</small><b>${mean(ex_data.est["IPS, weights capped at 50"][ex_i]).toFixed(2)}</b></div>
+<div><small>mean of SNIPS</small><b>${mean(ex_data.est.SNIPS[ex_i]).toFixed(2)}</b></div>
+<div><small>95% intervals that cover: IPS / SNIPS / DR</small><b>${ex_data.hit.IPS[ex_i].toFixed(2)} / ${ex_data.hit.SNIPS[ex_i].toFixed(2)} / ${ex_data.hit.DR[ex_i].toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+At 2 per cent the uncapped estimators are centred on the truth and spread
+over a dollar or more, and capped IPS sits near 3.5. Move to 30 or 100 per
+cent and everything tightens around the green line; the cap no longer
+binds, since no weight reaches 50. Now choose 0. The system is
+deterministic, the weights are 1 on the 8 per cent of rows that agree and
+0 elsewhere, and the ticks collapse into tight bunches away from the
+truth: IPS at 0.7 dollars, SNIPS a quarter of a dollar low, the doubly
+robust estimate near 6.5, where its linear reward model's extrapolation
+puts it. The intervals of IPS and the doubly robust estimator never cover
+the truth, and those of SNIPS do in 38 logs of 100.
+
+The effective sample size at 0 is 1,607, eleven times what it was at 2
+per cent. The surviving weights are all equal, and evenness is all the
+effective sample size measures. It is blind to customers who have no
+weight at all. The mean weight is not: at 0 it is the share of agreeing
+rows, 0.08. With no exploration the log is silent about
+every rule but its own, and the estimators hide the silence.
+
+The errors agents make with logged data are of a few kinds.
+
+- **Not looking for the logged probabilities,** or not asking for them,
+  and letting a function estimate them. An estimated probability is never
+  exactly zero, so a fitted model manufactures overlap that the system did
+  not have.
+- **Reporting an estimate without the support.** The share of agreeing
+  rows, the mean and largest weight and the effective sample size take
+  four lines and decide whether the estimate means anything.
+- **Leaving a default cap in place,** or adding one to make an interval
+  narrower, and reporting clipped IPS as the value.
+- **Reading a direct-method interval as an interval.**
+- **Scoring many rules and reporting the best** with the estimate that
+  selected it. @sec-forking-paths is about this habit in general.
+- **Treating the logged action as randomized when a person or an
+  unlogged signal chose it.** Then the methods of Part IV apply, with
+  their assumptions.
+
+A prompt that heads these off asks for the support before the value.
+
+```text
+Before estimating anything, find the logging probabilities. If the log has
+a propensity column, use it and say so; if not, stop and tell me, and do
+not estimate them without asking.
+
+For the target policy, report: the share of logged rows whose action the
+policy would have taken; the share of the policy's decisions whose logging
+probability is zero or below 0.05; the mean weight, the largest weight and
+the effective sample size. If the mean weight is not close to 1, say which
+contexts are unsupported and restrict the claim to the rest.
+
+Then report IPS, SNIPS and the doubly robust estimate with sp.ope, with
+no clipping and with clipping at two thresholds, each with its interval.
+Do not report a direct-method interval. If you compared several policies,
+say how many, and score the chosen one on rows that were not used to
+choose it.
+```
 
 ## Against the experimental benchmark: logs from a randomized policy, where the A/B answer is known
 
+The benchmark of @sec-experimental-benchmark was an experiment set beside
+an observational analysis of the same programme. Here we can run it
+outright. The first log came from the old system, a randomized logging
+policy with known probabilities. We now simulate the target trial: 20,000
+fresh customers, half assigned by a coin to rule A and half to the old
+system.
+
+```{python}
+#| label: ab-test
+ab = pd.concat([visits(10_000, np.random.default_rng(40), policy_a).assign(arm=1),
+                visits(10_000, np.random.default_rng(41), old_system).assign(arm=0)], ignore_index=True)
+ab_test = sp.ttest(ab, "reward", by="arm", unequal=True, reverse=True)
+print(f"A/B test: rule A minus old system = {ab_test.estimate:.3f} (SE {ab_test.se:.3f}),  "
+      f"95% interval {ab_test.ci[0]:.2f} to {ab_test.ci[1]:.2f}        truth {V_A - V_OLD:.3f}")
+```
+
+The off-policy version of the same contrast needs no new customers. The
+value of the old system is the mean reward in its own log, and the value
+of rule A is estimated from the same rows, so the contrast is the mean of
+a per-row difference and its standard error accounts for the two being
+computed on the same customers.
+
+```{python}
+#| label: benchmark
+terms_a = by_hand(pi_a, a, r, logs.prob.to_numpy(), q["flexible"])
+terms_lin = by_hand(pi_a, a, r, logs.prob.to_numpy(), q["linear"])
+contrasts = {"IPS": terms_a["IPS"] - r, "SNIPS": terms_a["SNIPS"] - r, "DR": terms_a["DR"] - r,
+             "DM, linear model": terms_lin["DM"] - r}
+bench = summarize(contrasts)
+bench.loc["A/B test, 10,000 per arm"] = [ab_test.estimate, ab_test.se]
+bench["low"], bench["high"] = bench.value - 1.96 * bench.se, bench.value + 1.96 * bench.se
+bench.round(3)
+```
+
+```{python}
+#| label: fig-ope-benchmark
+#| fig-cap: "The gain of rule A over the old system: the A/B test on 20,000 new customers and four off-policy estimates from the 20,000 logged rows, with 95 per cent intervals. The vertical line is the true gain. The interval shown for the direct method is the one the formula reports."
+#| fig-alt: "Five rows of points with horizontal interval bars on an axis of gain in dollars per visit from 1.5 to 2.5. A vertical line marks the true gain at 2.05. The A/B test, SNIPS and the doubly robust estimate lie close to the line with intervals of similar width, about plus or minus 0.13. IPS has an interval more than twice as wide that also contains the line. The direct method with a linear model lies to the left, near 1.74, with an interval that does not reach the line."
+#| fig-height: 2.8
+fig, ax = plt.subplots(figsize=(7, 2.8))
+shown = ["DM, linear model", "IPS", "SNIPS", "DR", "A/B test, 10,000 per arm"]
+ax.axvline(V_A - V_OLD, color=INK, lw=1.2)
+for y, k in enumerate(shown):
+    colour = INK if k.startswith("A/B") else ORANGE if k.startswith("DM") else BLUE
+    ax.errorbar(bench.value[k], y, xerr=1.96 * bench.se[k], fmt="o", color=colour, capsize=3, ms=5, lw=1.4)
+ax.text(V_A - V_OLD + 0.01, len(shown) - 0.45, "true gain", color=INK, fontsize=8.5)
+ax.set_yticks(range(len(shown)))
+ax.set_yticklabels(shown)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.set_ylim(-0.5, len(shown) - 0.2)
+ax.set_xlabel("rule A minus the old system, dollars per visit")
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-ope-benchmark the experiment and three of the off-policy estimates
+tell the same story: rule A earns about 2 dollars a visit more than the
+old system. SNIPS and the doubly robust estimate have intervals about as
+wide as the experiment's. The log did the work of a 20,000-customer test
+that was never run. IPS agrees and is less than half as precise. The
+direct method with the linear model misses the true gain by 0.3 with an
+interval that excludes it, as it did in the simulation.
+
+### How many logged rows is one A/B row worth?
+
+A customer in the rule A arm of the experiment contributes one reward
+drawn under rule A. A logged row contributes one term of the estimator.
+The ratio of the two variances is the number of logged rows that carry the
+information of one experimental row. It depends on the logging policy, so
+we compute it for three: the old system, the later system that explores 2
+per cent of the time, and a system that draws all three actions uniformly.
+
+```{python}
+#| label: rows-worth
+var_ab = ab.reward[ab.arm == 1].var()
+worth = {}
+for name, logging, seed in [("old system", old_system, 50), ("later system, 2% random", explore(0.02), 51),
+                            ("uniformly random", explore(1.0), 52)]:
+    p0, pa, act, rew, prob, preds = one_log(seed, logging, n=200_000, fit=("flexible",))
+    terms = by_hand(pa, act, rew, prob, preds["flexible"])
+    worth[name] = {k: terms[k].var() / var_ab for k in ("IPS", "SNIPS", "DR")}
+    worth[name]["share of rows that agree with rule A"] = pa[np.arange(len(act)), act].mean()
+pd.DataFrame(worth).T.round(2)
+```
+
+Under uniform logging a third of the rows agree with rule A, and about
+three logged rows match one experimental row with SNIPS or the doubly
+robust estimator. IPS needs more than twelve. The old system is less
+even-handed and the price is five or six rows. The later system makes a
+logged row nearly worthless for this purpose: about 130 of them to one.
+So the 20,000 rows of the first log are worth about 3,800 customers in the
+rule A arm of a test, and a log of the same length from the later system
+about 150.
+
+That is fewer than the 10,000 customers the experiment put in that arm,
+and yet the two contrasts above were about equally precise. The experiment
+had to estimate the value of the old system from a second arm of 10,000.
+The log estimates it from all 20,000 rows, the same rows that estimate
+rule A, and the two errors partly cancel.
+
+The benchmark has a limit that should be stated. It confirms that the
+estimators recover the experimental answer when the logging probabilities
+are the true ones, overlap holds and customers do not change between the
+log and the test. Those were true here by construction. In a firm, the
+first off-policy estimate that matters should be checked the same way,
+against one real A/B test of one rule, before the method is trusted for
+the rules that will never be tested.
+
 ## Checklist
+
+Before reporting the value of a policy from logged data:
+
+- [ ] The target trial is written down: the two policies, the customers,
+  the reward and the contrast.
+- [ ] The logging probabilities come from the log, recorded at decision
+  time. If they were estimated, the report says so and names what the
+  model could not see.
+- [ ] Nothing chose the logged actions except the logged policy: no
+  manual overrides, no unlogged inputs.
+- [ ] For the target policy, the share of decisions with logging
+  probability zero is reported, and the claim is restricted to the
+  contexts where it is zero for none.
+- [ ] The mean weight is close to 1, and the largest weight and the
+  effective sample size are reported next to the estimate.
+- [ ] IPS, SNIPS and the doubly robust estimate are shown together.
+  Disagreement between them is a finding.
+- [ ] Any clipping threshold is stated, the estimate is shown at more than
+  one, and clipped IPS is not reported as a value.
+- [ ] No interval is reported for the direct method unless it comes from
+  refitting the model.
+- [ ] A reward model fitted by a flexible learner is cross-fitted.
+- [ ] If the policy was chosen by comparing estimates, it is scored on
+  rows that took no part in the choice, and the number of candidates is
+  reported.
+- [ ] The log is recent enough, and the policy small enough in its effect
+  on other customers, for logged responses to stand for future ones.
+
+| Condition | In the A/B test | In off-policy evaluation |
+|---|---|---|
+| Who gets which policy | A coin | Nobody gets the new policy; actions were drawn by the old one |
+| Assignment probabilities | Chosen by the experimenter | Logged by the old system; must be recorded, not reconstructed |
+| Overlap | Automatic: both arms run in full | Only where the old system took the new policy's actions |
+| Precision | Set by the sample size | Set by the effective sample size, which can be 1 per cent of the rows |
+| Choosing among many policies | One test each | All from one log, with a held-out part for the winner |
+
+Off-policy evaluation closes the part of the book that carries a result
+beyond the study that produced it. The next chapter turns to a problem
+this one touched twice, in the clipping thresholds and in the 200
+candidate rules: an analyst, or an agent, with many defensible ways to
+compute a number and a preference among the answers.
