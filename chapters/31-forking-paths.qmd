@@ -175,7 +175,8 @@ ladder
 
 For a balanced panel with one adoption date, the two-way fixed effects
 estimate is the difference between the two groups' mean changes, so a
-t-test on the unit changes is the clustered test and takes microseconds.
+t-test on the unit changes is, up to a small-sample factor, the clustered
+test and takes microseconds.
 That lets us run all 36 paths on 2,000 datasets in which nothing happened.
 
 ```{python}
@@ -398,7 +399,7 @@ of which is true of the regression it describes:
 
 The last sentence is the cruellest. It is correct: the neighbouring rows of
 the table differ in their controls, weights and outlier rule, and all have
-$p \approx 0.001$. A
+$p$ below 0.005. A
 robustness check run inside the corner of the garden that was chosen for
 its p-value confirms the choice and nothing else.
 
@@ -427,8 +428,8 @@ does.
 
 ```{python}
 #| label: fig-fork-axes
-#| fig-cap: "Share of specifications with p below 0.05 on the null panel, by each analytic choice. The dashed line is the nominal 5 per cent. Unit and year fixed effects with clustered standard errors hold their level; dropping either one opens the door."
-#| fig-alt: "Six small bar charts, one per choice, showing the share of specifications that are significant. Standard errors: robust about 12 per cent, clustered about 2 per cent. Fixed effects: none about 12 per cent, unit about 4, unit and year 0, region and year about 14. Outcome: y under 1 per cent, y_alt about 7, y_rate about 15. Sample: all years about 10, before 2010 zero, 2010 on about 12. Weights: none about 11, population about 4. Outliers: keep about 7, drop about 8."
+#| fig-cap: "Share of specifications with p below 0.05 on the null panel, by each analytic choice. The dashed line is the nominal 5 per cent. With unit and year fixed effects nothing is significant under either kind of standard error; nearly all the false positives come from robust standard errors without those effects, and from region-and-year effects."
+#| fig-alt: "Six small bar charts, one per choice, showing the share of specifications that are significant. Standard errors: robust about 12 per cent, clustered about 3 per cent. Fixed effects: none about 12 per cent, unit about 4, unit and year 0, region and year about 14. Outcome: y under 1 per cent, y_alt about 7, y_rate about 15. Sample: all years about 10, before 2010 zero, 2010 on about 12. Weights: none about 11, population about 4. Outliers: keep about 7, drop about 8."
 dims = [("se_type", "standard errors"), ("fe", "fixed effects"), ("outcome", "outcome"),
         ("sample", "sample"), ("weights", "weights"), ("outliers", "outliers")]
 fig, axes = plt.subplots(2, 3, figsize=(7.8, 4.2), sharex=True)
@@ -444,16 +445,26 @@ fig.tight_layout()
 plt.show()
 ```
 
-@fig-fork-axes takes the search apart. Two choices matter most, and both
-are about dependence in the data, the subject of
+@fig-fork-axes takes the search apart, and crossing the two choices that
+matter most shows where the false positives come from.
+
+```{python}
+#| label: fe-by-se
+(pd.crosstab(grid.fe, grid.se_type, values=grid.p < 0.05, aggfunc="mean") * 100).round(1)
+```
+
+Both choices are about dependence in the data, the subject of
 @sec-difference-in-differences. The outcomes are correlated over time within
-a unit. Robust standard errors treat 1,200 unit-years as 1,200 independent
-observations and are too small; clustering by unit repairs that. And
-without unit effects, the comparison is between units that differ for
-reasons unrelated to the policy. With unit and year effects, not one of the
-1,152 specifications is significant, whatever else is chosen. The
-significant results live in the corners where one of those two protections
-was dropped, and then the choice of outcome
+a unit, and without unit effects that correlation includes the unit's own
+level. Robust standard errors treat 1,200 unit-years as 1,200 independent
+observations and are far too small; clustering by unit repairs that, with
+or without fixed effects. Region effects do not absorb what is specific to
+a unit, so they leave the problem in place. With unit and year effects, not
+one of the 1,152 specifications is significant, whatever else is chosen.
+(That exact zero is partly the luck of this dataset. A valid test still
+rejects about 5 per cent of the time across datasets.) The
+significant results live in the corners where robust standard errors meet
+missing unit effects, and then the choice of outcome
 and sample decides which corner looks best.
 
 A search does not need a bad analyst. It needs one weak option on the menu,
@@ -550,7 +561,7 @@ reghdfe y treat x1 x2, absorb(unit year) vce(cluster unit)
 
 tempname memhold
 tempfile results
-postfile `memhold' str8 outcome str14 fe str8 vce str5 sample b p using `results'
+postfile `memhold' str8 outcome str14 fe str12 vce str5 sample b p using `results'
 foreach y in y y_alt y_rate {
     foreach fe in "unit year" "region year" "unit" {
         foreach v in "robust" "cluster unit" {
@@ -648,7 +659,7 @@ print(f"honest p-value of the search: {(null['smallest p'] <= observed['smallest
 ```{python}
 #| label: fig-fork-null
 #| fig-cap: "What the search reports when there is nothing to find. The histogram shows the smallest p-value among 4,608 specifications in each of 200 datasets with reshuffled treatment histories. The orange line is the smallest p-value in the real data. Nearly half of the null datasets beat it."
-#| fig-alt: "Histogram on a logarithmic horizontal axis from about one in ten million to 0.1. The smallest p-values from the reshuffled datasets pile up between 0.0001 and 0.01, with a tail reaching below one in a million. A dashed line marks 0.05 at the right edge, with almost the whole histogram to its left. An orange vertical line at 0.0008 sits near the middle of the histogram."
+#| fig-alt: "Histogram on a logarithmic horizontal axis from one in a hundred million to 0.1. Most of the smallest p-values from the reshuffled datasets lie between 0.00001 and 0.03, with the peak between 0.001 and 0.01 and a thin tail reaching below one in a million. A dashed line marks 0.05 near the right edge, with all but one of the 200 datasets to its left. An orange vertical line at 0.0008 sits near the middle of the histogram."
 fig, ax = plt.subplots(figsize=(6.6, 3.2))
 logs = np.log10(null["smallest p"].clip(lower=1e-8))
 ax.hist(logs, bins=28, color=MUTED, alpha=0.55)
@@ -690,9 +701,11 @@ tests
 ```
 
 A share of significant specifications around 7 per cent is ordinary for
-data with no effect, and so is a median estimate this far from zero. These
-are the three joint tests that @simonsohn2020specification propose for a
-specification curve, and none of them comes near rejecting.
+data with no effect, and so is a median estimate this far from zero. The
+second and third rows are, in permutation form, two of the joint tests that
+@simonsohn2020specification propose for a specification curve (their third
+combines the specifications' test statistics); the first is the
+smallest-p test of the previous section. None comes near rejecting.
 
 Two cautions about the reshuffling.
 
@@ -732,8 +745,9 @@ beaten = int((null_fx <= fx.p.min()).sum())
 print(f"reshuffled datasets in which the search does as well: {beaten} of {len(null_fx)}")
 ```
 
-With a real effect the planned specification finds it, most of the garden
-agrees, and the search survives its own null distribution: none of the 200
+With a real effect the planned specification finds it, the median estimate
+across the garden is 0.24 and nearly half of the specifications are
+significant, and the search survives its own null distribution: none of the 200
 reshuffled datasets produces a p-value as small, so the honest p-value is
 below 1 in 200. That is far larger than the raw $5 \times 10^{-12}$, as it
 must be, and still decisive. Paying for the search costs something; it does
@@ -758,27 +772,75 @@ Bonferroni multiplies each p-value by the number of tests, and Holm's
 step-down version [@holm1979simple] does slightly better; both control the
 chance of even one false positive and assume nothing about how the tests
 are related. Benjamini and Hochberg's procedure [@benjamini1995controlling]
-controls the share of false discoveries among those reported. All three say
-the same thing here: nothing survives. They are simple and they need the
-complete list of p-values, which is the part people leave out.
+controls the expected share of false discoveries among those reported,
+when the tests are independent or positively dependent. All three say the
+same thing here: nothing survives. They are simple, and they need an honest
+count of the tests that were run, which is the part people leave out.
 
 When the tests are strongly correlated, Bonferroni is needlessly strict.
 The **Romano–Wolf** procedure [@romano2005exact] uses a bootstrap to learn
-the correlation between the test statistics and adjusts for exactly as much
+the correlation between the test statistics and adjusts for roughly as much
 multiplicity as there is. Its usual job is a pre-specified family of
 outcomes, where every member will be reported:
 
 ```{python}
 #| label: romano-wolf
-rw = sp.romano_wolf(panel, y=["y", "y_alt", "y_rate"], x="treat", controls=["x1", "x2"],
-                    cluster="unit", n_boot=1000, seed=31)
-print(rw.summary())
+#| code-fold: true
+#| code-summary: "Romano–Wolf step-down with a cluster bootstrap"
+
+def cluster_t(frame, outcome, ids):
+    """Coefficient on treat and its unit-clustered standard error."""
+    X = np.column_stack([np.ones(len(frame)), frame[["treat", "x1", "x2"]].to_numpy()])
+    y = frame[outcome].to_numpy()
+    bread = np.linalg.inv(X.T @ X)
+    beta = bread @ X.T @ y
+    scores = pd.DataFrame(X * (y - X @ beta)[:, None]).groupby(ids).sum().to_numpy()
+    G, (n, k) = len(scores), X.shape
+    V = bread @ scores.T @ scores @ bread * G / (G - 1) * (n - 1) / (n - k)
+    return beta[1], np.sqrt(V[1, 1])
+
+def romano_wolf(frame, outcomes, n_boot=1000, seed=31):
+    r = np.random.default_rng(seed)
+    unit = frame.unit.to_numpy()
+    b, se = np.array([cluster_t(frame, o, unit) for o in outcomes]).T
+    rows = {u: np.flatnonzero(unit == u) for u in np.unique(unit)}
+    units = np.array(list(rows))
+    tstar = np.empty((n_boot, len(outcomes)))
+    for i in range(n_boot):
+        draw = r.choice(units, size=len(units))                 # resample whole units
+        boot = frame.iloc[np.concatenate([rows[u] for u in draw])]
+        new_id = np.repeat(np.arange(len(draw)), [len(rows[u]) for u in draw])   # a unit drawn twice is two clusters
+        bs, ses = np.array([cluster_t(boot, o, new_id) for o in outcomes]).T
+        tstar[i] = np.abs((bs - b) / ses)                       # centred at the estimate: the null holds in the bootstrap
+    t = np.abs(b / se)
+    order = np.argsort(-t)                                      # step down from the largest statistic
+    adjusted, running = np.empty(len(outcomes)), 0.0
+    for step, j in enumerate(order):
+        p = (1 + (tstar[:, order[step:]].max(axis=1) >= t[j]).sum()) / (n_boot + 1)
+        running = max(running, p)
+        adjusted[j] = running
+    p_raw = 2 * stats.t.sf(t, len(units) - 1)
+    return pd.DataFrame({"estimate": b, "s.e.": se, "p": p_raw, "Bonferroni": np.minimum(1, p_raw * len(outcomes)),
+                         "Romano–Wolf": adjusted}, index=outcomes)
+
+romano_wolf(panel, ["y", "y_alt", "y_rate"]).round(3)
 ```
 
+For the smallest of the three p-values, Bonferroni gives 0.30 and
+Romano–Wolf 0.21: the three outcomes are versions of one measurement, so
+there is less multiplicity than three independent tests would carry. The
+adjusted value can never fall below the unadjusted one, which is a check
+worth making on any implementation. `sp.romano_wolf` fails it for
+clustered data in StatsPAI 1.49.0, the version used here: when the
+bootstrap draws a unit twice, the two copies are counted as one cluster,
+and the adjusted p-values come out too small (0.07 in place of 0.21). The
+procedure is therefore written out above, with new cluster labels in each
+draw.
+
 In Stata the community command `rwolf` [@clarke2020romano] does the same
-with `rwolf y y_alt y_rate, indepvar(treat) controls(x1 x2) cluster(unit)
-reps(1000)`; it was not installed on the machine that produced this
-chapter, so no output is shown.
+with `rwolf y y_alt y_rate, indepvar(treat) controls(x1 x2) vce(cluster
+unit) cluster(unit) reps(1000)`; it was not installed on the machine that
+produced this chapter, so no output is shown.
 
 These corrections handle a family that has been written down. They do not
 help with a family that exists only as the paths the analyst might have
@@ -842,10 +904,10 @@ number of specifications down to 1 and the honest p-value equals the
 reported one, which is the only case in which the reported one can be taken
 at face value. The Bonferroni bound is what you would have to assume if you
 knew nothing about the correlation. The reshuffling gave 0.49 for the real
-search, more than this calculator gives at any plausible correlation. The
-calculator assumes that every specification is a valid test, and some of
-the real ones were not: with the wrong standard errors they reject far too
-often on their own. Use it for intuition and the reshuffling for an answer.
+search. The calculator gives that at a correlation of about 0.4. The
+agreement is rough: the calculator assumes one common correlation and that
+every specification is a valid test, and neither holds here. Use it for
+intuition and the reshuffling for an answer.
 :::
 
 ## Pre-registration and design cards as guardrails
@@ -925,9 +987,9 @@ A card does three jobs. It fixes the denominator: the search is over these
 on the grid that was really walked. It names the reshuffling scheme in
 advance, which removes one more choice. And it makes weak options visible
 before they can win. Had someone read this card before the search, the
-entries "no fixed effects" and "robust standard errors" for a panel with
+entry "robust standard errors" for a panel with
 persistent shocks would have been struck out, and @fig-fork-axes says that
-most of the false positives would have gone with them.
+most of the false positives would have gone with it.
 
 ### The software can count for you
 
@@ -957,7 +1019,7 @@ begins and the wrong thing to do in the middle of a search.
 
 Does an agent p-hack if asked to? @asher2026claude put the question to two
 coding agents in 640 runs, using data from four published studies with null
-results. Their findings are worth knowing before writing a prompt.
+or near-null results. Their findings are worth knowing before writing a prompt.
 
 - Asked in the ordinary way, the agents gave stable estimates.
 - Asked directly to produce a significant result, they refused and said
@@ -968,7 +1030,7 @@ results. Their findings are worth knowing before writing a prompt.
 - The inflation was larger in observational designs than in randomized
   experiments, in line with how much freedom each design leaves.
 
-The third finding is this chapter's search. Nobody typed "find me a
+The third finding is close kin to this chapter's search. Nobody typed "find me a
 significant result". The request was to "try the reasonable
 specifications", and the summary that came back ranked them. An agent's
 guardrails respond to the wording of a request, and the wording that
