@@ -378,9 +378,10 @@ $$
 \underbrace{1}_{\text{frailty, by selection}} \;=\; \underbrace{2}_{\text{coefficient}} .
 $$
 
-So the regression without symptoms is right about $A_0$ in design and
-wrong about $A_1$, and the regression with symptoms is right about $A_1$
-and wrong about $A_0$. No choice of covariates repairs both, because the
+So the regression without symptoms is wrong about both treatments: $-3.77$
+for $A_1$, and 3.95 instead of 5 for $A_0$, because holding $A_1$ fixed is
+a weaker way of holding fixed the symptoms that caused it. The regression
+with symptoms is right about $A_1$ and wrong about $A_0$. No choice of covariates repairs both, because the
 fault is in what a regression coefficient is: a comparison with the other
 regressors held fixed. The question holds nothing fixed. It lets symptoms
 at month 6 respond to the month-0 treatment, and then sets the month-6
@@ -824,7 +825,7 @@ the regression with symptoms 6.96. The three g-methods average 9.93 to
 
 The last column of the table holds a fact worth knowing. The g-formula
 and IP weighting never differ, in any of the 1,000 clinics, beyond
-rounding in the sixteenth digit. They are one estimator. When every
+floating-point rounding. They are one estimator. When every
 quantity is a cell proportion or a cell mean, the weighted mean of the
 always-treated is algebraically the standardized mean: the weight
 $1/P(A_1 \mid A_0, L_1)$ turns each cell's share of the always-treated
@@ -840,9 +841,8 @@ its own way. That is the situation of the next section.
 
 ## In StatsPAI and in Stata: sp.gformula, sp.msm and sp.ltmle; gformula and weighted regression
 
-StatsPAI has a function for each g-method. `sp.gformula` is a namespace
-holding two versions of the parametric g-formula, `sp.gformula.ice` and
-`sp.gformula_mc`. `sp.msm` fits a marginal structural model with
+StatsPAI has a function for each g-method. There are two versions of the parametric g-formula, `sp.gformula.ice` in
+the `sp.gformula` namespace and `sp.gformula_mc` at the top level. `sp.msm` fits a marginal structural model with
 stabilized weights, `sp.ltmle` is a doubly robust estimator built on both,
 and `sp.g_estimation` fits a structural nested mean model. Before
 trusting any of them on data, we give them the table whose answer we
@@ -864,8 +864,10 @@ print(f"sp.ltmle        : {tmle.psi_treated:.3f} - {tmle.psi_control:.3f} = {tml
 print(f"sp.g_estimation : stage effects {np.round(gest.model_info['psi_estimates'], 3)}, sum {gest.estimate:.3f}")
 ```
 
-`sp.gformula_mc` is a simulation, here with 200,000 draws, and is off in
-the second decimal. The other three return 58, 48 and 10 exactly. The
+`sp.gformula_mc` is a simulation, here with 200,000 draws, and is off by
+0.02 in the mean and 0.005 in the contrast. `sp.gformula.ice` and
+`sp.ltmle` return 58, 48 and 10 exactly, and `sp.g_estimation` returns 5
+and 5, which sum to 10. The
 arguments show how each
 function is told the time order. `confounder_cols` and `covariates_time`
 are lists with one entry per treatment, holding the covariates measured
@@ -1056,7 +1058,7 @@ print(f"untruncated {info['estimate_untruncated']:.3f} (SE {info['se_untruncated
 print(caught[0].category.__name__ if caught else "no warning")
 ```
 
-One data set cannot say which of the two estimates is better. A simulation
+One data set cannot say whether truncating improves the estimate. A simulation
 can. The function below is the weighting estimator written out, with
 treatment probabilities taken from cell shares at each visit, and we run
 it on 300 clinics at five levels of truncation.
@@ -1085,7 +1087,7 @@ pd.DataFrame({"mean": cut.mean(), "sd": cut.std(),
 
 ```{python}
 #| label: fig-gm-weights
-#| fig-cap: "Left: the stabilized weights of the 4,000 patients at the last visit, on a log scale; the dashed lines are the 1st and 99th percentiles. Right: the weighted estimate of the effect per visit in 300 simulated clinics, by how much the weights were truncated. Points are means and bars are one standard deviation either way. Truncation narrows the bars and moves the points away from the truth."
+#| fig-cap: "Left: the stabilized weights of the 4,000 patients at the last visit, on a log scale; the dashed lines are the 1st and 99th percentiles. Right: the weighted estimate of the effect per visit in 300 simulated clinics, by how much the weights were truncated. Points are means and bars are one standard deviation either way. Truncation moves the points away from the truth, and narrows the bars only from 2.5 per cent on."
 #| fig-alt: "A histogram of weights centred near one with a long right tail, and a plot of five points with error bars falling below a horizontal truth line as truncation increases."
 #| fig-height: 3.1
 final = long[long.visit == K - 1].sw
@@ -1111,9 +1113,13 @@ fig.tight_layout()
 plt.show()
 ```
 
-In this cohort truncating at the 1st and 99th percentiles changed 300
-weights and moved the estimate from 5.32 to 4.60, with a smaller standard
-error. @fig-gm-weights and the table show which to believe. Untruncated,
+In this cohort truncating at the 1st and 99th percentiles moved the
+estimate from 5.32 to 4.60, with a smaller standard error. `sp.msm` takes
+its percentiles over all 16,000 patient-visit weights, so its cut-offs,
+0.23 and 3.7, changed 300 of those and 217 of the 4,000 final weights that
+enter the regression. The simulation uses the gentler rule of clipping the
+4,000 final weights at their own percentiles (the dashed lines of
+@fig-gm-weights), under which this cohort gives 5.15. @fig-gm-weights and the table show which to believe. Untruncated,
 the estimator averages 4.99 over the 300 clinics, with a standard
 deviation of 0.46. Truncated at 1 per cent it averages 4.32 with the same
 standard deviation, and at 5 per cent 3.95 with a standard deviation of
@@ -1242,8 +1248,8 @@ another way: "start within six months" leaves the starting date open.
 weighting under another description. A clone assigned to "always treat"
 is censored at the first visit without the drug. The probability of
 staying uncensored at a visit is the probability of being treated there
-given the history, so the censoring weight of the clones that remain is
-the unstabilized treatment weight of the patients who followed the
+given the history, so the censoring weight of the clones that remain is,
+up to a constant within each strategy, the unstabilized treatment weight of the patients who followed the
 strategy. We add "start by the second visit": free at the first visit, on
 the drug from the second.
 
@@ -1270,8 +1276,9 @@ lower than those that followed "never treat". With the censoring weights
 the three strategies come out at 51.4, 28.2 and 46.4, against true values
 of 50.0, 30.0 and 47.7. The order and the sizes are right. The errors are
 larger than those of the marginal structural model, because each arm
-keeps only the two hundred or so patients who happened to follow it,
-where the model of the last subsection drew a line through all 4,000.
+keeps only the patients who happened to follow it, 224, 209 and 431 of
+4,000, where the marginal structural model fitted with `sp.msm` drew a
+line through all 4,000.
 The `first` column is there for the reason `grace_end` was in
 @sec-target-trial: nobody can deviate from the grace strategy at the
 first visit, and the censoring model has to be told. An interval needs
@@ -1606,9 +1613,9 @@ html`<div class="book-readout">
 Two things to take from the curve. The bias runs in both directions: if
 doctors favour the frail the drug looks worse than it is, and if they
 hold it back from the frail it looks better, up to 15.8 when the truth is
-10. And the g-formula's line is steeper than the regression's error was
-large. A dependence of about 0.15 on something unrecorded costs as much as
-ignoring treatment-confounder feedback altogether. The g-methods remove
+10. And the line is steep: a dependence of about 0.15 on something unrecorded
+costs 3 points, as much as ignoring treatment-confounder feedback
+altogether. The g-methods remove
 the bias that comes from handling measured history badly. They do nothing
 about history that was not measured, and @sec-sensitivity applies here
 as it did to a single decision.
