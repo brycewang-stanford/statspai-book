@@ -1,0 +1,1261 @@
+---
+lang: zh
+zh-source: "bc9bfdf"
+---
+
+# 第 19 章　对未观测混杂的敏感性分析 {#sec-zh-sensitivity .unnumbered}
+
+[English](../chapters/19-sensitivity.qmd) | **简体中文**
+
+本书这一部分的每一种方法都建立在一句话之上：在测得协变量相同的人当中，处理的分配就如同随机。结果回归、倾向得分、双重稳健估计量和机器学习调整（[第 14 章](14-outcome-regression.qmd)至[第 18 章](18-heterogeneous-effects.qmd)）的区别在于如何使用协变量。它们都无法检验这句话，因为能够反驳它的，是一个不在数据中的变量。
+
+本章同样不检验它。本章提出一个可以回答的问题：这句话要错到什么程度，结论才会改变？这样大的错误是否可信？提问的方式有四种。第一，用强度来描述缺失的混杂因素，并计算估计值会变成多少（`sp.sensemakr`、E 值、Oster 界）。第二，界定匹配对内部偏离随机分配的程度（Rosenbaum 界）。第三，在混杂因素理应触及的变量中寻找它的痕迹（阴性对照、近端推断）。第四，干脆放弃这一假设，报告在没有它时数据所允许的效应范围（Manski 界）。
+
+我们把这些方法用于本书一路沿用至今的两项分析。一项是 NHEFS 中的戒烟与体重增加（[第 10 章](10-target-trial.qmd)），没有人知道正确答案。另一项是 NSW 数据中的职业培训，以 PSID 作为对照组（[第 13 章](13-experimental-benchmark.qmd)），那里有一项实验给出了答案。第二项分析让我们能做敏感性分析很少允许的一件事：把这些工具对隐藏偏差的判断，与隐藏偏差本身相比较。
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statsmodels.api as sm
+from scipy import stats
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+
+def ols(y, *columns):
+    """y 对常数项和各列做最小二乘：返回系数和残差平方和。"""
+    X = np.column_stack([np.ones(len(y)), *columns])
+    beta = np.linalg.lstsq(X, y, rcond=None)[0]
+    return beta, float(((y - X @ beta) ** 2).sum())
+```
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 随机化能平衡你没有测量的变量，调整则不能
+
+### 手工计算两百名工人
+
+两百名工人，其中一半参加了一门课程。收入只取决于课程和工作动力，别无其他：每名工人收入 10，受过培训加 2，有动力再加 6。课程的真实效应是 2。有动力的工人更常报名。
+
+| | 工人数 | 有动力者 | 平均收入 |
+|---|---|---|---|
+| 参加了课程 | 100 | 70 | $10 + 2 + 6 \times 0.7 = 16.2$ |
+| 未参加 | 100 | 30 | $10 + 6 \times 0.3 = 11.8$ |
+
+均值之差是 4.4。效应是 2，所以偏差是 2.4，而这张表说明了偏差从何而来：
+
+$$
+\underbrace{4.4 - 2}_{\text{bias}} \;=\; \underbrace{6}_{\text{effect of motivation on earnings}} \times \underbrace{(0.7 - 0.3)}_{\text{imbalance in motivation}} .
+$$
+
+偏差是两件事的乘积：遗漏变量对结果的作用，以及它在两组之间分布的不均衡程度。只要其中一个为零，就没有偏差。
+
+这正是抛硬币与调整之间的全部区别。抛硬币让第二个因子对所有变量同时为零（在机会误差范围内），包括那些没有人想到的变量。调整只让被调整的那些变量的第二个因子为零。
+
+### 回归中的同一件事
+
+一项模拟在有测得协变量的情形下说明这一点。四千个人各有一个测得的特征 `x` 和一个未测得的特征 `u`。在一个世界里，他们自己选择是否接受处理，`x` 和 `u` 都推动他们接受处理。在另一个世界里，同样这些人由抛硬币分配。两个世界中的真实效应都是 2。
+
+```{python}
+#| label: two-worlds
+rng = np.random.default_rng(19)
+n = 4000
+u = rng.normal(size=n)                       # 影响处理和结果；之后被隐藏
+x = rng.normal(size=n)                       # 测得的变量
+noise = rng.normal(0, 2, n)
+
+chose = (0.8 * u + 0.5 * x + rng.normal(size=n) > 0).astype(float)
+coin = rng.binomial(1, 0.5, n).astype(float)
+y_chose = 2 * chose + 1.5 * u + x + noise
+y_coin = 2 * coin + 1.5 * u + x + noise
+
+worlds = pd.DataFrame({
+    "u 的均值之差（处理组减未处理组）": [u[d == 1].mean() - u[d == 0].mean() for d in (chose, coin)],
+    "调整 x 的估计值": [ols(y, d, x)[0][1] for y, d in ((y_chose, chose), (y_coin, coin))],
+    "调整 x 和 u 的估计值": [ols(y, d, x, u)[0][1] for y, d in ((y_chose, chose), (y_coin, coin))],
+}, index=["自己选择处理", "抛硬币分配处理"])
+worlds.round(2)
+```
+
+```{python}
+#| label: fig-zh-sens-two-worlds
+#| fig-cap: "人们自己选择处理时和抛硬币分配处理时，处理组与未处理组中未测得变量 u 的分布。竖线是各组的均值。"
+#| fig-alt: "两幅重叠直方图，u 从负 3.5 到 3.5。左图为自己选择处理，处理组的蓝色直方图位于未处理组的橙色直方图右侧，均值分别约为 0.45 和负 0.45。右图为抛硬币分配处理，两个直方图及其均值在零附近重合。"
+#| fig-height: 3
+fig, axes = plt.subplots(1, 2, figsize=(7, 3), sharey=True)
+bins = np.linspace(-3.5, 3.5, 36)
+for ax, d, title in zip(axes, (chose, coin), ("自己选择处理", "抛硬币分配处理")):
+    for arm, colour in ((0, ORANGE), (1, BLUE)):
+        ax.hist(u[d == arm], bins=bins, color=colour, alpha=0.45, edgecolor="white", linewidth=0.5)
+        ax.axvline(u[d == arm].mean(), color=colour, lw=2)
+    ax.set_title(title, loc="left", fontsize=10, color=INK)
+    ax.set_xlabel("u，分析者看不到")
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+axes[0].text(1.5, axes[0].get_ylim()[1] * 0.85, "处理组", color=BLUE, fontsize=9)
+axes[0].text(-3.4, axes[0].get_ylim()[1] * 0.85, "未处理组", color=ORANGE, fontsize=9)
+fig.tight_layout()
+plt.show()
+```
+
+在第一个世界里，处理组的 `u` 高出将近一个标准差（@fig-zh-sens-two-worlds 左图），只调整 `x` 的回归给出约 3.5，而真实值是 2。调整 `x` 对 `x` 尽到了职责，对 `u` 则毫无作用。在第二个世界里，`u` 的组间差距是 0.01，无论 `u` 是否在回归中，估计值都是对的。没有人平衡过 `u`。硬币根本不知道它的存在。
+
+手工计算的恒等式可以原样推广到回归。把包含 `u` 的回归称为长回归，不含 `u` 的称为短回归。于是
+
+$$
+\hat\tau_{\text{short}} = \hat\tau_{\text{long}} + \hat\gamma \, \hat\delta ,
+$$
+
+其中 $\hat\gamma$ 是长回归中 `u` 的系数，$\hat\delta$ 是把 `u` 本身对处理和 `x` 回归时处理的系数，也就是调整 `x` 之后 `u` 剩余的不平衡。这就是[第 13 章](13-experimental-benchmark.qmd)用来解释 16,000 美元差距的遗漏变量公式，在那里每一项都可以算出来。
+
+```{python}
+#| label: ovb-identity
+(_, tau_long, _, gamma), _ = ols(y_chose, chose, x, u)
+tau_short = ols(y_chose, chose, x)[0][1]
+delta = ols(u, chose, x)[0][1]
+print(f"长回归 {tau_long:.3f}   短回归 {tau_short:.3f}   差值 {tau_short - tau_long:.3f}")
+print(f"gamma {gamma:.3f} x delta {delta:.3f} = {gamma * delta:.3f}")
+```
+
+这个乘积把偏差复现到最后一位小数。现在删掉 `u` 这一列。能跑的只剩短回归，它给出的 3.5 带着很小的标准误，没有任何警告。公式依然成立，但它的两个因子都未知。敏感性分析就是在公式的输入缺失时仍然能做的事：代入一些数值，看看结果如何，然后争论哪些数值可信。
+
+### 两项藏着东西的分析
+
+下面是两项真实的分析，每一项都简化为单个回归，以便本章的工具可以直接应用。对于 NHEFS，我们使用[第 10 章](10-target-trial.qmd)的九个协变量，以及相同的平方项和指示变量。在那里，按戒烟概率的倒数加权得到 3.44 千克。
+
+```{python}
+#| label: nhefs
+nhefs = sp.load_dataset("nhefs")
+nh = nhefs[nhefs.wt82_71.notna()].reset_index(drop=True)
+for v in ["age", "wt71", "smokeintensity", "smokeyrs"]:
+    nh[v + "_sq"] = nh[v] ** 2
+covariates = ["sex", "race", "age", "age_sq", "wt71", "wt71_sq",
+              "smokeintensity", "smokeintensity_sq", "smokeyrs", "smokeyrs_sq"]
+families = {"sex": ["sex"], "race": ["race"], "age": ["age", "age_sq"],
+            "weight in 1971": ["wt71", "wt71_sq"],
+            "cigarettes a day": ["smokeintensity", "smokeintensity_sq"],
+            "years smoked": ["smokeyrs", "smokeyrs_sq"]}
+for v in ["education", "exercise", "active"]:
+    dummies = pd.get_dummies(nh[v].astype(int), prefix=v, drop_first=True).astype(int)
+    nh = pd.concat([nh, dummies], axis=1)
+    covariates += list(dummies.columns)
+    families[v] = list(dummies.columns)
+
+nh_fit = sp.regress("wt82_71 ~ qsmk + " + " + ".join(covariates), nh[["wt82_71", "qsmk"] + covariates])
+b_nh, se_nh = nh_fit.params["qsmk"], nh_fit.std_errors["qsmk"]
+print(f"NHEFS：{len(nh):,} 名吸烟者；戒烟与体重变化（千克）：{b_nh:.2f}（标准误 {se_nh:.2f}，"
+      f"95% 区间 {b_nh - 1.96 * se_nh:.2f} 至 {b_nh + 1.96 * se_nh:.2f}）")
+```
+
+对于 NSW，我们按照[第 13 章](13-experimental-benchmark.qmd)的做法，从真实的 `lalonde_panel` 文件重建样本：Dehejia-Wahba 样本中的 185 名受训男性和 260 名随机对照，以及 2,490 名 PSID 受访者。
+
+```{python}
+#| label: nsw
+panel = sp.load_dataset("lalonde_panel")
+earnings = (panel.pivot(index="id", columns="year", values="re")
+            .rename(columns={1975: "re75", 1978: "re78"}))
+people = panel[panel.year == 1975].drop(columns=["year", "re"]).merge(earnings, on="id")
+dw = people[(people["sample"] == 1) & (people.dwincl == 1)].copy()
+dw["treat"] = dw.treated.astype(int)
+trained, controls = dw[dw.treat == 1], dw[dw.treat == 0]
+psid = people[people["sample"] == 3].assign(treat=0)
+t_psid = pd.concat([trained, psid]).reset_index(drop=True)
+
+covs = ["age", "educ", "black", "hisp", "married", "nodegree", "re74", "re75"]
+formula_all = "re78 ~ treat + " + " + ".join(covs)
+exp_t = sp.ttest(dw, "re78", by="treat", unequal=True, reverse=True)
+psid_fit = sp.regress(formula_all, t_psid)
+placebo_fit = sp.regress(formula_all, pd.concat([controls.assign(treat=1), psid]))
+
+print(f"是否为模拟数据：{panel.attrs['simulated']}")
+print(f"实验，受训者减随机对照：{exp_t.estimate:,.0f}（标准误 {exp_t.se:,.0f}）")
+print(f"受训者对 PSID，八个协变量：{psid_fit.params['treat']:,.0f}"
+      f"（标准误 {psid_fit.std_errors['treat']:,.0f}）")
+print(f"随机对照对 PSID，同一模型：{placebo_fit.params['treat']:,.0f}"
+      f"（标准误 {placebo_fit.std_errors['treat']:,.0f}）")
+```
+
+受训工人对 PSID 受访者的回归给出 752 美元，即[第 13 章](13-experimental-benchmark.qmd)中的数字。这里的标准误是经典标准误 915，因为下面的公式都建立在它之上；那里使用的稳健标准误是 785。实验给出 1,794。第三行是任何普通研究都没有的测量。随机对照没有接受培训，所以同一个回归为他们找到的“效应”纯粹是隐藏偏差：约负 1,160 美元，标准误 830。这个回归把项目效应低估了大约一千美元，而这个数字本身也有几百美元的不确定性。
+
+所以，关于 PSID 分析，我们知道三件其作者不会知道的事：估计值有偏，偏差为负，而且偏差比估计值本身还大。我们会不断追问：每种工具能发现这三件事中的哪几件。
+
+## 混杂因素要多强？sp.sensemakr
+
+### 从系数到方差份额
+
+乘积 $\gamma\delta$ 不便于讨论。它的两个因子是一个没有人见过的变量的系数，单位也无人知晓。@cinelli2020making 用不需要单位的量重写了同一个偏差：缺失变量能解释处理变异中的多少、结果变异中的多少。
+
+**偏 R²**（partial R²）是再加入一个变量后它所解释的剩余变异的份额。把结果对处理和 `x` 回归，会剩下一些残差变异。加入 `u`，残差平方和下降，下降的比例就是 `u` 与结果的偏 R²，记为 $R^2_{Y\sim U\mid D,X}$。`u` 与处理的偏 R² $R^2_{D\sim U\mid X}$ 是处理对 `x` 回归时的同一个量。无论 `u` 的单位是什么，两者都在 0 和 1 之间。在模拟中我们有 `u`，所以可以把它们算出来。
+
+```{python}
+#| label: partial-r2
+ssr_d_short, ssr_d_long = ols(chose, x)[1], ols(chose, x, u)[1]
+ssr_y_short, ssr_y_long = ols(y_chose, chose, x)[1], ols(y_chose, chose, x, u)[1]
+r2_d = 1 - ssr_d_long / ssr_d_short          # 给定 x 时 u 与处理
+r2_y = 1 - ssr_y_long / ssr_y_short          # 给定处理和 x 时 u 与结果
+
+df_short = n - 3
+se_short = np.sqrt(ssr_y_short / df_short / ssr_d_short)
+
+def ovb(r2_d, r2_y, se, df):
+    """具有这两个偏 R² 的混杂因素造成的偏差大小。"""
+    return se * np.sqrt(df) * np.sqrt(r2_y * r2_d / (1 - r2_d))
+
+print(f"u 解释了处理残差变异的 {r2_d:.3f}，"
+      f"结果残差变异的 {r2_y:.3f}")
+print(f"公式给出的偏差：{ovb(r2_d, r2_y, se_short, df_short):.3f}   "
+      f"实际偏差：{tau_short - tau_long:.3f}")
+```
+
+函数 `ovb` 就是这个公式：
+
+$$
+\bigl|\widehat{\text{bias}}\bigr| \;=\; \widehat{\text{se}}(\hat\tau_{\text{short}}) \,\sqrt{\text{df}}\;
+\sqrt{\frac{R^2_{Y\sim U\mid D,X}\; R^2_{D\sim U\mid X}}{1 - R^2_{D\sim U\mid X}}} .
+$$
+
+用语言来读：取短回归给出的标准误和自由度，乘以一个因子；缺失变量解释的结果份额和处理份额越大，这个因子就越大。它与前面是同一个乘积，结果份额占据 $\gamma$ 的位置，处理份额占据 $\delta$ 的位置。这里没有任何近似：公式把模拟中的偏差复现到小数点后三位。等号右边的一切都由短回归给出，只有两个偏 R² 除外，而它们正是需要争论的两件事。
+
+### 稳健性值
+
+有两个未知量，就有一条能把估计值抹掉的混杂因素曲线。曲线上的一个点可以概括整条曲线：对处理和结果解释*相同*份额的混杂因素。这个份额就是**稳健性值**（robustness value），记为 RV。令 $f = |t| / \sqrt{\text{df}}$，其中 $t$ 是估计值的 t 统计量，则
+
+$$
+\text{RV} = \tfrac12\left(\sqrt{f^4 + 4f^2} - f^2\right).
+$$
+
+它只通过 $t$ 和自由度依赖于回归。一个对处理和结果的解释都少于 RV 的混杂因素，不能把估计值降到零；对两者的解释都多于 RV 的，则可以。第二个数 $\text{RV}_\alpha$ 对置信区间做同样的事。
+
+::: {.callout-note title="直观理解"}
+稳健性值用隐藏变量唯一拥有的货币来衡量估计值离零有多远：被解释的变异。它和 t 统计量一样，是估计值的一种性质。它说明需要多少混杂，却无法说明实际有多少混杂。
+:::
+
+### 戒烟：带基准的 sp.sensemakr
+
+```{python}
+#| label: sensemakr-nhefs
+sens = sp.sensemakr(nh, y="wt82_71", treat="qsmk", controls=covariates,
+                    benchmark=families, kd=[1, 2, 3])
+print(f"估计值 {sens['beta_treat']:.3f}，标准误 {sens['se_treat']:.3f}，"
+      f"t {sens['t_treat']:.2f}，自由度 {sens['df_resid']}")
+print(f"稳健性值 {sens['rv_q']:.3f}；对置信区间为 {sens['rv_qa']:.3f}")
+
+t_nh, df_nh = sens["t_treat"], sens["df_resid"]
+f2 = t_nh ** 2 / df_nh
+print(f"手工计算的稳健性值：{0.5 * (np.sqrt(f2 ** 2 + 4 * f2) - f2):.3f}")
+```
+
+一个未测得的混杂因素必须解释戒烟残差变异的 18% 和体重变化残差变异的 18%，才能把 3.46 千克降到零；各解释 14%，就能使区间触及零。
+
+18% 本身意义不大。测得的协变量提供了一把尺子。`sp.sensemakr` 对每个**基准协变量**（benchmark covariate）计算它对处理和结果解释了多少，以及如果缺失的混杂因素与它一样强、强两倍或强三倍，估计值会变成多少。我们按族传入协变量，这样年龄及其平方算作一个基准。
+
+```{python}
+#| label: sensemakr-benchmarks
+bench = sens["benchmark_table"]
+show = bench[bench.kd == 1].set_index("variable")[
+    ["r2dz_x", "r2yz_dx", "adjusted_estimate", "adjusted_lower_CI"]]
+show.sort_values("adjusted_estimate").round(3)
+```
+
+前两列是一个与该协变量“一样强”的混杂因素所具有的两个偏 R²，第三列是去除它所造成的偏差之后的估计值。年龄最强。一个像年龄那样的混杂因素会解释戒烟的 1.4% 和体重变化的 3.5%，估计值会从 3.46 降到 3.09。其他协变量都不会使它移动超过 0.15 千克。这张表可以用公式核对：
+
+```{python}
+#| label: sensemakr-by-hand
+age1 = bench[(bench.variable == "age") & (bench.kd == 1)].iloc[0]
+age3 = bench[(bench.variable == "age") & (bench.kd == 3)].iloc[0]
+for row in (age1, age3):
+    by_hand = sens["beta_treat"] - ovb(row.r2dz_x, row.r2yz_dx, sens["se_treat"], df_nh)
+    print(f"{row.kd:.0f} 倍年龄：sensemakr {row.adjusted_estimate:.3f}，手工计算 {by_hand:.3f}，"
+          f"区间下端 {row.adjusted_lower_CI:.2f}")
+```
+
+一个与处理和结果的关联同时达到年龄三倍强度的混杂因素，仍会留下 2.3 千克，区间从 1.5 开始。18% 的稳健性值是年龄所占戒烟份额的十三倍，是它所占体重变化份额的五倍。
+
+@fig-zh-sens-contour-nhefs 把这一切放进一张图。平面上的每个点都是一个假想的混杂因素，等高线给出剩下的估计值。
+
+```{python}
+#| label: fig-zh-sens-contour-nhefs
+#| fig-cap: "戒烟与体重增加：调整一个具有给定偏 R² 的混杂因素之后剩下的估计值。粗线表示估计值为零。绿点是强度为年龄一倍、两倍和三倍的混杂因素，以及与其他协变量强度相同的混杂因素。"
+#| fig-alt: "一幅等高线图，横轴是混杂因素与处理的偏 R²，从 0 到 0.3，纵轴是与结果的偏 R²，从 0 到 0.4。标为 2 和 1 的等高线从左上弯向右下，标为 0 的粗线离原点最远。零线上横纵坐标均为 0.18 处的菱形标出稳健性值。绿点靠近原点，最远的是三倍年龄，约在 0.04 和 0.10 处，远在等高线 2 之内。"
+#| fig-height: 4
+def contour_panel(ax, est, se, df, lines, xs):
+    """使估计值等于 `lines` 中各值的混杂因素曲线（{估计值: 其标签的 x 位置}）。"""
+    for k, (value, at) in enumerate(lines.items()):
+        need = ((value - est) / (se * np.sqrt(df))) ** 2      # 所需的 R2y * R2d / (1 - R2d)
+        colour = INK if k == 0 else MUTED
+        ax.plot(xs, need * (1 - xs) / xs, color=colour, lw=2 if k == 0 else 0.9)
+        ax.text(at, need * (1 - at) / at, f"{value:,.0f}", fontsize=8.5, color=colour, ha="center",
+                va="center", bbox=dict(facecolor="white", edgecolor="none", pad=1.5))
+    ax.set_xlabel("被解释的处理变异份额")
+
+fig, ax = plt.subplots(figsize=(7, 4))
+contour_panel(ax, sens["beta_treat"], sens["se_treat"], df_nh, {0: 0.11, 1: 0.2, 2: 0.2},
+              np.linspace(0.001, 0.3, 300))
+ax.set_xlim(0, 0.3)
+ax.set_ylim(0, 0.4)
+for _, row in bench[(bench.variable == "age") | (bench.kd == 1)].iterrows():
+    ax.scatter(row.r2dz_x, row.r2yz_dx, color=GREEN, s=24, zorder=3)
+ax.annotate("3 倍年龄", (age3.r2dz_x, age3.r2yz_dx), xytext=(6, 2), textcoords="offset points",
+            color=GREEN, fontsize=8.5)
+ax.annotate("年龄", (age1.r2dz_x, age1.r2yz_dx), xytext=(6, -3), textcoords="offset points",
+            color=GREEN, fontsize=8.5)
+ax.scatter(sens["rv_q"], sens["rv_q"], marker="D", color=INK, s=38, zorder=3)
+ax.annotate("稳健性值", (sens["rv_q"], sens["rv_q"]), xytext=(8, 4),
+            textcoords="offset points", fontsize=8.5, color=INK)
+ax.set_ylabel("被解释的体重变化\n残差变异份额")
+fig.tight_layout()
+plt.show()
+```
+
+测得的协变量都挤在左下角，离粗线很远。要推翻这一结果，某个未测得的变量与戒烟和体重变化的关联，必须远远强于年龄、性别、基线体重或吸烟史。读者可以用专业知识对此提出异议，而这正是要点所在：问题已经从“是否存在未观测混杂？”（答案永远是肯定的）变成了“是否存在这么强的混杂因素？”。
+
+```{python}
+#| label: ojs-sensemakr
+#| echo: false
+nsw_sens = sp.sensemakr(t_psid, y="re78", treat="treat", controls=covs, kd=[1, 2, 3])
+nsw_bench = nsw_sens["benchmark_table"]
+
+def widget_case(s, table, unit, digits, domain, truth, pick):
+    rows = table[(table.kd == 1) & table.variable.isin(pick)]
+    return {"est": float(s["beta_treat"]), "se": float(s["se_treat"]), "df": int(s["df_resid"]),
+            "unit": unit, "digits": digits, "domain": domain, "truth": truth,
+            "bench": [{"name": pick[r.variable], "r2d": float(r.r2dz_x), "r2y": float(r.r2yz_dx)}
+                      for r in rows.itertuples()]}
+
+ojs_define(sm_cases={
+    "戒烟与体重增加（NHEFS）": widget_case(
+        sens, bench, "千克", 2, [-3, 8], None,
+        {"age": "年龄", "cigarettes a day": "每日吸烟量"}),
+    "职业培训对 PSID（NSW）": widget_case(
+        nsw_sens, nsw_bench, "美元", 0, [-5000, 5000], float(exp_t.estimate),
+        {"re75": "1975 年收入", "re74": "1974 年收入", "married": "已婚"}),
+})
+```
+
+::: {.interactive}
+**动手试试：设计你自己的混杂因素。** 滑块设定缺失的混杂因素解释处理和结果残差变异的多少份额，橙点就是这个混杂因素。曲线是造成相当于估计值 50%、100% 和 150% 的偏差的混杂因素。绿点是与所标协变量一样强的混杂因素。下方的条形显示剩下的估计值和区间。初始位置是三倍年龄，即上面核对的最后一行。
+
+把两个滑块都拖到稳健性值 0.18，估计值就到达零。然后把结果滑块设为最大值，看看处理份额要多小仍然足够。切换到 NSW 分析，并选择“远离零”：敏感性分析无从知道偏差的方向，而在那里，实验表明偏差是向上的。
+
+```{ojs}
+//| echo: false
+viewof sm_case = Inputs.radio(Object.keys(sm_cases), {value: Object.keys(sm_cases)[0], label: "分析"})
+viewof sm_r2d = Inputs.range([0, 0.3], {value: 0.041, step: 0.001, label: "被解释的处理份额"})
+viewof sm_r2y = Inputs.range([0, 0.6], {value: 0.104, step: 0.002, label: "被解释的结果份额"})
+viewof sm_dir = Inputs.radio(["趋向零", "远离零"], {value: "趋向零", label: "偏差使估计值"})
+```
+
+```{ojs}
+//| echo: false
+sm_c = sm_cases[sm_case]
+sm_bias = sm_c.se * Math.sqrt(sm_c.df) * Math.sqrt(sm_r2y * sm_r2d / (1 - sm_r2d))
+sm_adj = sm_c.est + (sm_dir === "趋向零" ? -1 : 1) * Math.sign(sm_c.est) * sm_bias
+sm_se = sm_c.se * Math.sqrt((1 - sm_r2y) / (1 - sm_r2d)) * Math.sqrt(sm_c.df / (sm_c.df - 1))
+sm_lines = [0.5, 1, 1.5].flatMap(f => d3.range(0.002, 0.3001, 0.002).map(r => ({
+  f, r2d: r, r2y: (f * sm_c.est) ** 2 / (sm_c.se ** 2 * sm_c.df) * (1 - r) / r
+})).filter(d => d.r2y <= 0.6))
+sm_fmt = v => v.toLocaleString("en-US", {minimumFractionDigits: sm_c.digits, maximumFractionDigits: sm_c.digits})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  marginRight: 30,
+  x: {domain: [0, 0.3], label: "被解释的处理残差变异份额"},
+  y: {domain: [0, 0.6], label: "被解释的结果残差变异份额"},
+  marks: [
+    Plot.line(sm_lines, {x: "r2d", y: "r2y", z: "f", stroke: MUTED, strokeWidth: d => d.f === 1 ? 2.6 : 1, clip: true}),
+    Plot.text(sm_lines.filter((d, i) => i === sm_lines.length - 1 || sm_lines[i + 1].f !== d.f),
+      {x: "r2d", y: "r2y", text: d => `${100 * d.f}%`, dy: -8, dx: -6, fill: MUTED}),
+    Plot.dot(sm_c.bench, {x: "r2d", y: "r2y", fill: GREEN, r: 4}),
+    Plot.text(sm_c.bench, {x: "r2d", y: "r2y", text: "name", fill: GREEN, dx: 8, textAnchor: "start"}),
+    Plot.dot([{x: sm_r2d, y: sm_r2y}], {x: "x", y: "y", r: 7, fill: ORANGE, stroke: "white"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 110,
+  marginLeft: 50,
+  marginRight: 30,
+  x: {domain: sm_c.domain, label: `估计值（${sm_c.unit}）`},
+  y: {domain: ["原始", "加入混杂因素后"], label: null, axis: null},
+  marks: [
+    Plot.ruleX([0]),
+    sm_c.truth === null ? null : Plot.ruleX([sm_c.truth], {stroke: BLUE, strokeWidth: 2}),
+    sm_c.truth === null ? null : Plot.text([sm_c.truth], {x: d => d, frameAnchor: "top", dx: 5, textAnchor: "start", fill: BLUE, text: () => "实验"}),
+    Plot.ruleY([{y: "原始", lo: sm_c.est - 1.96 * sm_c.se, hi: sm_c.est + 1.96 * sm_c.se}], {y: "y", x1: "lo", x2: "hi", stroke: MUTED, strokeWidth: 2}),
+    Plot.dot([{y: "原始", x: sm_c.est}], {x: "x", y: "y", r: 5, fill: MUTED}),
+    Plot.ruleY([{y: "加入混杂因素后", lo: sm_adj - 1.96 * sm_se, hi: sm_adj + 1.96 * sm_se}], {y: "y", x1: "lo", x2: "hi", stroke: ORANGE, strokeWidth: 2, clip: true}),
+    Plot.dot([{y: "加入混杂因素后", x: sm_adj}], {x: "x", y: "y", r: 6, fill: ORANGE, clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>原始估计值</small><b>${sm_fmt(sm_c.est)}</b></div>
+<div><small>该混杂因素造成的偏差</small><b>${sm_fmt(sm_bias)}</b></div>
+<div><small>剩下的估计值</small><b style="color:${ORANGE}">${sm_fmt(sm_adj)}</b></div>
+<div><small>95% 区间</small><b>${sm_fmt(sm_adj - 1.96 * sm_se)} 至 ${sm_fmt(sm_adj + 1.96 * sm_se)}</b></div>
+</div>`
+```
+:::
+
+### 职业培训：工具与实验的对照
+
+对 PSID 回归做同样的分析，而这里我们知道隐藏了什么。
+
+```{python}
+#| label: sensemakr-nsw
+print(f"估计值 {nsw_sens['beta_treat']:,.0f}，t {nsw_sens['t_treat']:.2f}，"
+      f"稳健性值 {nsw_sens['rv_q']:.3f}，判定 {nsw_sens['robustness']}")
+nsw_show = nsw_bench[nsw_bench.variable.isin(["re75", "re74", "married"]) & (nsw_bench.kd <= 2)]
+nsw_show.set_index(["variable", "kd"])[["r2dz_x", "r2yz_dx", "adjusted_estimate"]].round(4)
+```
+
+稳健性值是 1.6%，StatsPAI 的判定是“fragile”（脆弱）。这个判定正确，但信息不多，因为在设想任何混杂因素之前，估计值离零就不到一个标准误。基准行说明的更多。1975 年的收入是 1978 年收入迄今最强的预测变量：一个像它那样的混杂因素会解释结果的 16%。它会使估计值移动约 1,020 美元，从 752 变为负 266。
+
+现在与实验的发现相比较。相对于实验估计值，隐藏偏差约为 1,040 美元；用随机对照直接测量，约为 1,160 美元。**真实存在的偏差，恰好是再有一个与 1975 年收入一样强的变量所能造成的偏差。**那就是回归中已有的那类变量再多一个，例如入组前几个月的收入。设定错误的调整同样算数：回归对收入是线性的，它所缺少的弯曲项与其他任何遗漏变量没有两样。
+
+@fig-zh-sens-contour-nsw 加入了方向问题。本节每一种工具的默认设定，都是把估计值拉向零的混杂因素，即左图。真实的偏差推向另一边：由于协变量遗漏了某些原因，受训者看起来比可比的 PSID 受访者更差，所以真实值高于估计值。公式给出偏差的大小，却对其符号保持沉默；符号必须来自一个关于谁会选择接受处理的论证。
+
+```{python}
+#| label: fig-zh-sens-contour-nsw
+#| fig-cap: "职业培训对 PSID：如果缺失的混杂因素把 752 美元的回归估计值往下拉（左）或往上推（右），剩下的估计值是多少。两个坐标轴都是对数刻度。粗线分别表示估计值为零和实验估计值 1,794。绿点是与三个测得协变量一样强的混杂因素。"
+#| fig-alt: "两幅对数刻度的图：横轴是混杂因素与处理的偏 R²，从 0.001 到 0.5，纵轴是与 1978 年收入的偏 R²，从 0.001 到 1。每幅图有三条平行的下降直线。左图中粗线标为 0，细线标为负 2,000 和负 5,000。右图中粗线标为 1,794，细线标为 4,000 和 7,000。两幅图中，1975 年收入（约 0.003 和 0.16）和婚姻（约 0.126 和 0.002）的绿点都落在粗线上或刚刚越过粗线，1974 年收入的点则在粗线以内。"
+#| fig-height: 3.6
+fig, axes = plt.subplots(1, 2, figsize=(7, 3.6), sharey=True)
+nsw_est, nsw_se, nsw_df = nsw_sens["beta_treat"], nsw_sens["se_treat"], nsw_sens["df_resid"]
+xs = np.geomspace(0.001, 0.5, 300)
+contour_panel(axes[0], nsw_est, nsw_se, nsw_df, {0: 0.02, -2000: 0.05, -5000: 0.12}, xs)
+contour_panel(axes[1], nsw_est, nsw_se, nsw_df, {round(exp_t.estimate): 0.02, 4000: 0.05, 7000: 0.12}, xs)
+names = {"re75": "1975 年收入", "re74": "1974 年收入", "married": "已婚"}
+for ax in axes:
+    for r in nsw_bench[(nsw_bench.kd == 1) & nsw_bench.variable.isin(names)].itertuples():
+        ax.scatter(r.r2dz_x, r.r2yz_dx, color=GREEN, s=26, zorder=3)
+        ax.annotate(names[r.variable], (r.r2dz_x, r.r2yz_dx), xytext=(6, 5),
+                    textcoords="offset points", color=GREEN, fontsize=8.5)
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xlim(0.001, 0.5)
+    ax.set_ylim(0.001, 1)
+    ax.set_xticks([0.001, 0.01, 0.1], ["0.001", "0.01", "0.1"])
+axes[0].set_yticks([0.001, 0.01, 0.1, 1], ["0.001", "0.01", "0.1", "1"])
+axes[0].set_title("混杂因素把估计值往下拉", loc="left", fontsize=10, color=INK)
+axes[1].set_title("混杂因素把估计值往上推", loc="left", fontsize=10, color=INK)
+axes[0].set_ylabel("被解释的 1978 年收入\n残差变异份额")
+fig.tight_layout()
+plt.show()
+```
+
+### Oster 界：从系数如何移动出发推理
+
+经济学家更常遇到同一思路的另一个版本。@oster2019unobservable 在 @altonji2005selection 的基础上，从加入测得控制变量时发生了什么出发进行推理。如果控制变量使系数移动了很多，而 R² 只上升了一点，那么未测得的变量就有余地使它进一步移动。两个假设把这一点变成一个数字。
+
+- **$R_{\max}$** 是假如所有相关变量都在回归中时回归会有的 R²。当结果包含测量误差或纯粹的偶然性时，它小于 1。Oster 建议取含控制变量回归的 R² 的 1.3 倍，这也是 `sp.oster_bounds` 的默认值。
+- **$\delta$** 是不可观测变量上的选择与可观测变量上的选择之比：未测得变量与处理的关联，相对于测得变量有多强。$\delta = 1$ 表示“一样强”。这称为比例选择（proportional selection）。
+
+作为一阶近似，调整后的系数沿着控制变量开启的移动继续前进，幅度与尚待获得的 R² 成正比：
+
+$$
+\beta^{*} \approx \tilde\beta - \delta\,(\mathring\beta - \tilde\beta)\,
+\frac{R_{\max} - \tilde R^2}{\tilde R^2 - \mathring R^2},
+$$
+
+其中圆圈标记不含控制变量的回归，波浪号标记含控制变量的回归。`sp.oster_bounds` 求解精确版本，即一个三次方程，与 Stata 的 `psacalc` 一样。
+
+```{python}
+#| label: oster
+def oster_row(result):
+    approx = result["beta_long"] - (result["beta_short"] - result["beta_long"]) * (
+        result["r_max"] - result["r2_long"]) / (result["r2_long"] - result["r2_short"])
+    return {"无控制变量": result["beta_short"], "R2（无控制变量）": result["r2_short"],
+            "有控制变量": result["beta_long"], "R2（有控制变量）": result["r2_long"],
+            "R max": result["r_max"], "beta*，delta = 1": result["beta_adjusted"],
+            "按近似公式": approx, "使估计值为零的 delta": result["delta_star"]}
+
+oster_nh = sp.oster_bounds(nh, y="wt82_71", treat="qsmk", controls=covariates)
+oster_nsw = sp.oster_bounds(t_psid, y="re78", treat="treat", controls=covs)
+pd.DataFrame({"NHEFS": oster_row(oster_nh), "NSW 对 PSID": oster_row(oster_nsw)}).round(3)
+```
+
+在 NHEFS 中，控制变量使估计值*上升*，从 2.54 升到 3.46。因此，比例选择意味着未测得的变量会使它再次上升，升到 3.80；$\delta$ 在 0 到 1 之间时，估计值的集合是 3.46 至 3.80。使估计值为零的 $\delta$ 为负，约为负 7：不可观测变量必须朝与可观测变量相反的方向选择，强度还要是后者的七倍。要读符号。`sp.oster_bounds` 的解释字符串使用的是 $\delta$ 的绝对值：对于 NSW，使估计值为零的 $\delta$ 是负 0.11，它说“sensitive”（敏感），而同一对象的 `robust` 标志却是 `True`。遵循 Oster 规则的是这个标志。
+
+对于 NSW，可以给这个工具打分。控制变量使系数从负 15,205 移到 752，同时 R² 从 0.06 升到 0.59。在 $\delta = 1$ 时，这一方法把这段攀升延续到约 8,000 美元。
+
+```{python}
+#| label: fig-zh-sens-oster
+#| fig-cap: "随着假定的不可观测变量选择与可观测变量选择之比上升，NSW 对 PSID 回归的 Oster 调整系数，分别对应最大 R² 的两个取值。阴影带是实验的 95% 区间。"
+#| fig-alt: "两条随 delta 从 0 到 1 而上升的线。两条线在 delta 为零时都从 752 美元出发。最大 R² 为回归 R² 的 1.3 倍的那条线在 delta 为一时达到约 8,000，最大 R² 为一的那条线达到约 19,600。一条从 474 到 3,115 的水平阴影带及其中 1,794 处的直线，分别在 delta 约 0.15 处被较低的线穿过，在 0.06 附近被较高的线穿过。"
+#| fig-height: 3.4
+deltas = np.linspace(0, 1, 21)
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.axhspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.axhline(exp_t.estimate, color=BLUE, lw=1)
+with sp.silence("specification_search"):          # 一个回归，许多假定的 delta
+    for r_max, colour, name in ((None, ORANGE, "R max = 1.3 × R²"), (1.0, PURPLE, "R max = 1")):
+        path = [sp.oster_bounds(t_psid, y="re78", treat="treat", controls=covs,
+                                r_max=r_max, delta=d)["beta_adjusted"] for d in deltas]
+        ax.plot(deltas, path, color=colour, lw=2)
+        ax.text(1.01, path[-1], name, color=colour, fontsize=8.5, va="center")
+    delta_truth = sp.oster_bounds(t_psid, y="re78", treat="treat", controls=covs,
+                                  delta=0.154)["beta_adjusted"]
+ax.text(0.99, exp_t.ci[1] + 300, "实验区间", color=BLUE, fontsize=8.5, ha="right")
+ax.set_xlim(0, 1.27)
+ax.set_xticks(np.arange(0, 1.01, 0.2))
+ax.set_xlabel("δ：不可观测变量上的选择相对于可观测变量上的选择")
+ax.set_ylabel("调整后的系数（美元）")
+ax.yaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+print(f"delta = 0.154、R max = 1.3 x R² 时的调整系数：{delta_truth:,.0f}")
+```
+
+这一次方向是对的：这一方法说真实值在 752 之上，事实也是如此。大小却不对。实验估计值对应的 $\delta$ 约为 0.15，而 $\delta = 1$ 超出它 6,000 多美元。项目开始前两年的收入，是人们所能期望的后来收入的最佳预测变量，所以剩下未测得的部分，远不如已测得的部分重要。这正是 Oster 本人把 $\delta = 1$ 视为上界的理由：研究者会先挑选最重要的控制变量。从 752 到 8,027 的区间包含真实值，宽度却接近实验区间的三倍。
+
+@fig-zh-sens-benchmark 汇总了本节。它就是[第 13 章](13-experimental-benchmark.qmd)的基准图，只是在回归估计值下方画出了敏感性范围。
+
+```{python}
+#| label: fig-zh-sens-benchmark
+#| fig-cap: "带敏感性范围的 NSW 基准。带细线的点是估计值及其 95% 区间。粗条是在假定的未观测混杂强度下，PSID 回归估计值的范围。阴影带是实验的区间。"
+#| fig-alt: "一幅点图，五行，美元刻度从负 2,500 到 8,500。实验的均值之差是 1,794 处的一个点，区间从 474 到 3,115，这个区间也画成阴影带。PSID 回归是 752 处的一个点，区间约从负 1,040 到 2,550。其下有三根粗条：一根约从负 270 到 1,770，对应在任一方向上与 1975 年收入一样强的混杂因素；一根约从负 1,290 到 2,790，对应强两倍的混杂因素；一根从 752 到 8,027，对应 Oster 界。"
+#| fig-height: 3
+b1, b2 = (nsw_est - nsw_bench[(nsw_bench.variable == "re75") & (nsw_bench.kd == k)]
+          .adjusted_estimate.iloc[0] for k in (1, 2))
+ranges = [("与 1975 年收入一样强的混杂因素，\n任一方向", nsw_est - b1, nsw_est + b1),
+          ("强两倍", nsw_est - b2, nsw_est + b2),
+          ("Oster：delta 从 0 到 1，R max = 1.3 × R²", *oster_nsw["identified_set"])]
+
+fig, ax = plt.subplots(figsize=(7, 3))
+ax.axvspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.axvline(exp_t.estimate, color=BLUE, lw=1)
+ax.axvline(0, color="#bbbbbb", lw=0.8)
+ax.plot(exp_t.ci, [4, 4], color=BLUE, lw=1.6)
+ax.scatter(exp_t.estimate, 4, color=BLUE, s=34, zorder=3)
+ax.plot([nsw_est - 1.96 * nsw_se, nsw_est + 1.96 * nsw_se], [3, 3], color=GREEN, lw=1.6)
+ax.scatter(nsw_est, 3, color=GREEN, s=34, zorder=3)
+for y, (_, lo, hi) in zip((2, 1, 0), ranges):
+    ax.plot([lo, hi], [y, y], color=GREEN, lw=7, alpha=0.45, solid_capstyle="butt")
+ax.set_yticks(range(5), [r[0] for r in ranges][::-1] + ["PSID：回归，八个协变量",
+                                                         "实验：均值之差"])
+ax.tick_params(axis="y", length=0, labelcolor=INK, labelsize=8.5)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.6, 4.5)
+ax.set_xlabel("对 1978 年收入的效应（美元）")
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+print(f"与 1975 年收入一样强的混杂因素造成的偏差：{b1:,.0f}；强两倍：{b2:,.0f}")
+```
+
+如果一份报告写道：“752 美元；如果缺失了某个与 1975 年收入同样重要的变量，答案可能在负 270 到 1,770 之间的任何位置”，那么它就真实地描述了数据所能支持的结论。实验估计值落在这个范围的上沿，超出 24 美元。如果一份报告写的是“752 美元，标准误 915”，它描述的就只有抽样误差，而那是较小的问题。
+
+## E 值
+
+偏 R² 适用于连续结果的回归。流行病学使用二元结果和风险比，在那里最常用的概括是 @vanderweele2017sensitivity 的 **E 值**（E-value）。为了得到风险比，把结果变为二元：这个人是否增重 5 千克或更多？权重沿用[第 10 章](10-target-trial.qmd)的权重，所以两个风险对应的是协变量构成与全部 1,566 人相同的总体。
+
+```{python}
+#| label: risk-ratio
+nh["gain5"] = (nh.wt82_71 >= 5).astype(int)
+ps = sp.propensity_score(nh, treatment="qsmk", covariates=covariates)
+ipw = np.asarray(sp.ps_weights(ps, nh.qsmk, estimand="ATE", stabilize=True))
+quit_ = nh.qsmk.to_numpy() == 1
+
+risk1 = np.average(nh.gain5[quit_], weights=ipw[quit_])
+risk0 = np.average(nh.gain5[~quit_], weights=ipw[~quit_])
+loglin = sm.GLM(nh.gain5, sm.add_constant(nh[["qsmk"]]), family=sm.families.Poisson(),
+                freq_weights=ipw).fit(cov_type="HC0")
+rr = float(np.exp(loglin.params["qsmk"]))
+rr_lo, rr_hi = np.exp(loglin.conf_int().loc["qsmk"])
+print(f"增重 5 千克或更多的加权风险：戒烟为 {risk1:.3f}，未戒烟为 {risk0:.3f}")
+print(f"风险比 {rr:.2f}（95% 区间 {rr_lo:.2f} 至 {rr_hi:.2f}），风险差 {risk1 - risk0:.3f}")
+```
+
+戒烟者增重 5 千克的可能性是未戒烟者的 1.59 倍。区间来自带稳健标准误的加权对数线性回归，它把权重当作已知。
+
+### 手工计算
+
+假设根本没有效应，1.59 这个比值完全是一个未测得的二元混杂因素造成的。描述它需要两个数。$\text{RR}_{UD}$ 是它在戒烟者中比在继续吸烟者中常见多少倍。$\text{RR}_{UY}$ 是它使增重 5 千克的风险乘以多少倍。@ding2016sensitivity 证明，这样的混杂因素最多能把风险比放大到**界定因子**（bounding factor）
+
+$$
+B = \frac{\text{RR}_{UD}\,\text{RR}_{UY}}{\text{RR}_{UD} + \text{RR}_{UY} - 1}.
+$$
+
+一个 $\text{RR}_{UD} = 2$、$\text{RR}_{UY} = 3$ 的混杂因素最多能解释 $6/4 = 1.5$ 的比值，所以它无法解释 1.59（精确到三位小数是 1.595）。E 值回答的是：如果这两个数相等，它们要多大，$B$ 才能达到观测到的比值？令两者都为 $E$，解 $E^2/(2E-1) = \text{RR}$，得到
+
+$$
+E = \text{RR} + \sqrt{\text{RR}\,(\text{RR} - 1)} = 1.595 + \sqrt{1.595 \times 0.595} = 1.595 + 0.974 = 2.57 .
+$$
+
+```{python}
+#| label: evalue
+def e_value(ratio):
+    return ratio + np.sqrt(ratio * (ratio - 1))
+
+ev = sp.evalue(rr, ci=(rr_lo, rr_hi), measure="RR")
+print(f"手工计算：估计值为 {e_value(rr):.3f}，区间下限为 {e_value(rr_lo):.3f}")
+print(f"sp.evalue：{ev['evalue_estimate']:.3f} 和 {ev['evalue_ci']:.3f}")
+ev_cont = sp.evalue(nh_fit.params["qsmk"], se=nh_fit.std_errors["qsmk"], measure="OLS",
+                    sd=nh.wt82_71.std())
+print(f"对于 3.46 千克，换算为近似风险比 {ev_cont['rr_estimate']:.2f}："
+      f"{ev_cont['evalue_estimate']:.2f}")
+```
+
+要把这个比值解释掉，混杂因素需要在戒烟者中常见 2.57 倍，并使增重 5 千克的风险乘以 2.57。要把置信区间下限移到 1，两者都需要 2.13。对于连续结果，`sp.evalue` 先把标准化差值换算为近似风险比，所以它需要结果的标准差。
+
+### E 值没有告诉你什么
+
+有三件事，@fig-zh-sens-evalue 把它们展示出来。
+
+```{python}
+#| label: fig-zh-sens-evalue
+#| fig-cap: "左：能够解释掉风险比（实线）及其置信区间下限（虚线）的混杂因素关联组合；E 值是每条曲线与对角线的交点。绿点是一个二元混杂因素，它与戒烟和增重的关联强度与“年满 50 岁”相同。右：在戒烟没有效应时，一个处于 E 值强度的混杂因素所产生的风险比，按该混杂因素在戒烟者中的普遍程度画出。"
+#| fig-alt: "两幅图。左图：在两个坐标轴都从 1 到 8 的平面上，有两条双曲线状的曲线；实线在对角线上经过 2.57，虚线经过 2.13。一个约在 1.4 和 2.0 处的绿点位于两条曲线下方。右图：一条曲线从普遍程度为零时的 1 上升到普遍程度为一时的 1.59，1.59 处有一条水平点线，曲线只在右边缘与它相接；普遍程度为 0.5 时，曲线约为 1.37。"
+#| fig-height: 3.4
+old = (nh.age >= 50).to_numpy()
+age_ud = old[quit_].mean() / old[~quit_].mean()
+age_uy = max(nh.gain5[~old & arm].mean() / nh.gain5[old & arm].mean() for arm in (quit_, ~quit_))
+age_b = age_ud * age_uy / (age_ud + age_uy - 1)
+
+fig, axes = plt.subplots(1, 2, figsize=(7, 3.4))
+ax = axes[0]
+for ratio, style in ((rr, "-"), (rr_lo, "--")):
+    a = np.linspace(ratio + 0.01, 8, 400)
+    ax.plot(a, ratio * (a - 1) / (a - ratio), color=INK, lw=1.6, ls=style)
+    ax.scatter(e_value(ratio), e_value(ratio), color=INK, s=28, zorder=3)
+ax.plot([1, 8], [1, 8], color="#cccccc", lw=0.8, zorder=0)
+ax.annotate(f"E 值 {e_value(rr):.2f}", (e_value(rr), e_value(rr)), xytext=(8, 2),
+            textcoords="offset points", fontsize=8.5, color=INK)
+ax.scatter(age_ud, age_uy, color=GREEN, s=30, zorder=3)
+ax.annotate("年满\n50 岁", (age_ud, age_uy), xytext=(-6, -24), textcoords="offset points",
+            fontsize=8.5, color=GREEN)
+ax.set_xlim(1, 8)
+ax.set_ylim(1, 8)
+ax.set_xlabel("在戒烟者中常见多少倍")
+ax.set_ylabel("使风险乘以多少倍")
+
+ax = axes[1]
+E = e_value(rr)
+share = np.linspace(0, 1, 101)                     # 混杂因素在戒烟者中的普遍程度
+produced = (1 + (E - 1) * share) / (1 + (E - 1) * share / E)
+ax.plot(share, produced, color=ORANGE, lw=2)
+ax.axhline(rr, color=INK, lw=0.9, ls=":")
+ax.text(0.02, rr + 0.012, "观测到的风险比", fontsize=8.5, color=INK)
+ax.set_xlabel("戒烟者中具有该混杂因素的比例")
+ax.set_ylabel("无效应时它产生的风险比")
+ax.set_ylim(1, 1.7)
+fig.tight_layout()
+plt.show()
+print(f"年满 50 岁：在戒烟者中常见 {age_ud:.2f} 倍，与增重 5 千克的风险比为 "
+      f"{age_uy:.2f}，界定因子为 {age_b:.2f}")
+print(f"一个处于 E 值强度、在一半戒烟者中存在的混杂因素，产生的风险比为 {produced[50]:.2f}")
+```
+
+**它只是曲线上的一个点。**左图实线上的每一对数值都能把这个比值解释掉。只报告对角线上的那个点，就掩盖了上一节等高线图完整展示的那种取舍。
+
+**它是对混杂因素最有利的情形。**界定因子只在一种特定的世界中才能达到。在右图中，两种关联都等于 E 值的混杂因素，只有在每个戒烟者都具有它时，才会产生 1.59 的风险比。如果只在一半戒烟者中存在，它产生 1.37。“强度为 2.57 的混杂因素能解释这一结果”的意思是：一个这样的混杂因素，在对它最有利的配置下，能够解释。
+
+**它只是估计值的函数，别无其他。**E 值是把风险比代入一个公式的结果，正如稳健性值是把 t 统计量代入一个公式的结果。它不包含关于本研究中混杂的任何信息。2.57 算不算大，取决于基准。“年满 50 岁”是把最强的测得协变量一分为二得到的，它在戒烟者中常见 1.4 倍，与增重 5 千克的风险比为 2.0。它的界定因子是 1.18，所以一个像它那样的混杂因素能把 1.59 降到 1.35，但不能更低。事实上年龄的作用方向相反，因为年长者戒烟更多、增重更少，而 E 值同样不涉及方向。
+
+## 匹配研究的 Rosenbaum 界
+
+到目前为止的工具，都是通过混杂因素对模型的作用来描述它。Rosenbaum 的方法从观察研究所模仿的那项实验出发，追问它离那项实验可能有多远。
+
+### 手工计算八个匹配对
+
+把八名戒烟者各自与一名测得协变量相同的继续吸烟者匹配。如果这些对是一项配对实验，那么每一对中由谁戒烟就由抛硬币决定。在“戒烟对任何人的体重都没有作用”这一假设下，一对中的两个体重变化是固定的数字，硬币只决定哪一个带上“戒烟者”的标签。于是，在每一对中，戒烟者是增重较多的那一个的概率都是二分之一，且各对相互独立。这就是[第 5 章](05-randomized-experiments.qmd)的随机化推断，用的是最简单的统计量，即对数计数，称为符号检验（sign test）。
+
+假设在八对中有七对是戒烟者增重更多。在概率为二分之一时，八对中出现七对或更多的机会是 $(8 + 1)/2^8 = 9/256 = 0.035$。
+
+观察研究没有硬币。两个在测得协变量上看起来相同的人，可能因为某种未测得的原因而有不同的戒烟机会。@rosenbaum2002observational 用一个数来衡量这一点。**$\Gamma$** 是两个测得协变量相同的人之间，接受处理的优势（odds）所能相差的最大倍数。$\Gamma = 1$ 就是配对实验。$\Gamma = 2$ 意味着一对中的一个人可能因隐藏原因而有两倍于另一人的戒烟优势。
+
+在一对之内，如果优势至多相差 $\Gamma$ 倍，那么某个特定成员是接受处理者的概率至多为 $\Gamma/(1+\Gamma)$，至少为 $1/(1+\Gamma)$。对我们的发现最不利的情形是：隐藏变量总是偏向那个本来就会增重更多的成员。这时，戒烟者增重更多的对数不再服从概率为 $1/2$ 的二项分布，而是以概率为 $\Gamma/(1+\Gamma)$ 的二项分布为界。
+
+```{python}
+#| label: sign-by-hand
+for gamma in (1, 1.1, 1.5, 2):
+    p_plus = gamma / (1 + gamma)
+    print(f"Gamma {gamma:<3}：戒烟者是增重较多者的概率至多为 {p_plus:.3f}；  "
+          f"P(8 对中 7 对或更多) <= {stats.binom.sf(6, 8, p_plus):.3f}")
+```
+
+在 $\Gamma = 1$ 时，p 值是 0.035。在 $\Gamma = 1.5$ 时，它最大可以是 0.106。所以，只有当匹配的人在戒烟优势上相差不超过约 1.1 倍时，这八对才支持“戒烟导致体重增加”。敏感性分析就是这张上界列表，它的概括是使上界低于 0.05 的最大 $\Gamma$。
+
+### 403 个匹配对
+
+我们按估计的倾向得分，把 NHEFS 中的每名戒烟者与一名继续吸烟者匹配：戒烟者按得分从高到低排列，每人配给最近的、尚未被使用的继续吸烟者。[第 15 章](15-propensity-score.qmd)会认真讲解匹配，这里只是能产生匹配对的最朴素版本。
+
+```{python}
+#| label: pairs
+score = np.log(ps / (1 - ps)).to_numpy()
+free = ~quit_
+partner = {}
+for i in np.flatnonzero(quit_)[np.argsort(-score[quit_])]:
+    candidates = np.flatnonzero(free)
+    j = candidates[np.argmin(np.abs(score[candidates] - score[i]))]
+    free[j] = False
+    partner[i] = j
+
+pairs = pd.DataFrame({"quitter": list(partner), "smoker": list(partner.values())})
+change = nh.wt82_71.to_numpy()
+pairs["y_quit"], pairs["y_smoke"] = change[pairs.quitter], change[pairs.smoker]
+pairs["diff"] = pairs.y_quit - pairs.y_smoke
+print(f"{len(pairs)} 对；平均差值 {pairs['diff'].mean():.2f} 千克；"
+      f"戒烟者增重更多的有 {(pairs['diff'] > 0).sum()} 对，更少的有 {(pairs['diff'] < 0).sum()} 对")
+
+grid = np.round(np.arange(1, 2.01, 0.1), 1)
+rb_sign = sp.rosenbaum_bounds(pairs.y_quit, pairs.y_smoke, method="sign", gamma_grid=grid)
+rb_rank = sp.rosenbaum_bounds(pairs.y_quit, pairs.y_smoke, method="wilcoxon", gamma_grid=grid,
+                              estimates=True)
+by_hand = stats.binom.sf((pairs["diff"] > 0).sum() - 1, len(pairs), grid / (1 + grid))
+pd.DataFrame({"符号检验，手工计算": by_hand, "sp，符号检验": rb_sign.pvalue_upper,
+              "sp，符号秩检验": rb_rank.pvalue_upper,
+              "效应，下界": rb_rank.detail.hl_lower.to_numpy(),
+              "效应，上界": rb_rank.detail.hl_upper.to_numpy()},
+             index=pd.Index(grid, name="Gamma")).round(4)
+```
+
+匹配对内的平均差值是 3.48 千克，与回归估计值和加权估计值接近。在 403 对中，有 248 对是戒烟者增重更多。前两列与八对的计算相同，分别来自手工计算和 `sp.rosenbaum_bounds`，两者一致。符号检验的上界在 $\Gamma = 1.3$ 之前保持在 0.05 以下，到 1.4 时已经越过。
+
+第三列使用 Wilcoxon 符号秩统计量（signed-rank statistic），这是默认选项，它按每对差值绝对大小的秩为各对加权。它的上界一直到 $\Gamma = 1.7$ 都成立。同样的匹配对，同样的隐藏偏差，答案却不同：在这里，利用差值大小的检验比只利用其符号的检验更难被愚弄。答案同时取决于数据和检验统计量，所以统计量必须在查看数据之前选定。最后两列界定的是效应本身。在 $\Gamma = 1.5$ 时，戒烟带来的典型增重在 1.4 到 5.2 千克之间。
+
+```{python}
+#| label: fig-zh-sens-gamma
+#| fig-cap: "在 403 个匹配对中，随着允许的戒烟优势隐藏偏差增大，“戒烟没有效应”的单侧 p 值的上界。竖直点线是两个测得协变量的戒烟优势比。"
+#| fig-alt: "两条随 Gamma 从 1 到 2 而上升的曲线，0.05 处有一条水平线。橙色的符号检验曲线在 1.3 和 1.4 之间越过 0.05，在 Gamma 为 2 时达到 0.99。蓝色的符号秩曲线在刚过 1.7 时越过 0.05，在 Gamma 为 2 时达到 0.36。1.6 附近的竖直点线标注了测得的协变量。"
+#| fig-height: 3.2
+logit_fit = sm.Logit(nh.qsmk, sm.add_constant(
+    nh[["sex", "race", "age", "wt71", "smokeintensity", "smokeyrs"]].astype(float))).fit(disp=0)
+odds = {"男性对女性": float(np.exp(-logit_fit.params["sex"])),
+        "年长十岁": float(np.exp(10 * logit_fit.params["age"]))}
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.plot(grid, rb_sign.pvalue_upper, color=ORANGE, lw=2, marker="o", ms=3.5)
+ax.plot(grid, rb_rank.pvalue_upper, color=BLUE, lw=2, marker="o", ms=3.5)
+ax.axhline(0.05, color=INK, lw=0.9)
+ax.text(1.005, 0.07, "0.05", fontsize=8.5, color=INK)
+ax.text(1.49, 0.40, "符号检验", color=ORANGE, fontsize=9, ha="right")
+ax.text(1.78, 0.21, "符号秩检验", color=BLUE, fontsize=9, ha="right")
+for k, (name, value) in enumerate(odds.items()):
+    ax.axvline(value, color=GREEN, lw=1, ls=":")
+    ax.text(value + 0.008, 0.55 - 0.12 * k, f"{name}：\n优势比 {value:.2f}", color=GREEN, fontsize=8)
+ax.set_xlabel("Γ：匹配对内戒烟优势的最大比值")
+ax.set_ylabel("p 值的上界")
+ax.set_xlim(1, 2.02)
+fig.tight_layout()
+plt.show()
+print({k: round(v, 2) for k, v in odds.items()}, " 放大后：", round(float(sp.amplify(1.7, 3)), 2))
+```
+
+1.7 算大吗？$\Gamma$ 和偏 R² 一样需要基准。在戒烟对主要协变量的 logistic 回归中，男性的戒烟优势是女性的 1.6 倍，年龄每增加十岁，优势乘以 1.6（@fig-zh-sens-gamma）。所以，即使存在一个对戒烟的预测力与性别或十岁年龄差相当的隐藏变量，结论依然成立；而且这个变量还要几乎完美地预测谁增重更多，因为那正是这个界所假定的最坏情形。`sp.amplify` 在去掉这种极端情形后重新表述 $\Gamma$：1.7 的偏差，等同于一个使戒烟优势变为三倍、并使增重较多的优势乘以 3.15 的未观测变量 [@rosenbaum2009amplification]。
+
+```{python}
+#| label: ojs-gamma
+#| echo: false
+ojs_define(rb_n=int(len(pairs)), rb_k=int((pairs["diff"] > 0).sum()))
+```
+
+::: {.interactive}
+**动手试试：让硬币不公平。** 滑块设定 $\Gamma$。橙色条是在戒烟没有作用、而隐藏偏差在 $\Gamma$ 允许的范围内最大限度地偏向我们的发现时，戒烟者增重更多的对数的分布。蓝色条是偏差朝相反方向作用时的同一分布。竖线是观测到的 248 对。p 值上界就是竖线处及其右侧的橙色面积。
+
+在 $\Gamma = 1$ 时，两个分布重合，竖线远在尾部。增大 $\Gamma$，看着橙色分布向竖线走去。当它有足够多的部分越过竖线时，结论就不再成立。
+
+```{ojs}
+//| echo: false
+viewof rb_gamma = Inputs.range([1, 2.5], {value: 1.3, step: 0.05, label: "Gamma"})
+```
+
+```{ojs}
+//| echo: false
+rb_lg = x => {
+  const c = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.001208650973866179, -0.000005395239384953];
+  let y = x, t = x + 5.5, s = 1.000000000190015;
+  t -= (x + 0.5) * Math.log(t);
+  for (const cj of c) s += cj / ++y;
+  return -t + Math.log(2.5066282746310005 * s / x);
+}
+rb_pmf = p => d3.range(rb_n + 1).map(k => ({k, p: Math.exp(rb_lg(rb_n + 1) - rb_lg(k + 1) - rb_lg(rb_n - k + 1) + k * Math.log(p) + (rb_n - k) * Math.log(1 - p))}))
+rb_hi = rb_pmf(rb_gamma / (1 + rb_gamma))
+rb_lo = rb_pmf(1 / (1 + rb_gamma))
+rb_tail = pmf => d3.sum(pmf.filter(d => d.k >= rb_k), d => d.p)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280,
+  marginLeft: 50,
+  x: {domain: [90, 320], label: "戒烟者增重更多的对数（共 403 对）"},
+  y: {domain: [0, 0.045], label: "戒烟没有作用时的概率"},
+  marks: [
+    Plot.ruleX(rb_lo.filter(d => d.k >= 90 && d.k <= 320), {x: "k", y: "p", stroke: BLUE, strokeOpacity: 0.55, strokeWidth: 1.6}),
+    Plot.ruleX(rb_hi.filter(d => d.k >= 90 && d.k <= 320), {x: "k", y: "p", stroke: ORANGE, strokeOpacity: d => d.k >= rb_k ? 1 : 0.45, strokeWidth: 1.6}),
+    Plot.ruleX([rb_k], {strokeWidth: 2}),
+    Plot.text([rb_k], {x: d => d, frameAnchor: "top", dx: 6, textAnchor: "start", text: d => `观测值：${d}`}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>Gamma</small><b>${rb_gamma.toFixed(2)}</b></div>
+<div><small>戒烟者是增重较多者的概率</small><b>${(1 / (1 + rb_gamma)).toFixed(3)} 至 ${(rb_gamma / (1 + rb_gamma)).toFixed(3)}</b></div>
+<div><small>p 值上界</small><b style="color:${ORANGE}">${rb_tail(rb_hi) < 0.0001 ? rb_tail(rb_hi).toExponential(1) : rb_tail(rb_hi).toFixed(4)}</b></div>
+<div><small>p 值下界</small><b style="color:${BLUE}">${rb_tail(rb_lo) < 0.0001 ? rb_tail(rb_lo).toExponential(1) : rb_tail(rb_lo).toFixed(4)}</b></div>
+<div><small>无论偏差如何，都在 0.05 水平上拒绝“无效应”</small><b>${rb_tail(rb_hi) < 0.05 ? "是" : "否"}</b></div>
+</div>`
+```
+:::
+
+## 阴性对照与近端推断
+
+### 一个探测器，用在基准上
+
+[第 12 章](12-bias.qmd)介绍了阴性对照结果（negative control outcome）：一个处理无法影响、但与结果共享未测得原因的变量。处理对它的“效应”就是一条打开的后门路径留下的痕迹。NSW 数据中有一个天然的阴性对照。1975 年的收入是在项目开始之前挣得的，培训不可能改变它。我们要问：在人口特征和 1974 年收入固定之后，受训者与 PSID 受访者在 1975 年是否走在同一条路径上。
+
+```{python}
+#| label: negative-control
+demo = ["age", "educ", "black", "hisp", "married", "nodegree"]
+nc_rows = {}
+for label, data in (("受训者对 PSID", t_psid), ("受训者对随机对照", dw)):
+    for name, adjust in (("人口特征", demo), ("人口特征和 1974 年收入", demo + ["re74"])):
+        nc = sp.negative_control_outcome(data, nco="re75", treat="treat", covariates=adjust)
+        nc_rows[(label, name)] = {"对 1975 年收入的“效应”": nc.estimate,
+                                  "下限": nc.ci[0], "上限": nc.ci[1]}
+pd.DataFrame(nc_rows).T.round(0)
+```
+
+与 PSID 相比，即使调整了人口特征和一年前的收入，培训仍使其前一年的收入“降低”约 1,800 美元，而且区间离零很远。在实验中，同样的回归给出几百美元，区间覆盖零，这是理所当然的。探测器在观察比较上报警，在随机比较上保持安静。
+
+要仔细解读它显示了什么。它检验的是不含 1975 年收入的调整集，而主回归包含了这一收入。结果说明，人口特征和 1974 年收入相同的人，在项目开始之前仍在分化：受训者的 1975 年过得很糟，这正是他们参加项目的部分原因。加入 1975 年收入可以调整这次下滑，却测量不到此后继续使两组分离的任何东西。阴性对照给出了剩余偏差的正确符号，因为受训者看起来比他们的协变量所预测的更差。它没有给出偏差的大小。
+
+### 从探测到纠正：两个代理变量
+
+如果一个变量能探测到混杂因素，那么足够多的变量能否把它去除？**近端推断**（proximal inference）[@miao2018identifying; @tchetgen2020introduction] 的回答是：在一定条件下可以，只要有未测得混杂因素 $U$ 的两个代理变量（proxy）：
+
+- $W$，位于结果一侧：与 $U$ 相关，且不受处理影响。阴性对照结果就是这样的变量。
+- $Z$，位于处理一侧：与 $U$ 相关，且自身对结果和 $W$ 都没有作用。
+
+为什么需要两个？调整一个代理变量，相当于调整 $U$ 的一个带噪声的副本，只能去除部分混杂，正如[第 12 章](12-bias.qmd)关于测量误差的小节所示。第二个代理变量告诉我们第一个有多少噪声。在线性情形下，这是一个两阶段回归：先用 $Z$ 和处理预测 $W$，保留 $W$ 中追踪 $U$ 的部分，去掉它的噪声；再把结果对处理和这个预测值回归。
+
+只有在 $U$ 已知的地方，我们才能展示它是否奏效，所以我们做模拟。真实效应是 1。
+
+```{python}
+#| label: proximal
+def proxy_world(seed, n=2000, z_to_y=0.0, d_to_w=0.0):
+    r = np.random.default_rng(seed)
+    u = r.normal(size=n)                               # 未测得
+    z = u + r.normal(size=n)                           # 处理一侧的代理变量
+    d = (0.8 * u + r.normal(size=n) > 0).astype(float)
+    w = u + d_to_w * d + r.normal(size=n)              # 结果一侧的代理变量
+    y = 1.0 * d + 1.5 * u + z_to_y * z + r.normal(size=n)
+    return pd.DataFrame({"y": y, "d": d, "z": z, "w": w})
+
+one = proxy_world(1)
+w_hat = np.column_stack([np.ones(len(one)), one.d, one.z]) @ ols(one.w, one.d, one.z)[0]
+prox = sp.proximal(one, y="y", treat="d", proxy_z=["z"], proxy_w=["w"])
+print(f"不做调整 {ols(one.y, one.d)[0][1]:.3f}；  调整两个代理变量 "
+      f"{ols(one.y, one.d, one.z, one.w)[0][1]:.3f}")
+print(f"手工两阶段 {ols(one.y, one.d, w_hat)[0][1]:.3f}；  "
+      f"sp.proximal {prox.estimate:.3f}（标准误 {prox.se:.3f}）")
+
+def estimates(seed):
+    a, b, c = proxy_world(seed), proxy_world(seed, z_to_y=0.3), proxy_world(seed, d_to_w=0.5)
+    fit = lambda data: sp.proximal(data, y="y", treat="d", proxy_z=["z"], proxy_w=["w"]).estimate
+    return [ols(a.y, a.d)[0][1], ols(a.y, a.d, a.z, a.w)[0][1], fit(a), fit(b), fit(c)]
+
+prox_draws = pd.DataFrame([estimates(s) for s in range(200)], columns=[
+    "不做调整", "对两个代理变量做回归", "近端推断",
+    "近端推断，Z 影响结果", "近端推断，处理影响 W"])
+prox_draws.agg(["mean", "std"]).round(3)
+```
+
+```{python}
+#| label: fig-zh-sens-proximal
+#| fig-cap: "在 200 个模拟数据集中五个估计量的表现，每个数据集有 2,000 人，含一个未测得的混杂因素及其两个代理变量。真实效应是 1。最后两行破坏了代理变量的一个条件。"
+#| fig-alt: "五行散点，刻度从 0 到 2.7，每行是 200 个估计值组成的点云，真实值 1 处有一条竖直点线。不做调整的中心约在 2.5。对两个代理变量做回归的中心约在 1.6。近端推断的中心在 1，宽度约为前者的两倍。Z 影响结果时的近端推断中心约在 0.6，处理影响 W 时的近端推断约在 0.25。"
+#| fig-height: 3
+fig, ax = plt.subplots(figsize=(7, 3))
+jitter = np.random.default_rng(5).uniform(-0.28, 0.28, len(prox_draws))
+for k, name in enumerate(prox_draws.columns[::-1]):
+    colour = BLUE if name == "近端推断" else (MUTED if name.startswith("近端推断") else ORANGE)
+    ax.scatter(prox_draws[name], k + jitter, s=5, color=colour, alpha=0.5)
+ax.axvline(1, color=INK, lw=1, ls=":")
+ax.set_yticks(range(5), prox_draws.columns[::-1])
+ax.tick_params(axis="y", length=0, labelcolor=INK, labelsize=8.5)
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("估计值（真实值为 1）")
+fig.tight_layout()
+plt.show()
+```
+
+不做调整时，估计值是 2.5。把两个代理变量都放进回归（大多数分析者拿到它们都会这么做），得到 1.6：好了一些，但仍然偏离了效应的一半以上。近端估计量以真实值为中心，代价是标准差接近回归的两倍（@fig-zh-sens-proximal）。手工两阶段与 `sp.proximal` 一致，而 `sp.proximal` 也仅仅是这个线性估计量：它的 `bridge` 参数只接受 `"linear"`。
+
+最后两行是诚实的部分。让 $Z$ 对结果有一点自身的作用，估计值就降到 0.6。让处理影响 $W$，它就降到 0.25，比直接对代理变量做回归还差。这一方法把一个无法检验的假设（没有未观测混杂）换成了其他假设：每个代理变量都位于自己的一侧，不触及任何它不该触及的东西，而且各种关系都是线性的。在真实数据中，这些假设要靠专业知识来论证，就像[第 20 章](../chapters/20-instrumental-variables.qmd)中论证排他性约束一样。我们没有把这一方法用于 NHEFS 或 NSW：两个文件中都没有一对我们能为之辩护的变量。
+
+## 部分识别：不依赖该假设的界
+
+到目前为止的每一种工具都保留点估计，然后追问它有多脆弱。@manski1990nonparametric 从另一端出发：对人们如何接受处理不做任何假设，然后追问单凭数据能说出什么。
+
+### 手工计算
+
+再次使用二元结果，即增重 5 千克或更多，以及不做任何调整的原始数据。
+
+```{python}
+#| label: manski-inputs
+q = nh.qsmk.mean()
+p1, p0 = nh.gain5[quit_].mean(), nh.gain5[~quit_].mean()
+print(f"戒烟者比例 {q:.3f}；  增重 5 千克者：戒烟者中 {p1:.3f}，其他人中 {p0:.3f}")
+```
+
+平均效应是所有人都戒烟时增重 5 千克者的比例，减去没有人戒烟时的比例。先看前者。对于戒烟的 25.7% 的人，我们看到了他们戒烟后的情况：43.9% 增重了。对于其余 74.3% 的人，戒烟时的结果从未被观测到，在不做假设时，他们每个人都可能是 0，也可能是 1。所以
+
+$$
+0.439 \times 0.257 + \mathbf{0} \times 0.743 = 0.113 \;\le\; E[Y(1)] \;\le\; 0.439 \times 0.257 + \mathbf{1} \times 0.743 = 0.856 .
+$$
+
+同理，$E[Y(0)]$ 介于 $0.304 \times 0.743 = 0.226$ 与 $0.226 + 0.257 = 0.483$ 之间。当 $E[Y(1)]$ 取最低值、$E[Y(0)]$ 取最高值时，效应最小；反过来则最大：
+
+$$
+0.113 - 0.483 = -0.370 \;\le\; \text{ATE} \;\le\; 0.856 - 0.226 = 0.630 .
+$$
+
+宽度是 $0.630 + 0.370 = 1$。对于二元结果，无论数据如何，宽度总是恰好为 1。每个界都用极端值填补缺失的结果，一个潜在结果的缺失份额是 0.743，另一个是 0.257，两个份额相加为一。在有任何数据之前，效应可以在负 1 到 1 之间的任何位置，范围为 2。数据把它砍掉一半，却永远不会告诉我们符号。这就是什么都不假设的确切代价。
+
+### 假设如何收窄这些界
+
+`sp.manski_bounds` 计算同一个区间以及三个更窄的区间。每个更窄的区间都来自一个比“没有未观测混杂”更弱的假设 [@manski2000monotone]。
+
+- **单调处理响应**（monotone treatment response，`"mtr"`）：戒烟绝不会使任何人增重 5 千克的可能性*降低*。于是效应不可能为负。
+- **单调处理选择**（monotone treatment selection，`"mts"`）：戒烟的人属于无论作何选择都会增重更多的那类人。于是原始差值高估了效应，成为上界。
+
+```{python}
+#| label: manski
+def manski(data, treat, assumption):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        info = sp.manski_bounds(data, y="gain5", treat=treat, y_lower=0, y_upper=1,
+                                assumption=assumption, n_bootstrap=200).model_info
+    return info["lower_bound"], info["upper_bound"]
+
+bounds = {"不做假设": manski(nh, "qsmk", "none"),
+          "戒烟绝不降低可能性（MTR）": manski(nh, "qsmk", "mtr"),
+          "戒烟者无论如何都增重更多（MTS）": manski(nh, "qsmk", "mts"),
+          "两者兼有": manski(nh, "qsmk", "mts_mtr")}
+nh["kept"] = 1 - nh.qsmk                       # 反向选择：重新编码后翻转
+lo, hi = manski(nh, "kept", "mts")
+bounds["戒烟者无论如何都增重更少"] = (-hi, -lo)
+bounds = pd.DataFrame(bounds, index=["lower", "upper"]).T
+bounds["width"] = bounds.upper - bounds.lower
+bounds.round(3)
+```
+
+```{python}
+#| label: fig-zh-sens-manski
+#| fig-cap: "戒烟对增重 5 千克或更多的概率的效应的界，分别在不做假设和四组假设下给出。虚线是原始的风险差，实线是假定没有未观测混杂的加权估计值。"
+#| fig-alt: "五根水平条，刻度从负 0.4 到 0.7。不做假设：负 0.37 到 0.63。单调响应：0 到 0.63。戒烟者无论如何都增重更多：负 0.37 到 0.135。两者兼有：0 到 0.135。戒烟者无论如何都增重更少：0.135 到 0.63。0.135 处有一条竖直虚线，0.176 处有一条竖直实线；实线位于第三和第四根条之外，其余条之内。"
+#| fig-height: 2.8
+fig, ax = plt.subplots(figsize=(7, 2.8))
+for k, (name, row) in enumerate(bounds.iloc[::-1].iterrows()):
+    ax.plot([row.lower, row.upper], [k, k], color=BLUE, lw=7, alpha=0.5, solid_capstyle="butt")
+ax.axvline(0, color="#bbbbbb", lw=0.8)
+ax.axvline(p1 - p0, color=INK, lw=1, ls="--")
+ax.axvline(risk1 - risk0, color=INK, lw=1.4)
+ax.set_yticks(range(len(bounds)), bounds.index[::-1])
+ax.tick_params(axis="y", length=0, labelcolor=INK, labelsize=8.5)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.6, len(bounds) - 0.4)
+ax.set_xlabel("戒烟对增重 5 千克或更多的概率的效应")
+fig.tight_layout()
+plt.show()
+```
+
+第一行是手工计算的区间。单调响应去掉了负的一半，剩下 0 到 0.63。两个假设同时成立时，剩下 0 到 0.135，这是一个紧凑而诱人的区间。
+
+它也很可能是错的，@fig-zh-sens-manski 说明了原因。0.176 的加权估计值落在它之外。这个估计值假定没有未观测混杂，所以它本身驳不倒什么，但它移动的方向是证据：调整测得的协变量*提高*了效应，从 0.135 提高到 0.176，因为戒烟者更年长，而年长者增重更少。就我们能测量的而言，戒烟者属于无论如何都增重更少的那类人，这与给出窄区间的那个假设恰好相反。在相反的假设下（最后一行），区间是 0.135 到 0.63。
+
+界使这种交换一目了然：每个假设换来区间的一部分，而且必须各自得到辩护。[第 8 章](08-broken-experiments.qmd)中的 Lee 边界就是把同一思路用于样本流失。界显示出结论有多少来自数据、有多少来自假设，而答案往往是“来自数据的比我们希望的少”。
+
+```{python}
+#| label: ojs-manski
+#| echo: false
+ojs_define(mk_start={"q": round(float(q), 3), "p1": round(float(p1), 3), "p0": round(float(p0), 3)})
+```
+
+::: {.interactive}
+**动手试试：填补缺失的结果。** 滑块设定接受处理的比例，以及每组中出现该结果的比例，初始值为 NHEFS 的数值。在上图中，每根条的实心部分是确定的，浅色部分是那些在该处理下的结果从未被观测到的人所留下的范围。下图是由此得到的效应范围。
+
+不做假设时，移动任何一个滑块：条会变化，而效应范围的宽度始终是 1。然后加上假设，看每个假设去掉了哪根浅色条的哪一端。两个假设都加上时，把处理组的结果拖到未处理组的结果之下：范围变为空集，这就是数据在驳斥这些假设。
+
+```{ojs}
+//| echo: false
+viewof mk_q = Inputs.range([0.05, 0.95], {value: mk_start.q, step: 0.001, label: "接受处理的比例"})
+viewof mk_p1 = Inputs.range([0, 1], {value: mk_start.p1, step: 0.001, label: "处理组中出现结果的比例"})
+viewof mk_p0 = Inputs.range([0, 1], {value: mk_start.p0, step: 0.001, label: "未处理组中出现结果的比例"})
+viewof mk_a = Inputs.radio(["无", "处理绝不降低结果", "处理组无论如何都会更好", "两者兼有"], {value: "无", label: "假设"})
+```
+
+```{ojs}
+//| echo: false
+mk = {
+  const mtr = mk_a === "处理绝不降低结果" || mk_a === "两者兼有";
+  const mts = mk_a === "处理组无论如何都会更好" || mk_a === "两者兼有";
+  const all = mk_p1 * mk_q + mk_p0 * (1 - mk_q);          // 观测结果的均值
+  const y1 = {known: mk_p1 * mk_q, lo: mtr ? all : mk_p1 * mk_q, hi: mts ? mk_p1 : mk_p1 * mk_q + (1 - mk_q)};
+  const y0 = {known: mk_p0 * (1 - mk_q), lo: mts ? mk_p0 : mk_p0 * (1 - mk_q), hi: mtr ? all : mk_p0 * (1 - mk_q) + mk_q};
+  return {y1, y0, lo: y1.lo - y0.hi, hi: y1.hi - y0.lo, empty: y1.lo - y0.hi > y1.hi - y0.lo + 1e-9};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 150,
+  marginLeft: 130,
+  x: {domain: [0, 1], label: "出现结果的比例"},
+  y: {domain: ["若所有人都接受处理", "若无人接受处理"], label: null},
+  marks: [
+    Plot.barX([{y: "若所有人都接受处理", ...mk.y1}, {y: "若无人接受处理", ...mk.y0}],
+      {y: "y", x1: 0, x2: d => mk.empty ? d.known : d.lo, fill: d => d.y.includes("所有人") ? BLUE : ORANGE}),
+    mk.empty ? null : Plot.barX([{y: "若所有人都接受处理", ...mk.y1}, {y: "若无人接受处理", ...mk.y0}],
+      {y: "y", x1: "lo", x2: "hi", fill: d => d.y.includes("所有人") ? BLUE : ORANGE, fillOpacity: 0.3, insetTop: 6, insetBottom: 6}),
+    Plot.ruleX([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 90,
+  marginLeft: 130,
+  x: {domain: [-1, 1], label: "效应：处理组减未处理组"},
+  y: {domain: ["效应的范围"], label: null},
+  marks: [
+    mk.empty ? null : Plot.barX([mk], {y: () => "效应的范围", x1: "lo", x2: "hi", fill: GREEN, fillOpacity: 0.55, insetTop: 8, insetBottom: 8}),
+    Plot.ruleX([0]),
+    Plot.ruleX([mk_p1 - mk_p0], {stroke: MUTED, strokeDasharray: "4,3", strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>若所有人都接受处理</small><b>${mk.empty ? "–" : `${mk.y1.lo.toFixed(3)} 至 ${mk.y1.hi.toFixed(3)}`}</b></div>
+<div><small>若无人接受处理</small><b>${mk.empty ? "–" : `${mk.y0.lo.toFixed(3)} 至 ${mk.y0.hi.toFixed(3)}`}</b></div>
+<div><small>效应</small><b style="color:${GREEN}">${mk.empty ? "空集：这些假设与数据矛盾" : `${mk.lo.toFixed(3)} 至 ${mk.hi.toFixed(3)}`}</b></div>
+<div><small>宽度</small><b>${mk.empty ? "–" : (mk.hi - mk.lo).toFixed(3)}</b></div>
+<div><small>原始差值（虚线）</small><b>${(mk_p1 - mk_p0).toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+## 在 StatsPAI 和 Stata 中
+
+四个 Stata 对应命令都是社区命令，均通过 `ssc install` 安装：`sensemakr`、`evalue`、`psacalc` 和 `rbounds`。交给 Stata 的文件包含上文使用的观测行，只在渲染本章之外写出一次。输出经过裁剪，只保留用于比较的部分。
+
+```{python}
+#| label: write-dta
+#| eval: false
+out = nh[["seqn", "qsmk", "wt82_71", "gain5"] + covariates].copy()
+out[["seqn", "qsmk"]] = out[["seqn", "qsmk"]].astype(int)
+out.to_stata("nhefs19.dta", write_index=False)
+pairs.to_stata("pairs19.dta", write_index=False)
+```
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-summary
+age_rows = bench[bench.variable == "age"]
+print("sensemakr，NHEFS：估计值 %.4f  标准误 %.4f  RV %.4f  RV_alpha %.4f"
+      % (sens["beta_treat"], sens["se_treat"], sens["rv_q"], sens["rv_qa"]))
+print(age_rows[["kd", "r2dz_x", "r2yz_dx", "adjusted_estimate", "adjusted_se"]].round(4).to_string(index=False))
+print("evalue：%.3f（估计值）  %.3f（区间）" % (ev["evalue_estimate"], ev["evalue_ci"]))
+print("oster，NHEFS：使估计值为零的 delta %.5f   delta = 1 时的 beta：%.5f"
+      % (oster_nh["delta_star"], oster_nh["beta_adjusted"]))
+print(rb_rank.detail[["Gamma", "p_upper", "hl_lower", "hl_upper", "ci_lower", "ci_upper"]]
+      .iloc[::2].round(5).to_string(index=False))
+```
+
+## Stata
+
+```stata
+use nhefs19, clear
+local x sex race age age_sq wt71 wt71_sq smokeintensity smokeintensity_sq ///
+    smokeyrs smokeyrs_sq education_* exercise_* active_*
+sensemakr wt82_71 qsmk `x', treat(qsmk) gbenchmark(age age_sq) gname(age) kd(1 2 3) suppress
+evalue rr 1.595, lcl(1.392) ucl(1.827)
+quietly regress wt82_71 qsmk `x'
+psacalc delta qsmk, rmax(`=1.3*e(r2)')
+psacalc beta qsmk, rmax(`=1.3*e(r2)')
+
+use pairs19, clear
+rbounds diff, gamma(1 (0.1) 2)
+```
+
+```text
+. sensemakr wt82_71 qsmk `x', treat(qsmk) gbenchmark(age age_sq) gname(age) kd(1 2 3) suppress
+
+ Treatment      |     Coef.      S.E.      t(H0)    R2yd.x     RV_q    RV_qa
+----------------+-----------------------------------------------------------
+           qsmk |    3.4626    0.4385     7.8973    0.0388   0.1817   0.1400
+
+ Bounds on Omitted Variable Bias:
+ Bound                 |   R2dz.x   R2yz.dx     Coef.      S.E.     t(H0)  Lower CI Upper CI
+-----------------------+----------------------------------------------------------------------
+ 1.00x             age |   0.0136    0.0346    3.0860    0.4339    7.1120    2.2349   3.9371
+ 2.00x             age |   0.0272    0.0692    2.7040    0.4290    6.3023    1.8624   3.5455
+ 3.00x             age |   0.0409    0.1038    2.3164    0.4240    5.4635    1.4847   3.1480
+
+. evalue rr 1.595, lcl(1.392) ucl(1.827)
+   E-value (point estimate): 2.569
+   E-value (CI): 2.131
+
+. psacalc delta qsmk, rmax(`=1.3*e(r2)')
+
+                 ---- Bound Estimate ----
+-------------+----------------------------------------------------------------
+delta        |      -6.76776
+-------------+----------------------------------------------------------------
+
+. psacalc beta qsmk, rmax(`=1.3*e(r2)')
+
+                 ---- Treatment Effect Estimate ----
+             |     Estimate           Sq. difference      Bias changes
+             |                      from controlled beta    direction
+-------------+----------------------------------------------------------------
+Beta         |       3.80498                 .117
+Alt. sol. 1  |     -41.54190                 2025             Yes
+Alt. sol. 2  |
+-------------+----------------------------------------------------------------
+
+. rbounds diff, gamma(1 (0.1) 2)
+
+Rosenbaum bounds for diff (N = 403 matched pairs)
+
+Gamma           sig+      sig-    t-hat+    t-hat-       CI+       CI-
+----------------------------------------------------------------------
+    1        4.1e-10   4.1e-10   3.23367   3.23367   2.21485   4.30913
+  1.1        5.3e-08   1.5e-12   2.83224   3.68655   1.81281    4.7633
+  1.2        2.4e-06   4.4e-15   2.43709   4.08578   1.41704   5.16136
+  1.3        .000047         0   2.04655   4.47996   1.07496    5.5565
+  1.4        .000508         0   1.75573   4.82117   .736363   5.89749
+  1.5        .003315         0   1.42097    5.1568   .399179   6.23952
+  1.6        .014492         0   1.13847   5.44337   .114612   6.57685
+  1.7        .045817         0   .907236   5.72631  -.167815   6.86059
+  1.8        .111272         0   .628255   6.00442  -.400235   7.14394
+  1.9         .21801         0    .39942   6.23938  -.677134   7.42287
+    2        .358969         0   .174707   6.46778   -.90519     7.655
+```
+
+:::
+
+两个程序在显示的每个数字上都一致：稳健性值和年龄的三个基准行、E 值、Oster 的 $\delta$（负 6.77）和调整系数（3.80），以及符号秩检验的界及其 Hodges-Lehmann 范围。在比较其他输出之前，有三处差异值得了解。
+
+- 除非另行指定，`psacalc` 把 $R_{\max}$ 设为 1，而 `sp.oster_bounds` 设为含控制变量回归 R² 的 1.3 倍。上面的 `rmax()` 选项使两者相同。
+- `evalue` 接受手工输入的数字，这里输入的是四舍五入后的风险比及其区间限，所以它的 2.569 与 2.568 在第四位上不同。
+- `rbounds` 只提供符号秩检验。它的脚注把 $\Gamma$ 称为对数优势（log odds）。它其实是优势比，从 1 开始的那一列数值就说明了这一点。
+
+另外三种工具不需要社区命令。阴性对照就是把对照结果对处理和协变量做 `regress`，线性近端估计量就是以 $Z$ 作为 $W$ 的工具变量的 `ivregress 2sls`，而最坏情形下的界只是对三个比例做算术。
+
+## 请智能体来做，以及智能体会在哪里出错：把敏感性分析当作装饰
+
+让智能体“加一个敏感性分析”，它就会照做。它对已经选好的回归调用一个函数，然后附上一句话。对于 NHEFS，这句话是这样的。
+
+> 该估计值对未观测混杂是稳健的（稳健性值 0.18；E 值 2.57）。
+
+两个数字都正确。这句话却是装饰，因为其中没有任何内容可能以读者能察觉的方式得出不同的结果。它没有给出基准，所以无法判断 0.18 的大小。它没有点名任何混杂因素，所以没有东西可以与基准比较。而“稳健”是工具给 t 统计量大小贴的标签。要看清这个标签有多不值钱，就把这个工具用在[第 13 章](13-experimental-benchmark.qmd)的三个回归上，那里的正确答案是 1,794。
+
+```{python}
+#| label: verdicts
+specs = {"年龄和受教育程度": ["age", "educ", "nodegree"], "全部人口特征": demo,
+         "人口特征和早期收入": covs}
+rows = {}
+for name, controls_used in specs.items():
+    s = sp.sensemakr(t_psid, y="re78", treat="treat", controls=controls_used)
+    rows[name] = {"估计值": round(s["beta_treat"]), "稳健性值": round(s["rv_q"], 3),
+                  "判定": s["robustness"], "相对实验的误差":
+                  round(s["beta_treat"] - exp_t.estimate)}
+pd.DataFrame(rows).T
+```
+
+只含年龄和受教育程度的回归说，培训让参加者*损失*了将近 10,000 美元。它错了 11,000 多美元，却得到“robust”（稳健）的判定，稳健性值是最佳设定的十倍。唯一接近真实值的回归，恰恰被称为脆弱。稳健性值以混杂为单位衡量离零的距离。一个严重混杂的估计值通常离零很远，所以得分很高。一个在看到这些数字之后才挑选设定的智能体，或者跑了三种敏感性工具、只报告最令人安心的那个的智能体，增加的是一条岔路，而不是一项检验（[第 31 章](../chapters/31-forking-paths.qmd)）。
+
+下面是 NHEFS 分析所能支持的段落，由本章的数字构成。
+
+> 回归估计值为 3.46 千克（95% 区间 2.60 至 4.32），所用设定在敏感性分析之前已经固定：即方案中的九个基线协变量。要把它降到零，一个未测得的混杂因素必须同时解释戒烟和体重变化残差变异的 18%。最强的测得协变量年龄，分别解释 1.4% 和 3.5%。一个强度为年龄三倍的混杂因素仍会留下 2.3 千克（区间从 1.5 开始）。在 403 个匹配对中，对于直到 $\Gamma = 1.7$ 的隐藏偏差，符号秩检验都拒绝“无效应”，这一数值略高于性别对应的戒烟优势比。我们无法测量的候选变量包括 1971 年之后确诊的疾病（它会促使人们戒烟），以及饮食或饮酒习惯的变化。重病会使体重下降，所以它会使估计值向下偏，这与测得的混杂因素起作用的方向相同。我们不知道有哪个变量比年龄强好几倍，而且朝向上的方向起作用。
+
+每一个分句都可以对照上文的某个输出加以核对，而且这个段落本来可能写成别的样子：如果基准落在零等高线附近，它就不得不如实说明。需要留意的错误有：
+
+- **只有数字没有基准，或者只有基准没有论断。**单独报告稳健性值、E 值或 $\Gamma$。“三倍年龄”只有与一个关于存在哪些未测得变量、它们相比如何的陈述放在一起，才有意义。
+- **只考虑一个方向。**每个默认设定问的都是估计值能否为零。对于 NSW，偏差的方向相反，而足以抹掉估计值的同等强度的混杂，同样可以使它翻倍。
+- **把工具的判定当作发现来引用。**“ROBUST”和“FRAGILE”描述的是 t 统计量。
+- **在选择之后做敏感性分析。**分析是在经过搜索而幸存下来的设定上进行的，而搜索过程没有报告。
+- **对错误的威胁做敏感性分析。**这些工具都不处理不朽时间、按结果选择或处理测量错误。它们假定[第 10 章](10-target-trial.qmd)的设计是可靠的，只有调整集存疑。
+
+能得到第二个段落而不是第一句话的请求是：
+
+```text
+设定已经固定：[outcome ~ treatment + covariates]。在本任务中不要改动它。
+
+1. 在运行任何东西之前，列出可能同时影响处理和结果的未测得变量；对每个变量，
+   说明它会使估计值朝哪个方向偏，以及它在强度上最像哪个测得的协变量。
+   把这份清单给我看。
+2. 运行 sp.sensemakr，把每个协变量族都作为基准，kd = 1、2、3。把稳健性值
+   与基准行并列报告，并报告两个方向上的偏差。
+3. 说明清单中哪个变量最接近稳健性值，以及它是否达到了稳健性值。不要使用
+   “稳健”或“脆弱”这两个词。
+```
+
+## 检查清单
+
+在报告一个假定没有未观测混杂的估计值之前：
+
+- [ ] 设定在敏感性分析之前就已固定，并且报告中说明了这一点。
+- [ ] 点名了重要的未测得变量，并说明每个变量会造成的偏差方向。
+- [ ] 说明了改变结论所需的混杂强度（稳健性值、E 值或 $\Gamma$），并与来自测得协变量的基准并列。
+- [ ] 做了比较：是否有某个被点名的变量可能有那么强？考虑了两个方向上的偏差，而不只是趋向零的偏差。
+- [ ] 对于 Oster 界，说明并论证了 $R_{\max}$ 和 $\delta$，并且读了 $\delta$ 的符号。
+- [ ] 对于匹配对，检验统计量是在查看结果之前选定的。
+- [ ] 如果存在阴性对照，已经运行它，并论证了它与结果共享原因。用于近端推断的每个代理变量，都说明了它只位于一侧的理由。
+- [ ] 报告了不做假设的界，让读者能看到结论有多少是由假设提供的。
+
+| 工具 | 你对混杂因素做的假设 | 它返回什么 | 需要什么 |
+|---|---|---|---|
+| `sp.sensemakr` | 它在处理变异和结果变异中所占的份额 | 剩下的估计值和区间 | 一个线性回归；基准 |
+| `sp.evalue` | 与处理和结果的风险比相等，处于最不利的配置 | 能把估计值解释掉的比值 | 一个风险比；一个基准 |
+| `sp.oster_bounds` | 选择与可观测变量上的选择成比例；$R_{\max}$ | 调整后的系数；使估计值为零的 $\delta$ | 含与不含控制变量的回归 |
+| `sp.rosenbaum_bounds` | 一对之内接受处理的优势至多相差 $\Gamma$ 倍 | p 值和效应的范围 | 匹配对；事先固定的检验 |
+| `sp.negative_control_outcome` | 它与结果共享原因，且不受处理影响 | 对打开路径的检验 | 一个这样的变量 |
+| `sp.proximal` | 两个代理变量，各在一侧，线性 | 纠正后的估计值 | 两个站得住脚的代理变量 |
+| `sp.manski_bounds` | 不做假设，或单调响应、单调选择 | 效应的范围 | 有界的结果 |
+
+第四部分把混杂因素当作已经测得，本章则为它们未被测得的可能性定了价。下一部分寻找无需付出这一代价的情形，因为世界中的某种东西替硬币做了一部分工作。[第 20 章](../chapters/20-instrumental-variables.qmd)从工具变量开始。

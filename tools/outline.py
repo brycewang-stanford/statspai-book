@@ -681,7 +681,9 @@ ZH_PAGES = ["part-start.qmd", "01-causal-questions.qmd", "02-setup.qmd",
             "07-cluster-block-power.qmd", "08-broken-experiments.qmd",
             "09-online-experiments.qmd", "part-bridge.qmd", "10-target-trial.qmd",
             "11-causal-graphs.qmd", "12-bias.qmd", "13-experimental-benchmark.qmd",
-            "part-unconfounded.qmd", "14-outcome-regression.qmd"]
+            "part-unconfounded.qmd", "14-outcome-regression.qmd", "15-propensity-score.qmd",
+            "16-doubly-robust.qmd", "17-double-ml.qmd", "18-heterogeneous-effects.qmd",
+            "19-sensitivity.qmd"]
 
 
 def main() -> None:

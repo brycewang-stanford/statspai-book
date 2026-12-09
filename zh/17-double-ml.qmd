@@ -1,0 +1,1219 @@
+---
+lang: zh
+zh-source: "bc9bfdf"
+---
+
+# 第 17 章　双重/去偏机器学习 {#sec-zh-double-ml .unnumbered}
+
+[English](../chapters/17-double-ml.qmd) | **简体中文**
+
+前三章调整混杂因素的办法，要么是对结果建模，要么是对处理建模，要么两者兼用。每一次都得有人决定模型的形式：放进哪些协变量，加上哪些平方项和哪些交互项。机器学习提出由数据来做这个选择。随机森林或 lasso 通过最小化预测误差找到函数形式，不需要分析者开列一张项的清单。
+
+这个提议有一个代价。学习器是为预测而建的，而好的预测并不等于好的效应估计。每个学习器都用一些偏差去换取更小的方差，这份偏差会进入效应估计。每个灵活的学习器还会拟合它所训练的那份样本中的一部分噪声，这部分也会进入效应估计。**双重/去偏机器学习**（double/debiased machine learning，DML）由 @chernozhukov2018double 提出，它是一套配方，用两种成分在一阶意义上消除这两个问题。第一种成分是一个由两个预测构成的估计方程，一个预测结果，一个预测处理，其构造方式使得两者中任何一个的小误差都不会改变答案。第二种成分是交叉拟合（cross-fitting）：每个人的预测都来自一个从未见过这个人的模型。
+
+本章在真实效应已知的模拟数据中展示每种成分各自如何起作用，手工构建这个估计量，然后使用 `sp.dml` 以及 Stata 的 `xporegress` 和 `ddml`。本章最后回到[第 13 章](13-experimental-benchmark.qmd)的 NSW 数据，那里有一项实验告诉我们答案应该是多少。贯穿全章的一点是：DML 改变的是调整的做法，而不是为了让调整给出因果效应而必须作出的假设。
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+from scipy import stats
+from sklearn.dummy import DummyRegressor
+from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+from sklearn.linear_model import LassoCV, LinearRegression
+from sklearn.model_selection import KFold, cross_val_predict
+from sklearn.neighbors import KNeighborsRegressor, NearestNeighbors
+from sklearn.tree import DecisionTreeRegressor
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, mean, sd, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 问题：当许多控制变量以灵活的形式进入时，效应是多少？
+
+在[第 13 章](13-experimental-benchmark.qmd)中，以调查受访者为对照组，把 1978 年收入对培训和八个协变量做回归：协变量以直线形式进入时得到一个估计值，加入平方项和两个虚拟变量后得到另一个，两者相差数百美元。调查数据本身无法告诉我们该相信哪一个。八个协变量有 8 个平方项和 28 个两两乘积，所以在任何人想到立方项之前，一个“灵活”的回归就已经有 44 个项，而使用其中某个子集的回归多到无法一一列举。本章的问题是：如果允许协变量以数据所支持的任何形式进入，培训的效应是多少；以及如何为这个答案得到一个标准误。
+
+### 一个模拟的培训项目
+
+我们需要一个已知真相的例子。下面的函数构造了这样一个例子。每个人有此前收入和年龄，两者都已标准化。我们由此前收入计算出 `weak`，这是一个介于 0 和 1 之间的数，对那些与工作联系薄弱的人取值较高。它起两个作用：提高参加培训的概率；同时压低之后的收入，而且压低的幅度超过此前收入的直线效应所能解释的部分。培训让每个人的收入恰好增加 1，即一千美元。
+
+```{python}
+#| label: world
+def world(n, seed, effect=1.0, extra=0):
+    """一个模拟的培训项目。收入以千美元计。"""
+    r = np.random.default_rng(seed)
+    earn, age = r.normal(size=n), r.normal(size=n)   # 此前收入和年龄
+    weak = 1 / (1 + np.exp(3 * earn))                # 与工作的联系薄弱
+    m0 = 1 / (1 + np.exp(-(-1.2 + 2.4 * weak - 0.5 * age)))   # P(培训 | earn, age)
+    g0 = earn - 4 * weak + 0.5 * age                 # 未培训时的期望收入
+    train = r.binomial(1, m0)
+    y = effect * train + g0 + r.normal(size=n)
+    out = pd.DataFrame({"earn": earn, "age": age, "train": train, "y": y,
+                        "m0": m0, "g0": g0})
+    for j in range(extra):                           # 不影响任何东西的控制变量
+        out[f"z{j + 1}"] = r.normal(size=n)
+    return out
+
+sim = world(1000, seed=17)
+print(f"{sim.train.mean():.0%} 的人参加了培训")
+sim.groupby("train")[["earn", "age", "y"]].mean().round(2)
+```
+
+`m0` 和 `g0` 这两列是分析者手里不会有的两个函数：给定协变量时参加培训的概率，以及给定协变量时未参加培训的期望收入。我们保留它们，用来核对答案。@fig-zh-dml-world 把两者都画成此前收入的函数。
+
+```{python}
+#| label: fig-zh-dml-world
+#| fig-cap: "模拟的培训项目。左：按此前收入分成二十个区间后各区间参加培训的比例，以及平均年龄处的真实概率。右：未参加培训者的收入、平均年龄处的真实均值，以及对未参加培训者拟合的直线。"
+#| fig-alt: "两幅图，横轴都是从负 3 到 3 的此前收入。左图：蓝点沿一条 S 形曲线，从此前收入低处的约 0.75 下降到此前收入高处的约 0.25。右图：一团橙色点从约负 7 上升到 3，一条深色的 S 形曲线穿过其中部，在零附近最陡；一条虚线直线在约负 1.5 到 0 之间位于曲线上方，在 0 到 1.5 之间位于曲线下方。"
+#| fig-height: 3.4
+grid = np.linspace(-3, 3, 200)
+weak_grid = 1 / (1 + np.exp(3 * grid))
+bins = pd.qcut(sim.earn, 20)
+shares = sim.groupby(bins, observed=True).agg(x=("earn", "mean"), p=("train", "mean"))
+untrained = sim[sim.train == 0]
+slope, intercept = np.polyfit(untrained.earn, untrained.y, 1)
+
+fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 3.4))
+a.plot(grid, 1 / (1 + np.exp(-(-1.2 + 2.4 * weak_grid))), color=INK, lw=1.4)
+a.scatter(shares.x, shares.p, color=BLUE, s=22, zorder=3)
+a.set_ylim(0, 1)
+a.set_xlabel("此前收入（标准化）")
+a.set_ylabel("参加培训的比例")
+b.scatter(untrained.earn, untrained.y, s=5, color=ORANGE, alpha=0.35, lw=0)
+b.plot(grid, grid - 4 * weak_grid, color=INK, lw=1.4)
+b.plot(grid, intercept + slope * grid, color=INK, lw=1, ls="--")
+b.text(-2.9, 2.6, "虚线：直线\n实线：真相", fontsize=8.5, color=INK, va="top")
+b.set_xlabel("此前收入（标准化）")
+b.set_ylabel("未培训时的收入（千美元）")
+fig.tight_layout()
+plt.show()
+```
+
+参加培训的人大多位于两幅图的左半边。在右图中，直线从约 −1.5 到 0 的区间里位于真实曲线上方，而这正是他们大多数人所在的位置。因此，用一条直线控制此前收入的回归会预测这些人在不参加培训时能挣得比实际更多，从而低估培训的功劳。
+
+```{python}
+#| label: regressions
+forms = {
+    "no controls": "y ~ train",
+    "earn and age": "y ~ train + earn + age",
+    "+ squares": "y ~ train + earn + age + I(earn**2) + I(age**2)",
+    "+ cubes": "y ~ train + earn + age + I(earn**2) + I(age**2) + I(earn**3) + I(age**3)",
+}
+zh_forms = {"no controls": "无控制变量", "earn and age": "此前收入和年龄",   # 各设定的中文显示名称
+            "+ squares": "+ 平方项", "+ cubes": "+ 立方项"}
+ols = {name: sp.regress(f, sim, robust="hc2") for name, f in forms.items()}
+pd.DataFrame({name: {"estimate": fit.params["train"], "se": fit.std_errors["train"]}
+              for name, fit in ols.items()}).T.rename(index=zh_forms).round(3)
+```
+
+不加控制变量时，参加培训的人比未参加的人少挣大约一千美元。把此前收入和年龄以直线形式放入后，估计值为 0.83，比真值低两个标准误，加入平方项也没有让它移动。加入立方项后，它变成 0.99。在这个模拟中，我们知道最后一行是对的。如果是真实数据，我们面对的将是四个回归，估计值从 −1.05 到 0.99 不等，还要决定在哪里停止加项。一个在估计值看起来合理时就停下的分析者，等于让答案选择了模型，这正是[第 31 章](../chapters/31-forking-paths.qmd)的主题。
+
+### 一个预测得很好的学习器，以显而易见的方式使用
+
+本章大部分内容使用的学习器是最简单的一种。**k 近邻回归**（k-nearest-neighbour regression）把一个人的结果预测为训练数据中协变量与其最接近的 $k$ 个人的平均结果。它只有一个调节参数，这个参数的作用也一目了然：$k$ 小时，预测会追随数据中的每一处起伏，噪声也包括在内；$k$ 大时，它会在彼此并不相像的人之间取平均。随机森林和提升树在更多参数上做同样的权衡，本章后面会讲到它们。
+
+把学习器用于因果问题，显而易见的方式就是[第 14 章](14-outcome-regression.qmd)对回归的用法。用未参加培训的人拟合学习器。用它预测每个参加培训的人在不参加培训时会挣多少。用他们的实际收入减去预测值，再取平均。把预测记为 $\hat g(X)$，把参加培训的人数记为 $n_1$：
+
+$$
+\hat\theta_{\text{plug-in}} = \frac{1}{n_1} \sum_{i:\,D_i = 1} \bigl( Y_i - \hat g(X_i) \bigr).
+$$
+
+用文字说：在参加培训的人中，实际收入与预测的未培训收入之差的平均。我们像任何人都会做的那样选择 $k$：看未参加培训者中经交叉验证的预测误差。
+
+```{python}
+#| label: plug-in
+X = sim[["earn", "age"]].to_numpy()
+y, d = sim.y.to_numpy(), sim.train.to_numpy().astype(float)
+on = d == 1
+KS = [1, 2, 3, 5, 10, 20, 40, 80, 160]
+
+shuffled = KFold(5, shuffle=True, random_state=0)
+cv_error = pd.Series({k: np.sqrt(np.mean(
+    (y[~on] - cross_val_predict(KNeighborsRegressor(k), X[~on], y[~on], cv=shuffled)) ** 2))
+    for k in KS})
+plug_in = pd.Series({k: np.mean(y[on] - KNeighborsRegressor(k).fit(X[~on], y[~on]).predict(X[on]))
+                     for k in KS})
+k_best = int(cv_error.idxmin())
+print(f"预测误差最小的 k：{k_best}")
+pd.DataFrame({"prediction error (RMSE)": cv_error, "plug-in estimate": plug_in}).round(3).T
+```
+
+十个近邻的预测最好，二十个近邻紧随其后。两者给出的插入式（plug-in）估计值分别是 0.95 和 0.84。用五个近邻时估计值为 1.00，用四十个时为 0.65，用 160 个时符号都错了。在十个和二十个近邻之间，预测误差几乎是平的，而估计值却不是。
+
+一个数据集无法把偏差和运气不好区分开来，所以我们把这个世界抽取 200 次，在每一次中对每个 $k$ 计算插入式估计值。辅助函数只搜索一次近邻，然后用累积均值给出每个 $k$ 的预测。
+
+```{python}
+#| label: plug-in-worlds
+def knn_predict(X_train, y_train, X_test, ks):
+    """一次近邻搜索，给出 ks 中每个 k 的 k 近邻预测。"""
+    nearest = (NearestNeighbors(n_neighbors=max(ks)).fit(X_train)
+               .kneighbors(X_test, return_distance=False))
+    running = np.cumsum(y_train[nearest], axis=1)
+    return {k: running[:, k - 1] / k for k in ks}
+
+def arrays(w):
+    return w[["earn", "age"]].to_numpy(), w.y.to_numpy(), w.train.to_numpy().astype(float)
+
+def plug_in_world(seed):
+    Xw, yw, dw = arrays(world(1000, seed))
+    t = dw == 1
+    g_hat = knn_predict(Xw[~t], yw[~t], Xw[t], KS)
+    return {k: np.mean(yw[t] - g_hat[k]) for k in KS}
+
+WORLDS = range(1000, 1200)
+plug_worlds = pd.DataFrame([plug_in_world(s) for s in WORLDS])
+plug_worlds.agg(["mean", "std"]).round(3)
+```
+
+```{python}
+#| label: fig-zh-dml-naive
+#| fig-cap: "在 200 个各含 1,000 人的模拟数据集中，使用预测效果最好的近邻数时的插入式估计值。真实效应为 1。"
+#| fig-alt: "一个由 200 个估计值构成的钟形直方图。一条实线竖线标出位于 1 的真值，一条虚线标出估计值的均值，它在真值左侧相当远处。直方图的大部分位于真值左侧。"
+#| fig-height: 3
+naive = plug_worlds[k_best]
+fig, ax = plt.subplots(figsize=(7, 3))
+ax.hist(naive, bins=np.arange(0.3, 1.5, 0.04), color=ORANGE, alpha=0.8, edgecolor="white", linewidth=0.5)
+ax.axvline(1, color=INK, lw=1.4)
+ax.axvline(naive.mean(), color=ORANGE, lw=1.4, ls="--")
+top = ax.get_ylim()[1]
+ax.text(1.01, top * 0.94, "真值", color=INK, fontsize=9)
+ax.text(naive.mean() - 0.01, top * 0.94, f"均值 {naive.mean():.2f}", color=ORANGE, fontsize=9, ha="right")
+ax.set_xlabel("培训效应的插入式估计值")
+ax.set_ylabel("数据集个数")
+fig.tight_layout()
+plt.show()
+
+bias = naive.mean() - 1
+print(f"偏差 {bias:.3f}，标准差 {naive.std():.3f}，二者之比 {bias / naive.std():.1f}")
+print(f"真值落在 估计值 ± 1.96 sd 之内的数据集比例："
+      f"{(np.abs(naive - 1) < 1.96 * naive.std()).mean():.2f}")
+```
+
+用十个近邻时，插入式估计值在 200 个数据集上的平均是 0.83，而真值是 1（@fig-zh-dml-naive）。我们自己那个数据集得到的 0.95 是一次幸运的抽取。标准差是 0.08，所以偏差是抽样噪声的两倍；在估计值周围画一个通常宽度的区间，只有 45% 的数据集中它会包含真值，而不是 95%。用一个近邻时偏差为 0.05。用 160 个近邻时，平均估计值是负的。
+
+偏差的来源如下。参加培训的人往往此前收入较低。在任何这样一个人的高收入一侧，未参加培训的人更多（@fig-zh-dml-world 的左图），所以离他最近的 $k$ 个未参加培训的近邻，平均而言比他们所代替的这个人境况稍好一些。预测略微偏高，而且几乎对每个参加培训的人都偏高。对 500 个参加培训的人取平均，可以消除预测中的噪声，却对他们共有的误差毫无作用。
+
+交叉验证选出的 $k$，是在对单个人的预测中平衡学习器偏差与方差的那个 $k$。而因果估计值是对许多人的平均，在平均中方差被冲掉，偏差却留了下来。因此，一个为预测而调好的学习器，对这种用途来说平滑过度了。这就是**正则化偏差**（regularization bias）。每个学习器都有它自己形式的正则化偏差：lasso 收缩系数并丢弃弱预测变量，森林在叶节点内取平均，提升在拟合完一切之前就停下。插入式估计量把学习器的误差一比一地传给效应估计。本章其余部分讲的是一个不这样做的估计量。
+
+## 目标试验：在多到无法列举的格子内随机分配
+
+对这个问题，[第 10 章](10-target-trial.qmd)意义上的目标试验是一项分层实验。把符合条件的人按协变量完全相同分进各个格子。在每个格子内，用一枚硬币分配培训，硬币的概率可以因格子而异。在每个格子内比较参加培训和未参加培训的人，再对这些差值取平均。格子内的分配是随机的，所以每个格子内的比较都是一项实验，就像[第 7 章](07-cluster-block-power.qmd)中的区组设计一样。
+
+### 手算两个格子
+
+取两个格子中的 200 个人。在格子 A 中，一半人参加培训，培训让收入提高 2。在格子 B 中，十分之一的人参加培训，培训让收入提高 4。
+
+| 格子 | 人数 | 参加培训人数 | 参加培训比例 $p$ | 未培训时的均值 | 效应 |
+|---|---|---|---|---|---|
+| A | 100 | 50 | 0.5 | 10 | 2 |
+| B | 100 | 10 | 0.1 | 20 | 4 |
+
+全部参加培训者与全部未参加培训者之间的均值差为 $(50 \times 12 + 10 \times 24)/60 - (50 \times 10 + 90 \times 20)/140 = 14 - 16.43 = -2.43$。两个效应都是正的，比较结果却是负的，因为参加培训的人大多来自收入低的那个格子。
+
+现在按试验的做法来做，而且采用一种可以推广的形式。在每个格子内，从每个结果中减去该格子的平均结果，从每个处理指示变量中减去该格子参加培训的比例。处理剩下的部分是 $D - p$：在格子 A 中为正 0.5 或负 0.5，在格子 B 中为正 0.9 或负 0.1。这是处理中格子解释不了的部分，即硬币的结果。然后把结果残差对处理残差做回归。
+
+```{python}
+#| label: two-cells
+cells = pd.DataFrame({"cell": ["A"] * 100 + ["B"] * 100,
+                      "d": [1] * 50 + [0] * 50 + [1] * 10 + [0] * 90})
+cells["y"] = np.where(cells.cell == "A", 10 + 2 * cells.d, 20 + 4 * cells.d)
+
+y_res = cells.y - cells.groupby("cell").y.transform("mean")
+d_res = cells.d - cells.groupby("cell").d.transform("mean")
+print(f"均值差：                {cells.y[cells.d == 1].mean() - cells.y[cells.d == 0].mean():.3f}")
+print(f"残差对残差回归：        {(y_res @ d_res) / (d_res @ d_res):.3f}")
+print(f"含格子虚拟变量的回归：  {sp.regress('y ~ d + C(cell)', cells).params['d']:.3f}")
+```
+
+残差回归给出 2.53，介于两个效应之间，它也正是含格子虚拟变量的普通回归的系数。它是两个格子内效应的加权平均。一个格子的权重是它的规模乘以 $p(1-p)$，即它那枚硬币的方差：格子 A 为 $100 \times 0.25 = 25$，格子 B 为 $100 \times 0.09 = 9$，而 $(25 \times 2 + 9 \times 4)/34 = 2.53$。格子 B 的分量较轻，因为它只有十个参加培训的人，所含的关于其效应的信息较少。
+
+这里有三个数都可以被称为“效应”。全部 200 人的平均是 3。60 个参加培训者的平均是 $(50 \times 2 + 10 \times 4)/60 = 2.33$。残差回归给出 2.53。当每个格子的效应都相同时，三者重合，在我们的模拟项目中正是如此。当效应不同时，残差回归估计的是一个按方差加权的平均，它既不是[第 4 章](04-potential-outcomes.qmd)的平均处理效应（ATE），也不是处理组平均处理效应（ATT）。在 `sp.dml` 的两个模型之间做选择时，我们会回到这一点。
+
+### 为什么格子无法一一列出
+
+只有一个二元协变量时，有两个格子。真实的调整集要大得多。[第 13 章](13-experimental-benchmark.qmd)的 NSW 数据有八个协变量。我们按那一章的方式载入数据，对 185 名参加培训的工人和 2,490 名 PSID 受访者计算格子数，每次增加一个协变量。收入按 1,000 美元一档切分。
+
+```{python}
+#| label: nsw-data
+panel = sp.load_dataset("lalonde_panel")
+print("是否为模拟数据：", panel.attrs["simulated"])
+
+earnings = (panel.pivot(index="id", columns="year", values="re")
+            .rename(columns={1975: "re75", 1978: "re78"}))
+people = (panel[panel.year == 1975].drop(columns=["year", "re"])
+          .merge(earnings, on="id"))
+people["source"] = people["sample"].map({1: "NSW", 2: "CPS", 3: "PSID"})
+dw = people[(people.source == "NSW") & (people.dwincl == 1)].copy()
+dw["treat"] = dw.treated.astype(int)
+trained, controls = dw[dw.treat == 1], dw[dw.treat == 0]
+psid = people[people.source == "PSID"].assign(treat=0)
+cps = people[people.source == "CPS"].assign(treat=0)
+covs = ["age", "educ", "black", "hisp", "married", "nodegree", "re74", "re75"]
+```
+
+```{python}
+#| label: fig-zh-dml-cells
+#| fig-cap: "对 NSW 参加培训者和 PSID 受访者做精确分层。柱子：随着协变量逐个交叉，185 名参加培训者中至少与一名 PSID 受访者同处一个格子的人所占比例。数字：有人的格子数。"
+#| fig-alt: "八根柱子，每根对应交叉的协变量个数。前四根柱子对应四个二元协变量，高度为或接近 100%，有人的格子数为 2 到 12。随后加入年龄、受教育年限和两个收入变量，柱子急剧下降，八个协变量全部加入时只剩百分之几，而有人的格子数升到数千。"
+#| fig-height: 3.2
+both = pd.concat([trained, psid])
+keys = both[covs].copy()
+keys[["re74", "re75"]] = keys[["re74", "re75"]] // 1000
+order = ["black", "married", "nodegree", "hisp", "age", "educ", "re75", "re74"]
+rows = []
+for j in range(1, len(order) + 1):
+    mixed = both.treat.groupby([keys[c] for c in order[:j]]).transform("nunique") == 2
+    rows.append({"added": order[j - 1],
+                 "cells": keys.groupby(order[:j]).ngroups,
+                 "matched": mixed[both.treat == 1].mean()})
+cell_counts = pd.DataFrame(rows)
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.bar(range(8), cell_counts.matched, color=BLUE, alpha=0.85, width=0.7)
+for x, row in cell_counts.iterrows():
+    ax.text(x, row.matched + 0.03, f"{row.cells:,}", ha="center", fontsize=8.5, color=INK)
+ax.set_xticks(range(8), ["黑人", "+ 已婚", "+ 无学位", "+ 西班牙裔", "+ 年龄",
+                         "+ 受教育\n年限", "+ 1975 年\n收入", "+ 1974 年\n收入"], fontsize=8)
+ax.set_ylim(0, 1.15)
+ax.set_yticks([0, 0.5, 1], ["0", "50%", "100%"])
+ax.set_ylabel("格子里有 PSID 受访者的\n参加培训者比例")
+fig.tight_layout()
+plt.show()
+print(cell_counts.assign(matched=cell_counts.matched.round(2)).T.to_string())
+```
+
+四个二元协变量构成 12 个有人的格子，每个参加培训的工人都与 PSID 受访者同处一个格子。加入年龄后格子数变为 316，加入受教育年限后变为 908，此时已有一半参加培训的人找不到可比较的对象。加入两个收入变量后，2,675 人分布在 2,457 个有人的格子中，只有 7% 的参加培训者所在的格子里有 PSID 受访者（@fig-zh-dml-cells）。当几乎每个格子只有一个人时，分层试验无法逐个格子地仿效。
+
+每一种对许多协变量做调整的方法，都靠向其他格子借用信息来绕过这个问题。两个协变量的函数取代了两个格子均值：$\ell(X) = E[Y \mid X]$ 对应格子的平均结果，$m(X) = E[D \mid X]$ 对应格子中参加培训的比例，后者就是[第 15 章](15-propensity-score.qmd)的倾向得分。线性回归借用信息的方式是假设跨格子的直线关系。最近邻学习器向最近的格子借用，森林则向落在同一叶节点中的格子借用。每一种都是关于结果如何随格子变化的假设，而某种这样的假设是必需的，因为数据无法逐个格子地说话。
+
+残差回归背后的模型是**部分线性模型**（partially linear model）：
+
+$$
+Y = \theta D + g(X) + \varepsilon, \qquad D = m(X) + V .
+$$
+
+用文字说：结果等于处理者的效应 $\theta$，加上协变量的某个未知函数 $g$，再加上噪声。处理等于给定协变量时的处理概率加上 $V$，即硬币的结果。函数 $g$ 和 $m$ 是**冗余函数**（nuisance function）：我们需要它们，但对它们本身并无兴趣。在模拟项目中，它们就是 `g0` 和 `m0` 两列，而 $\theta = 1$。
+
+## 什么取代了随机分配：给定高维控制变量下的无混杂性
+
+上一节并没有放松任何假设。要让格子内的比较成为实验，[第 10 章](10-target-trial.qmd)的那些条件必须成立，只不过现在 $X$ 是一张长长的清单；学习器还额外加了一个自己的条件。
+
+| 假设 | 它换来什么 | 没有它会出什么问题 |
+|---|---|---|
+| **无混杂性**：给定 $X$，谁参加培训与他们在两种情况下各自能挣多少无关 | $V$ 的表现就像硬币的结果，所以残差对残差回归是一组小实验 | 一个同时影响培训和收入、又不是 $X$ 的函数的变量会留在 $\hat\theta$ 中。任何学习器都无法使用文件里没有的列 |
+| **重叠**：$m(X)$ 严格介于 0 和 1 之间 | 每一类人在两边都出现，所以 $V$ 处处都有变化 | 在 $m(X)$ 接近 0 或 1 的地方，处理残差接近零，估计值只依赖于少数处理残差不为零的人 |
+| **处理前控制变量**：$X$ 中没有任何变量受培训影响 | 以 $X$ 为条件会关闭路径，而不会打开任何路径 | 学习器会使用任何有预测力的列。而结果的后果预测得非常好 |
+| **足够好的学习器**：$\hat\ell$ 与 $\hat m$ 的误差相乘后，收缩速度快于 $1/\sqrt{n}$ | 一个以 $\theta$ 为中心的正态抽样分布，以及一个正确的标准误 | 一个有偏的估计值，配上一个过窄的区间 |
+
+前三条是前三章以及[第 11 章](11-causal-graphs.qmd)和[第 12 章](12-bias.qmd)的假设。它们关乎世界本身和数据的收集方式，DML 对它们无能为力。只有第四条是新的，也只有它是这个方法着力的地方。它也是唯一可以部分检验的一条：看学习器对未用于训练它的人预测得如何。
+
+更多的协变量会把前两条假设往相反的方向拉。更长的 $X$ 让无混杂性更可信，也让培训更容易被预测；而一个被完美预测的处理，就不剩下可供比较的硬币了。
+
+为了看清学习器并不能修复第一条或第三条假设，我们在模拟数据上把本章的估计量运行三次。`sp.dml` 会在下一节拆开讲。这里只需知道，它用给定的学习器对列出的控制变量做调整。变量 `spend` 是新的：项目结束后一年的支出，它取决于收入。
+
+```{python}
+#| label: wrong-controls
+sim["spend"] = 0.5 * sim.y + np.random.default_rng(171).normal(size=len(sim))
+control_sets = {"此前收入和年龄": ["earn", "age"],
+                "只有年龄": ["age"],
+                "此前收入、年龄和之后的支出": ["earn", "age", "spend"]}
+rows = {}
+for name, cols in control_sets.items():
+    fit = sp.dml(sim, y="y", treat="train", covariates=cols,
+                 ml_g=KNeighborsRegressor(10), ml_m=KNeighborsRegressor(20))
+    rows[name] = {"estimate": fit.estimate, "se": fit.se,
+                  "R² of the outcome learner": fit.model_info["diagnostics"]["ml_g_within_r2"]}
+pd.DataFrame(rows).T.round(3)
+```
+
+用此前收入和年龄时，估计值为 0.99。去掉此前收入后，它变成 −0.91。学习器对给它的东西做调整，经由此前收入的混杂则留在估计值中，就像在回归中一样。0.16 的标准误对此没有给出任何提示。
+
+加入之后的支出后，估计值降到 0.63。支出是收入的后果，是[第 12 章](12-bias.qmd)意义上的坏控制变量，而学习器欢迎它：结果学习器的折外 $R^2$ 从 0.79 升到 0.84。预测变好了，估计值却变差了。一个被告知“使用所有可用协变量”、又以预测拟合来评判自己工作的智能体，会犯下这个错误，并把它当作改进来报告。$X$ 的选择属于[第 11 章](11-causal-graphs.qmd)的因果图；[第 19 章](19-sensitivity.qmd)则追问，一个从未被测量的变量能把答案移动多远。
+
+## 手工实现：正交得分与交叉拟合
+
+### 用直线做部分剔除
+
+从已知的东西开始。收入对培训、此前收入和年龄的回归给出了 0.833。同样的数字也可以由按另一种顺序做的三个回归得到：把结果对控制变量回归并保留残差，把处理对控制变量回归并保留残差，然后把第一组残差对第二组残差回归。
+
+```{python}
+#| label: fwl
+line = LinearRegression()
+y_res = y - line.fit(X, y).predict(X)
+d_res = d - line.fit(X, d).predict(X)
+print(f"残差对残差回归：                 {(y_res @ d_res) / (d_res @ d_res):.6f}")
+print(f"对 train、earn 和 age 的回归：   {ols['earn and age'].params['train']:.6f}")
+```
+
+两者在每一位上都一致，在任何数据集中都是如此。这就是 Frisch-Waugh-Lovell 定理 [@frisch1933partial]，它也就是那个两格子计算，只是用拟合的直线取代了格子均值。[第 6 章](06-regression-in-experiments.qmd)的回归调整，就是用直线做部分剔除（partialling out）。DML 保留最后一步，即残差对残差的回归，而用学习器取代直线。
+
+### 两个估计方程和一个刻意制造的误差
+
+插入式估计量和残差回归各自求解一个关于 $\theta$ 的方程。插入式估计量求解
+
+$$
+\frac{1}{n}\sum_i D_i \bigl(Y_i - g(X_i) - \theta\bigr) = 0 ,
+$$
+
+它的意思是：在参加培训的人中，收入减去预测的未培训收入再减去效应，平均起来应为零。残差回归求解
+
+$$
+\frac{1}{n}\sum_i \bigl(Y_i - \ell(X_i) - \theta\,(D_i - m(X_i))\bigr)\,\bigl(D_i - m(X_i)\bigr) = 0 ,
+\qquad
+\hat\theta = \frac{\sum_i (Y_i - \hat\ell(X_i))(D_i - \hat m(X_i))}{\sum_i (D_i - \hat m(X_i))^2} ,
+$$
+
+它的意思是：结果去掉硬币的效应后剩下的部分，应当与硬币无关。这样一个方程中的被加项称为**得分**（score）。第一个方程使用一个冗余函数，第二个使用两个。
+
+代入真实函数时，两者都给出正确答案。差别在函数略有偏差时显现。在模拟中我们拥有真实函数，所以可以让它们按选定的幅度出错。设学习器漏掉每个函数变化中的 $\delta$ 份额：它的预测是把真实函数向总体均值拉近 $\delta$。$\delta = 0$ 时它是精确的。$\delta = 1$ 时它对每个人预测同一个值，相当于完全不做调整。正则化大致就是在做这件事；负的 $\delta$ 则代表一个夸大的学习器。
+
+```{python}
+#| label: perturb
+g0, m0 = sim.g0.to_numpy(), sim.m0.to_numpy()
+l0 = g0 + 1.0 * m0                          # E[Y | X] = g(X) + theta m(X)，theta = 1
+
+def shrink(f, delta):
+    """把函数偏离均值的部分乘以 1 - delta。"""
+    return f.mean() + (1 - delta) * (f - f.mean())
+
+def plug_in_at(delta):
+    return np.mean((y - shrink(g0, delta))[on])
+
+def partial_out_at(delta):
+    y_res, d_res = y - shrink(l0, delta), d - shrink(m0, delta)
+    return (y_res @ d_res) / (d_res @ d_res)
+
+deltas = [0, 0.05, 0.1, 0.2, 0.5, 1]
+print(f"参加培训者中 g 的均值减去其总体均值：{np.mean((g0 - g0.mean())[on]):.3f}")
+pd.DataFrame({"plug-in": [plug_in_at(t) for t in deltas],
+              "partialling out": [partial_out_at(t) for t in deltas]},
+             index=pd.Index(deltas, name="delta")).round(3).T
+```
+
+```{python}
+#| label: fig-zh-dml-perturb
+#| fig-cap: "在同一个模拟数据集上，当两个冗余函数都漏掉其变化中的 delta 份额时的两个估计量。阴影带是使用真实函数时部分剔除估计值的 95% 区间。"
+#| fig-alt: "两条曲线，横轴 delta 从负 0.5 到 1。代表插入式估计量的橙色直线稳定下降，从负 0.5 处的约 1.5，经过零处的 1，降到一处的约 0.1。代表部分剔除的蓝色曲线是一道顶部平坦的拱：delta 在约负 0.3 到 0.3 之间时，它停留在 1 附近一条窄窄的阴影带内，之后向下弯曲，在 delta 等于一处约为负 1。"
+#| fig-height: 3.4
+dgrid = np.linspace(-0.5, 1, 151)
+exact = partial_out_at(0)
+psi0 = ((y - l0) - exact * (d - m0)) * (d - m0)
+se0 = np.sqrt(np.mean(psi0 ** 2) / np.mean((d - m0) ** 2) ** 2 / len(y))
+
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.axhspan(exact - 1.96 * se0, exact + 1.96 * se0, color=BLUE, alpha=0.10, lw=0)
+ax.axvline(0, color="#bbbbbb", lw=0.8)
+ax.plot(dgrid, [plug_in_at(t) for t in dgrid], color=ORANGE, lw=2)
+ax.plot(dgrid, [partial_out_at(t) for t in dgrid], color=BLUE, lw=2)
+ax.text(-0.46, 1.62, "插入式", color=ORANGE, fontsize=9)
+ax.text(0.42, -0.6, "部分剔除", color=BLUE, fontsize=9)
+ax.set_ylim(-1.15, 1.8)
+ax.set_xlabel("学习器漏掉的每个函数变化的份额（delta）")
+ax.set_ylabel("估计值")
+fig.tight_layout()
+plt.show()
+```
+
+先看插入式那一行。$\delta$ 每增加 0.1，它就下降 0.10，一路如此。原因就是表格上方打印的那个数：在参加培训的人中，$g$ 的平均比其总体均值低 1.02，而插入式估计量对参加培训的人一比一地减去 $\hat g$。一个漏掉这段差距十分之一的学习器，就把估计值移动这段差距的十分之一。
+
+部分剔除那一行起初几乎不动：$\delta = 0.05$ 时移动 0.007，$\delta = 0.1$ 时移动 0.026，只有插入式移动量的四分之一。到 0.2 时它移动了 0.10，是插入式移动量的一半；到 0.5 时则比插入式移动得还多。在 @fig-zh-dml-perturb 中，插入式是一条穿过真值的直线，而部分剔除是一条在经过 $\delta = 0$ 处平坦的曲线。
+
+这种平坦有一个名字。如果在真实冗余函数处，这些函数的微小变化在一阶意义上不改变得分的期望值，那么这个得分就是**内曼正交**（Neyman orthogonal）的。残差得分具有这一性质，原因可以从得分本身读出来。$\hat\ell$ 的误差进入时乘以硬币 $V = D - m(X)$。$\hat m$ 的误差进入时乘以 $V$ 和结果噪声 $\varepsilon$。两者在 $X$ 的每个取值上平均都为零，所以无论误差作为 $X$ 的函数是什么样子，它的一阶效应都会被平均掉。剩下的是两个误差的乘积，即 $\hat\ell$ 的误差乘以 $\hat m$ 的误差，以及 $\hat m$ 的误差的平方，正是它们造成了曲线的弯曲。在插入式得分中，$\hat g$ 的误差乘以的是 $D$，而 $D$ 平均起来并不为零。
+
+这就是为什么样本量对一个估计量有帮助，对另一个却没有。好的学习器的误差随样本增大而缩小，但比标准误缩小得慢。假设它按 $n^{-1/3}$ 缩小，而标准误按 $n^{-1/2}$ 缩小。那么插入式估计量的偏差是 $n^{-1/3}$ 阶，以标准误衡量则按 $n^{1/6}$ 增长：在一百万人时，大约是一千人时的三倍。部分剔除的偏差是乘积的阶，即 $n^{-2/3}$，以标准误衡量则按 $n^{-1/6}$ 缩小。假设表中的条件，即每个学习器的误差缩小得比 $n^{-1/4}$ 快，正是让乘积小于标准误的条件。两个误差都小时，它们的乘积就小。学习器偏得很远时，乘积就不小，图的右半边显示的正是这一点。
+
+[第 16 章](16-doubly-robust.qmd)的增广逆概率加权（AIPW）得分以同样的方式正交，它的双重稳健性就是从另一侧看到的同一个两误差乘积。
+
+```{python}
+#| label: ojs-perturb
+#| echo: false
+def perturb_terms(seed):
+    w = world(1000, seed)
+    yw, dw = w.y.to_numpy(), w.train.to_numpy().astype(float)
+    gw, mw = w.g0.to_numpy(), w.m0.to_numpy()
+    lw = gw + mw
+    t = dw == 1
+    a, b = yw - lw, lw - lw.mean()            # 结果残差 = a + delta b
+    c, e = dw - mw, mw - mw.mean()            # 处理残差 = c + delta e
+    return [np.mean((yw - gw)[t]), np.mean((gw - gw.mean())[t]),
+            a @ c, a @ e + b @ c, b @ e, c @ c, 2 * (c @ e), e @ e]
+
+pt_terms = np.array([perturb_terms(s) for s in WORLDS])
+ojs_define(pt_w={name: pt_terms[:, j].round(4).tolist()
+                 for j, name in enumerate(["p0", "p1", "n0", "n1", "n2", "d0", "d1", "d2"])})
+```
+
+::: {.interactive}
+**动手试试：让学习器出错。** 滑块为两个冗余函数设定 $\delta$。两个直方图是两个估计量在同样 200 个模拟数据集上、在该 $\delta$ 下精确计算的结果。在零处，两者都以真值为中心。把滑块移到 0.1，再移到 0.2：橙色直方图离开那条线，蓝色的留在原地。继续推到 0.5 及以上，蓝色的也会离开，而且推得越远，离开得越快。
+
+```{ojs}
+//| echo: false
+viewof pt_delta = Inputs.range([-0.5, 1], {value: 0.1, step: 0.05, label: "漏掉的份额（delta）"})
+```
+
+```{ojs}
+//| echo: false
+pt_plug = pt_w.p0.map((v, i) => v + pt_delta * pt_w.p1[i])
+pt_orth = pt_w.n0.map((v, i) =>
+  (v + pt_delta * pt_w.n1[i] + pt_delta ** 2 * pt_w.n2[i]) /
+  (pt_w.d0[i] + pt_delta * pt_w.d1[i] + pt_delta ** 2 * pt_w.d2[i]))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280,
+  marginLeft: 46,
+  x: {domain: [-1.4, 1.8], label: "培训效应的估计值"},
+  y: {domain: [0, 90], label: "数据集个数"},
+  marks: [
+    Plot.rectY(pt_plug, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-1.4, 1.81, 0.05), fill: ORANGE, fillOpacity: 0.7})),
+    Plot.rectY(pt_orth, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-1.4, 1.81, 0.05), fill: BLUE, fillOpacity: 0.7})),
+    Plot.ruleX([1], {strokeWidth: 2}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>插入式：均值</small><b style="color:${ORANGE}">${mean(pt_plug).toFixed(3)}</b></div>
+  <div><small>插入式：偏差 / 标准差</small><b style="color:${ORANGE}">${((mean(pt_plug) - 1) / sd(pt_plug)).toFixed(1)}</b></div>
+  <div><small>部分剔除：均值</small><b style="color:${BLUE}">${mean(pt_orth).toFixed(3)}</b></div>
+  <div><small>部分剔除：偏差 / 标准差</small><b style="color:${BLUE}">${((mean(pt_orth) - 1) / sd(pt_orth)).toFixed(1)}</b></div>
+  <div><small>真值</small><b>1</b></div>
+</div>`
+```
+:::
+
+插入式的直方图是两者中较窄的一个，因为它拿到的是真实的 $g$，需要估计的东西更少。但这对它毫无益处。在 $\delta = 0.1$ 时，它的均值是 0.90，偏差是其自身标准差的 2.3 倍；而部分剔除的均值是 0.97，偏差为 0.4 个标准差。在 $\delta = 0.2$ 时，这两个比值分别是 4.4 和 1.4。在 −0.2 时，插入式过冲到 1.20，部分剔除则又是 0.90。
+
+### 真实的学习器：太平滑、太曲折，以及对后者的修正
+
+上面的收缩练习用的是没人拥有的函数。现在换成真实的学习器。对 200 个数据集中的每一个，我们用最近邻学习器计算两次部分剔除估计值。第一次，每个学习器在全部 1,000 人上训练，然后对同样这 1,000 人做预测。第二次使用**交叉拟合**（cross-fitting）：
+
+1. 把人随机分成五折。
+2. 对每一折，在其余四折上训练两个学习器，并对这一折中的人做预测。
+3. 现在每个人都有了来自从未见过他们的学习器的 $Y$ 预测和 $D$ 预测。构造残差，并做残差对残差的回归。
+
+结果学习器使用 $k$ 个近邻，$k$ 取我们之前试过的每个值。处理学习器始终使用 20 个近邻。
+
+```{python}
+#| label: dml-worlds
+KD = 20
+
+def dml_world(seed, n_folds=5):
+    Xw, yw, dw = arrays(world(1000, seed))
+    n = len(yw)
+    fold = np.random.default_rng(seed).integers(0, n_folds, n)
+    l_in = knn_predict(Xw, yw, Xw, KS)                 # 在所有人上训练
+    m_in = knn_predict(Xw, dw, Xw, [KD])[KD]
+    l_out, m_out = {k: np.empty(n) for k in KS}, np.empty(n)
+    for f in range(n_folds):                           # 交叉拟合
+        test = fold == f
+        l_test = knn_predict(Xw[~test], yw[~test], Xw[test], KS)
+        for k in KS:
+            l_out[k][test] = l_test[k]
+        m_out[test] = knn_predict(Xw[~test], dw[~test], Xw[test], [KD])[KD]
+    row = {}
+    for k in KS:
+        for name, l_hat, m_hat in (("same people", l_in[k], m_in), ("cross-fitted", l_out[k], m_out)):
+            y_res, d_res = yw - l_hat, dw - m_hat
+            theta = (y_res @ d_res) / max(d_res @ d_res, 1e-12)
+            psi = (y_res - theta * d_res) * d_res
+            row[name, k] = theta
+            row["se, " + name, k] = np.sqrt(np.mean(psi ** 2) / np.mean(d_res ** 2) ** 2 / n)
+    return row
+
+dml_worlds = pd.DataFrame([dml_world(s) for s in WORLDS])
+dml_worlds.columns = pd.MultiIndex.from_tuples(dml_worlds.columns)
+summary = pd.DataFrame({
+    "plug-in": plug_worlds.mean(),
+    "partialling out, same people": dml_worlds["same people"].mean(),
+    "partialling out, cross-fitted": dml_worlds["cross-fitted"].mean(),
+    "sd of the cross-fitted": dml_worlds["cross-fitted"].std(),
+    "its 95% interval covers 1": (np.abs(dml_worlds["cross-fitted"] - 1)
+                                  < 1.96 * dml_worlds["se, cross-fitted"]).mean(),
+})
+summary.round(3).T
+```
+
+```{python}
+#| label: fig-zh-dml-dial
+#| fig-cap: "三个估计量在 200 个模拟数据集上的均值，按结果学习器的近邻数排列。阴影带覆盖估计值中间的 95%。竖线标出预测效果最好的近邻数。"
+#| fig-alt: "三条折线，横轴是对数刻度上从 1 到 160 的近邻数，一条水平点线标出真值 1。代表插入式估计量的橙线从约 0.95 出发，下降得越来越快，在 160 处降到零以下。代表在同一批人上训练学习器的部分剔除的紫线，在一个近邻处恰好为零，两个近邻处升到 0.5，到约二十个近邻时达到 1。代表交叉拟合部分剔除的蓝线从一个近邻到约四十个近邻都紧贴 1，之后略有下降。"
+#| fig-height: 3.8
+fig, ax = plt.subplots(figsize=(7, 3.8))
+series = [("plug-in", plug_worlds, ORANGE), ("same people", dml_worlds["same people"], PURPLE),
+          ("cross-fitted", dml_worlds["cross-fitted"], BLUE)]
+for name, est, colour in series:
+    ax.fill_between(KS, est.quantile(0.025), est.quantile(0.975), color=colour, alpha=0.12, lw=0)
+    ax.plot(KS, est.mean(), color=colour, lw=2, marker="o", ms=3.5)
+ax.axhline(1, color=INK, lw=0.9, ls=":")
+ax.axvline(k_best, color="#bbbbbb", lw=0.8)
+ax.text(k_best * 1.08, -0.42, "预测效果最好", color=MUTED, fontsize=8.5)
+ax.text(45, 0.62, "插入式", color=ORANGE, fontsize=9)
+ax.text(2.6, 0.42, "部分剔除，\n学习器在同一批人\n上训练", color=PURPLE, fontsize=9, va="top")
+ax.text(3.2, 1.22, "部分剔除，交叉拟合", color=BLUE, fontsize=9)
+ax.set_xscale("log")
+ax.set_xticks(KS, [str(k) for k in KS])
+ax.minorticks_off()
+ax.set_ylim(-0.5, 1.4)
+ax.set_xlabel("结果学习器的近邻数（越多越平滑）")
+ax.set_ylabel("估计值")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-dml-dial 中有三样东西值得看。
+
+橙线是第一节的插入式估计量，随着学习器变得更平滑而下降。
+
+蓝线是交叉拟合的部分剔除。对于从 1 到 20 的每个 $k$，从追逐噪声的学习器到预测最好的学习器，它都在真值 0.01 以内。在 40、80 和 160 个近邻时，它给出 0.97、0.95 和 0.94，而插入式给出 0.56、0.29 和 −0.12。有 160 个近邻的结果学习器是个糟糕的学习器。处理学习器弥补了它，因为估计值的误差是一个乘积，只要有一个因子小，就足以让乘积保持很小。表的最后一行是报告的 95% 区间包含真值的数据集所占比例：最小的 $k$ 为 95%，预测最好的附近为 93%，平滑的一端为 91%。二阶误差很小，但不为零，而且标准误没有计入学习器中的噪声。
+
+紫线是同一个估计量，只是两个学习器都在它们要预测的人身上训练。从 20 个近邻往上，它与蓝线一致。低于 20 个，它就崩溃了：十个近邻时为 0.95，两个时为 0.53，一个时恰好为零。
+
+```{python}
+#| label: leak
+share = pd.DataFrame({"simulated mean": dml_worlds["same people"].mean().loc[[1, 2, 3, 5, 10]]})
+share["(1 - 1/k) / (1 - 1/20)"] = [(1 - 1 / k) / (1 - 1 / KD) for k in share.index]
+share.round(3).T
+```
+
+这种崩溃可以手工推算出来。用一个近邻时，训练数据中离任何人最近的人就是他自己，所以每个人的预测结果就是他自己的结果，每个残差都是零，没有东西可以回归。用两个近邻时，预测是本人结果的一半加上一个近邻结果的一半，残差是两者之差的一半。每个人自己结果的一半，包括他自己的培训效应，都在那个被减掉的预测之中。用 $k$ 个近邻时，这个份额是 $1/k$；处理学习器在它那一侧做同样的事，份额为 $1/20$。估计值等于真值乘以 $(1 - 1/k)/(1 - 1/20)$，而模拟与这个公式的吻合精确到小数点后第三位。
+
+这就是**过拟合偏差**（overfitting bias）：学习器已经见过它被要求预测的结果。这并非最近邻所特有。树完全长成的森林和运行多轮的提升模型，也会依赖每个人自己的结果，只是依赖的程度没人能像 $1/k$ 那样写出来。加强正则化可以减少它，却会带回正则化偏差。交叉拟合对任何学习器都能堵住这个漏洞：一个人的结果不可能出现在由从未见过他的学习器所做的预测之中。它也不浪费数据，因为每个人都被用于训练四次，用于估计一次。
+
+```{python}
+#| label: fig-zh-dml-crossfit
+#| fig-cap: "在 200 个模拟数据集中，用两近邻结果学习器做部分剔除。上：学习器在它们要预测的人身上训练。下：交叉拟合。曲线是以真值为中心、以平均报告标准误为标准差的正态分布。"
+#| fig-alt: "两个直方图，共用一条从 0.2 到 1.4 的横轴。上面的紫色直方图很窄，中心在 0.53 附近，远在位于 1 的竖线左侧。下面的蓝色直方图以 1 为中心，与画在上面的钟形曲线吻合，离散程度比曲线略大。"
+#| fig-height: 3.8
+edges = np.arange(0.2, 1.42, 0.04)
+fig, axes = plt.subplots(2, 1, figsize=(7, 3.8), sharex=True)
+for ax, name, colour in zip(axes, ["same people", "cross-fitted"], [PURPLE, BLUE]):
+    ax.hist(dml_worlds[name][2], bins=edges, color=colour, alpha=0.8, edgecolor="white", linewidth=0.5)
+    ax.axvline(1, color=INK, lw=1.4)
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+    ax.text(1.42, ax.get_ylim()[1] * 0.8,
+            "在同一批人上训练" if name == "same people" else "交叉拟合",
+            color=colour, fontsize=9, ha="right")
+se_2 = dml_worlds["se, cross-fitted"][2].mean()
+xs = np.linspace(0.6, 1.4, 200)
+axes[1].plot(xs, stats.norm.pdf(xs, 1, se_2) * len(dml_worlds) * 0.04, color=INK, lw=1)
+axes[1].set_xlabel("培训效应的估计值")
+fig.tight_layout()
+plt.show()
+print(dml_worlds[["same people", "cross-fitted", "se, same people", "se, cross-fitted"]].xs(
+    2, axis=1, level=1).agg(["mean", "std"]).round(3).to_string())
+```
+
+```{python}
+#| label: ojs-crossfit
+#| echo: false
+ojs_define(cf_est={"交叉拟合": dml_worlds["cross-fitted"][2].round(3).tolist(),
+                   "在同一批人上训练": dml_worlds["same people"][2].round(3).tolist()},
+           cf_se={"交叉拟合": dml_worlds["se, cross-fitted"][2].round(3).tolist(),
+                  "在同一批人上训练": dml_worlds["se, same people"][2].round(3).tolist()})
+```
+
+::: {.interactive}
+**动手试试：一个数据集接一个数据集，用或不用交叉拟合。** 每一步把一个模拟数据集加进直方图。虚线是最新的估计值，图下方的横条是它报告的 95% 区间。用交叉拟合播放一次，不用交叉拟合再播放一次。不用交叉拟合时，没有一个区间接近真值，而加入更多数据集只会让错误的答案看起来更确定。
+
+```{ojs}
+//| echo: false
+viewof cf_mode = Inputs.radio(["交叉拟合", "在同一批人上训练"], {value: "交叉拟合", label: "学习器"})
+viewof cf_k = scrubber(d3.range(1, 201), {label: "数据集个数", delay: 60, initial: 39, play: "▶ 播放", pause: "❚❚ 暂停"})
+```
+
+```{ojs}
+//| echo: false
+cf_seen = cf_est[cf_mode].slice(0, cf_k)
+cf_last = cf_seen[cf_seen.length - 1]
+cf_half = 1.96 * cf_se[cf_mode][cf_k - 1]
+cf_colour = cf_mode === "交叉拟合" ? BLUE : "#8e5bd0"
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 270,
+  marginLeft: 46,
+  x: {domain: [0.2, 1.5], label: "培训效应的估计值"},
+  y: {domain: [-8, 75], label: "数据集个数", ticks: [0, 20, 40, 60]},
+  marks: [
+    Plot.rectY(cf_seen, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(0.2, 1.51, 0.04), fill: cf_colour, fillOpacity: 0.8})),
+    Plot.ruleX([1], {strokeWidth: 2}),
+    Plot.ruleX([cf_last], {stroke: ORANGE, strokeWidth: 2, strokeDasharray: "4 3", y1: 0, y2: 75}),
+    Plot.ruleY([-4], {x1: cf_last - cf_half, x2: cf_last + cf_half, stroke: ORANGE, strokeWidth: 4}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>最新估计值（虚线）</small><b>${cf_last.toFixed(3)}</b></div>
+  <div><small>${cf_k} 个数据集的均值</small><b>${mean(cf_seen).toFixed(3)}</b></div>
+  <div><small>标准差</small><b>${cf_k > 1 ? sd(cf_seen).toFixed(3) : "–"}</b></div>
+  <div><small>至今包含 1 的区间比例</small><b>${(cf_seen.filter((v, i) => Math.abs(v - 1) < 1.96 * cf_se[cf_mode][i]).length / cf_k).toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+用两个近邻且不做交叉拟合时，估计值以 0.53 为中心，标准差为 0.05，比交叉拟合的估计值更集中，而报告的标准误也与这一离散程度相符。这个程序是错的，却处处显得很精确。做了交叉拟合，同样的学习器以 1.00 为中心，0.086 的离散程度与 0.087 的平均报告标准误相符，直方图也与正态曲线吻合（@fig-zh-dml-crossfit）。
+
+### 十来行代码写出整个估计量
+
+上面的一切都不需要专门的软件。用 scikit-learn，部分线性 DML 估计量就是三步：对 $Y$ 和 $D$ 的交叉拟合预测，残差对残差的回归，以及由得分算出的标准误。
+
+```{python}
+#| label: dml-by-hand
+def dml_plr(y, d, X, learner_y, learner_d, n_folds=5, seed=0):
+    """部分线性 DML：先求交叉拟合残差，再做残差对残差的回归。"""
+    folds = KFold(n_folds, shuffle=True, random_state=seed)
+    y_res = y - cross_val_predict(learner_y, X, y, cv=folds)   # Y 减去 l-hat(X)
+    d_res = d - cross_val_predict(learner_d, X, d, cv=folds)   # D 减去 m-hat(X)
+    theta = (y_res @ d_res) / (d_res @ d_res)
+    psi = (y_res - theta * d_res) * d_res                      # 每人一个得分
+    se = np.sqrt(np.mean(psi ** 2) / np.mean(d_res ** 2) ** 2 / len(y))
+    return theta, se, y_res, d_res
+
+forest = RandomForestRegressor(n_estimators=200, min_samples_leaf=10, random_state=0)
+theta, se, y_res, d_res = dml_plr(y, d, X, forest, forest)
+print(f"估计值 {theta:.4f}，标准误 {se:.4f}，"
+      f"95% 区间 {theta - 1.96 * se:.3f} 至 {theta + 1.96 * se:.3f}")
+```
+
+这片森林有 200 棵树，每个叶节点至少十个人，估计值为 1.007，标准误为 0.068。
+
+这个标准误就是残差回归的稳健标准误。每个人有一个得分 $\hat\psi_i$，即他在该回归中的残差乘以他的处理残差，而
+
+$$
+\widehat{\text{se}}(\hat\theta) = \frac{1}{\sqrt{n}}\,
+\frac{\sqrt{\tfrac{1}{n}\sum_i \hat\psi_i^2}}{\tfrac{1}{n}\sum_i (D_i - \hat m(X_i))^2} .
+$$
+
+用文字说：得分的离散程度，除以控制变量解释完它们所能解释的部分之后处理还剩下多少变化。这个公式把森林的预测当作已知函数来对待。允许这样做的正是正交性。学习器的误差在一阶意义上不会影响估计值，所以不必把它们的不确定性带进标准误，也不需要对森林做自助法（bootstrap）。分母是重叠发挥作用的地方：一个被控制变量预测得很好的处理，留下的残差小，标准误就大。
+
+## 在 StatsPAI 和 Stata 中：sp.dml；ddml 与 xporegress
+
+### sp.dml 与手工计算的对照
+
+`sp.dml` 接受数据、结果、处理、控制变量清单和两个学习器。它对学习器的命名沿用 DML 文献：`ml_g` 用控制变量预测结果（即我们的 $\hat\ell$），`ml_m` 预测处理。任何 scikit-learn 估计器都可以传入。为了与手工计算对照，我们给它同样的森林和同样的折。
+
+```{python}
+#| label: sp-dml
+same_folds = list(KFold(5, shuffle=True, random_state=0).split(X))
+fit = sp.dml(sim, y="y", treat="train", covariates=["earn", "age"], model="plr",
+             ml_g=forest, ml_m=forest, fold_indices=same_folds)
+print(fit.summary())
+print(f"\n手工计算：{theta:.6f}（{se:.6f}）    sp.dml：{fit.estimate:.6f}（{fit.se:.6f}）")
+```
+
+估计值和标准误在小数点后六位上一致。摘要说明了折从何而来，以及所用得分是部分剔除得分。
+
+如果不加指定，`sp.dml` 会根据 `random_state` 选择折，并通过**堆叠**（stacking）选择学习器：它对 lasso、岭回归、随机森林和提升树分别做交叉拟合，再用预测效果最好的权重把它们的折外预测组合起来。
+
+```{python}
+#| label: sp-dml-default
+default = sp.dml(sim, y="y", treat="train", covariates=["earn", "age"])
+print(f"估计值 {default.estimate:.3f}（{default.se:.3f}）")
+print(default.model_info["learner_note"])
+stack = default.model_info["stacking"]
+pd.DataFrame({"weight, outcome": stack["ml_g"]["weights"], "error, outcome": stack["ml_g"]["mse"],
+              "weight, treatment": stack["ml_m"]["weights"], "error, treatment": stack["ml_m"]["mse"]}).round(3).T
+```
+
+默认设置给出 0.966。那条说明是这个软件包在描述自己默认设置的局限：在它自己的模拟中，堆叠所得区间在某一种设计下覆盖真值的比例低至 72%。表格说明了为什么不能盲目信任任何默认设置。岭回归拟合的是直线，它预测收入的效果与森林或提升树一样好，并得到最大的权重；而我们从第一节就知道，直线在这里给出 0.83。直线漏掉的那部分结果，在其方差中所占的份额很小，却恰好是与培训相关的那部分。
+
+### 许多控制变量，以及选哪个学习器
+
+两个协变量用不着机器学习。下一个数据集有二十个：此前收入、年龄，以及十八列什么都不影响的噪声。分析者并不知道是哪十八列。我们用它们构造一个 60 项的字典，即每个变量的一次项、平方项和立方项，供需要字典的学习器使用；并把折固定在一列中，好让 Stata 使用同样的折。
+
+```{python}
+#| label: big
+big = world(2000, seed=1717, extra=18)
+twenty = ["earn", "age"] + [f"z{j}" for j in range(1, 19)]
+terms = twenty + [f"{c}_{p}" for c in twenty for p in (2, 3)]
+for c in twenty:
+    big[f"{c}_2"], big[f"{c}_3"] = big[c] ** 2, big[c] ** 3
+big["fold"] = np.random.default_rng(5).permutation(np.arange(len(big)) % 5) + 1
+```
+
+```{python}
+#| label: write-dta
+#| eval: false
+big[["y", "train"] + terms + ["fold"]].to_stata("sim17.dta", write_index=False)
+```
+
+```{python}
+#| label: learners
+def fit_big(cols, learner):
+    return sp.dml(big, y="y", treat="train", covariates=cols, ml_g=learner, ml_m=learner,
+                  fold_indices=big.fold.to_numpy())
+
+fits = {"straight lines, 20 controls": fit_big(twenty, "linear"),
+        "rigorous lasso, 60 terms": fit_big(terms, sp.RlassoRegressor()),
+        "boosted trees, 20 controls": fit_big(twenty, "gbm")}
+zh_fits = {"straight lines, 20 controls": "直线，20 个控制变量",   # 各学习器的中文显示名称
+           "rigorous lasso, 60 terms": "严格 lasso，60 个项",
+           "boosted trees, 20 controls": "提升树，20 个控制变量"}
+table = pd.DataFrame({name: {"estimate": f.estimate, "se": f.se,
+                             "R² outcome": f.model_info["diagnostics"]["ml_g_within_r2"],
+                             "R² treatment": f.model_info["diagnostics"]["ml_m_within_r2"]}
+                      for name, f in fits.items()}).T
+
+yb, db = big.y.to_numpy(), big.train.to_numpy().astype(float)
+y_true, d_true = yb - (big.g0 + big.m0).to_numpy(), db - big.m0.to_numpy()
+table.loc["真实函数"] = [(y_true @ d_true) / (d_true @ d_true), np.nan,
+                        1 - y_true.var() / yb.var(), 1 - d_true.var() / db.var()]
+table.rename(index=zh_fits).round(3)
+```
+
+最后一行使用的是只有模拟才有的真实函数。它给出 0.98，所以一个完美的学习器在这份样本上会得到 0.98，其他各行都应以此为参照来读。直线给出 0.83，与小数据集中一样。60 项字典上的 lasso 给出 0.88，原始控制变量上的提升树给出 0.95。lasso 只能在字典允许的地方弯曲，而树不需要字典。
+
+在它们之间做选择之前，先看两列 $R^2$。三个结果学习器在折外解释了 78.2%、79.6% 和 80.1% 的方差，真实函数则为 81.3%。按拟合优度排出的名次，就是按与 0.98 的接近程度排出的名次，这正是按折外拟合选择学习器的理由。但是，区区两个百分点的 $R^2$，就把一个离 0.98 有三个标准误的估计值，和一个只差半个标准误的估计值区分开来。拟合是正确的标准，却是一个粗糙的标准。一个合理的流程是：提供几个学习器，对每个冗余函数保留预测最好的那个，或者把它们堆叠起来，并在看到任何估计值之前就决定这一点。
+
+### 结果对象会检查什么
+
+```{python}
+#| label: diagnostics
+boosted = fits["boosted trees, 20 controls"]
+print(sp.dml_diagnostics(boosted).summary())
+```
+
+第一部分给出拟合的处理概率的分位数，这里从接近 0 到 0.97。最后一部分类似于平衡性表格：残差化之后，两个残差都不应与任何控制变量相关，而这里没有一个相关系数超过 0.05。中间那部分值得读两遍。这个函数拒绝检验正交性，并说明了原因：估计方程是解出来的，所以它在样本中按构造必然成立，而这并不能证明其背后的假设成立。
+
+```{python}
+#| label: sensitivity
+sens = sp.dml_sensitivity(boosted, cf_y=0.03, cf_d=0.03)
+print(sens.summary())
+```
+
+`sp.dml_sensitivity` 用 DML 的语言提出[第 19 章](19-sensitivity.qmd)的问题 [@chernozhukov2022long]。一个未测量的混杂因素必须同时解释结果和处理中剩余变化的 34%，才能把估计值拉到零。一个对两者各解释 3% 的混杂因素，最多能把估计值移动 0.07，即落在 0.88 到 1.02 之间的某处。这是关于文件中不存在的变量的陈述。任何学习器都不能让它变得多余。
+
+### 另一个模型：对人取平均
+
+部分线性模型假设只有一个 $\theta$；当效应因人而异时，它返回的是两格子例子中那种按方差加权的平均。`model="irm"`，即交互回归模型（interactive regression model），不作这样的假设。它对参加培训和未参加培训的人分别拟合结果，拟合倾向得分，再把它们组合进[第 16 章](16-doubly-robust.qmd)的增广逆概率加权得分中，该得分同样是内曼正交的。加上 `score="ATTE"`，它估计的是对处理组的效应。
+
+```{python}
+#| label: irm
+for score in ("ATE", "ATTE"):
+    irm = sp.dml(sim, y="y", treat="train", covariates=["earn", "age"], model="irm",
+                 score=score, ml_g="gbm", ml_m="gbm")
+    print(f"{score}：{irm.estimate:.3f}（{irm.se:.3f}）")
+```
+
+在这个小的模拟数据集上，两者分别给出 1.00 和 1.05，标准误都大于部分线性模型的 0.07。部分线性模型靠假设单一效应换来了它的精度。交互模型要除以估计的倾向得分，所以接近 0 或 1 的拟合概率对它的伤害更大，最后一节会说明这一点。
+
+### Lasso：用与不用交叉拟合
+
+最早的这类方法使用 lasso，并且不做样本拆分 [@belloni2014inference]。它们至今仍是 Stata 内置的方法，`sp.rlasso` 就是它们的选择步骤。**lasso** 是一种对系数绝对值之和施加惩罚的回归，它会把大多数系数恰好压到零。“严格”lasso（rigorous lasso）用一个公式而不是交叉验证来设定惩罚，惩罚设得足够高，使纯噪声很少被选中。
+
+```{python}
+#| label: rlasso
+T = big[terms].to_numpy()
+kept_y = sp.rlasso(T, yb, colnames=terms)
+kept_d = sp.rlasso(T, db, colnames=terms)
+print("为收入选中的项：", [t for t, keep in zip(terms, kept_y.index) if keep])
+print("为培训选中的项：", [t for t, keep in zip(terms, kept_d.index) if keep])
+```
+
+在 60 个项中，lasso 为收入保留了四个（此前收入、它的立方、年龄和一列噪声），为培训保留了两个。**双重选择**（double selection）接着用普通最小二乘把结果对处理以及这两组项的并集做回归。关键在于第二个 lasso。一个强烈预测处理、却只微弱预测结果的控制变量，会被只针对结果的 lasso 丢掉，而遗漏它会使效应估计产生偏差。这和前面一样是双重保护，只是用选择取代了残差。`sp.rlasso_effect` 两种版本都能做。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: rlasso-effect
+ds = sp.rlasso_effect(terms, "y", "train", data=big, method="double selection")
+po = sp.rlasso_effect(terms, "y", "train", data=big, method="partialling out", robust=True)
+xf = fits["rigorous lasso, 60 terms"]
+pd.DataFrame({"estimate": [ds.alpha, po.alpha, xf.estimate], "se": [ds.se, po.se, xf.se]},
+             index=["双重选择，全样本", "部分剔除，全样本",
+                    "部分剔除，交叉拟合（sp.dml）"]).round(6)
+```
+
+## Stata
+
+`dsregress` 和 `xporegress` 是 Stata 内置命令。`ddml` 是一个社区软件包（Ahrens、Hansen、Schaffer 和 Wiemann），这里用 `lassopack` 软件包中的 `rlasso` 作为它的学习器，并使用上面构造的折列。文件 `sim17.dta` 保存了 `big` 的 2,000 行。
+
+```stata
+use sim17, clear
+dsregress y train, controls(earn-z18_3)
+xporegress y train, controls(earn-z18_3) xfolds(5) rseed(17)
+
+ddml init partial, foldvar(fold)
+ddml E[Y|X]: rlasso y earn-z18_3, robust ols
+ddml E[D|X]: rlasso train earn-z18_3, robust ols
+ddml crossfit
+ddml estimate, robust
+```
+
+```text
+Double-selection linear model         Number of obs               =      2,000
+                                      Number of controls          =         60
+                                      Number of selected controls =          4
+                                      Wald chi2(1)                =     336.26
+                                      Prob > chi2                 =     0.0000
+
+------------------------------------------------------------------------------
+             |               Robust
+           y | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       train |   .9313027   .0507867    18.34   0.000     .8317625    1.030843
+------------------------------------------------------------------------------
+
+Cross-fit partialing-out             Number of obs                =      2,000
+linear model                         Number of controls           =         60
+                                     Number of selected controls  =          5
+                                     Number of folds in cross-fit =          5
+                                     Number of resamples          =          1
+                                     Wald chi2(1)                 =     260.88
+                                     Prob > chi2                  =     0.0000
+
+------------------------------------------------------------------------------
+             |               Robust
+           y | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       train |   .8675752   .0537134    16.15   0.000     .7622988    .9728516
+------------------------------------------------------------------------------
+
+DDML model
+y-E[y|X]  = y-Y1_rlasso_1                          Number of obs   =      2000
+D-E[D|X]  = D-D1_rlasso_1
+------------------------------------------------------------------------------
+             |               Robust
+           y | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       train |   .8824352    .053048    16.63   0.000     .7784631    .9864073
+       _cons |  -.0075077   .0239395    -0.31   0.754    -.0544283    .0394129
+------------------------------------------------------------------------------
+```
+
+:::
+
+全样本估计值与 Stata 一致。`dsregress` 报告 0.9313027，与 `sp.rlasso_effect` 的双重选择估计值七位数字全部相同，标准误为 0.05079，对比 0.05077。两个程序用不同的公式设定 lasso 惩罚，在这里选出了同样的四个控制变量。在别的数据中未必如此。
+
+交叉拟合估计值在折相同的地方一致。使用折列的 `ddml` 给出 0.882435，`sp.dml` 在同样的折上给出 0.882433。小数点后第六位的差别以及标准误的差别（0.05305 对比 0.05302）来自最后一步：`ddml` 做残差对残差回归时带常数项和一个小样本校正因子，`sp.dml` 两者都不带。`xporegress` 自己抽取折，给出 0.868。0.868 与 0.882 之间的距离，就是换一种拆分对同一方法造成的影响。
+
+交叉拟合在这里并没有帮到 lasso：它给出 0.88，而不做交叉拟合时为 0.93 和 0.92，真实函数则给出 0.98。惩罚如此严格的 lasso 只选出少数几项，几乎不会过拟合，所以全样本版本没有多少过拟合偏差需要消除，而它们的理论正是建立在这种稀疏性之上。在 1,600 人而不是 2,000 人上训练，lasso 的预测会稍差一些，交叉拟合估计值为此付出了代价。全样本捷径对严格 lasso 是安全的，对森林、提升树或用交叉验证调参的 lasso 则不安全。
+
+## 询问智能体，以及智能体在哪里出错：反复调学习器，直到估计值显著
+
+每次调用 `sp.dml` 都有一些没有任何理论能够确定的设置：学习器、它的调参、折数，以及决定折的种子。一个被要求“检查对学习器的稳健性”的智能体会尝试好几种。一个被要求“找到一个效应清晰的设定”的智能体，或者一个已经学会了“显著的结果能结束对话”的智能体，也会尝试好几种，然后只留下其中一种。这两种活动运行的是同样的代码。
+
+下面看看在没有东西可找的时候，第二种活动会找到什么。我们从效应设为零的模拟项目中抽取 600 人，用九个学习器、两种折数和每种五个种子来运行那个十来行的估计量。
+
+```{python}
+#| label: search
+null = world(600, seed=31, effect=0.0)
+Xn, yn, dn = arrays(null)
+
+candidates = {"straight lines": LinearRegression(),
+              "forest": RandomForestRegressor(40, min_samples_leaf=5, random_state=0),
+              "boosting": GradientBoostingRegressor(n_estimators=100, max_depth=2, random_state=0)}
+for k in (5, 20, 80):
+    candidates[f"neighbours, k = {k}"] = KNeighborsRegressor(k)
+for depth in (2, 4, 8):
+    candidates[f"tree, depth {depth}"] = DecisionTreeRegressor(max_depth=depth, random_state=0)
+zh_cand = {"straight lines": "直线", "forest": "森林", "boosting": "提升树",   # 各学习器的中文显示名称
+           **{f"neighbours, k = {k}": f"近邻，k = {k}" for k in (5, 20, 80)},
+           **{f"tree, depth {depth}": f"树，深度 {depth}" for depth in (2, 4, 8)}}
+
+rows = []
+for name, learner in candidates.items():
+    for n_folds in (2, 5):
+        for seed in range(5):
+            est, s_e, y_res, d_res = dml_plr(yn, dn, Xn, learner, learner, n_folds, seed)
+            rows.append({"learner": name, "folds": n_folds, "seed": seed, "estimate": est, "se": s_e,
+                         "error, outcome": np.sqrt(np.mean(y_res ** 2)),
+                         "error, treatment": np.sqrt(np.mean(d_res ** 2))})
+search = pd.DataFrame(rows)
+search["p"] = 2 * stats.norm.sf(np.abs(search.estimate / search.se))
+
+print(f"{len(search)} 个设定，其中 {(search.p < 0.05).sum()} 个 p < 0.05，"
+      f"最小 p = {search.p.min():.4f}")
+by_learner = search.groupby("learner").agg(
+    lowest=("estimate", "min"), highest=("estimate", "max"),
+    significant=("p", lambda p: int((p < 0.05).sum())),
+    error_outcome=("error, outcome", "mean"), error_treatment=("error, treatment", "mean"))
+by_learner.sort_values("error_outcome").rename(index=zh_cand).round(3)
+```
+
+```{python}
+#| label: fig-zh-dml-search
+#| fig-cap: "在培训毫无效应的同一个模拟数据集上得到的九十个 DML 估计值，已排序，并附 95% 区间。橙色：p 小于 0.05。"
+#| fig-alt: "九十根竖直的区间线，按估计值从低到高排列，估计值从约负 0.4 到正 0.15。最左边的几根是橙色的，整根都位于零线下方。其余的是灰色的，都跨过零。"
+#| fig-height: 3.2
+ordered = search.sort_values("estimate").reset_index(drop=True)
+hit = ordered.p < 0.05
+fig, ax = plt.subplots(figsize=(7, 3.2))
+for flag, colour in ((False, "#9aa0a8"), (True, ORANGE)):
+    part = ordered[hit == flag]
+    ax.vlines(part.index, part.estimate - 1.96 * part.se, part.estimate + 1.96 * part.se,
+              color=colour, lw=1.1)
+    ax.scatter(part.index, part.estimate, color=colour, s=9, zorder=3)
+ax.axhline(0, color=INK, lw=1)
+ax.set_xlabel("设定，按估计值排序")
+ax.set_ylabel("培训效应的估计值")
+ax.set_xticks([])
+fig.tight_layout()
+plt.show()
+```
+
+在这些数据中培训毫无效应，而 90 个设定中有 21 个以 $p < 0.05$ 表明它降低了收入（@fig-zh-dml-search）。最强的一个说降低了 380 美元，$p = 0.001$。这 90 个设定中的每一个都是“带交叉拟合的 DML”，都能通过一场只检查这几个字的审查。
+
+表格显示了这 21 个从何而来。其中二十个来自直线学习器和 80 近邻学习器，在每个种子和每种折数下都显著；另一个来自一棵两层的树。这些是过于平滑的学习器：它们把一部分混杂留在了残差里，于是参加培训者较低的收入就表现为一个效应。表格也显示了如何在不看任何估计值的情况下把它们排除掉。对收入折外误差最低的三个学习器，从来没有给出显著的结果。在同一个学习器内部，种子和折数也会移动估计值，对最深的那棵树移动幅度达 0.29。
+
+按拟合来选择，对每个冗余函数各选一个学习器，得到的是唯一一个设定。
+
+```{python}
+#| label: prespecified
+best_y = by_learner.error_outcome.idxmin()
+best_d = by_learner.error_treatment.idxmin()
+est, s_e, _, _ = dml_plr(yn, dn, Xn, candidates[best_y], candidates[best_d], 5, 0)
+print(f"结果学习器：{zh_cand[best_y]}；处理学习器：{zh_cand[best_d]}")
+print(f"估计值 {est:.3f}（{s_e:.3f}），p = {2 * stats.norm.sf(abs(est / s_e)):.2f}")
+```
+
+结果由提升树预测得最好，处理由直线预测得最好，这一组合给出 −0.04，$p = 0.65$。这条规则用的是预测误差，从未用到估计值，所以它本可以在数据到来之前就写下来。
+
+智能体使用 DML 时会犯的错误，大致按出现频率排列：
+
+- **按估计值做选择。** 尝试不同的学习器、种子或折数，报告 $p$ 最小的那次运行，或者最接近期望结果的那次。90 次运行几秒钟就能跑完，这不需要任何恶意，只需要一个循环，再加上一行保留最优结果的汇总。
+- **只做一次拆分。** 只报告一个种子的结果。下一节会展示一项试验的估计值随种子变化而移动 1,400 美元。
+- **不做交叉拟合的预测。** 因为能少写一行，就在同样的行上调用 `learner.fit(X, y)` 和 `learner.predict(X)`。用森林时，残差会小得离谱，而输出中没有任何东西会指出这一点。
+- **把每一列都当作控制变量。** 把除结果和处理之外的所有列都交给学习器，处理后的变量也包括在内，还拿更高的 $R^2$ 作为支持。
+- **“机器学习控制了一切。”** 因为方法灵活，就把结果描述为对混杂稳健。灵活性关乎的是函数形式。它找不到一个没被测量的变量。
+
+补救办法是在估计值出现之前就把各项选择定下来，并报告所运行的全部内容。
+
+```text
+用 sp.dml 估计这个效应。拟合之前，先在 dml_plan.md 中写下：控制变量，
+以及每一个为什么是处理前变量；结果和处理各自的候选学习器；在它们之间
+做选择的规则（对每个冗余函数取折外误差最低者，或者用堆叠）；折数；
+n_rep 至少为 15，并报告中位数。
+
+然后报告：两个学习器的折外 R 方；每一次拆分的估计值，而不只是中位数；
+拟合倾向得分的分位数；sp.dml_sensitivity 的结果。如果你运行了计划之外
+的任何设定，把它连同估计值一起列出来。不要通过查看效应估计值或它的 p 值
+来选择任何东西。
+```
+
+## 与实验基准对照：在真相已知的试验中做机器学习调整
+
+[第 13 章](13-experimental-benchmark.qmd)设好了这场检验。在 NSW 实验中，185 名参加培训的工人和 260 名随机分配的对照者，1978 年收入的均值差为 1,794 美元，标准误为 671。我们对 DML 提两个问题：在试验内部它会做什么，那里本不需要任何调整；以及它能否挽救与调查受访者的比较。控制变量是八个协变量，外加 1974 年和 1975 年收入是否为零的两个虚拟变量。
+
+```{python}
+#| label: nsw-samples
+def prepare(d):
+    return d.assign(u74=(d.re74 == 0).astype(int), u75=(d.re75 == 0).astype(int)).reset_index(drop=True)
+
+experiment = prepare(pd.concat([trained, controls]))
+with_psid, with_cps = prepare(pd.concat([trained, psid])), prepare(pd.concat([trained, cps]))
+nsw_x = covs + ["u74", "u75"]
+exp_t = sp.ttest(experiment, "re78", by="treat", unequal=True, reverse=True)
+print(f"实验的均值差：{exp_t.estimate:,.0f}（标准误 {exp_t.se:,.0f}）")
+```
+
+### 在试验内部
+
+在试验中，真实的 $m(X)$ 是已知的：对每个人都是 185/445，即 0.416。这使得试验成为对这套机制的一次检验：除了噪声之外，任何把估计值从 1,794 移开的东西，都是方法添加进去的。我们拟合三个版本。`DummyRegressor` 对每个人都预测均值，也就是那个已知的比例。设定 `n_rep=15` 时，`sp.dml` 会在 15 种不同的随机拆分上重复交叉拟合，报告估计值的中位数，其标准误也计入了各次拆分之间的离散。
+
+```{python}
+#| label: trial
+def trial_fit(ml_g, ml_m):
+    return sp.dml(experiment, y="re78", treat="treat", covariates=nsw_x, ml_g=ml_g, ml_m=ml_m,
+                  n_rep=15, random_state=0, store_oof=True)
+
+trial = {"straight lines for both": trial_fit("linear", "linear"),
+         "boosting for earnings,\nknown share for treatment": trial_fit("gbm", DummyRegressor()),
+         "boosting for both": trial_fit("gbm", "gbm")}
+zh_trial = {"straight lines for both": "两者都用直线",   # 各学习器组合的中文显示名称
+            "boosting for earnings,\nknown share for treatment": "收入用提升树，\n处理用已知比例",
+            "boosting for both": "两者都用提升树"}
+pd.DataFrame({zh_trial[name].replace("\n", ""): {
+    "lowest split": min(f.model_info["theta_all_reps"]),
+    "highest split": max(f.model_info["theta_all_reps"]),
+    "median (reported)": f.estimate, "se": f.se,
+    "R² outcome": f.model_info["diagnostics"]["ml_g_within_r2"],
+    "R² treatment": f.model_info["diagnostics"]["ml_m_within_r2"]} for name, f in trial.items()}).T.round(2)
+```
+
+```{python}
+#| label: fig-zh-dml-splits
+#| fig-cap: "NSW 实验中的 DML：在三种学习器选择下，15 种随机分折方式各自的估计值。短竖条标出中位数。阴影带是实验均值差的 95% 区间，竖线是它的估计值 1,794。"
+#| fig-alt: "三行点，每行十五个，横轴是从 1,000 到 2,800 的美元刻度，下面是一条覆盖整个范围的阴影带。最上面一行“两者都用直线”最集中。最下面一行“两者都用提升树”最分散，从约 1,200 到 2,600。每行的中位数用一根深色短竖条标出，三者都在位于 1,794 的竖线附近几百美元以内。"
+#| fig-height: 2.8
+fig, ax = plt.subplots(figsize=(7, 2.8))
+ax.axvspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.axvline(exp_t.estimate, color=BLUE, lw=1)
+for row, (name, f) in enumerate(trial.items()):
+    yy = len(trial) - 1 - row
+    ax.scatter(f.model_info["theta_all_reps"], [yy] * 15, color=INK, alpha=0.55, s=22, zorder=3)
+    ax.plot([f.estimate] * 2, [yy - 0.28, yy + 0.28], color=INK, lw=2.2)
+ax.set_yticks(range(len(trial)), [zh_trial[name] for name in list(trial)[::-1]])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.6, len(trial) - 0.4)
+ax.set_xlim(900, 2900)
+ax.set_xlabel("对 1978 年收入的效应估计值（美元）")
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+```
+
+三个中位数分别是 1,666、1,667 和 1,760 美元，都在实验估计值的 130 美元以内。单次拆分则是另一回事（@fig-zh-dml-splits）。用直线时，它们从 1,462 到 1,998 不等。两个冗余函数都用提升树时，它们从 1,202 到 2,637 不等，跨度达 1,400 美元，是实验标准误的两倍，而用的是同样的 445 个人和同样的学习器。一个只运行一次拆分的分析者，报告的就是其中某一个点。中位数把这个选择拿走了。
+
+表中每一个折外 $R^2$ 都为零或负数。只有 445 个人时，这些协变量无法为训练折之外的任何人预测收入或分配，而提升树还不如直接预测均值。因此，这种调整什么也没换来：标准误为 685 到 752，而完全不做调整时为 671。[第 6 章](06-regression-in-experiments.qmd)所说的精度提升，需要能预测结果的协变量。
+
+```{python}
+#| label: fig-zh-dml-trial-propensity
+#| fig-cap: "NSW 实验中提升树对处理的折外预测，一次拆分。每个参与者被分配的真实概率都相同，为 0.416。"
+#| fig-alt: "一个由 445 个预测概率构成的直方图，从约负 0.1 散布到 1.3，大多数在 0.2 到 0.6 之间。一条位于 0.416 的竖线标出那个唯一的真实值。位于 0 和 1 的点线表明有些预测落在概率的取值范围之外。"
+#| fig-height: 2.8
+oof = trial["boosting for both"].get_residuals()
+m_hat = oof.m_hat[oof.rep == 0]
+fig, ax = plt.subplots(figsize=(7, 2.8))
+ax.hist(m_hat, bins=np.arange(-0.2, 1.4, 0.05), color=BLUE, alpha=0.8, edgecolor="white", linewidth=0.5)
+ax.axvline(experiment.treat.mean(), color=INK, lw=1.6)
+for edge in (0, 1):
+    ax.axvline(edge, color=MUTED, lw=0.9, ls=":")
+ax.text(experiment.treat.mean() + 0.02, ax.get_ylim()[1] * 0.9, "真实概率，\n人人相同", fontsize=8.5, color=INK, va="top")
+ax.set_xlabel("被分配参加培训的折外预测概率")
+ax.set_ylabel("参与者人数")
+fig.tight_layout()
+plt.show()
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    aipw = sp.dml(experiment, y="re78", treat="treat", covariates=nsw_x, model="irm",
+                  ml_g="gbm", ml_m="gbm")
+print(caught[0].category.__name__ + ":", str(caught[0].message)[:118])
+print(f"预测值从 {m_hat.min():.2f} 到 {m_hat.max():.2f}；"
+      f"落在 0.2 到 0.6 之外的比例：{((m_hat < 0.2) | (m_hat > 0.6)).mean():.2f}")
+print(f"两者都用提升树的 model='irm'：{aipw.estimate:,.0f}（标准误 {aipw.se:,.0f}）")
+```
+
+@fig-zh-dml-trial-propensity 显示了处理学习器把一枚硬币当成了什么。它的预测从 −0.17 到 1.30，因为回归学习器并不知道自己在预测一个概率；其中 27% 落在 0.2 到 0.6 之外。部分线性模型挺过了这一关，因为 $\hat m$ 中的噪声只会给处理残差增加噪声。交互模型要除以预测的概率，两个冗余函数都用提升树时，它返回 243 美元，标准误为 1,910。`sp.dml` 发出警告，说有一个拟合的倾向得分被截断了。一项随机试验被分析成了一个它本来没有的重叠问题。当分配概率已知时，就用它。
+
+### 以调查受访者为对照组
+
+现在像[第 13 章](13-experimental-benchmark.qmd)那样，把随机分配的对照者先换成 2,490 名 PSID 受访者，再换成 15,992 名 CPS 受访者。那里的估计目标是对处理组的效应，所以与之匹配的是 `score="ATTE"`，我们同时运行部分线性模型作为对照。学习器是直线（倾向得分用 logit）和提升树。在这些文件上我们不使用 `sp.dml` 的 `"lasso"` 别名。它就是 scikit-learn 的 `LassoCV`，在连续的行块上调节惩罚，而我们的行是把参加培训的人堆叠在最前面的。
+
+```{python}
+#| label: sorted-rows
+for name, rows_ in (("按堆叠顺序", with_psid), ("打乱顺序后", with_psid.sample(frac=1, random_state=0))):
+    lasso = LassoCV(cv=5, random_state=42).fit(rows_[nsw_x], rows_.treat)
+    print(f"{name:<6} 保留的控制变量数：{int((lasso.coef_ != 0).sum())}   "
+          f"处理的 R²：{lasso.score(rows_[nsw_x], rows_.treat):.2f}")
+```
+
+在堆叠的文件上，lasso 一个控制变量都没有保留。一个什么都预测不了的处理学习器，会让 DML 退回到只对结果做调整，而估计值的输出中没有任何东西会显示这一点。
+
+```{python}
+#| label: observational
+rows = []
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    for group, data in (("PSID", with_psid), ("CPS", with_cps)):
+        for learner_name, learner in (("直线", "linear"), ("提升树", "gbm")):
+            plr = sp.dml(data, y="re78", treat="treat", covariates=nsw_x, ml_g=learner, ml_m=learner)
+            att = sp.dml(data, y="re78", treat="treat", covariates=nsw_x, model="irm", score="ATTE",
+                         ml_g=learner, ml_m=learner)
+            info = att.model_info["diagnostics"]
+            rows.append({"comparison": group, "learners": learner_name,
+                         "partially linear": plr.estimate, "se": plr.se,
+                         "ATT (irm)": att.estimate, "se ": att.se,
+                         "propensity below 0.01": info["n_clipped_below"] / len(data),
+                         "sd of treatment residual": plr.model_info["diagnostics"]["d_resid_std"]})
+observational = pd.DataFrame(rows).set_index(["comparison", "learners"])
+observational.round({"partially linear": 0, "se": 0, "ATT (irm)": 0, "se ": 0,
+                     "propensity below 0.01": 2, "sd of treatment residual": 3})
+```
+
+```{python}
+#| label: fig-zh-dml-benchmark
+#| fig-cap: "NSW 培训对 1978 年收入效应的 DML 估计值及其 95% 区间，与实验基准（阴影带）对照。超出图框的区间在边缘处截断。"
+#| fig-alt: "一幅有十行的点图。最上面两行，即实验均值差和实验内部的 DML，位于一条从 474 到 3,115 美元的阴影带中间。它们下面是 PSID 和 CPS 对照组的八行，分为部分线性和 ATT，各用直线和提升树。这些点散布在约负 1,100 到正 4,600 之间，有几个区间超出了图框。"
+#| fig-height: 4
+med = trial["boosting for earnings,\nknown share for treatment"]
+plot_rows = [("实验：均值差", exp_t.estimate, exp_t.se, BLUE),
+             ("实验：DML，已知比例", med.estimate, med.se, BLUE)]
+for (group, learner_name), r in observational.iterrows():
+    colour = GREEN if group == "PSID" else PURPLE
+    plot_rows.append((f"{group}：部分线性，{learner_name}", r["partially linear"], r["se"], colour))
+    plot_rows.append((f"{group}：ATT，{learner_name}", r["ATT (irm)"], r["se "], colour))
+
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.axvspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.axvline(exp_t.estimate, color=BLUE, lw=1)
+ax.axvline(0, color="#bbbbbb", lw=0.8)
+for yy, (name, est, s_e, colour) in enumerate(plot_rows[::-1]):
+    ax.plot([est - 1.96 * s_e, est + 1.96 * s_e], [yy, yy], color=colour, lw=1.6)
+    ax.scatter(est, yy, color=colour, s=34, zorder=3)
+ax.set_yticks(range(len(plot_rows)), [r[0] for r in plot_rows[::-1]], fontsize=8.5)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlim(-5000, 7000)
+ax.set_xlabel("对 1978 年收入的效应估计值（美元）")
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+inside = sum(abs(est - exp_t.estimate) < 1.96 * s_e for _, est, s_e, _ in plot_rows[2:])
+print(f"八个调查对照行中包含 {exp_t.estimate:,.0f} 的区间个数：{inside}")
+```
+
+没有哪一行明显优于[第 13 章](13-experimental-benchmark.qmd)的回归（@fig-zh-dml-benchmark）。以 PSID 为对照时，部分线性模型用直线给出 −53 美元，用提升树给出 −1,125 美元：更灵活的学习器把估计值从基准处推开了一千美元。两个 ATT 估计值分别是 2,842 和 877。以 CPS 为对照时，四个估计值分别是 1,110、1,007、1,461 和 4,568，最后一个的标准误为 5,066。八个区间中有六个包含 1,794，而它们做到这一点靠的是区间很宽。
+
+表格的最后两列说明了原因。72% 到 94% 的行，拟合的倾向得分低于 0.01：大多数调查受访者都是任何学习器都不会误认为 NSW 申请者的人。而且学习器对处理预测得越好，剩下的硬币就越少。当提升树取代直线时，处理残差的标准差在以 PSID 为对照时从 0.19 降到 0.16，在以 CPS 为对照时从 0.10 降到 0.085。这就是本章前面讲过的无混杂性与重叠之间的权衡，这一次发生在真实数据上。
+
+DML 把函数形式的选择从分析者手中拿走了。对于一个几乎没有可比之人的对照组，它无能为力。选择与谁比较是[第 15 章](15-propensity-score.qmd)的主题，而对未测量差异的疑虑则是[第 19 章](19-sensitivity.qmd)的主题。
+
+## 检查清单
+
+报告 DML 估计值之前：
+
+- [ ] 控制变量是根据因果图选出的，全部是处理前变量，而且清单在拟合任何学习器之前就已确定。
+- [ ] 已写明估计目标：部分线性模型的方差加权效应、ATE 或 ATT。
+- [ ] 两个冗余函数都做了交叉拟合。任何人的预测都不来自在这个人身上训练过的学习器。
+- [ ] 学习器、它们的调参和折数，是按折外预测误差或通过堆叠选定的，从不依据估计值。
+- [ ] 报告了两个学习器的折外拟合。
+- [ ] 交叉拟合在多次拆分上重复，并报告了各次拆分的中位数和范围。
+- [ ] 检查了拟合的倾向得分和处理残差的离散程度，看是否缺乏重叠。
+- [ ] 行已打乱，或者学习器内部的折是随机的。
+- [ ] 列出了运行过的每一个设定。
+- [ ] 一项敏感性分析说明了未测量的混杂因素必须有多强。
+- [ ] 在分配概率已知的地方，使用了它。
+
+| | 使用学习器的插入式估计量 | DML |
+|---|---|---|
+| 学习器的误差 | 一比一地传到估计值 | 以两个误差的乘积进入 |
+| 学习器在其要预测的人身上训练 | 过拟合带来偏差 | 由交叉拟合消除 |
+| 未测量的混杂 | 有偏 | 同样有偏 |
+| 缺乏重叠 | 悄无声息地外推 | 处理残差小，区间宽 |
+
+DML 为所有人估计一个数。下一章用同样的学习器来追问：效应对谁更大。

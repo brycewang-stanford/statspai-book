@@ -1,0 +1,1249 @@
+---
+lang: zh
+zh-source: "bc9bfdf"
+---
+
+# 第 16 章　双重稳健估计：AIPW 与 TMLE {#sec-zh-doubly-robust .unnumbered}
+
+[English](../chapters/16-doubly-robust.qmd) | **简体中文**
+
+前两章各自把信任寄托在一个模型上。[第 14 章](14-outcome-regression.qmd)对结果建模，再对模型的预测值取平均。[第 15 章](15-propensity-score.qmd)对处理建模，再对数据重新加权。模型正确时，两种方法都是对的；模型不正确时会怎样，两者都没有说。
+
+本章同时使用这两个模型。估计值从结果回归出发，再加上该回归自身误差的一个加权平均，权重来自处理模型。这样得到的估计量称为**双重稳健**（doubly robust）估计量：只要两个模型中有一个正确，它就是一致的，而分析者不需要知道是哪一个。本章先在十个人身上手工构造这个估计量，再用一项模拟说明这“第二次机会”从何而来、在哪里失效，然后换一种方式完成同样的工作：不断修正结果模型，直到没有任何修正项可加。
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import patsy
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+
+def expit(v):
+    return 1 / (1 + np.exp(-v))
+
+def log_odds(p):
+    return np.log(p / (1 - p))
+
+def logit_fit(Z, a, w=None, offset=0.0):
+    """用牛顿法求 a 对 Z 各列做 logistic 回归的系数。"""
+    w = np.ones(len(a)) if w is None else w
+    b = np.zeros(Z.shape[1])
+    for _ in range(30):
+        p = expit(Z @ b + offset)
+        b += np.linalg.solve((Z * (w * p * (1 - p))[:, None]).T @ Z, Z.T @ (w * (a - p)))
+    return b
+```
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 问题：如果两个模型都有点错，会怎样？
+
+对 NHEFS 吸烟者，两种方法的结论一致。[第 14 章](14-outcome-regression.qmd)对一个结果模型做标准化，发现戒烟使体重多增加 3.44 或 3.52 千克，取决于所用的模型。[第 10 章](10-target-trial.qmd)按戒烟概率的倒数加权，得到 3.44 千克。这种一致令人安心，但它不是证明。两个估计量结果一致，可能是因为两者都对，也可能是因为它们的模型有同一个缺陷。
+
+要看到它们不一致，我们需要一个真相已知的世界。我们的世界只有一个协变量 $x$。处理使每个人的结果恰好增加 1。结果和接受处理的概率都通过两条途径依赖于 $x$：一条是 $x$ 本身，另一条是 $s = |x| - 0.8$，即 $x$ 与其分布中部的距离。远离中部的人，无论在哪一侧，都更常接受处理，结果也更高。
+
+```{python}
+#| label: world
+def world(n=1000, seed=0, steep=1.0, hidden=0.0, effect=1.0):
+    """一个协变量 x；处理和结果都依赖于 x 以及 s = |x| - 0.8。"""
+    r = np.random.default_rng(seed)
+    x = r.normal(0, 1, n)
+    s = np.abs(x) - 0.8
+    u = r.normal(0, 1, n)                                  # 仅当 hidden > 0 时起作用
+    e = expit(steep * (0.5 * x + 1.0 * s) + hidden * u)    # 接受处理的真实概率
+    a = r.binomial(1, e)
+    y = effect * a + x + 1.5 * s + hidden * u + r.normal(0, 1, n)
+    return pd.DataFrame({"y": y, "a": a, "x": x, "s": s, "e": e})
+
+def three(d, outcome_right=True, treatment_right=True):
+    """在一个数据集中计算平均效应的回归、加权和 AIPW 估计值。"""
+    a, y, one = d.a.to_numpy(), d.y.to_numpy(), np.ones(len(d))
+    Zm = np.column_stack([one, d.x, d.s] if outcome_right else [one, d.x])
+    Ze = np.column_stack([one, d.x, d.s] if treatment_right else [one, d.x])
+    m1 = Zm @ np.linalg.lstsq(Zm[a == 1], y[a == 1], rcond=None)[0]   # 结果模型，处理组
+    m0 = Zm @ np.linalg.lstsq(Zm[a == 0], y[a == 0], rcond=None)[0]   # 结果模型，未处理组
+    e = expit(Ze @ logit_fit(Ze, a))                                  # 处理模型
+    w1, w0 = a / e, (1 - a) / (1 - e)
+    return {"regression": (m1 - m0).mean(),
+            "weighting": (w1 * y).sum() / w1.sum() - (w0 * y).sum() / w0.sum(),
+            "AIPW": (m1 - m0 + w1 * (y - m1) - w0 * (y - m0)).mean()}
+
+one_world = world(seed=16)
+print(f"{len(one_world):,} 人，其中 {one_world.a.mean():.0%} 接受处理；"
+      f"均值之差 {one_world.y[one_world.a == 1].mean() - one_world.y[one_world.a == 0].mean():.2f}")
+```
+
+函数 `three` 包含本章的三个估计量。它输出的前两项是前两章的方法：在每个处理组中各做一个回归得到的标准化差值，以及使用逆概率权重的加权均值之差。每种方法都可以配上正确的模型（同时包含 $x$ 和 $s$），也可以配上只含 $x$ 的错误模型。错误的模型正是分析者最先会写下的那个：协变量的一条直线。
+
+```{python}
+#| label: fig-zh-dr-world
+#| fig-cap: "从模拟世界中抽取的一个容量为 1,000 的样本。左：按 x 分箱的处理比例、真实概率，以及只用 x 拟合的 logistic 曲线。右：未处理者的结果、它们的真实均值，以及对它们拟合的直线。"
+#| fig-alt: "两个以 x 为横轴的面板，x 从负 3 到 3。左图：蓝点沿着一条 V 形深色曲线分布，曲线在零点左侧稍远处最低，约为 0.3，向右边缘升至接近 1，向左边缘升至约 0.6；一条 S 形虚线从约 0.25 平稳上升到 0.8，没有贴合 V 形。右图：一团橙色点，一条 V 形深色线穿过其中部，拐角在零点；一条虚直线在零点附近位于 V 形之上，在两端位于其下。"
+#| fig-height: 3.3
+xs = np.linspace(-3, 3, 200)
+Zx = np.column_stack([np.ones(len(one_world)), one_world.x])
+b_ps = logit_fit(Zx, one_world.a.to_numpy())
+untreated = one_world[one_world.a == 0]
+b_out = np.polyfit(untreated.x, untreated.y, 1)
+
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.3))
+bins = pd.cut(one_world.x, np.linspace(-2.5, 2.5, 16))
+share = one_world.groupby(bins, observed=True).agg(x=("x", "mean"), a=("a", "mean"))
+axes[0].scatter(share.x, share.a, color=BLUE, s=22, zorder=3)
+axes[0].plot(xs, expit(0.5 * xs + np.abs(xs) - 0.8), color=INK, lw=1.4)
+axes[0].plot(xs, expit(b_ps[0] + b_ps[1] * xs), color=INK, lw=1.2, ls="--")
+axes[0].text(-2.9, 0.93, "真实概率", color=INK, fontsize=8.5)
+axes[0].text(0.3, 0.2, "只含 x 的 logit", color=INK, fontsize=8.5)
+axes[0].set_ylim(0, 1)
+axes[0].set_ylabel("处理比例")
+axes[1].scatter(untreated.x, untreated.y, s=7, color=ORANGE, alpha=0.4, linewidth=0)
+axes[1].plot(xs, xs + 1.5 * (np.abs(xs) - 0.8), color=INK, lw=1.4)
+axes[1].plot(xs, b_out[1] + b_out[0] * xs, color=INK, lw=1.2, ls="--")
+axes[1].text(-2.9, 5.6, "真实均值", color=INK, fontsize=8.5)
+axes[1].text(0.7, -3.4, "直线", color=INK, fontsize=8.5)
+axes[1].set_ylim(-5, 7)
+axes[1].set_ylabel("未处理者的结果")
+for ax in axes:
+    ax.set_xlabel("协变量 x")
+fig.tight_layout()
+plt.show()
+
+wrong = three(one_world, outcome_right=False, treatment_right=False)
+print(f"真值 1.00；用直线的回归 {wrong['regression']:.2f}；"
+      f"用只含 x 的 logit 加权 {wrong['weighting']:.2f}")
+```
+
+看 @fig-zh-dr-world 中的两条虚线。它们都不荒谬。每条线都顺着各自数据点的大致走向，只是没有捕捉到弯曲。用这两个模型，回归和加权都把效应估计为 1.48，而真实效应是 1。两者错的幅度相同、方向相同，因此比较它们不会告诉分析者任何东西。
+
+这就是本章的问题。每个模型都是对一个无人知晓的形状的猜测。如果两个猜测中有一个是对的，能否构造一个估计量，在没有被告知是哪一个的情况下也是对的？而当两个猜测都有些错（这才是现实中的情形）时，又会怎样？
+
+## 目标试验：与前两章相同的试验
+
+试验本身没有任何变化。它就是[第 14 章](14-outcome-regression.qmd)中的条件随机实验：人们按协变量分组，在每一类人内部由一枚硬币决定谁接受处理，硬币的概率可以因类而异。对 NHEFS 而言，方案就是[第 10 章](10-target-trial.qmd)写下的那一份，只有其中的分析计划是新的：把一个结果模型和一个戒烟模型结合起来。
+
+前两章各从一侧观察这项试验。标准化估计各个区组的均值，即函数 $m_a(x) = \mathrm{E}[Y \mid A = a, X = x]$，也就是结果模型。加权估计那枚硬币，$e(x) = \Pr(A = 1 \mid X = x)$，即[第 15 章](15-propensity-score.qmd)的**倾向得分**（propensity score）。实验者知道硬币，并能估计区组均值。仿效则必须把两者都估计出来。
+
+这项试验还说明了正确的处理模型能带来什么。在[第 13 章](13-experimental-benchmark.qmd)的 NSW 实验中，每名男性被分配接受培训的机会都相同，为 445 分之 185。把这个概率告诉本章的估计量，给它一个肯定不完全正确的直线结果模型，再与简单的均值之差比较。
+
+```{python}
+#| label: nsw-data
+panel = sp.load_dataset("lalonde_panel")
+earnings = (panel.pivot(index="id", columns="year", values="re")
+            .rename(columns={1975: "re75", 1978: "re78"}))
+people = panel[panel.year == 1975].drop(columns=["year", "re"]).merge(earnings, on="id")
+
+nsw = people[(people["sample"] == 1) & (people.dwincl == 1)]
+trained = nsw[nsw.treated == 1].assign(treat=1)
+controls = nsw[nsw.treated == 0].assign(treat=0)
+psid = people[people["sample"] == 3].assign(treat=0)
+cps = people[people["sample"] == 2].assign(treat=0)
+x_nsw = ["age", "educ", "black", "hisp", "married", "nodegree", "re74", "re75"]
+
+trial = pd.concat([trained, controls]).reset_index(drop=True)
+experiment = sp.regress("re78 ~ treat", trial, robust="hc2")
+benchmark, benchmark_se = experiment.params["treat"], experiment.std_errors["treat"]
+in_trial = sp.aipw(trial, y="re78", treat="treat", covariates=x_nsw,
+                   propensity=len(trained) / len(trial), cross_fit=False)
+print(f"模拟数据：{panel.attrs['simulated']}")
+print(f"均值之差             ：{benchmark:,.0f}（标准误 {benchmark_se:,.0f}）")
+print(f"使用已知概率的 AIPW  ：{in_trial.estimate:,.0f}（标准误 {in_trial.se:,.0f}）")
+```
+
+两个估计值分别为 1,794 美元和 1,622 美元，标准误几乎相同。两者相差四分之一个标准误，这是协变量的偶然不平衡，回归把它消除了，正如[第 6 章](06-regression-in-experiments.qmd)所述。手握真实概率时，无论选择什么结果模型，都不会使这个估计量不一致。结果模型在这里的作用是降低噪声。在观察研究中，这些概率要靠估计，结果模型便承担起第二项任务：如果概率估计得不好，它就是后备。
+
+## 用什么代替随机分配：无混杂性，加上结果模型或处理模型之一正确
+
+有三个假设原封不动地沿用自[第 10 章](10-target-trial.qmd)。**无混杂性**（unconfoundedness），在那里称为可交换性：在协变量相同的人当中，处理与潜在结果无关。**重叠**（overlap），在那里称为正值性：每一类人接受每种处理的机会都不为零。以及处理定义的一致性。这些假设关乎世界本身，本章没有任何估计量放宽其中任何一个。
+
+第四个假设关乎我们对世界的描述，本章在这里确实放宽了一些东西。[第 14 章](14-outcome-regression.qmd)要求结果模型正确。[第 15 章](15-propensity-score.qmd)要求处理模型正确。本章的估计量只要求两者之一正确，并同时使用两者。
+
+### 四个世界
+
+这一论断可以检验。函数 `three` 对每个模型都可以取正确或错误的版本，共有四种组合。我们抽取 500 个容量为 1,000 的样本，在每种组合下计算全部三个估计量。
+
+```{python}
+#| label: four-worlds
+combos = {"两个模型都正确": (True, True),
+          "结果模型错误": (False, True),
+          "处理模型错误": (True, False),
+          "两个模型都错误": (False, False)}
+samples = [world(seed=s) for s in range(500)]
+draws = {name: pd.DataFrame([three(d, *c) for d in samples]) for name, c in combos.items()}
+
+worlds = pd.concat({name: pd.DataFrame({"mean": d.mean(), "sd": d.std()}) for name, d in draws.items()})
+worlds.unstack().round(3)
+```
+
+```{python}
+#| label: fig-zh-dr-worlds
+#| fig-cap: "三个估计量在 500 个模拟样本上的抽样分布，分处四个世界，各世界的区别在于哪个模型的形状正确。真实效应为 1。在四个面板中的三个，AIPW 都以真值为中心。"
+#| fig-alt: "四个面板，每个面板有三个重叠的直方图，并在 1 处有一条竖线。左上，两个模型都正确：三者都以 1 为中心，加权的直方图宽度约为其他两者的两倍。右上，结果模型错误：回归的中心在 1.5 附近，加权和 AIPW 在 1。左下，处理模型错误：加权的中心在 1.5 附近，回归和 AIPW 在 1。右下，两个模型都错误：三者的中心都在 1.5 附近。"
+#| fig-height: 4.6
+colours = {"regression": ORANGE, "weighting": GREEN, "AIPW": BLUE}
+names_zh = {"regression": "回归", "weighting": "加权", "AIPW": "AIPW", "TMLE": "TMLE", "matching": "匹配"}  # 图中显示的中文名称
+fig, axes = plt.subplots(2, 2, figsize=(7.4, 4.6), sharex=True, sharey=True)
+bins = np.linspace(0.5, 2.0, 61)
+for ax, (name, d) in zip(axes.ravel(), draws.items()):
+    for est, colour in colours.items():
+        ax.hist(d[est], bins=bins, color=colour, alpha=0.5, linewidth=0)
+    ax.axvline(1, color=INK, lw=1)
+    ax.set_title(name, fontsize=9.5, color=INK, loc="left")
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+for est, colour, xpos in [("回归", ORANGE, 0.03), ("加权", GREEN, 0.3), ("AIPW", BLUE, 0.56)]:
+    axes[0, 0].text(xpos + 0.42, 0.86, est, color=colour, fontsize=8.5, transform=axes[0, 0].transAxes)
+for ax in axes[1]:
+    ax.set_xlabel("估计值")
+fig.tight_layout()
+plt.show()
+```
+
+逐个面板地读 @fig-zh-dr-worlds。两个模型都正确时，三个估计量都以 1 为中心，加权的噪声最大，是其他两者的两倍。结果模型错误时，回归移到 1.49，AIPW 仍在 1。处理模型错误时，加权移到 1.48，AIPW 仍在 1。蓝色直方图在四个面板中的三个都落在真值上。在中间两个面板中，它都保留了好模型的答案、忽略了坏模型的答案，而没有人告诉它哪个是哪个。
+
+代价是有的，从表中可以看出。结果模型错误时，AIPW 的标准差为 0.119，而两个模型都正确时为 0.071。此时它依赖的是权重，而权重噪声很大。结果模型正确时，它的离散程度与回归相同，为 0.07，是加权的一半。
+
+在第四个面板中，没有一个估计量落在真值上。我们在下文回到这一点。
+
+### 原因：偏差是两个误差的乘积
+
+以所有人都接受处理时的平均结果 $\mathrm{E}[Y(1)]$ 为例。它的双重稳健估计值是对所有人求下式的平均：
+
+$$
+\hat m_1(X) + \frac{A\,\big(Y - \hat m_1(X)\big)}{\hat e(X)} .
+$$
+
+用文字说：回归对此人在接受处理时的预测，再加上（如果此人确实接受了处理）回归对他的误差，除以他接受处理的估计概率。第一项是标准化。第二项是残差的逆概率加权平均。除以 $\hat e$ 的作用与[第 10 章](10-target-trial.qmd)中的权重相同：一个接受处理概率很小的处理组成员，代表了许多与他相似却没有接受处理的人。
+
+现在来问：在协变量取某个值 $x$ 的人当中，当拟合的模型 $\hat m_1$ 和 $\hat e$ 可能有错、而真值为 $m_1$ 和 $e$ 时，这个表达式的平均是多少？这些人中有比例 $e(x)$ 接受了处理，他们的结果平均为 $m_1(x)$。因此，该表达式的平均值及其与真值 $m_1$ 的距离分别为
+
+$$
+\hat m_1 + \frac{e\,(m_1 - \hat m_1)}{\hat e}
+\quad\text{and its distance from the truth } m_1 \text{ is}\quad
+\frac{(m_1 - \hat m_1)\,(e - \hat e)}{\hat e} .
+$$
+
+把右侧大声读出来：$x$ 处的偏差，等于结果模型在该处的误差乘以处理模型在该处的误差，再除以估计概率。只要有一个因子为零，乘积就为零。如果结果模型正确，则处处 $m_1 - \hat m_1 = 0$，权重是多少都无关紧要，因为它们乘的是平均为零的残差。如果处理模型正确，则 $e - \hat e = 0$，加权残差恰好消除回归所犯的误差。未处理组的情形相同，只是分母换成 $1 - \hat e$，而效应的偏差是两者之和：
+
+$$
+\text{bias} = \mathrm{E}\!\left[\frac{(m_1 - \hat m_1)(e - \hat e)}{\hat e}\right]
+ + \mathrm{E}\!\left[\frac{(m_0 - \hat m_0)(e - \hat e)}{1 - \hat e}\right].
+$$
+
+这个乘积还有第二个推论，而当两个模型都不完全正确时，起作用的正是这一个。如果每个模型都偏离了其可能偏离程度的十分之一，回归和加权各自偏离约十分之一，而双重稳健估计量只偏离约百分之一。两个模型中的小误差对它造成的伤害，远小于对另外两个估计量造成的伤害。
+
+我们可以不做模拟，通过对 $x$ 的分布积分来计算这些偏差。对错误的模型，我们使用它们在非常大的样本中收敛到的结果，并分步从正确模型移向错误模型：走了比例 $\delta$ 的模型，其预测值为 $(1 - \delta) \times \text{right} + \delta \times \text{wrong}$。
+
+```{python}
+#| label: limits
+gx = np.linspace(-8, 8, 4001)
+dens = np.exp(-gx ** 2 / 2)
+dens /= dens.sum()                                   # x 的分布，在一个细网格上
+gs = np.abs(gx) - 0.8
+e_true = expit(0.5 * gx + gs)
+m_true = {1: 1 + gx + 1.5 * gs, 0: gx + 1.5 * gs}
+Zg = np.column_stack([np.ones_like(gx), gx])         # 错误的模型只看到 x
+
+def line_limit(target, w):
+    """穿过 `target` 的加权最小二乘直线的系数。"""
+    return np.linalg.solve((Zg * w[:, None]).T @ Zg, (Zg * w[:, None]).T @ target)
+
+coef = {"m1": line_limit(m_true[1], dens * e_true),        # 对处理组拟合的直线
+        "m0": line_limit(m_true[0], dens * (1 - e_true)),  # 以及对未处理组拟合的直线
+        "e": logit_fit(Zg, e_true, w=dens)}                # 只含 x 的 logit
+
+def limits(d_out, d_treat):
+    """模型部分错误时，三个估计量的大样本偏差。"""
+    m1 = (1 - d_out) * m_true[1] + d_out * (Zg @ coef["m1"])
+    m0 = (1 - d_out) * m_true[0] + d_out * (Zg @ coef["m0"])
+    e = (1 - d_treat) * e_true + d_treat * expit(Zg @ coef["e"])
+    E = lambda f: float((dens * f).sum())
+    return {"regression": E(m1 - m0) - 1,
+            "weighting": (E(e_true * m_true[1] / e) / E(e_true / e)
+                          - E((1 - e_true) * m_true[0] / (1 - e)) / E((1 - e_true) / (1 - e)) - 1),
+            "AIPW": E((m_true[1] - m1) * (e_true - e) / e) + E((m_true[0] - m0) * (e_true - e) / (1 - e))}
+
+shares = [0, 0.1, 0.5, 1]
+bias_grid = pd.DataFrame([{"outcome model": a, "treatment model": b, **limits(a, b)}
+                          for a in shares for b in shares])
+print(bias_grid[bias_grid["outcome model"].isin([0.1, 1]) & (bias_grid["treatment model"] > 0)]
+      .round(3).to_string(index=False))
+```
+
+两个比例都为 1 的那一行就是模拟中的第四个世界，其极限值与 500 个样本给出的结果一致。值得读的是第一行：每个模型都向错误走了十分之一时，回归偏离 0.049，加权偏离 0.084，AIPW 偏离 0.008。处理模型正确时，无论结果模型如何设定，AIPW 的偏差都是零，反过来也一样；这些行全是零，所以没有列入表中。
+
+```{python}
+#| label: ojs-product
+#| echo: false
+ojs_define(pe_coef={k: [round(float(v), 6) for v in c] for k, c in coef.items()})
+```
+
+::: {.interactive}
+**动手试试：让每个模型逐步变错。** 两个滑块设定每个模型偏离正确模型的程度：0 是真实形状，1 是 @fig-zh-dr-world 中的直线模型。曲线显示，在处理模型的当前设定下，随着结果模型从正确变为错误，三个估计量的大样本偏差如何变化；圆点标出两个滑块的当前设定。蓝线是直的，因为结果模型的误差只在乘积中出现一次。
+
+把处理滑块放在 0，无论结果模型错得多厉害，蓝线都平躺在零上。把结果滑块放在 0，无论处理模型错得多厉害，圆点都停在零上。然后把两者都设为 0.2：回归偏离 0.10，加权偏离 0.15，AIPW 偏离 0.03，约为另外两者乘积的两倍，这个乘积就是读数的最后一格。这个两倍的系数属于这个特定的世界，乘积关系则不然。
+
+```{ojs}
+//| echo: false
+viewof pe_dm = Inputs.range([0, 1], {value: 1, step: 0.05, label: "结果模型误差"})
+viewof pe_de = Inputs.range([0, 1], {value: 0.5, step: 0.05, label: "处理模型误差"})
+```
+
+```{ojs}
+//| echo: false
+pe_grid = {
+  const xs = d3.range(-8, 8.0001, 0.02), ex = v => 1 / (1 + Math.exp(-v));
+  const w = xs.map(x => Math.exp(-x * x / 2)), tot = d3.sum(w);
+  return xs.map((x, i) => {
+    const s = Math.abs(x) - 0.8;
+    return {p: w[i] / tot, e: ex(0.5 * x + s), m1: 1 + x + 1.5 * s, m0: x + 1.5 * s,
+            w1: pe_coef.m1[0] + pe_coef.m1[1] * x, w0: pe_coef.m0[0] + pe_coef.m0[1] * x,
+            we: ex(pe_coef.e[0] + pe_coef.e[1] * x)};
+  });
+}
+pe_bias = (dm, de) => {
+  const E = f => d3.sum(pe_grid, g => g.p * f(g));
+  const m1 = g => (1 - dm) * g.m1 + dm * g.w1, m0 = g => (1 - dm) * g.m0 + dm * g.w0;
+  const e = g => (1 - de) * g.e + de * g.we;
+  return {
+    reg: E(g => m1(g) - m0(g)) - 1,
+    ipw: E(g => g.e * g.m1 / e(g)) / E(g => g.e / e(g))
+       - E(g => (1 - g.e) * g.m0 / (1 - e(g))) / E(g => (1 - g.e) / (1 - e(g))) - 1,
+    aipw: E(g => (g.m1 - m1(g)) * (g.e - e(g)) / e(g)) + E(g => (g.m0 - m0(g)) * (g.e - e(g)) / (1 - e(g)))
+  };
+}
+pe_curve = d3.range(0, 1.0001, 0.05).map(dm => ({dm, ...pe_bias(dm, pe_de)}))
+pe_now = pe_bias(pe_dm, pe_de)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  x: {domain: [0, 1], label: "结果模型：从正确走向错误的比例"},
+  y: {domain: [-0.05, 0.6], label: "大样本偏差（真值为 1）"},
+  marks: [
+    Plot.ruleY([0], {strokeOpacity: 0.3}),
+    Plot.ruleX([pe_dm], {stroke: MUTED, strokeOpacity: 0.5}),
+    Plot.line(pe_curve, {x: "dm", y: "reg", stroke: ORANGE, strokeWidth: 2}),
+    Plot.line(pe_curve, {x: "dm", y: "ipw", stroke: GREEN, strokeWidth: 2}),
+    Plot.line(pe_curve, {x: "dm", y: "aipw", stroke: BLUE, strokeWidth: 3}),
+    Plot.dot([pe_now], {x: pe_dm, y: "reg", fill: ORANGE, r: 4.5, stroke: "white"}),
+    Plot.dot([pe_now], {x: pe_dm, y: "ipw", fill: GREEN, r: 4.5, stroke: "white"}),
+    Plot.dot([pe_now], {x: pe_dm, y: "aipw", fill: BLUE, r: 5.5, stroke: "white"}),
+    Plot.text([{y: 0.57, t: "回归", c: ORANGE}, {y: 0.53, t: "加权", c: GREEN}, {y: 0.49, t: "AIPW", c: BLUE}],
+      {x: 0.02, y: "y", text: "t", fill: "c", textAnchor: "start", fontSize: 12, fontWeight: 600})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>回归的偏差</small><b style="color:${ORANGE}">${pe_now.reg.toFixed(3)}</b></div>
+<div><small>加权的偏差</small><b style="color:${GREEN}">${pe_now.ipw.toFixed(3)}</b></div>
+<div><small>AIPW 的偏差</small><b style="color:${BLUE}">${pe_now.aipw.toFixed(3)}</b></div>
+<div><small>回归偏差 × 加权偏差</small><b>${(pe_now.reg * pe_now.ipw).toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+### 双重稳健性不能给的东西
+
+**两个模型都错时，它无济于事。** 在 @fig-zh-dr-worlds 的第四个面板中，三个估计量的平均值分别为 1.488、1.482 和 1.532。AIPW 是三者中最差的，只差一点。这是本例的特点，不是一条定律，但也并不罕见：@kang2007demystifying 构造了一项模拟，其中两个轻微错误的模型给出的双重稳健估计值远比单用回归差。两个误差都小时，它们的乘积就小。两个误差都大时，乘积就大，而除以 $\hat e$ 还可能使它比其中任何一个都大。“双重稳健”承诺的是两次答对的机会，并不承诺两次都错过时会得到更好的答案。
+
+**它不能弥补糟糕的重叠。** 修正项用估计概率去除残差。在概率接近零的地方，一个人的残差会被乘以一个很大的数。我们让两个模型都保持正确，通过参数 `steep` 增强 $x$ 对处理的影响，使概率向 0 和 1 两端散开。
+
+```{python}
+#| label: overlap-sim
+overlap = []
+for steep in [0.5, 1, 1.5, 2, 2.5, 3]:
+    est = pd.DataFrame([three(world(seed=s, steep=steep)) for s in range(300)])
+    e_one = world(seed=1, steep=steep).e
+    overlap.append({"steep": steep, "largest weight": (1 / np.minimum(e_one, 1 - e_one)).max(),
+                    **{f"sd, {k}": est[k].std() for k in est}, **{f"mean, {k}": est[k].mean() for k in est}})
+overlap = pd.DataFrame(overlap).set_index("steep")
+overlap.round(3)
+```
+
+```{python}
+#| label: fig-zh-dr-overlap
+#| fig-cap: "两个模型都正确时，随着重叠变差，三个估计量在 300 个样本上的标准差。重叠良好时，AIPW 与回归同步；重叠不好时，它随加权一起上升。"
+#| fig-alt: "三条上升的线，横轴是选择强度，从 0.5 到 3。代表回归的橙线从 0.06 平缓升至 0.09。代表加权的绿线从 0.07 陡升至接近 0.5。代表 AIPW 的蓝线在约 1.5 之前紧贴橙线，之后向上弯折，在 3 处达到约 0.22。"
+#| fig-height: 3.1
+fig, ax = plt.subplots(figsize=(7, 3.1))
+for est, colour in colours.items():
+    ax.plot(overlap.index, overlap[f"sd, {est}"], color=colour, lw=2, marker="o", ms=4)
+    ax.text(3.06, overlap[f"sd, {est}"].iloc[-1], names_zh[est], color=colour, fontsize=8.5, va="center")
+ax.set_xlim(0.4, 3.55)
+ax.set_ylim(0, 0.52)
+ax.set_xlabel("协变量对处理的影响强度（1 为上文的世界）")
+ax.set_ylabel("估计值的标准差")
+fig.tight_layout()
+plt.show()
+```
+
+在 @fig-zh-dr-overlap 中，蓝线起初与橙线重合。重叠良好且结果模型正确时，AIPW 与回归一样精确。随着概率散开，它逐渐分离：在右端，它的标准差为 0.22，是回归的两倍半，而两个模型仍然完全正确。表中显示，它的均值始终停在 1 上，所以这是噪声而不是偏差；但区间宽到重叠良好时的三倍多，这是实实在在的损失。回归在这里更稳定，只是因为我们给了它正确的模型去外推。[第 14 章](14-outcome-regression.qmd)展示了在同样的区域里，配上错误的模型时它会怎样。
+
+**它仍然依赖无混杂性。** 两个模型都只能使用已测量的协变量。用 `hidden=0.5` 加入一个数据中没有的、同时影响处理和结果的原因，并在三个估计量能看到的协变量上给它们都配上正确的模型。
+
+```{python}
+#| label: hidden
+hidden = pd.DataFrame([three(world(seed=s, hidden=0.5)) for s in range(300)])
+print(hidden.mean().round(3).to_string())
+```
+
+三者落在同一个错误的数字上。关于已测量协变量的两个模型，是对同一幅残缺图景的两种描述，它们之间的一致对于被遗漏的东西什么也说明不了。[第 19 章](19-sensitivity.qmd)讨论一个未测量的原因要有多强，才能改变结论。
+
+## 手工计算：增广逆概率加权估计量
+
+### 十个人
+
+十个人，分属三类。表中对每个人给出：他接受的处理、他的结果、结果模型对他这一类人在每种处理下的预测，以及处理模型给出的他这一类人接受处理的概率。两个模型已经拟合好了。对算术而言，它们从何而来并不重要。
+
+```{python}
+#| label: ten
+ten = pd.DataFrame({
+    "person": range(1, 11),
+    "a":  [1, 1, 0, 0, 1, 1, 0, 1, 0, 0],
+    "y":  [8, 5, 2, 4, 9, 6, 6, 7, 1, 3],
+    "m1": [6, 6, 6, 6, 7, 7, 7, 4, 4, 4],
+    "m0": [3, 3, 3, 3, 5, 5, 5, 2, 2, 2],
+    "e":  [0.5, 0.5, 0.5, 0.5, 0.8, 0.8, 0.8, 0.25, 0.25, 0.25],
+}).set_index("person")
+
+ten["regression"] = ten.m1 - ten.m0
+ten["residual"] = ten.y - np.where(ten.a == 1, ten.m1, ten.m0)
+ten["weight"] = np.where(ten.a == 1, 1 / ten.e, -1 / (1 - ten.e))
+ten["correction"] = ten.weight * ten.residual
+ten["score"] = ten.regression + ten.correction
+print(ten.round(2).to_string())
+print(f"\nregression 列的均值：{ten.regression.mean():.3f}")
+print(f"correction 列的均值：{ten.correction.mean():.3f}")
+print(f"score 列的均值     ：{ten.score.mean():.3f}")
+```
+
+沿着第 1 人的那一行看。结果模型说，这一类人接受处理时增加 6，不接受时增加 3，所以回归给他的效应是 3。他接受了处理，结果为 8，比模型预测的多 2。他接受处理的概率为 0.5，所以权重为 2，修正项为 $2 \times 2 = 4$。他的得分（score）为 $3 + 4 = 7$。
+
+第 7 人没有接受处理，所以残差是相对于 $m_0$ 计算的，权重带负号：一个未接受处理却比预测做得更好的人，是模型的 $m_0$ 偏低的证据，也就意味着模型给出的效应偏高。他接受处理的概率为 0.8，所以不接受处理的概率为 0.2，权重为 $-5$。残差为 1，修正项为 $-5$。
+
+regression 列的平均为 2.4，这就是[第 14 章](14-outcome-regression.qmd)的标准化估计值。correction 列的平均为 1.025。两者之和 3.425，就是**增广逆概率加权**（augmented inverse probability weighted）估计值，简称 AIPW。这个名称描述的是下文得到它的第二种途径。公式为
+
+$$
+\hat\tau_{\text{AIPW}} = \frac{1}{n}\sum_{i=1}^{n}
+\left[\hat m_1(X_i) - \hat m_0(X_i)
+ + \frac{A_i\,(Y_i - \hat m_1(X_i))}{\hat e(X_i)}
+ - \frac{(1 - A_i)\,(Y_i - \hat m_0(X_i))}{1 - \hat e(X_i)}\right],
+$$
+
+读作：对每个人，取回归给出的效应，加上他的残差，残差按他实际所受处理的不可能程度放大，处理组取正号，未处理组取负号；然后取平均。
+
+为什么加权残差是正确的修补？如果结果模型正确，那么在任何一类人中，每个处理组的残差平均都为零，对零做什么加权都不会改变答案。如果结果模型对某一类人是错的，这一类人的残差平均就不为零，而这个平均正是模型对他们的误差。如同[第 10 章](10-target-trial.qmd)，权重把每一类人中接受处理的那些人变成这一类全体人的代表，所以残差的加权平均估计的是整个总体上的平均误差。把它加回去，误差就抵消了。这一步依赖权重，这就是为什么当结果模型错误时，处理模型必须正确。
+
+```{python}
+#| label: ojs-ten
+#| echo: false
+ojs_define(tp_ten={c: ten[c].tolist() for c in ["a", "y", "m1", "m0", "e"]})
+```
+
+::: {.interactive}
+**动手试试：让一个人接受处理的可能性变小。** 条形是表中的十个得分。第 8 人接受了处理，比模型预测的多 3，他所属的那一类人有四分之一的时间接受处理。滑块只改变这一个概率，而且只对第 8 人。
+
+在 0.25 处，他的得分为 14，估计值为 3.425。向左滑。到 0.05 时，这一个得分为 62，估计值增加了一倍多，而标准误（即条形的离散程度除以 $\sqrt{10}$）增长得比估计值还快。现在由一个人决定答案。向右滑，同一个人几乎无足轻重。
+
+```{ojs}
+//| echo: false
+viewof tp_e8 = Inputs.range([0.05, 0.9], {value: 0.25, step: 0.05, label: "第 8 人的概率"})
+```
+
+```{ojs}
+//| echo: false
+tp_rows = tp_ten.a.map((a, i) => {
+  const e = i === 7 ? tp_e8 : tp_ten.e[i];
+  const corr = a ? (tp_ten.y[i] - tp_ten.m1[i]) / e : -(tp_ten.y[i] - tp_ten.m0[i]) / (1 - e);
+  return {person: i + 1, a, score: tp_ten.m1[i] - tp_ten.m0[i] + corr};
+})
+tp_est = d3.mean(tp_rows, d => d.score)
+tp_se = d3.deviation(tp_rows, d => d.score) / Math.sqrt(10)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280,
+  marginLeft: 50,
+  x: {label: "人", domain: d3.range(1, 11)},
+  y: {domain: [-6, 66], label: "得分"},
+  marks: [
+    Plot.barY(tp_rows, {x: "person", y: "score", fill: d => d.a ? BLUE : ORANGE}),
+    Plot.ruleY([0], {strokeOpacity: 0.4}),
+    Plot.ruleY([tp_est], {stroke: GREEN, strokeWidth: 2, strokeDasharray: "5,4"}),
+    Plot.text([{t: `均值 ${tp_est.toFixed(3)}`}], {x: 10, y: tp_est, text: "t", dy: -9, fill: GREEN})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>第 8 人：权重 / 得分</small><b>${(1 / tp_e8).toFixed(1)} / ${tp_rows[7].score.toFixed(1)}</b></div>
+<div><small>回归估计值</small><b>2.40</b></div>
+<div><small>AIPW 估计值</small><b>${tp_est.toFixed(3)}</b></div>
+<div><small>标准误</small><b>${tp_se.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+### 从权重出发，得到同一个数字
+
+上面的估计值是由回归加上加权修正构造的。它也可以从另一端构造。从[第 15 章](15-propensity-score.qmd)的逆概率加权对比 $A Y / \hat e - (1 - A) Y / (1 - \hat
+e)$ 在人群上的平均出发，再加上一个由结果模型构成的项。
+
+```{python}
+#| label: ten-other-way
+ipw_term = ten.a * ten.y / ten.e - (1 - ten.a) * ten.y / (1 - ten.e)
+augmentation = -(ten.a - ten.e) / ten.e * ten.m1 - (ten.a - ten.e) / (1 - ten.e) * ten.m0
+print(f"单用加权           ：{ipw_term.mean():.3f}")
+print(f"来自模型的增广项   ：{augmentation.mean():.3f}")
+print(f"两者之和           ：{(ipw_term + augmentation).mean():.3f}")
+print(f"与 score 列的最大差异：{np.abs(ipw_term + augmentation - ten.score).max():.1e}")
+```
+
+两者之和又是 3.425，而且逐人相同。加上的这一项用 $A - \hat e$ 乘以模型的预测值，$A - \hat e$ 是一个人实际接受的处理与其概率之差。如果处理模型正确，这个差在每一类人中平均都为零，因此无论结果模型预测什么，这一项平均而言都不改变任何东西。它的作用是抵消噪声：这是用回归*增广*（augmented）了的加权。两种构造是同一个公式的重新排列，各自展示了双重稳健性的一半。
+
+### 由得分计算标准误
+
+估计值是十个得分的平均。如果这些得分是十个相互独立的观测，它的标准误就是它们的标准差除以 $\sqrt{n}$。
+
+对这十个人，这个值是 1.48，即上面小部件读数在初始位置时的最后一格。
+
+这正是实践中使用的标准误。它值得一番论证，因为得分是由拟合的模型构造的，所以并不完全独立。得分减去真实效应，就是估计量的**影响函数**（influence function）：每个人使估计值偏离真值的量。对这个估计量，影响函数有一个上一节已经展示过的性质：任一模型中的误差，只通过与另一个模型误差的乘积来改变平均得分。因此，当两个模型都估计得很好时，“它们是估计出来的”这一事实对平均值的改变，相对于抽样噪声来说很小，得分可以当作数据来对待。[第 17 章](17-double-ml.qmd)把同一性质称为内曼正交性（Neyman orthogonality），并依靠它来处理机器学习拟合。[第 15 章](15-propensity-score.qmd)的加权均值没有这种保护，它的标准误必须考虑权重是估计出来的。
+
+当两个模型都正确时，在只使用无混杂性假设的估计量中，没有哪一个的大样本方差比这个更小。得分的方差称为效率界（efficiency bound），而这个得分称为**有效影响函数**（efficient influence function）。
+
+### 手工计算 NHEFS
+
+在 1,566 名吸烟者身上做同样的算术，使用[第 14 章](14-outcome-regression.qmd)的协变量：九个基线变量，以及其中四个连续变量的平方。结果模型是在戒烟者和其他人中分别做的回归。处理模型是戒烟对同样各项的 logistic 回归。
+
+```{python}
+#| label: nhefs-by-hand
+nhefs = sp.load_dataset("nhefs")
+nh = nhefs[nhefs.wt82_71.notna()].copy()
+nh["qsmk"] = nh.qsmk.astype(int)
+
+covariates = ["sex", "race", "age", "I(age**2)", "C(education)",
+              "smokeintensity", "I(smokeintensity**2)", "smokeyrs", "I(smokeyrs**2)",
+              "C(exercise)", "C(active)", "wt71", "I(wt71**2)"]
+X = np.asarray(patsy.dmatrix(" + ".join(covariates), nh))
+y, a = nh.wt82_71.to_numpy(), nh.qsmk.to_numpy()
+n = len(y)
+
+m1 = X @ np.linalg.lstsq(X[a == 1], y[a == 1], rcond=None)[0]     # 戒烟时的预测体重变化
+m0 = X @ np.linalg.lstsq(X[a == 0], y[a == 0], rcond=None)[0]     # 不戒烟时的预测体重变化
+e = expit(X @ logit_fit(X, a))                                     # 戒烟的概率
+
+score = m1 - m0 + a * (y - m1) / e - (1 - a) * (y - m0) / (1 - e)
+w1, w0 = a / e, (1 - a) / (1 - e)
+by_hand = {"regression": (m1 - m0).mean(),
+           "weighting": (w1 * y).sum() / w1.sum() - (w0 * y).sum() / w0.sum(),
+           "AIPW": score.mean()}
+se_hand = score.std(ddof=1) / np.sqrt(n)
+print(f"模拟数据：{nhefs.attrs['simulated']}；{n:,} 人，每个模型 {X.shape[1]} 列")
+for name, value in by_hand.items():
+    print(f"{names_zh[name]:<6}：{value:.4f}")
+print(f"修正项：{by_hand['AIPW'] - by_hand['regression']:+.4f}")
+print(f"由得分计算的 AIPW 标准误：{se_hand:.4f}")
+```
+
+回归给出 3.44 千克，即[第 14 章](14-outcome-regression.qmd)的数字；加权给出 3.44 千克，即[第 10 章](10-target-trial.qmd)的数字。回归的加权残差平均为 $-0.06$ 千克，AIPW 为 3.37 千克，标准误为 0.47。修正量是八分之一个标准误。结果模型的残差在重新加权到整个总体之后，几乎没有发现什么需要修正。
+
+```{python}
+#| label: fig-zh-dr-scores
+#| fig-cap: "每个人的 AIPW 得分，对他所接受处理的估计概率作图。估计值是 1,566 个得分的均值，其标准误是得分的离散程度除以 1,566 的平方根。"
+#| fig-alt: "1,566 个点的散点图。横轴是所接受处理的估计概率，从 0 到 1。蓝点代表戒烟者，大多位于 0.1 到 0.6 之间，随着概率向 0.1 下降，在纵向上呈扇形散开，从负 190 到正 165。橙点代表继续吸烟者，位于 0.3 到 0.95 之间，在零上下约 40 以内形成一条窄的水平带。一条水平线标出均值 3.4。"
+#| fig-height: 3.4
+p_received = np.where(a == 1, e, 1 - e)
+fig, ax = plt.subplots(figsize=(7, 3.4))
+for q, colour in [(0, ORANGE), (1, BLUE)]:
+    ax.scatter(p_received[a == q], score[a == q], s=7, color=colour, alpha=0.4, linewidth=0)
+ax.axhline(score.mean(), color=INK, lw=1)
+ax.text(0.01, score.mean() + 7, f"均值 {score.mean():.2f}", color=INK, fontsize=8.5)
+ax.text(0.07, -150, "戒烟", color=BLUE, fontsize=9)
+ax.text(0.8, -55, "继续吸烟", color=ORANGE, fontsize=9)
+ax.set_xlim(0, 1)
+ax.set_xlabel("此人所接受处理的估计概率")
+ax.set_ylabel("得分（千克）")
+fig.tight_layout()
+plt.show()
+top = np.argsort(-np.abs(score - score.mean()))[:16]
+print(f"最大 |得分| {np.abs(score).max():.0f}；最极端的 16 个得分（1%）承担了 "
+      f"{((score[top] - score.mean()) ** 2).sum() / ((score - score.mean()) ** 2).sum():.0%} 的方差")
+```
+
+@fig-zh-dr-scores 就是那张十人条形图，只是 1,566 根条形变成了点。橙色的继续吸烟者大多以很高的概率做了他们所做的事，他们的得分落在一条窄带里。蓝色的戒烟者做了一件对与他们相似的人来说不太可能的事，所以他们的残差被乘以 2、5 或 10，得分向左呈扇形散开。0.47 千克的标准误，来自最远达到 187 千克的得分。十六个人，即样本的百分之一，承担了三分之一的方差。在 NHEFS 中，没有一个估计的戒烟概率低于 0.04，百分之一的人承担三分之一是可以容忍的。在相信任何双重稳健估计值之前，都应当先画出这张图。
+
+### 在模型内部实现同一想法：目标最大似然估计
+
+AIPW 计算一个修正项再把它加上去。**目标最大似然估计**（targeted maximum likelihood estimation，TMLE）则改变结果模型，使得由改变后的模型计算出的修正项恰好为零，然后报告由该模型做的普通标准化。事后不加任何东西，所以估计值是预测值的平均，并继承了预测值的取值范围。对于二元结果，这一点很重要，因为风险必须在 0 和 1 之间。
+
+一个小型模拟中的结果是二元的：一个罕见事件，其风险因处理而升高，也因一个协变量 $x$ 而升高，而 $x$ 同时强烈地影响处理。
+
+```{python}
+#| label: binary-world
+def binary_world(n=300, seed=0):
+    r = np.random.default_rng(seed)
+    x = r.normal(0, 1, n)
+    a = r.binomial(1, expit(2 * x))
+    y = r.binomial(1, expit(-3 + 0.8 * a + 0.9 * x))
+    return pd.DataFrame({"y": y, "a": a, "x": x})
+
+big_x = np.random.default_rng(99).normal(0, 1, 400_000)
+risk_true = {1: expit(-3 + 0.8 + 0.9 * big_x).mean(), 0: expit(-3 + 0.9 * big_x).mean()}
+bw = binary_world(n=2000, seed=16)
+print(f"真实风险：处理 {risk_true[1]:.4f}，未处理 {risk_true[0]:.4f}，"
+      f"差值 {risk_true[1] - risk_true[0]:.4f}")
+print(f"一个容量为 {len(bw):,} 的样本：{bw.y.sum()} 个事件，{bw.a.sum()} 人接受处理；"
+      f"粗略风险 {bw.y[bw.a == 1].mean():.3f} 和 {bw.y[bw.a == 0].mean():.3f}")
+```
+
+为了让结果模型的误差一目了然，我们从能找到的最差的模型出发：完全不含协变量。它对每个人的预测，就是他所在处理组的粗略风险。处理模型是对 $x$ 的正确 logistic 回归，概率被限制在 0.025 和 0.975 之间。
+
+```{python}
+#| label: tmle-by-hand
+def tmle_by_hand(d, outcome_covariates=(), bound=0.025):
+    a, y, one = d.a.to_numpy(), d.y.to_numpy(), np.ones(len(d))
+    extra = [d[c].to_numpy() for c in outcome_covariates]
+    b = logit_fit(np.column_stack([one, a] + extra), y)             # 1. 初始结果模型
+    Q1 = expit(np.column_stack([one, one] + extra) @ b)
+    Q0 = expit(np.column_stack([one, 0 * one] + extra) @ b)
+    Zg = np.column_stack([one, d.x])
+    g = np.clip(expit(Zg @ logit_fit(Zg, a)), bound, 1 - bound)     # 2. 处理模型
+    H = a / g - (1 - a) / (1 - g)                                   # 3. 巧妙协变量
+    QA = np.where(a == 1, Q1, Q0)
+    eps = logit_fit(H[:, None], y, offset=log_odds(QA))[0]          # 4. 单参数波动
+    Q1s = expit(log_odds(Q1) + eps / g)                             # 5. 更新后的预测值
+    Q0s = expit(log_odds(Q0) - eps / (1 - g))
+    QAs = np.where(a == 1, Q1s, Q0s)
+    return {"eps": eps, "H": H, "g": g, "Q1": Q1, "Q0": Q0, "Q1s": Q1s, "Q0s": Q0s,
+            "correction before": (H * (y - QA)).mean(), "correction after": (H * (y - QAs)).mean(),
+            "plug-in before": (Q1 - Q0).mean(), "TMLE": (Q1s - Q0s).mean(),
+            "risk1 AIPW": (Q1 + a * (y - Q1) / g).mean(), "risk0 AIPW": (Q0 + (1 - a) * (y - Q0) / (1 - g)).mean(),
+            "risk1 TMLE": Q1s.mean(), "risk0 TMLE": Q0s.mean()}
+
+t = tmle_by_hand(bw)
+labels = {"plug-in before": "更新前的代入估计值", "correction before": "更新前的修正项",
+          "eps": "epsilon", "correction after": "更新后的修正项", "TMLE": "TMLE"}  # 打印用的中文名称
+for key in ["plug-in before", "correction before", "eps", "correction after", "TMLE"]:
+    print(f"{labels[key]}：{t[key]: .4f}")
+print(f"由初始模型得到的 AIPW：{t['plug-in before'] + t['correction before']:.4f}")
+```
+
+代码中给五个步骤编了号。
+
+1. 拟合**初始结果模型**（initial outcome model），预测每个人在接受处理时的风险 $Q_1$ 和不接受处理时的风险 $Q_0$。在这里，它们就是两个粗略风险，两者之差即代入（plug-in）估计值，为 0.135。真值为 0.063。
+2. 拟合处理模型 $g$。
+3. 计算**巧妙协变量**（clever covariate）$H = A/g - (1 - A)/(1 - g)$。它就是十人表中的权重列：处理组为 $1/g$，未处理组为 $-1/(1 - g)$。
+4. 只用 $H$ 对结果做 logistic 回归，不含截距，并把初始模型的对数几率作为偏移项（offset）固定不变。它唯一的系数就是 $\varepsilon$。这一步称为**波动**（fluctuation）：初始模型只被允许沿一个方向移动，即权重的方向，移动多远由数据决定。
+5. 更新预测值，$\operatorname{logit} Q^*_1 = \operatorname{logit}
+   Q_1 + \varepsilon / g$，$\operatorname{logit} Q^*_0 =
+   \operatorname{logit} Q_0 - \varepsilon/(1 - g)$，再对所有人求 $Q^*_1 -
+   Q^*_0$ 的平均。
+
+为什么是这个回归？logistic 回归选择系数的方式，使残差与回归元不相关：在拟合出的 $\varepsilon$ 处，$H \times (Y - Q^*)$ 之和为零。这个和除以 $n$，正是由更新后的模型计算出的 AIPW 修正项。所以第 4 步是在一个单参数的结果模型族中，寻找 AIPW 修正项为零的那一个成员。更新之前，修正项为 $-0.065$。更新之后，它在舍入误差范围内为零，估计值为 0.050。由同样两个模型得到的 AIPW，即代入估计值加修正项，为 0.070。两者分处真值 0.063 的两侧。粗略的模型对 $x$ 一无所知。更新通过 $g$ 把混杂重新放了回去，而 $g$ 是知道 $x$ 的。
+
+```{python}
+#| label: ojs-tmle
+#| echo: false
+ojs_define(tm={"H": t["H"].round(3).tolist(), "y": bw.y.tolist(), "g": t["g"].round(4).tolist(),
+               "a": bw.a.tolist(), "l1": float(log_odds(t["Q1"][0])), "l0": float(log_odds(t["Q0"][0])),
+               "eps": float(t["eps"])})
+```
+
+::: {.interactive}
+**动手试试：转动 epsilon，直到修正项为零。** 滑块就是波动参数。在零处，结果模型就是初始模型。曲线是在每个 $\varepsilon$ 值下由模型计算出的 AIPW 修正项，圆点标出滑块所在的位置。
+
+移动滑块，直到圆点到达水平线。那就是第 4 步的 logistic 回归找到的值；在那里，由同一模型得到的代入估计值和 AIPW 估计值相等，因为已经没有什么可加的了。离开这个值，两者之差就是圆点的高度。
+
+```{ojs}
+//| echo: false
+viewof tm_eps = Inputs.range([-0.2, 0.1], {value: 0, step: 0.002, label: "Epsilon"})
+```
+
+```{ojs}
+//| echo: false
+tm_at = eps => {
+  const ex = v => 1 / (1 + Math.exp(-v));
+  let corr = 0, plug = 0;
+  tm.y.forEach((y, i) => {
+    const q1 = ex(tm.l1 + eps / tm.g[i]), q0 = ex(tm.l0 - eps / (1 - tm.g[i]));
+    corr += tm.H[i] * (y - (tm.a[i] ? q1 : q0));
+    plug += q1 - q0;
+  });
+  return {eps, corr: corr / tm.y.length, plug: plug / tm.y.length};
+}
+tm_curve = d3.range(-0.2, 0.1001, 0.004).map(tm_at)
+tm_now = tm_at(tm_eps)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280,
+  marginLeft: 55,
+  x: {domain: [-0.2, 0.1], label: "epsilon"},
+  y: {domain: [-0.2, 0.2], label: "修正项：H × (Y − Q) 的均值"},
+  marks: [
+    Plot.ruleY([0], {strokeOpacity: 0.5}),
+    Plot.ruleX([tm.eps], {stroke: GREEN, strokeDasharray: "4,4"}),
+    Plot.line(tm_curve, {x: "eps", y: "corr", stroke: BLUE, strokeWidth: 2.5, clip: true}),
+    Plot.dot([tm_now], {x: "eps", y: "corr", fill: ORANGE, r: 6, stroke: "white"}),
+    Plot.text([{t: "拟合值"}], {x: tm.eps, y: 0.18, text: "t", fill: GREEN, dx: 6, textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>epsilon（拟合值：${tm.eps.toFixed(3)}）</small><b>${tm_eps.toFixed(3)}</b></div>
+<div><small>修正项</small><b>${tm_now.corr.toFixed(4)}</b></div>
+<div><small>由此模型得到的代入估计值</small><b>${tm_now.plug.toFixed(4)}</b></div>
+<div><small>代入估计值 + 修正项（AIPW）</small><b>${(tm_now.plug + tm_now.corr).toFixed(4)}</b></div>
+</div>`
+```
+:::
+
+### 为什么取值范围很重要
+
+AIPW 对未处理风险的估计，是 $Q_0$ 的平均加上残差的加权平均。当事件很罕见时，$Q_0$ 接近零，一个未发生事件、权重又很大的未处理者，会贡献一个很大的负数。没有任何东西能使总和保持在零以上。TMLE 的估计值是 $Q^*_0$ 的平均，而每个 $Q^*_0$ 都出自 logistic 函数。我们给两个估计量都配上正确的结果模型（其中含 $x$）和同样截断过的概率，抽取 1,000 个容量为 300 的样本。
+
+```{python}
+#| label: bounds
+runs = pd.DataFrame([{k: v for k, v in tmle_by_hand(binary_world(seed=s), ["x"], bound=0.01).items()
+                      if k.startswith("risk")} for s in range(1000)])
+print(pd.DataFrame({"mean": runs.mean(), "sd": runs.std(), "min": runs.min(),
+                    "share below 0": (runs < 0).mean()}).round(4).to_string())
+```
+
+```{python}
+#| label: fig-zh-dr-bounds
+#| fig-cap: "在 1,000 个容量为 300 的模拟样本中，AIPW 和使用同样两个模型的 TMLE 对未处理时事件风险的估计。真实风险为 0.065。风险不可能为负。"
+#| fig-alt: "两个直方图共用一条从负 0.1 到 0.3 的横轴。上方的 AIPW 直方图以 0.065 附近为中心，左尾越过零处的一条点状竖线；零左侧的条形颜色更深。下方的 TMLE 直方图以 0.07 附近为中心，更窄，止于零。"
+#| fig-height: 3.2
+fig, axes = plt.subplots(2, 1, figsize=(7, 3.2), sharex=True)
+bins = np.linspace(-0.1, 0.3, 81)
+for ax, col, colour, name in [(axes[0], "risk0 AIPW", BLUE, "AIPW"), (axes[1], "risk0 TMLE", PURPLE, "TMLE")]:
+    ax.hist(runs[col], bins=bins, color=colour, alpha=0.55, linewidth=0)
+    ax.hist(runs[col][runs[col] < 0], bins=bins, color=colour, linewidth=0)
+    ax.axvline(0, color=INK, lw=1, ls=":")
+    ax.axvline(risk_true[0], color=INK, lw=1)
+    ax.text(0.99, 0.75, name, color=colour, fontsize=9, ha="right", transform=ax.transAxes)
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+axes[0].text(risk_true[0] + 0.004, 0.8, "真值", color=INK, fontsize=8.5, transform=axes[0].get_xaxis_transform())
+axes[1].set_xlabel("未处理时的估计风险")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-dr-bounds 中的深色条形，是 1,000 个样本中 AIPW 报告负风险的 32 个，最低达 $-0.08$。TMLE 从不如此，而且它的估计值更集中，标准差为 0.040，而 AIPW 为 0.054。它并非没有代价：它的平均值为 0.070，而真值为 0.065，这一小幅向上的偏移来自把估计值压在下限上。对于连续结果、良好的重叠和拟合良好的模型，两个估计量给出的数字几乎相同，下一节将在 NHEFS 上展示这一点。在权重很大的地方，两者才会分开，而在那里 TMLE 是更稳定的那一个。
+
+## 用 StatsPAI 和 Stata：sp.aipw 与 sp.tmle；teffects aipw 与 eltmle
+
+### sp.aipw 与 teffects aipw
+
+`sp.aipw` 接受一个协变量列表，并把它同时用于两个模型：对处理做 logistic 回归，对结果在每个处理组中各做一个回归。它的默认设置并不是经典的估计量。它在五折上对两个模型做交叉拟合（cross-fitting），并把估计概率截断到 0.01 至 0.99 的范围内。三个参数可以把它变成我们手工做的计算，也就是 Stata 的 `teffects aipw`。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-aipw
+kw = dict(y="wt82_71", treat="qsmk", covariates=covariates)
+classical = sp.aipw(nh, cross_fit=False, trim=0, **kw)                           # 由得分计算标准误
+stacked = sp.aipw(nh, cross_fit=False, trim=0, se_method="sandwich", **kw)       # 与 teffects 相同的标准误
+crossfit = sp.aipw(nh, **kw)                                                     # 默认设置
+
+print(f"手工计算                ：{by_hand['AIPW']:.6f}   标准误 {se_hand:.6f}")
+print(f"sp.aipw，影响函数标准误 ：{classical.estimate:.6f}   标准误 {classical.se:.6f}")
+print(f"sp.aipw，三明治标准误   ：{stacked.estimate:.6f}   标准误 {stacked.se:.6f}   "
+      f"95% 区间 {stacked.ci[0]:.4f} 至 {stacked.ci[1]:.4f}")
+print(f"sp.aipw，默认设置       ：{crossfit.estimate:.6f}   标准误 {crossfit.se:.6f}")
+
+seeds = np.array([sp.aipw(nh, seed=s, **kw).estimate for s in range(20)])
+print(f"默认设置在 20 种分折下：{seeds.min():.3f} 至 {seeds.max():.3f}，均值 {seeds.mean():.3f}")
+```
+
+## Stata
+
+文件 `nhefs16.dta` 包含这 1,566 行。第一个括号是结果模型，第二个括号是处理模型。
+
+```stata
+use nhefs16, clear
+teffects aipw (wt82_71 i.sex i.race c.age##c.age i.education ///
+        c.smokeintensity##c.smokeintensity c.smokeyrs##c.smokeyrs ///
+        i.exercise i.active c.wt71##c.wt71) ///
+    (qsmk i.sex i.race c.age##c.age i.education ///
+        c.smokeintensity##c.smokeintensity c.smokeyrs##c.smokeyrs ///
+        i.exercise i.active c.wt71##c.wt71)
+```
+
+```text
+Treatment-effects estimation                    Number of obs     =      1,566
+Estimator      : augmented IPW
+Outcome model  : linear by ML
+Treatment model: logit
+------------------------------------------------------------------------------
+             |               Robust
+     wt82_71 | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+ATE          |
+        qsmk |
+   (1 vs 0)  |   3.373265   .4801573     7.03   0.000     2.432174    4.314356
+-------------+----------------------------------------------------------------
+POmean       |
+        qsmk |
+          0  |   1.772231   .2190258     8.09   0.000     1.342949    2.201514
+------------------------------------------------------------------------------
+```
+
+:::
+
+手工计算、`sp.aipw` 和 Stata 给出的点估计值都是 3.373265。标准误则各需要一句说明。
+
+- **影响函数**（influence）标准误为 0.4728，与手工计算一样，是得分的离散程度除以 $\sqrt{n}$。它把两个拟合的模型视为已知。
+- **三明治**（sandwich）标准误为 0.4802，这是 `teffects aipw` 报告的值，`se_method="sandwich"` 在显示的每一位上都复现了它。它把定义 logistic 系数、两组回归系数和效应的方程堆叠在一起，联合求解所有这些量的方差，因此把模型是估计出来的这一点计入了代价。两者在这里相差不到 2%。在大样本中，当两个模型都正确时，两者一致。
+
+默认调用给出 3.55，而不是 3.37。两个数字都没有错。使用交叉拟合时，每个人的预测值来自在样本其余五分之四上拟合的模型，而划分五折是随机的。在二十种不同的划分下，估计值从 3.14 到 3.56 不等。对于各有 19 个系数的两个参数模型和 1,566 个人，交叉拟合没有带来任何好处，反而增加了这份噪声，所以本章把它关掉。当模型灵活到对自己的训练数据拟合得过好时，交叉拟合就变得必要了，这是[第 17 章](17-double-ml.qmd)的主题。无论用哪一种，报告都必须说明，而使用交叉拟合时，还必须给出随机种子。
+
+### teffects ipwra：另一个双重稳健估计量
+
+Stata 还有第二个双重稳健命令。**逆概率加权回归调整**（inverse probability weighted regression adjustment，IPWRA）用逆概率权重做加权最小二乘来拟合结果回归，然后照常做标准化。它没有修正项。权重在拟合内部。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+StatsPAI 1.49 没有以此命名的函数，而这个估计量手工计算只需三行。
+
+```{python}
+#| label: ipwra
+def wls(Z, target, w):
+    root = np.sqrt(w)
+    return np.linalg.lstsq(Z * root[:, None], target * root, rcond=None)[0]
+
+g1 = wls(X[a == 1], y[a == 1], 1 / e[a == 1])                # 在戒烟者中做加权拟合
+g0 = wls(X[a == 0], y[a == 0], 1 / (1 - e[a == 0]))          # 以及在其他人中做加权拟合
+ipwra = (X @ g1 - X @ g0).mean()
+print(f"手工计算的 IPWRA：{ipwra:.6f}")
+```
+
+## Stata
+
+```stata
+teffects ipwra (wt82_71 i.sex i.race c.age##c.age i.education ///
+        c.smokeintensity##c.smokeintensity c.smokeyrs##c.smokeyrs ///
+        i.exercise i.active c.wt71##c.wt71) ///
+    (qsmk i.sex i.race c.age##c.age i.education ///
+        c.smokeintensity##c.smokeintensity c.smokeyrs##c.smokeyrs ///
+        i.exercise i.active c.wt71##c.wt71)
+```
+
+```text
+Treatment-effects estimation                    Number of obs     =      1,566
+Estimator      : IPW regression adjustment
+Outcome model  : linear
+Treatment model: logit
+------------------------------------------------------------------------------
+             |               Robust
+     wt82_71 | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+ATE          |
+        qsmk |
+   (1 vs 0)  |   3.357834   .4743142     7.08   0.000     2.428195    4.287473
+-------------+----------------------------------------------------------------
+POmean       |
+        qsmk |
+          0  |    1.77118   .2190385     8.09   0.000     1.341872    2.200487
+------------------------------------------------------------------------------
+```
+
+:::
+
+手工计算和 Stata 都给出 3.357834。它与 AIPW 的 3.373265 是不同的数字，因为它是另一个估计量，只是有相同的保证。它之所以成立，原因与 TMLE 相同：含截距的最小二乘拟合使每个处理组中的加权残差之和为零，而在使用逆概率权重时，这些和正是 AIPW 修正项。用这些权重拟合的回归，已经没有修正项可加。作为预测值的平均，它在权重很大时也和 TMLE 一样更稳定。
+
+### sp.tmle 与 eltmle
+
+`sp.tmle` 是为两个模型都由一组学习器的集成来拟合的情形而设计的，这也是它的默认设置。为了把它与手工计算比较，我们先通过 `Q=` 和 `g1W=` 把两个已经拟合好的模型交给它，这样它唯一要做的就是目标化（targeting）这一步。
+
+对于连续结果，波动仍然是 logistic 形式的。先利用观测到的最小和最大结果，把结果和预测值重新缩放到 0 与 1 之间，五个步骤照旧进行，再把结果缩放回去。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-tmle
+lo, hi = y.min(), y.max()
+unit = lambda v: np.clip((v - lo) / (hi - lo), 1e-5, 1 - 1e-5)      # 映射到 0-1 尺度
+H = a / e - (1 - a) / (1 - e)
+eps = logit_fit(H[:, None], unit(y), offset=log_odds(unit(np.where(a == 1, m1, m0))))[0]
+tmle_hand = (hi - lo) * (expit(log_odds(unit(m1)) + eps / e) - expit(log_odds(unit(m0)) - eps / (1 - e))).mean()
+
+same_models = sp.tmle(nh, y="wt82_71", treat="qsmk", covariates=["age"],
+                      Q=np.column_stack([m0, m1]), g1W=e)
+print(f"手工计算的 TMLE              ：{tmle_hand:.6f}   epsilon {eps:.6f}")
+print(f"sp.tmle，同样的两个模型      ：{same_models.estimate:.6f}   标准误 {same_models.se:.6f}   "
+      f"epsilon {same_models.model_info['epsilon']:.6f}")
+
+raw = ["sex", "race", "age", "education", "smokeintensity", "smokeyrs", "exercise", "active", "wt71"]
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    learned = sp.tmle(nh, y="wt82_71", treat="qsmk", covariates=raw)
+print(f"sp.tmle，默认的超级学习器    ：{learned.estimate:.6f}   标准误 {learned.se:.6f}   "
+      f"95% 区间 {learned.ci[0]:.3f} 至 {learned.ci[1]:.3f}")
+print("估计的戒烟概率：",
+      {k: round(v, 3) for k, v in learned.model_info["propensity_diagnostics"].items()
+       if k in ("pscore_min", "pscore_max")})
+```
+
+## Stata
+
+`eltmle` 是一个社区命令（Luque-Fernandez 等人编写）；在本机上，`which eltmle` 报告的版本为 4.0.3。它把结果、处理和协变量作为一个列表接收，不支持因子变量记号，所以要先生成平方项。它用自己的超级学习器拟合两个模型，运行时调用 R。
+
+```stata
+use nhefs16, clear
+generate age2 = age^2
+generate wt71_2 = wt71^2
+generate si2 = smokeintensity^2
+generate sy2 = smokeyrs^2
+eltmle wt82_71 qsmk sex race age age2 education smokeintensity si2 ///
+    smokeyrs sy2 exercise active wt71 wt71_2, tmle
+```
+
+```text
+    Variable |        Obs        Mean    Std. dev.       Min        Max
+-------------+---------------------------------------------------------
+        POM1 |      1,566    5.164174    2.697248  -7.828662   9.184927
+        POM0 |      1,566    1.767105    2.678142  -10.94114   5.797697
+          ps |      1,566    .2573436     .114708   .0442762   .7775664
+
+-----------------------------------------------------------------------
+         |      ATE         SE     P-value             95% CI
+-----------------------------------------------------------------------
+TMLE:    | 3.397069   .4890708    0.0000     (  2.43849, 4.355648)
+-----------------------------------------------------------------------
+```
+
+:::
+
+给定同样的两个模型，`sp.tmle` 与手工计算在每一位上都一致，为 3.3726。这与使用这两个模型的 AIPW 相差 0.0006 千克：$\varepsilon$ 极小，因为回归的加权残差本来就几乎为零。目标化这一步几乎无事可做。
+
+使用默认的学习器库，`sp.tmle` 给出 3.41 千克，`eltmle` 给出 3.40。这两个数字既不应当彼此相等，也不应当等于参数模型的结果。两者各用一组不同的学习器拟合结果和处理，而且 `eltmle` 把教育、锻炼和活动水平作为数值变量纳入，而我们用的是类别变量。`eltmle` 还会在这张表下面打印风险比和比值比。对于连续结果，它们是在重新缩放到 0 至 1 的结果上计算的，以千克衡量毫无意义，所以我们略去了那一部分。所有这些数字之间的差异，从 3.37 到 3.41，只有一个标准误的十分之一。
+
+### sp.super_learner
+
+`sp.tmle` 和 `eltmle` 背后的**超级学习器**（super learner）回答一个实际问题：在几个候选模型中，应当用哪一个来预测结果？它在五分之四的数据上拟合每个候选模型，预测留出的五分之一，对每一折重复这一过程，然后找出对留出值预测得最好的候选模型加权平均。权重非负且和为一。
+
+```{python}
+#| label: super-learner
+from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+from sklearn.linear_model import LinearRegression
+
+features = np.column_stack([a, X[:, 1:]])                # 处理变量和 18 个协变量列
+library = {"linear regression": LinearRegression(),
+           "random forest": RandomForestRegressor(n_estimators=100, min_samples_leaf=5, random_state=0),
+           "boosted trees": GradientBoostingRegressor(random_state=0)}
+sl = sp.super_learner(features, y, library=list(library.values()), n_folds=5, random_state=16)
+print(pd.DataFrame({"cross-validated squared error": sl.cv_risks_, "weight": sl.weights_},
+                   index=list(library)).round(3).to_string())
+```
+
+在这些数据上，集成把 88% 的权重放在线性回归上，其余放在随机森林上，提升树（boosted trees）的权重为零。两种基于树的学习器，对留出样本体重变化的预测都不如 *What If* 手工写下的那个模型。对于 1,566 行数据和一个噪声很大的结果，这是常见的结果，在动用机器学习之前值得知道：灵活的学习器在这里没有什么可发现的。当它们确实有所发现时，拟合的模型就过于自适应，不能在自己的训练行上评估，这时就轮到[第 17 章](17-double-ml.qmd)的交叉拟合登场了。
+
+@fig-zh-dr-nhefs 汇总了 NHEFS 的各个估计值。
+
+```{python}
+#| label: fig-zh-dr-nhefs
+#| fig-cap: "由同样 1,566 人得到的戒烟对体重变化效应的六个估计值，附 95% 区间。前两个各用一个模型，其余四个同时使用两个模型。"
+#| fig-alt: "一张有六行的点图，区间约为正负 0.9 千克。回归和加权都在 3.44。使用参数模型的 AIPW 在 3.37，交叉拟合的 AIPW 在 3.55，使用同样参数模型的 TMLE 在 3.37，使用超级学习器的 TMLE 在 3.41。六个区间几乎完全重叠。"
+#| fig-height: 3
+ra = sp.g_computation(nh, estimand="ATE", by_arm=True, se_method="analytic", **kw)
+ipw = sp.ipw(nh, se_method="sandwich", **kw)
+nhefs_rows = pd.DataFrame([
+    ("回归（标准化）", ra.estimate, ra.se, MUTED),
+    ("逆概率加权", ipw.estimate, ipw.se, MUTED),
+    ("AIPW，参数模型", stacked.estimate, stacked.se, BLUE),
+    ("AIPW，交叉拟合（默认）", crossfit.estimate, crossfit.se, BLUE),
+    ("TMLE，同样的参数模型", same_models.estimate, same_models.se, PURPLE),
+    ("TMLE，超级学习器（默认）", learned.estimate, learned.se, PURPLE),
+], columns=["estimator", "estimate", "se", "colour"]).set_index("estimator")
+
+fig, ax = plt.subplots(figsize=(7, 3))
+for i, (name, r) in enumerate(nhefs_rows.iloc[::-1].iterrows()):
+    ax.plot([r.estimate - 1.96 * r.se, r.estimate + 1.96 * r.se], [i, i], color=r.colour, lw=2)
+    ax.scatter(r.estimate, i, color=r.colour, s=42, zorder=3)
+    ax.text(r.estimate, i + 0.26, f"{r.estimate:.2f}", ha="center", fontsize=8.5, color=r.colour)
+ax.set_yticks(range(len(nhefs_rows)), nhefs_rows.index[::-1])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.5, len(nhefs_rows) - 0.3)
+ax.set_xlabel("戒烟对体重变化的效应（千克）")
+fig.tight_layout()
+plt.show()
+print(nhefs_rows[["estimate", "se"]].round(4).to_string())
+```
+
+六个估计量把效应定在 3.37 到 3.55 千克之间，区间几乎完全重叠。回归和加权各用一个模型，都给出 3.44。如果其中一个模型错得厉害而另一个正确，双重稳健估计值就会移动，而它们没有移动。这是关于这两个模型的证据，仅此而已。它没有触及“九个协变量已经足够”这一假设。
+
+两个函数都接受 `estimand="ATT"`。对于二元结果，`sp.aipw` 有 `outcome_model="logit"`，`sp.tmle` 有 `estimand="RR"` 和 `"OR"`。
+
+## 请智能体来做，以及智能体会在哪里出错：看到估计值之后再选择估计量
+
+本书的这一部分现在已经提供了一份菜单。对同一个问题，有回归、加权、匹配、AIPW 和 TMLE 可选。每一种都附带一个协变量设定、一个估计目标、一条处理极端权重的规则，有些还附带一个随机种子。一个被要求给出“经过适当调整的效应”的智能体会运行其中几种，而总有某种东西决定了哪一个进入报告。
+
+为了看清可供选择的有哪些，从效应设为零、选择比之前更强一些的模拟世界中抽取一个容量为 800 的样本。分析者能看到 `y`、`a` 和 `x`，但看不到两个模型都需要的变量 $s$。自然会尝试三种设定：只含 $x$，$x$ 加上它的平方，以及三次多项式。
+
+```{python}
+#| label: search
+null = world(n=800, seed=2016, effect=0.0, steep=1.5)[["y", "a", "x"]]
+null = null.assign(x2=null.x ** 2, x3=null.x ** 3)
+specs = {"x": ["x"], "x, x²": ["x", "x2"], "x, x², x³": ["x", "x2", "x3"]}
+found = []
+
+def record(family, spec, detail, r):
+    found.append({"family": family, "spec": spec, "detail": detail, "estimate": r.estimate, "se": r.se})
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    for spec, cv in specs.items():
+        base = dict(y="y", treat="a", covariates=cv)
+        for estimand in ["ATE", "ATT"]:
+            record("regression", spec, estimand,
+                   sp.g_computation(null, estimand=estimand, by_arm=True, se_method="analytic", **base))
+            for trim in [0, 0.05, 0.1]:
+                record("weighting", spec, f"{estimand}, clip {trim}",
+                       sp.ipw(null, estimand=estimand, trim=trim, se_method="sandwich", **base))
+                record("AIPW", spec, f"{estimand}, clip {trim}",
+                       sp.aipw(null, estimand=estimand, trim=trim, cross_fit=False, **base))
+            record("AIPW", spec, f"{estimand}, cross-fitted",
+                   sp.aipw(null, estimand=estimand, **base))
+            for k in [1, 3, 5]:
+                record("matching", spec, f"{estimand}, {k} neighbours",
+                       sp.match(null, method="nnmatch", estimand=estimand, n_matches=k, **base))
+        record("TMLE", spec, "ATE, super learner", sp.tmle(null, **base))
+
+found = pd.DataFrame(found)
+found["z"] = found.estimate / found.se
+print(f"对一个为零的效应得到 {len(found)} 个估计值：从 {found.estimate.min():.2f} 到 "
+      f"{found.estimate.max():.2f}；其中 {(found.z.abs() > 1.96).sum()} 个 p < 0.05")
+print(found.groupby("family").agg(n=("estimate", "size"), lowest=("estimate", "min"),
+                                  highest=("estimate", "max"),
+                                  significant=("z", lambda z: (z.abs() > 1.96).sum())).round(2).to_string())
+```
+
+```{python}
+#| label: fig-zh-dr-search
+#| fig-cap: "在一个真实效应为零的模拟数据集上，搜索得到的全部估计值，按大小排序，附 95% 区间。颜色标示估计量所属的类别。事先指定的估计量用圆圈标出。"
+#| fig-alt: "六十九根竖直的区间条，按估计值从低到高排列，从左端约负 0.07 到右端 0.94，零处有一条水平线。大约最左边三分之一的区间条跨过或触及零，其余的完全位于零之上。蓝色的 AIPW 区间条分成两组，一组在左侧零附近，一组在右侧 0.85 附近。紫色的匹配区间条占据 0.2 到 0.4 之间的中段。绿色的加权区间条从 0.2 一直延伸到最高值。橙色的回归区间条从最低值散布到接近最高值。靠近左端的一根蓝色区间条被圈出。"
+#| fig-height: 3.3
+family_colour = {"regression": ORANGE, "weighting": GREEN, "matching": PURPLE, "AIPW": BLUE, "TMLE": INK}
+ordered = found.sort_values("estimate").reset_index(drop=True)
+named = ordered[(ordered.family == "AIPW") & (ordered.spec == "x, x², x³")
+                & (ordered.detail == "ATE, clip 0")].iloc[0]
+
+fig, ax = plt.subplots(figsize=(7.4, 3.3))
+for i, r in ordered.iterrows():
+    c = family_colour[r.family]
+    ax.plot([i, i], [r.estimate - 1.96 * r.se, r.estimate + 1.96 * r.se], color=c, lw=1.3, alpha=0.75)
+    ax.scatter(i, r.estimate, color=c, s=10, zorder=3)
+ax.scatter(named.name, named.estimate, s=110, facecolor="none", edgecolor=INK, linewidth=1.4, zorder=4)
+ax.axhline(0, color=INK, lw=1)
+ax.set_ylim(-0.45, 1.3)
+for j, (fam, c) in enumerate(family_colour.items()):
+    ax.text(0.02 + 0.16 * j, 0.93, names_zh[fam], color=c, fontsize=8.5, transform=ax.transAxes)
+ax.set_xticks([])
+ax.spines["bottom"].set_visible(False)
+ax.set_xlabel(f"{len(ordered)} 个估计值，已排序")
+ax.set_ylabel("估计值（真值为 0）")
+fig.tight_layout()
+plt.show()
+print(f"事先指定的估计量：{named.estimate:.3f}（标准误 {named.se:.3f}）")
+```
+
+@fig-zh-dr-search 中的每一根区间条，都是一个真实估计量的输出，代码写得正确，标准误对它所计算的量也是正确的。对一个恰好为零的效应，它们从 $-0.07$ 到 0.94 不等，69 个中有 48 个排除了零。一个想报告 0.9 的效应的智能体可以做到，一个想报告没有效应的智能体也可以做到。两者都能用一句听起来有原则的话来描述自己的选择：一端是“AIPW，它是双重稳健的”，另一端是“采用灵活设定的 AIPW”。
+
+颜色传达了主要信息。没有哪一类估计量是安全的。双重稳健估计值出现在图的两端。两个模型都只含 $x$ 时，两者都是错的，AIPW 报告 0.82。两个模型都用三次多项式时，它报告约 0.07，区间覆盖零。本章讨论的这个性质并没有替我们在两者之间做出选择。它说的是，只要其中一个模型正确，估计值就是对的；而两个模型各用一条直线时，没有一个是正确的。
+
+智能体在此之上还会加上自己特有的失误。被要求“检查稳健性”时，智能体会把菜单跑一遍，然后做一个总结，而选择就藏在总结里：“结果在各种双重稳健设定下都是稳健的”，描述的可能只是彼此一致的那三根区间条。补救办法就是[第 10 章](10-target-trial.qmd)的办法，只是沿流程往下移了一步。在那里，方案是在分析数据之前写下的。在这里，估计量和它的两个模型都要事先写下。
+
+```text
+在估计任何东西之前，先把以下内容写入 estimator.md：
+1. 估计目标（ATE 或 ATT）和总体。
+2. 一个主要估计量：使用 sp.aipw(cross_fit=False, trim=0) 的 AIPW。
+3. 结果模型和处理模型，逐项写出。两个模型使用相同的协变量，
+   每个连续协变量都加入平方项，并说明每个协变量为什么在模型中。
+4. 重叠规则：估计概率超出哪个范围时，你将停下来向我报告，
+   而不是继续估计。
+停下来，把这个文件给我看。
+
+在我批准之后，先报告主要估计值。然后在同一张表中报告单用回归、
+单用加权以及使用同样两个模型的 TMLE，全部列出，并标为次要结果。
+不要删除行，也不要调整行的顺序。如果这四个结果之间的差异超过
+一个标准误，在第一句话中就说明这一点。
+```
+
+这里指定的主要估计量，就是图中被圈出的那根区间条：0.07，标准误为 0.09。事先指定它并没有使它正确。它使它成为一个数字，其选择理由可以在答案揭晓之前陈述出来；它还把其余的区间条从一份菜单变成了一项诊断。在这项诊断中，有用的部分是单用回归与单用加权的比较。当两者不一致时，至少有一个模型是错的，而双重稳健估计值的好坏只取决于另一个模型。[第 31 章](../chapters/31-forking-paths.qmd)讨论这个一般性问题。
+
+智能体在使用这些估计量时犯的其他错误，范围更窄。
+
+- **把“双重稳健”当作跳过诊断的理由。** [第 15 章](15-propensity-score.qmd)的重叠图和协变量平衡在这里同样重要，因为修正项除以的是同样的概率。
+- **对截断的概率闭口不提。** 截断会改变估计量。StatsPAI 在 `model_info["n_propensity_clipped"]` 中记录了被截断的个数，报告应当给出它。
+- **问题关乎处理组，却给出 ATE。** 当比较组与处理组毫无相似之处时，ATE 问的是那些在数据中没有处理组对应者的人。
+
+## 与实验基准比较：四个估计量对照 NSW 实验
+
+最后一项检验，是一个答案已由实验给出的检验。[第 13 章](13-experimental-benchmark.qmd)发现，NSW 项目使 1978 年的收入提高了 1,794 美元，标准误为 671；[第 14 章](14-outcome-regression.qmd)用 PSID 和 CPS 的调查受访者替换随机对照组，并试图用回归找回这个数字。我们用四个估计量和一个事先固定的设定做同样的事：八个协变量，以线性形式进入两个模型。
+
+估计目标是对受训者的效应，即 ATT。四个函数都支持它。对 AIPW 而言，ATT 形式只需要未处理者的结果模型 $\hat m_0$：
+
+$$
+\hat\tau_{\text{ATT}} = \frac{1}{n_1}\sum_{i=1}^{n}
+\left[A_i\,(Y_i - \hat m_0(X_i)) - (1 - A_i)\,\frac{\hat e(X_i)}{1 - \hat e(X_i)}\,(Y_i - \hat m_0(X_i))\right].
+$$
+
+用文字说：受训者的收入超出模型对他们在未受训时的预测的部分，减去模型在比较组中的平均误差，其中每个比较组成员都按其成为受训者的几率（odds）加权。这些几率就是[第 15 章](15-propensity-score.qmd)的 ATT 权重。
+
+```{python}
+#| label: nsw-four
+def four_estimators(treated_rows, comparison_rows):
+    d = pd.concat([treated_rows.assign(treat=1), comparison_rows.assign(treat=0)]).reset_index(drop=True)
+    base = dict(y="re78", treat="treat", covariates=x_nsw, estimand="ATT")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        reg = sp.g_computation(d, by_arm=True, se_method="analytic", **base)
+        wgt = sp.ipw(d, se_method="sandwich", **base)
+        dr = sp.aipw(d, cross_fit=False, trim=0, **base)
+        e_hat = dr.model_info["_pscore"]
+        Z = np.column_stack([np.ones(len(d)), d[x_nsw].to_numpy(float)])
+        t, earn = d.treat.to_numpy(), d.re78.to_numpy()
+        fit = [Z @ np.linalg.lstsq(Z[t == k], earn[t == k], rcond=None)[0] for k in (0, 1)]
+        tm = sp.tmle(d, Q=np.column_stack(fit), g1W=e_hat, **base)
+    odds = e_hat / (1 - e_hat)
+    att_hand = ((t * (earn - fit[0])).sum() - ((1 - t) * odds * (earn - fit[0])).sum()) / t.sum()
+    w = odds[t == 0]
+    info = {"AIPW by hand": att_hand, "effective comparison group": w.sum() ** 2 / (w ** 2).sum(),
+            "weight on the top ten": np.sort(w)[-10:].sum() / w.sum(),
+            "comparison rows with p < 0.001": (e_hat[t == 0] < 0.001).mean()}
+    rows = [("regression", reg), ("weighting", wgt), ("AIPW", dr), ("TMLE", tm)]
+    return pd.DataFrame([(k, r.estimate, r.se) for k, r in rows], columns=["estimator", "estimate", "se"]), info
+
+nsw_rows, nsw_info = [], {}
+for comparison_name, comparison in [("PSID", psid), ("CPS", cps)]:
+    for who, treated_rows in [("trained", trained), ("randomized controls", controls)]:
+        table, info = four_estimators(treated_rows, comparison)
+        nsw_rows.append(table.assign(comparison=comparison_name, treated=who))
+        nsw_info[(comparison_name, who)] = info
+nsw_table = pd.concat(nsw_rows, ignore_index=True)
+print(nsw_table.pivot(index=["comparison", "estimator"], columns="treated", values=["estimate", "se"])
+      .round(0).to_string())
+print()
+print(pd.DataFrame(nsw_info).T.loc[[("PSID", "trained"), ("CPS", "trained")]].round(3).to_string())
+```
+
+```{python}
+#| label: fig-zh-dr-benchmark
+#| fig-cap: "以调查受访者为比较组，NSW 培训对受训者效应的四个估计量，附 95% 区间。左：受训男性，实验估计值 1,794 美元及其区间显示为色带。右：用随机对照组代替受训者，此时答案为零。"
+#| fig-alt: "左右并排的两张点图，各有八行：四个估计量对 PSID，四个对 CPS。左图：对 PSID，回归约为 800，加权、AIPW 和 TMLE 在约 1,750 到 2,050 之间，区间约为正负 1,800；对 CPS，回归约为 700，其余三个在 1,200 到 1,300 附近。左图的八个点全都落在一条约从 480 到 3,110 的阴影带内。右图：对 PSID，各点从回归的约负 950 到 AIPW 和 TMLE 的正 500；对 CPS，四个点都在零以下，介于约负 1,070 和负 500 之间。"
+#| fig-height: 3.9
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.9), sharey=True)
+est_colour = {"regression": ORANGE, "weighting": GREEN, "AIPW": BLUE, "TMLE": PURPLE}
+for ax, who, target in [(axes[0], "trained", benchmark), (axes[1], "randomized controls", 0.0)]:
+    part = nsw_table[nsw_table.treated == who].reset_index(drop=True)
+    if who == "trained":
+        ax.axvspan(benchmark - 1.96 * benchmark_se, benchmark + 1.96 * benchmark_se, color=BLUE, alpha=0.10, lw=0)
+    ax.axvline(target, color=INK, lw=1)
+    for i, r in part.iterrows():
+        yy = len(part) - 1 - i + (0.5 if r.comparison == "PSID" else 0)
+        ax.plot([r.estimate - 1.96 * r.se, r.estimate + 1.96 * r.se], [yy, yy], color=est_colour[r.estimator], lw=1.8)
+        ax.scatter(r.estimate, yy, color=est_colour[r.estimator], s=36, zorder=3)
+    ax.set_yticks([len(part) - 1 - i + (0.5 if c == "PSID" else 0) for i, c in enumerate(part.comparison)],
+                  part.comparison + "：" + part.estimator.map(names_zh))
+    ax.tick_params(axis="y", length=0, labelcolor=INK)
+    ax.spines["left"].set_visible(False)
+    ax.set_xlim(-3000, 4200)
+    ax.set_xlabel("1978 年收入（美元）")
+    ax.set_title("受训男性" if who == "trained" else "安慰剂：随机对照组",
+                 fontsize=9.5, color=INK, loc="left")
+axes[0].text(benchmark + 100, 8.05, "实验", color=INK, fontsize=8.5)
+axes[1].text(100, 8.05, "零", color=INK, fontsize=8.5)
+axes[0].set_ylim(-0.6, 8.5)
+fig.tight_layout()
+plt.show()
+```
+
+先看 @fig-zh-dr-benchmark 的左图。与 PSID 比较时，回归给出 791 美元，加权 1,759，AIPW 2,047，TMLE 1,945。与 CPS 比较时，四者分别为 690、1,180、1,271 和 1,190。每一个都落在实验的区间之内，而且双重稳健估计值比回归更接近 1,794。很容易就此打住，宣布成功。
+
+右图就是不该这样做的理由。这 260 名随机对照组成员没有接受培训，所以用他们代替受训者时，每个估计量都应当返回零。与 CPS 比较时，四者都返回负数，介于约 $-1,070$ 和 $-500$ 之间，而回归的区间排除了零。与 PSID 比较时，答案从 $-953$ 到 $+520$ 不等，标准误为 675 到 868 美元：这些安慰剂检验无法区分 1,000 美元的偏差和零偏差。由于受训者和对照组之差就是实验效应，两个面板只是一份证据，正如[第 14 章](14-outcome-regression.qmd)所指出的。右图增加的，是看不见的东西的规模。一个与实验相差不到 250 美元的估计值，来自一个安慰剂检验的不确定性达 1,700 美元的方法，这种一致的程度是该方法无法分辨的。
+
+表格下方打印的几行说明了原因。在 2,490 名 PSID 受访者中，64% 成为受训者的估计概率低于千分之一。按几率加权后，比较组的统计分量只相当于 43 个人，其中十个人承担了 42% 的权重。拥有 15,992 名受访者的 CPS，缩减到 417 人。图中每一行使用了权重的结果，都是对这寥寥数人的平均。回归之所以没有依赖他们，只是因为它把一条对调查住户拟合的直线延伸到了受训者所在的地方。
+
+Stata 拒绝做 PSID 比较。`nsw16.dta` 包含 185 名受训男性和 2,490 名 PSID 受访者。
+
+```stata
+use nsw16, clear
+teffects ipwra (re78 age educ black hisp married nodegree re74 re75) ///
+    (treat age educ black hisp married nodegree re74 re75), atet
+```
+
+```text
+treatment model has 153 observations completely determined; the model, as
+specified, is not identified
+```
+
+`teffects aipw` 没有 `atet` 选项，估计的是 ATE，它给出同样的信息后停止，`teffects ipw` 也是如此。对 153 名受访者，logit 预测的概率与零无法区分，Stata 把这视为违反重叠并停止运行。StatsPAI 计算出估计值并发出警告，上面的代码把这些警告屏蔽了；如果打印出来，来自 `sp.ipw` 的那条警告报告了拟完全分离（quasi-complete separation），以及 2,490 人中有效比较样本只有 43 人。Stata 的拒绝是更诚实的输出。两者说的都是：对比较组中的大多数人，没有受训者可与之比较；而对受训者，可比的受访者寥寥无几。
+
+这就是本章思想的界限。双重稳健性防范的是两个模型之一形状错误。NSW 的问题不是形状错误，而是比较组中与处理组相似的人很少，第二个模型无法凭空造出这些人。把分析限制在两组重叠的区域，是关于样本和估计目标的决定，应当在拟合任何模型之前做出，它属于[第 15 章](15-propensity-score.qmd)的重叠诊断。
+
+## 检查清单
+
+在报告双重稳健估计值之前：
+
+- [ ] 已说明估计目标和总体，报告的是估计量中对应的那个版本（ATE 或 ATT）。
+- [ ] 估计量、结果模型和处理模型在计算任何估计值之前就已逐项写下。
+- [ ] 两个模型都使用处理之前测量的协变量，这些协变量是根据关于混杂的论证选出的（[第 11 章](11-causal-graphs.qmd)），并且两个模型使用同一个列表。
+- [ ] 已按组画出接受处理的估计概率，并报告了其范围以及任何截断，附上个数。
+- [ ] 已检查每个人的得分：它们的范围，以及最大的百分之一承担了多少方差。
+- [ ] 在双重稳健估计值旁边报告了单用回归和单用加权的结果，并解释了两者之间的任何分歧。
+- [ ] 报告说明了模型是否经过交叉拟合（如果是，给出随机种子），并指明了标准误的类型：来自得分，还是三明治估计。
+- [ ] 对于二元或有界的结果，每种处理下的估计均值都落在取值范围之内，或者使用了 TMLE。
+- [ ] 在有安慰剂组或安慰剂结果的情况下，已经运行了安慰剂检验。
+- [ ] 报告没有把“双重稳健”用作关于未测量混杂的论断（[第 19 章](19-sensitivity.qmd)）。
+
+| | 在条件随机实验中 | 在双重稳健估计中 |
+|---|---|---|
+| 接受处理的概率 | 已知，由实验者设定 | 由一个可能有错的模型估计 |
+| 结果模型 | 可选；用于降低噪声 | 处理模型错误时的后备 |
+| 结果模型错误的代价 | 只损失精度 | 处理模型正确时没有代价；否则产生偏差 |
+| 重叠 | 由设计决定 | 在数据中检查；重叠差会使得分膨胀 |
+| 未测量的处理原因 | 由硬币平衡 | 两个模型都无法处理 |
+
+本章的两个模型都是手工写下的，两者合起来只有几十个系数。下一章把两者都交给机器学习；在那里，两个小误差的乘积是估计值得以使用的原因，而交叉拟合则让它保持诚实。

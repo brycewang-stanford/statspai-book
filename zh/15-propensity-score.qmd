@@ -1,0 +1,1001 @@
+---
+lang: zh
+zh-source: "bc9bfdf"
+---
+
+# 第 15 章　倾向得分：匹配与加权 {#sec-zh-propensity-score .unnumbered}
+
+[English](../chapters/15-propensity-score.qmd) | **简体中文**
+
+[第 14 章](14-outcome-regression.qmd)通过对结果建模来调整混杂因素。本章转而对处理建模。对每个人，我们估计具有其协变量的人接受处理的概率，即**倾向得分**（propensity score），然后用这一个数去寻找、分组或加权那些可以彼此替代的人。匹配、分层和逆概率加权，是使用它的三种方式。
+
+这种方法的吸引力在于，设计完成之前完全不碰结果。比较组可以在任何人看到估计值之前就被构建、检查和批评，正如试验的各组在测量结果之前就已确定。代价也出现在同一个地方。处理模型会清楚地显示，接受处理的人和未接受处理的人何时是两类不同的人；而本章的数据恰恰就是这样一个几乎如此的例子。
+
+```{python}
+#| label: setup
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN = "#2a9d6f"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 问题：职业培训提高了收入吗？
+
+数据来自[第 13 章](13-experimental-benchmark.qmd)。国家支持工作示范项目（NSW）把 185 名男性分配去接受职业培训，260 名进入对照组；两组 1978 年平均收入之差就是实验给出的答案。观察研究丢掉这 260 名对照，把受训者与一项住户调查——收入动态面板研究（Panel Study of Income Dynamics，PSID）——的 2,490 名受访者相比较。
+
+```{python}
+#| label: data
+panel = sp.load_dataset("lalonde_panel")
+earnings = (panel.pivot(index="id", columns="year", values="re")
+            .rename(columns={1975: "re75", 1978: "re78"}))
+people = panel[panel.year == 1975].drop(columns=["year", "re"]).merge(earnings, on="id")
+
+def prepare(rows, treat):
+    """加入处理变量列和变换后的协变量。"""
+    d = rows.assign(treat=treat)
+    d["re74k"], d["re75k"] = d.re74 / 1000, d.re75 / 1000          # 以千美元计
+    d["u74"], d["u75"] = (d.re74 == 0).astype(int), (d.re75 == 0).astype(int)
+    for v in ["age", "educ", "re74k", "re75k"]:
+        d[v + "2"] = d[v] ** 2
+    return d
+
+nsw = people[(people["sample"] == 1) & (people.dwincl == 1)]
+trained = prepare(nsw[nsw.treated == 1], 1)
+controls = prepare(nsw[nsw.treated == 0], 0)          # 随机分配的对照组
+psid = prepare(people[people["sample"] == 3], 0)
+
+experiment = sp.regress("re78 ~ treat", pd.concat([trained, controls]), robust="hc2")
+benchmark, benchmark_se = experiment.params["treat"], experiment.std_errors["treat"]
+obs = pd.concat([trained, psid], ignore_index=True)   # 观察研究
+
+print(f"模拟数据：{panel.attrs['simulated']}")
+print(f"实验            ：{benchmark:8,.0f} 美元（标准误 {benchmark_se:,.0f}）")
+print(f"受训者减去 PSID ：{trained.re78.mean() - psid.re78.mean():8,.0f} 美元")
+```
+
+朴素的比较说，培训让这些男性每年少挣 15,000 美元。实验则说，培训使他们的收入提高了约 1,800 美元。八个协变量是：年龄，受教育年数，是否为黑人、是否为西班牙裔、是否已婚、是否没有高中文凭的指示变量，以及 1974 年和 1975 年的收入。
+
+```{python}
+#| label: first-look
+x8 = ["age", "educ", "black", "hisp", "married", "nodegree", "re74k", "re75k"]
+obs.groupby("treat")[x8 + ["u75"]].mean().round(2).T.rename(columns={0: "PSID", 1: "受训者"})
+```
+
+两组在每一行上都不同。受训者年轻九岁，大多未婚，1975 年收入约 1,500 美元，而对方是 19,000 美元；他们中有六成那一年没有任何收入，而调查受访者中这一比例是一成。全章的估计目标是对受训者的效应，即处理组平均处理效应（ATT）：培训对接受了培训的人产生了什么作用。相反的问题——培训会对一个典型的 PSID 住户产生什么作用——是这些数据无法回答的，后面会看到这一点。
+
+## 目标试验：分配概率未知的分层实验
+
+### 如果知道这些概率，我们会怎么做
+
+假设 NSW 是在整个总体上开展的一项分层实验：对每一类男性，都有一个已知的获得培训机会的概率，失业者的概率高，就业者的概率低。二十名男性就足以说明问题。
+
+```{python}
+#| label: toy
+toy = pd.DataFrame({
+    "group": ["去年没有工作"] * 8 + ["去年有工作"] * 12,
+    "p_train": [0.5] * 8 + [1 / 6] * 12,
+    "treat": [1, 1, 1, 1, 0, 0, 0, 0] + [1, 1] + [0] * 10,
+    "earnings": [6, 4, 7, 3, 3, 5, 2, 2] + [15, 13] + [11, 13, 12, 14, 10, 12, 13, 11, 12, 12],
+})
+toy.groupby(["group", "treat"], sort=False).earnings.agg(["size", "mean"])
+```
+
+培训在每一组中都使收入提高 2：没有工作的人从 3 提高到 5，其他人从 12 提高到 14。把所有受训者与所有未受训者直接比较，得到的符号却是错的，因为三分之二的受训者来自低收入组，而大多数未受训者来自另一组。
+
+```{python}
+#| label: toy-estimates
+t, c = toy[toy.treat == 1], toy[toy.treat == 0]
+crude = t.earnings.mean() - c.earnings.mean()
+
+# 分层：每组内部的效应，按受训者的分布取平均
+within = toy.groupby("group").apply(
+    lambda g: g.earnings[g.treat == 1].mean() - g.earnings[g.treat == 0].mean())
+share_trained = t.group.value_counts(normalize=True)
+stratified = (within * share_trained).sum()
+
+# 加权：每个未受训者计 p / (1 - p) 次
+w = c.p_train / (1 - c.p_train)
+weighted = t.earnings.mean() - np.average(c.earnings, weights=w)
+
+print(f"粗略差值 {crude:.2f}   分层 {stratified:.2f}   加权 {weighted:.2f}   真实值 2.00")
+print(f"权重：没有工作的未受训者为 {w.iloc[0]:.1f}，有工作的未受训者为 {w.iloc[-1]:.1f}")
+```
+
+两种修正都用到了已知的概率。分层是在概率相同的组内部做比较。加权则让每个未受训者计 $p/(1-p)$ 次，其中 $p$ 是与他相似的人接受培训的概率：没有工作的人权重为 1，有工作的人权重为 0.2。这些权重把未受训者变成一个构成与受训者相同的组。四名没有工作和十名有工作的未受训者，按加权计数变成 $4 \times 1 = 4$ 和 $10 \times 0.2 = 2$，即二比一，与受训者中的比例相同。
+
+这些是 ATT 权重。[第 10 章](10-target-trial.qmd)的权重——处理组为 $1/p$，未处理组为 $1/(1-p)$——让两组都看起来像整个总体，估计的是 ATE。这里处理组保持不动，只重塑比较组。
+
+### 一个数就够了
+
+这 20 名男性只有一个协变量。若有八个协变量，试验就要为每一种组合设一个层，而[第 14 章](14-outcome-regression.qmd)已经说明，这样做多快就会把人用光。使本章成为可能的结果来自 @rosenbaum1983central。记 $e(L)$ 为给定协变量 $L$ 时接受处理的概率，
+
+$$
+e(L) = \Pr(A = 1 \mid L).
+$$
+
+那么，$e(L)$ 取值相同的人，无论是否接受处理，其协变量的分布都相同。这个得分是一个**平衡得分**（balancing score）：按这一个数把人排序，八个协变量在每一组内部就是平衡的，尽管分组时并没有用到其中任何一个。
+
+原因可以从一张表中看出。取两类男性，他们的协变量不同，但接受培训的概率相同，比如都是 0.25。
+
+```{python}
+#| label: fig-zh-ps-toy
+#| fig-cap: "两类协变量不同、倾向得分相同（均为 0.25）的男性。在受训者中和在未受训者中，两类人的构成相同，都是 40 比 60。在得分的同一水平上，处理状态不透露任何关于协变量的信息。"
+#| fig-height: 2.6
+kinds = pd.DataFrame({"kind": ["年轻，无文凭", "年长，有文凭"], "men": [400, 600], "score": [0.25, 0.25]})
+kinds["trained"] = kinds.men * kinds.score
+kinds["not trained"] = kinds.men - kinds.trained
+
+fig, ax = plt.subplots(figsize=(8, 2.6))
+for i, col in enumerate(["trained", "not trained"]):
+    left = 0
+    for (_, k), colour in zip(kinds.iterrows(), [BLUE, ORANGE]):
+        share = k[col] / kinds[col].sum()
+        ax.barh(1 - i, share, left=left, color=colour, edgecolor="white", height=0.55)
+        ax.text(left + share / 2, 1 - i, f"{k.kind}\n{k[col]:.0f} 人，{100 * share:.0f}%",
+                ha="center", va="center", color="white", fontsize=8.5)
+        left += share
+ax.set_yticks([1, 0])
+ax.set_yticklabels(["受训者（250）", "未受训者（750）"])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.set_xlim(0, 1)
+ax.set_xticks([])
+for side in ["left", "bottom"]:
+    ax.spines[side].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+每一类人中都有四分之一接受培训，所以每一类人在受训者中所占的份额，与在未受训者中所占的份额相同。把两类人合并在一起并无害处：合并后的受训者与未受训者之间的比较，仍然是同类之间的比较。如果两类人的得分不同，得分较高的那一类在受训者中就会占比过高，合并就会造成混杂。在仍然可以安全地据以分层的协变量概括中，这个得分是最粗的一个。
+
+问题藏在本节的标题里。在分层实验中，概率写在方案里。在观察研究中，它们是未知的，必须用一个模型从同一份数据中估计出来。
+
+## 用什么代替随机分配：无混杂性与重叠
+
+这种方法依靠两个条件。它们就是[第 10 章](10-target-trial.qmd)中的可交换性和正值性，只是用了这一文献中的名称。
+
+**无混杂性**（unconfoundedness）。给定协变量，处理与潜在结果相互独立：在年龄、受教育程度和收入历史都相同的男性中，谁接受了培训就如同是随机的。Rosenbaum 和 Rubin 的第二个结果是：如果在给定 $L$ 时这一条件成立，那么仅给定 $e(L)$ 时它也成立。得分既不削弱这一假设，也不加强它，而是让它变得可用。八个协变量是否足够，是一个关于男性如何来到 NSW 报名的论证，属于[第 11 章](11-causal-graphs.qmd)所阐述的那一类论证，任何平衡表都无法解决它：已测量变量上的平衡，对未测量的变量什么也说明不了。
+
+**重叠**（overlap）。目标总体中的每一类人，接受处理的概率都严格介于 0 和 1 之间。对 ATT 而言，这一要求是单侧的：对于每一类接受了培训的男性，都必须有与他相似却没有接受培训的人，因此在受训者出现的地方，$e(L) < 1$。在得分为 1 的地方，或者得分如此接近 1、以至于比较组中这样的人只有寥寥几个的地方，数据就无话可说了。
+
+重叠是可以检查的，而有了倾向得分，就可以在一根轴上检查它。
+
+```{python}
+#| label: scores
+#| warning: false
+x14 = x8 + ["age2", "educ2", "re74k2", "re75k2", "u74", "u75"]
+scores = {"八个协变量": sp.propensity_score(obs, treatment="treat", covariates=x8),
+          "加入平方项和零收入指示变量": sp.propensity_score(obs, treatment="treat", covariates=x14)}
+obs["ps8"], obs["ps14"] = scores.values()
+
+summary = pd.DataFrame({
+    name: {"PSID：得分中位数": s[obs.treat == 0].median(),
+           "PSID：低于 0.01 的比例": (s[obs.treat == 0] < 0.01).mean(),
+           "PSID：高于 0.5 的人数": (s[obs.treat == 0] > 0.5).sum(),
+           "受训者：得分中位数": s[obs.treat == 1].median(),
+           "受训者：高于 0.9 的人数": (s[obs.treat == 1] > 0.9).sum()}
+    for name, s in scores.items()})
+summary.round(4)
+```
+
+我们拟合了两个得分模型，本章其余部分都会用到它们。第一个模型直接使用八个协变量。第二个模型加入年龄、受教育年数和两个收入变量的平方，以及 1974 年和 1975 年收入为零的指示变量，这与 @dehejia1999causal 对这些数据所用设定的思路一致。
+
+```{python}
+#| label: fig-zh-ps-overlap
+#| fig-cap: "由八个协变量的模型估计的倾向得分：185 名受训者（上）与 2,490 名 PSID 受访者（下）。横轴采用对数几率尺度，使接近 0 和 1 的得分清晰可见。柱高为人数，采用平方根尺度。"
+#| fig-height: 3.6
+def logit_scale(p):
+    return np.log(p / (1 - p))
+
+fig, ax = plt.subplots(figsize=(8, 3.6))
+edges = np.linspace(-16, 4, 51)
+up, _ = np.histogram(logit_scale(obs.ps8[obs.treat == 1]), bins=edges)
+down, _ = np.histogram(logit_scale(obs.ps8[obs.treat == 0]).clip(-16, 4), bins=edges)
+ax.bar(edges[:-1], np.sqrt(up), width=np.diff(edges), align="edge", color=BLUE, edgecolor="white", linewidth=0.5)
+ax.bar(edges[:-1], -np.sqrt(down), width=np.diff(edges), align="edge", color=ORANGE, edgecolor="white", linewidth=0.5)
+ax.axhline(0, color=INK, lw=0.8)
+ticks = [1e-6, 1e-4, 0.01, 0.1, 0.5, 0.9, 0.98]
+ax.set_xticks([logit_scale(p) for p in ticks])
+ax.set_xticklabels(["0.000001", "0.0001", "0.01", "0.1", "0.5", "0.9", "0.98"])
+counts = [10, 50, 150]
+ax.set_yticks([np.sqrt(v) for v in counts[:2]] + [0] + [-np.sqrt(v) for v in counts])
+ax.set_yticklabels([10, 50, 0, 10, 50, 150])
+ax.text(-15.5, 5, "受训者", color=BLUE, fontsize=9)
+ax.text(-15.5, -11, "PSID", color=ORANGE, fontsize=9)
+ax.set_xlabel("估计的属于受训组的概率")
+ax.set_ylabel("人数")
+fig.tight_layout()
+plt.show()
+```
+
+五分之四的 PSID 受访者得分低于 0.01。对他们，模型的意思是：这样的人基本上从不出现在项目中；他们在后面的加权或匹配中不起任何作用。在另一端，几十名调查受访者的得分高于二分之一，而要由他们来替代 185 名受训者中的大多数。[第 13 章](13-experimental-benchmark.qmd)曾在[收入分布图](13-experimental-benchmark.qmd#fig-zh-nsw-overlap)中，一次一个协变量地展示过同样的事情。得分则把八个协变量都放到了一根轴上。
+
+一个有用的概括是：重新加权后的比较组相当于多少人。如果权重 $w_i$ 极不均等，加权均值的噪声就和一个小得多的样本的简单均值一样大，这个样本的大小就是**有效样本量**（effective sample size）
+
+$$
+n_{\text{eff}} = \frac{(\sum_i w_i)^2}{\sum_i w_i^2}.
+$$
+
+所有权重相等时，它等于人数；当某一个权重逐渐占据主导时，它向 1 下降。
+
+::: {.interactive}
+**动手试一试：加权能承受多强的选择？** 一个模拟总体有 2,000 人和一个协变量，滑块设定这个协变量驱动处理的强度。横线上方的柱子是处理组的得分，下方是未处理组的得分。读数给出未处理组在被加权成与处理组相似之后的有效规模。
+
+在零处，这个设计就是一项随机实验：每个得分都是二分之一，每个权重都相等。向右移动。两个直方图逐渐分开，与处理组相似的未处理者变得稀少，其中少数几个人承担了大部分权重。到了最右端，比较只依赖几十个人，尽管文件中仍有一千行未处理者。
+
+```{ojs}
+//| echo: false
+viewof ov_s = Inputs.range([0, 4], {value: 1, step: 0.25, label: "选择的强度"})
+```
+
+```{ojs}
+//| echo: false
+ov_base = {
+  const r = rng(15);
+  return d3.range(2000).map(() => ({x: r.normal(), u: r.uniform()}));
+}
+ov = {
+  const rows = ov_base.map(d => {
+    const e = 1 / (1 + Math.exp(-ov_s * d.x));
+    return {e, a: d.u < e ? 1 : 0};
+  });
+  const c = rows.filter(d => d.a === 0), w = c.map(d => d.e / (1 - d.e));
+  const sw = d3.sum(w), top = d3.sum(w.slice().sort(d3.descending).slice(0, 10));
+  return {rows, n0: c.length, n1: rows.length - c.length,
+          ess: sw * sw / d3.sum(w, v => v * v), top10: top / sw, maxw: d3.max(w)};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280,
+  marginLeft: 50,
+  x: {domain: [0, 1], label: "倾向得分"},
+  y: {label: "人数", tickFormat: d => Math.abs(d)},
+  marks: [
+    Plot.rectY(ov.rows.filter(d => d.a === 1), Plot.binX({y: "count"}, {x: "e", thresholds: d3.range(0, 1.001, 0.025), fill: BLUE})),
+    Plot.rectY(ov.rows.filter(d => d.a === 0), Plot.binX({y: g => -g.length}, {x: "e", thresholds: d3.range(0, 1.001, 0.025), fill: ORANGE})),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>处理组 / 未处理组</small><b>${ov.n1} / ${ov.n0}</b></div>
+<div><small>未处理组的有效样本量</small><b>${ov.ess.toFixed(0)}</b></div>
+<div><small>最大权重</small><b>${ov.maxw.toFixed(1)}</b></div>
+<div><small>权重最大的 10 人所占的权重</small><b>${(100 * ov.top10).toFixed(0)}%</b></div>
+</div>`
+```
+:::
+
+## 手工计算：倾向得分、分层与逆概率权重
+
+得分已经估计好了：`sp.propensity_score` 拟合 `treat` 对协变量的 logistic 回归，并返回拟合概率。本节其余的内容，都是对这一列和结果所做的算术。
+
+### 分层
+
+把得分切成若干块，在每一块内比较受训者与未受训者，再以每块中受训者的人数为权重，对各块的差值取平均。传统上取五块；这里用受训者得分的五分位数来划分。
+
+```{python}
+#| label: strata
+def stratify(d, score, blocks=5):
+    cuts = np.quantile(d.loc[d.treat == 1, score], np.linspace(0, 1, blocks + 1))
+    cuts[0], cuts[-1] = 0, 1
+    block = pd.cut(d[score], cuts, labels=False, include_lowest=True)
+    out = d.groupby(block).apply(lambda g: pd.Series({
+        "score from": g[score].min(), "to": g[score].max(),
+        "trained": (g.treat == 1).sum(), "PSID": (g.treat == 0).sum(),
+        "difference in re78": g.re78[g.treat == 1].mean() - g.re78[g.treat == 0].mean(),
+        "difference in re75k": g.re75k[g.treat == 1].mean() - g.re75k[g.treat == 0].mean()}))
+    return out
+
+blocks8 = stratify(obs, "ps8")
+att_strata = np.average(blocks8["difference in re78"], weights=blocks8.trained)
+print(blocks8.round(3).to_string())
+print(f"\nATT 的分层估计值：{att_strata:,.0f} 美元")
+```
+
+第一块包含五分之一的受训者，以及 2,490 名调查受访者中的 2,436 名。最后一块的得分高于 0.89，包含五分之一的受训者和四名受访者，它 4,000 美元的差值是与这四个人的均值相比较的结果。最后一列才是关键的检查：如果得分起了作用，那么在一块之内，受训者与未受训者 1975 年的收入应当大致相同。在最上面的两块中确实如此。在第一块中，两者相差将近 15,000 美元，因为这一块的得分从几乎为零一直延伸到三分之一，而两组分别位于它的两端。这一块 1978 年收入的差值，不过是又一次粗略比较；它获得五分之一的权重，于是分层估计值为负。对这些数据来说，五块太粗了。更细的分块会有帮助，而分块越来越细的极限，就是下一种方法。
+
+### 加权
+
+直接给每个比较组成员赋予权重 $e/(1-e)$，就像二十名男性的例子那样。
+
+```{python}
+#| label: weights
+def ipw_att(d, score):
+    """通过对比较组加权估计 ATT；返回估计值和有效样本量。"""
+    c = d[d.treat == 0]
+    wt = c[score] / (1 - c[score])
+    estimate = d.re78[d.treat == 1].mean() - np.average(c.re78, weights=wt)
+    return estimate, wt.sum() ** 2 / (wt ** 2).sum(), wt
+
+for name, score in [("八个协变量", "ps8"), ("更丰富的模型", "ps14")]:
+    estimate, n_eff, wt = ipw_att(obs, score)
+    top = wt.sort_values(ascending=False)
+    print(f"{name:<6}：ATT {estimate:6,.0f}   PSID 有效样本量 {n_eff:5.1f}   "
+          f"最大权重占总权重 {100 * top.iloc[0] / wt.sum():4.1f}%，"
+          f"前十名占 {100 * top.iloc[:10].sum() / wt.sum():.0f}%")
+```
+
+使用八个协变量时，加权估计值为 1,759 美元，而实验结果是 1,794 美元。在把这当作成功之前，先读完这一行的其余部分。2,490 名调查受访者只相当于约 43 个人。使用对处理拟合得更好的更丰富的模型时，估计值为 2,745，比较组只相当于约十个人，其中一人承担了全部权重的四分之一。
+
+```{python}
+#| label: fig-zh-ps-weights
+#| fig-cap: "比较组的权重是如何分布的。PSID 受访者按权重从大到小排序，曲线表示前 k 人所占总权重的份额。点线是权重全部相等时的情形。"
+#| fig-height: 3.3
+fig, ax = plt.subplots(figsize=(8, 3.3))
+for (name, score), colour in zip([("八个协变量", "ps8"), ("更丰富的模型", "ps14")], [BLUE, ORANGE]):
+    wt = ipw_att(obs, score)[2].sort_values(ascending=False).to_numpy()
+    share = np.cumsum(wt) / wt.sum()
+    ax.plot(np.arange(1, len(wt) + 1), share, color=colour, lw=2.2)
+    k50 = int(np.searchsorted(share, 0.5)) + 1
+    ax.scatter(k50, share[k50 - 1], color=colour, zorder=3, s=30)
+    where = (k50 * 1.5, 0.42) if colour == BLUE else (1.15, 0.7)
+    ax.text(*where, f"{name}：一半的权重\n落在 {k50} 个人身上", color=colour, fontsize=8.5, va="center")
+everyone = np.arange(1, 2491)
+ax.plot(everyone, everyone / 2490, color=INK, lw=0.9, ls=":")
+ax.text(250, 0.2, "权重相等", color=INK, fontsize=8.5, ha="right")
+ax.set_xscale("log")
+ax.set_xlim(1, 2490)
+ax.set_ylim(0, 1.02)
+ax.set_xlabel("PSID 受访者，按权重从大到小排列（对数尺度）")
+ax.set_ylabel("占总权重的份额")
+fig.tight_layout()
+plt.show()
+```
+
+依赖十个人的估计值，就是对这十个人收入的估计。正确计算的话，它的标准误很大；而且模型一变，它就跟着变，因为在接近 1 处，拟合概率的微小变化就是 $e/(1-e)$ 的巨大变化。这正是那两行所显示的：两个都说得过去的模型之间，相差一千美元。
+
+### 匹配
+
+匹配用得分为每一名受训者挑选得分最接近的调查受访者，再把每名受训者与其匹配对象相比较。同一名受访者可以被选中不止一次，这就是有放回的匹配。
+
+```{python}
+#| label: matching
+def match_att(d, score):
+    """在得分上做一个最近邻匹配，有放回。"""
+    t, c = d[d.treat == 1], d[d.treat == 0]
+    gap = np.abs(t[score].to_numpy()[:, None] - c[score].to_numpy()[None, :])
+    nearest = gap.argmin(axis=1)
+    pairs = pd.DataFrame({"score": t[score].to_numpy(), "match_score": c[score].to_numpy()[nearest],
+                          "re78": t.re78.to_numpy(), "match_re78": c.re78.to_numpy()[nearest],
+                          "match_id": c.id.to_numpy()[nearest]})
+    return (pairs.re78 - pairs.match_re78).mean(), pairs
+
+for name, score in [("八个协变量", "ps8"), ("更丰富的模型", "ps14")]:
+    estimate, pairs = match_att(obs, score)
+    used = pairs.match_id.value_counts()
+    print(f"{name:<6}：ATT {estimate:6,.0f}   185 名受训者共用了 {len(used)} 名不同的 PSID 男性；"
+          f"被用得最多的一人匹配了 {used.iloc[0]} 次；最大得分差距 {np.abs(pairs.score - pairs.match_score).max():.3f}")
+```
+
+在 2,490 名调查受访者中，匹配在一种设定下只用了 69 人，在另一种设定下只用了 54 人，而单单一名受访者就充当了二十多名受训者的匹配对象。用第一个模型，估计值为 2,126 美元；用第二个模型，为 107 美元。两次运行都没有做错任何事。比较组中与受训者相似的人非常少，至于挑中的是哪几个，取决于拟合概率的小数点后第三位。
+
+```{python}
+#| label: ojs-matching
+#| echo: false
+estimate8, pairs8 = match_att(obs, "ps8")
+order = np.random.default_rng(15).permutation(len(pairs8))
+shown = pairs8.iloc[order].reset_index(drop=True)
+times_used = shown.groupby("match_id").cumcount() + 1
+ojs_define(
+    mt_pairs={"s": shown.score.round(4).tolist(), "ms": shown.match_score.round(4).tolist(),
+              "y": shown.re78.round(0).tolist(), "my": shown.match_re78.round(0).tolist(),
+              "used": times_used.tolist(), "mid": shown.match_id.astype(int).tolist()},
+    mt_pool=np.sort(obs.ps8[obs.treat == 0].to_numpy())[::-1][:400].round(4).tolist(),
+    mt_final=round(float(estimate8), 0),
+)
+```
+
+::: {.interactive}
+**动手试一试：观看匹配逐一形成。** 上面一行的蓝点是按倾向得分排列的受训者，下面一行的橙点是得分最高的 400 名 PSID 受访者；其余 2,090 人的得分都低于 0.021，没有画出。按下 ▶ 播放。每名受训者依次与得分最接近的调查受访者连起来。同一个人每被再用一次，对应的橙点就会变大一些。
+
+注意右侧。几十名受训者的得分高于 0.8，而那里的橙点非常少，所以连线都汇聚到同样的几名受访者身上。随着单个配对的加入，累计估计值会摆动几百美元；直到最后一个人匹配完毕，它仍在变动。
+
+```{ojs}
+//| echo: false
+viewof mt_k = scrubber(d3.range(0, 186), {label: "已匹配的受训者", delay: 90, initial: 0, format: d => `${d} / 185`, play: "▶ 播放", pause: "❚❚ 暂停"})
+```
+
+```{ojs}
+//| echo: false
+mt_rows = d3.range(185).map(i => ({i, s: mt_pairs.s[i], ms: mt_pairs.ms[i], y: mt_pairs.y[i],
+                                   my: mt_pairs.my[i], used: mt_pairs.used[i], mid: mt_pairs.mid[i]}))
+mt_shown = mt_rows.slice(0, mt_k)
+mt_use = Array.from(d3.rollup(mt_shown, v => ({ms: v[0].ms, n: v.length}), d => d.mid).values())
+mt_last = mt_k > 0 ? mt_rows[mt_k - 1] : null
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 260,
+  marginLeft: 70,
+  x: {domain: [0, 1], label: "倾向得分"},
+  y: {domain: [-0.25, 1.25], ticks: [0, 1], tickFormat: d => d ? "受训者" : "PSID", label: null, tickSize: 0},
+  r: {range: [2.5, 16], domain: [1, 20]},
+  marks: [
+    Plot.link(mt_shown, {x1: "s", x2: "ms", y1: 1, y2: 0, stroke: MUTED, strokeOpacity: 0.35}),
+    mt_last ? Plot.link([mt_last], {x1: "s", x2: "ms", y1: 1, y2: 0, stroke: "#1c2333", strokeWidth: 2}) : null,
+    Plot.dot(mt_pool, {x: d => d, y: 0, r: 2, fill: ORANGE, fillOpacity: 0.35}),
+    Plot.dot(mt_rows, {x: "s", y: 1, r: 2.5, fill: BLUE, fillOpacity: 0.35}),
+    Plot.dot(mt_shown, {x: "s", y: 1, r: 3, fill: BLUE}),
+    Plot.dot(mt_use, {x: "ms", y: 0, r: "n", fill: ORANGE, stroke: "white"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>当前配对：受训者 / 匹配对象，1978 年收入</small><b>${mt_last ? `${mt_last.y.toLocaleString("en")} / ${mt_last.my.toLocaleString("en")}` : "–"}</b></div>
+<div><small>这个匹配对象至今已被使用</small><b>${mt_last ? `${mt_last.used} 次` : "–"}</b></div>
+<div><small>至今用到的不同 PSID 男性</small><b>${mt_use.length}</b></div>
+<div><small>至今的平均差值</small><b>${mt_k ? Math.round(mean(mt_shown.map(d => d.y - d.my))).toLocaleString("en") : "–"}</b></div>
+<div><small>全部 185 人</small><b>${mt_final.toLocaleString("en")}</b></div>
+</div>`
+```
+:::
+
+### 在查看结果之前检查平衡
+
+三种方法都声称构建了一个与受训者相似的比较组。这一说法只用协变量就可以检验。常用的度量是标准化均值差（SMD）：受训者与调整后比较组在某个协变量均值上的差，除以该协变量的标准差。0.1 是一个常用的非正式阈值，而随机实验提供了天然的标尺：NSW 的 185 名受训者和 260 名随机对照。
+
+```{python}
+#| label: balance
+def smd(d, weights, covariates):
+    """标准化差值：受训者减去加权后的比较组。"""
+    t, c = d[d.treat == 1], d[d.treat == 0]
+    w_c = np.asarray(weights)[(d.treat == 0).to_numpy()]
+    spread = np.sqrt((t[covariates].var() + c[covariates].var()) / 2)      # 原始样本中的离散程度
+    weighted_mean = (c[covariates].mul(w_c, axis=0)).sum() / w_c.sum()
+    return (t[covariates].mean() - weighted_mean) / spread
+
+def matching_weights(d, score):
+    """每一行在匹配样本中的权重：它被选中的次数。"""
+    counts = match_att(d, score)[1].match_id.value_counts()
+    return np.where(d.treat == 1, 1.0, d.id.map(counts).fillna(0))
+
+show = x8 + ["u74", "u75"]
+ones = np.ones(len(obs))
+balance = pd.DataFrame({
+    "unadjusted": smd(obs, ones, show),
+    "weighted, eight": smd(obs, np.where(obs.treat == 1, 1, obs.ps8 / (1 - obs.ps8)), show),
+    "weighted, richer": smd(obs, np.where(obs.treat == 1, 1, obs.ps14 / (1 - obs.ps14)), show),
+    "matched, eight": smd(obs, matching_weights(obs, "ps8"), show),
+    "matched, richer": smd(obs, matching_weights(obs, "ps14"), show),
+})
+experiment_rows = pd.concat([trained, controls])
+balance["the experiment"] = smd(experiment_rows, np.ones(len(experiment_rows)), show)
+balance.round(2)
+```
+
+```{python}
+#| label: fig-zh-ps-balance
+#| fig-cap: "受训者与各比较组之间的标准化差值。灰色：原样的 PSID。蓝色：按八个协变量的得分加权或匹配后的 PSID。绿色：实验中的随机对照组。阴影带为正负 0.1。"
+#| fig-height: 4
+fig, ax = plt.subplots(figsize=(8, 4))
+ypos = np.arange(len(show))[::-1]
+ax.axvspan(-0.1, 0.1, color="#eeeeee", zorder=0)
+ax.axvline(0, color=INK, lw=0.8)
+series = [("unadjusted", "#aaaaaa", "o", "PSID，未调整"), ("weighted, eight", BLUE, "o", "加权"),
+          ("matched, eight", BLUE, "D", "匹配"), ("the experiment", GREEN, "s", "随机对照组")]
+for col, colour, marker, label in series:
+    ax.scatter(balance[col], ypos, color=colour, marker=marker, s=38, zorder=3,
+               facecolor="white" if marker == "D" else colour, linewidth=1.5, label=label)
+ax.set_yticks(ypos)
+ax.set_yticklabels(show)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("标准化差值，受训者减去比较组")
+ax.legend(frameon=False, fontsize=8.5, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=4)
+fig.tight_layout()
+plt.show()
+print(balance.abs().max().round(2).to_string())
+```
+
+未调整时，两组相差多达 1.8 个标准差。按八个协变量的得分加权，使全部八个协变量的差都落在 0.1 以内。这比实验还要接近：在实验中，偶然因素使没有文凭者的比例相差 0.3；在 185 人和 260 人的样本中，0.1 的差值大约相当于一个标准误。匹配的效果差一些，年龄和婚姻状况仍相差四分之一个标准差。
+
+现在看 `u74` 那一行。一个人 1974 年是否没有收入，并不在八个协变量的模型中。加权之后，它的不平衡达 0.8 个标准差；匹配之后为 1.3：比较组 1974 年的平均收入是对的，但完全没有收入的人所占的比例是错的。得分只平衡放进去的东西。实验无需任何要求，就平衡了这个变量以及其他每一个变量。更丰富的模型包含了这些指示变量，把它们的差降到 0.2 或 0.3，代价已在上面看到：有效样本量只有十。
+
+这就是这种方法的工作循环：拟合得分，检查平衡，修改得分模型，再次检查，然后才计算估计值。使这一循环正当的纪律是：结果在其中不起任何作用。
+
+### 同一份数据，六个答案
+
+```{python}
+#| label: six-answers
+by_hand = pd.DataFrame({
+    "分层，五块": [np.average(stratify(obs, s)["difference in re78"],
+                                           weights=stratify(obs, s).trained) for s in ["ps8", "ps14"]],
+    "加权": [ipw_att(obs, s)[0] for s in ["ps8", "ps14"]],
+    "匹配": [match_att(obs, s)[0] for s in ["ps8", "ps14"]],
+}, index=["八个协变量", "更丰富的模型"]).T
+by_hand["实验"] = benchmark
+by_hand.round(0)
+```
+
+六个估计值的范围跨越好几千美元。其中一个与实验结果相差不到 40 美元。一个只有调查数据的分析者，无从知道是哪一个。
+
+## 用 StatsPAI 和 Stata：sp.match、sp.ipw 与 sp.ebalance；teffects psmatch 与 teffects ipw
+
+### 匹配
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-match
+m = sp.match(obs, y="re78", treat="treat", covariates=x8, method="psm",
+             se_method="abadie_imbens_2016")
+print(f"ATT {m.estimate:.3f}   标准误 {m.se:.4f}   "
+      f"95% 区间 {m.ci[0]:,.0f} 至 {m.ci[1]:,.0f}")
+info = m.model_info
+print(f"匹配：{info['n_matches']} 个近邻，有放回：{info['replace']}，"
+      f"已匹配的受训者：{info['n_matched_treated']} / {info['n_treated']}")
+print(f"最大 |标准化差值|：匹配前 {info['max_abs_smd_before']:.2f}，"
+      f"匹配后 {info['max_abs_smd_after']:.2f}")
+```
+
+## Stata
+
+```stata
+use nsw15, clear
+teffects psmatch (re78) (treat age educ black hisp married nodegree re74k re75k), atet
+tebalance summarize
+```
+
+```text
+Treatment-effects estimation                   Number of obs      =      2,675
+Estimator      : propensity-score matching     Matches: requested =          1
+Outcome model  : matching                                     min =          1
+Treatment model: logit                                        max =          4
+------------------------------------------------------------------------------
+             |              AI robust
+        re78 | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+ATET         |
+       treat |
+   (1 vs 0)  |   2125.713   966.1251     2.20   0.028     232.1427    4019.284
+------------------------------------------------------------------------------
+
+Covariate balance summary
+
+                         Raw      Matched
+-----------------------------------------
+Number of obs =        2,675          370
+Treated obs   =          185          185
+Control obs   =        2,490          185
+-----------------------------------------
+
+-----------------------------------------------------------------
+                |Standardized differences          Variance ratio
+                |        Raw     Matched           Raw    Matched
+----------------+------------------------------------------------
+            age |  -1.009433    .3330452      .4696319   1.045716
+           educ |   -.680517   -.0046864      .4254861   .6125052
+          black |   1.479803    .0577596      .7073935   .9019139
+           hisp |   .1285908   -.0437869       1.78589   .8559928
+        married |  -1.842335    .2638774       1.33076   1.746507
+       nodegree |   .8792132    .0469477      .9795803   .9603584
+          re74k |  -1.717826    -.264189      .1328501   1.623487
+          re75k |  -1.774367   -.2230375      .0560565   .9364201
+-----------------------------------------------------------------
+```
+
+:::
+
+两个程序都给出 2,125.713，标准误为 966.125，这个估计值与手工计算的结果相同。文件 `nsw15.dta` 存放的是 `obs` 的 2,675 行。要让两者一致，需要注意三个细节。
+
+- **估计目标。** 除非指定 `atet`，`teffects` 估计的是 ATE。除非指定 `estimand="ATE"`，`sp.match` 估计的是 ATT。
+- **结（ties）。** Stata 报告说，一名受训者最多用到了四名比较组成员：当几个人的得分相同时，两个程序都会用上所有这些人并取平均。手工代码取的是第一个。使用八个协变量时，这在显示出的位数上没有造成任何差别；使用更丰富的模型时，这就是手工结果 107 与软件包结果 98 之间的差别。
+- **标准误。** 匹配配对的均值之差，并不是两个独立样本之差：匹配对象会被重复使用，而据以匹配的得分本身也是估计出来的。@abadie2006large 推导了匹配估计量的标准误，@abadie2016matching 则给出了针对估计得分的修正。Stata 的“AI robust”是后者，`sp.match` 用 `se_method="abadie_imbens_2016"` 计算它。`sp.match` 的默认值是前者，在这里给出 978。
+
+本书其他地方遇到难算的标准误时，默认的办法是自助法（bootstrap），但它对有放回的最近邻匹配并不有效。这是 @abadie2008failure 的结果，也是解析公式在这里之所以重要的原因。
+
+`tebalance summarize` 是 Stata 为匹配样本提供的平衡表。匹配之后，年龄仍相差三分之一个标准差，婚姻状况和收入相差四分之一。Stata 用匹配样本中的离散程度做分母，而手工表格用原始样本中的离散程度，所以它的年龄数字是 0.33，我们的是 0.26。按照非正式的 0.1 规则，这次匹配并没有平衡协变量，上面的估计值本不应在此时就被查看。`sp.match` 打印的警告引用了 @king2019why，他们表明，仅在得分上做匹配，可能使协变量比直接在协变量上做匹配更不平衡；`sp.match(..., distance="mahalanobis")` 做的就是后者。
+
+### 加权
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-ipw
+ipw = sp.ipw(obs, y="re78", treat="treat", covariates=x8, estimand="ATT", se_method="sandwich")
+print(f"ATT {ipw.estimate:.3f}   标准误 {ipw.se:.4f}   "
+      f"95% 区间 {ipw.ci[0]:,.0f} 至 {ipw.ci[1]:,.0f}")
+```
+
+## Stata
+
+```stata
+teffects ipw (re78) (treat age educ black hisp married nodegree re74k re75k), atet
+```
+
+```text
+treatment model has 153 observations completely determined; the model, as
+specified, is not identified
+r(322);
+```
+
+Stata 拒绝了。同样的权重可以像[第 10 章](10-target-trial.qmd)那样手工构建：
+
+```stata
+quietly logit treat age educ black hisp married nodegree re74k re75k
+predict double ps, pr
+generate double w = cond(treat == 1, 1, ps / (1 - ps))
+regress re78 treat [pweight = w], vce(robust)
+```
+
+```text
+(sum of wgt is 369.2051438435569)
+
+Linear regression                               Number of obs     =      2,675
+                                                F(1, 2673)        =       3.68
+                                                Prob > F          =     0.0550
+                                                R-squared         =     0.0144
+                                                Root MSE          =     7285.7
+
+------------------------------------------------------------------------------
+             |               Robust
+        re78 | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       treat |   1758.851   916.3902     1.92   0.055    -38.05467    3555.756
+       _cons |   4590.293    711.869     6.45   0.000     3194.423    5986.162
+------------------------------------------------------------------------------
+```
+
+:::
+
+两者的点估计值都是 1,758.851，与手工计算相同。标准误分别为 917.8 和 916.4，略有差别，因为 `se_method="sandwich"` 考虑了得分是估计出来的这一事实，而加权回归把权重当作已知。
+
+这些提示信息是本章最有信息量的输出。`teffects ipw` 在估计任何东西之前都会检查拟合概率，它发现有 153 人的处理状态被 logit 以近乎确定的方式预测出来，于是停止。`sp.ipw` 按照略有不同的容差数出 139 人，然后继续计算。这些人是得分接近零的调查受访者；没有一名受训者的得分高于 0.94。对 ATE 而言，他们是致命的，因为没有任何受训者与他们相似。对 ATT 而言，他们无害：他们的权重 $e/(1-e)$ 几乎为零。Stata 的规则不区分这两种情形，这就是为什么权重必须手工构建。
+
+与 ATT 有关的是 `sp.ipw` 的第二条警告：加权后的比较组的有效规模是 2,490 中的 43。这就是得分顶端——受训者所在之处——的人手短缺。两种语言的手工代码都不报告这两个事实，它们打印出的 1,759 看上去与任何其他系数无异。一个在总结中过滤掉警告的智能体，或者为了绕过一个报错而自己写权重、却不问这个报错意味着什么的智能体，就删掉了那些说明这些数据能支撑什么的信息。
+
+### 直接求平衡
+
+如果目标是平衡，就可以把平衡本身作为权重的定义。熵平衡（entropy balancing）[@hainmueller2012entropy] 为比较组寻找权重，使其协变量均值与受训者的均值完全相等，并在所有满足条件的权重中，挑选最接近均等的那一组。它不显式地拟合任何得分模型，因为得分模型本来要实现的平衡被直接强加了。
+
+```{python}
+#| label: sp-ebalance
+#| warning: false
+eb8 = sp.ebalance(obs, y="re78", treat="treat", covariates=x8)
+eb14 = sp.ebalance(obs, y="re78", treat="treat", covariates=x14)
+for name, r in [("八个协变量", eb8), ("更丰富的协变量集", eb14)]:
+    print(f"{name:<8}：ATT {r.estimate:6,.0f}   标准误 {r.se:,.0f}")
+```
+
+在 Stata 中，这种方法是社区命令 `ebalance` [@hainmueller2013ebalance]，运行方式为 `ebalance treat age educ ..., targets(1)`，随后做一次加权回归。构建本书的机器上没有安装它，所以这里不展示输出。
+
+均值上的完全平衡并不等于重叠。在这里实现这种平衡的权重同样是集中的，因为只有那同样的几名调查受访者能提供受训者的均值。而且均值不是分布：平衡 1975 年的平均收入，并不能平衡没有收入的人所占的比例。
+
+### 辅助函数
+
+`sp.overlap_plot` 根据一个数据框和一个权重列绘制镜像的得分直方图，`sp.love_plot` 绘制平衡图，`sp.trimming` 剔除共同支撑区域之外的人。有一个函数在 Stata 中没有对应，并且与本书的主题相关。`sp.balance_vs_randomization` 接受一个匹配样本，通过多次随机打乱处理标签，来判断其协变量平衡是否就是在同样这些人身上做一次随机实验通常会得到的样子。
+
+```{python}
+#| label: sp-randomization
+#| warning: false
+times = matching_weights(obs, "ps8").astype(int)       # 185 名受训者及其 185 个匹配对象，
+matched_rows = obs.loc[obs.index.repeat(times)]        # 被重复使用的人每用一次出现一次
+check_match = sp.balance_vs_randomization(matched_rows, treat="treat", covariates=x8,
+                                          n_sim=1000, random_state=15)
+check_exp = sp.balance_vs_randomization(experiment_rows, treat="treat", covariates=x8,
+                                        n_sim=1000, random_state=15)
+pd.DataFrame({"匹配样本，p 值": check_match.table["actual"],
+              "随机打乱中平衡更好的比例": check_match.table["share_better"],
+              "实验，p 值": check_exp.table["actual"],
+              "平衡更好的比例": check_exp.table["share_better"]}).loc[x8 + ["min_p"]].round(3)
+```
+
+每个 p 值检验的是两组之间在某一个协变量上的差，下一列则说明对同样这些人做随机划分时，有多大比例能做得更好。一个看起来像实验的样本，这一比例会散布在二分之一附近。在实验中，只有文凭指示变量显得突出，那就是前面已经看到的偶然不平衡。在匹配样本中，年龄、婚姻状况和两个收入变量的差距，比几乎任何一次随机划分留下的差距都大。匹配样本有 370 行，与 Stata 平衡汇总中的数目相同；一个被匹配了 26 次的人在其中出现 26 次，这使检验略微过于容易拒绝。这个函数在文档中写明了自身的局限，值得在此重复：通过这项检查，意味着已测量的协变量平衡得大约和抛硬币一样好。而硬币还会平衡那些未测量的协变量。
+
+## 请智能体来做，以及智能体会在哪里出错：用处理后变量做匹配，以及忽视重叠
+
+倾向得分分析是一连串看起来都说得过去的步骤，智能体会把它们全部运行一遍，然后交回一个整洁的估计值。有两个错误足够常见，又足够隐蔽，值得演示一下。
+
+### 一个在处理之后测量的协变量
+
+交给智能体的文件中，常常含有在处理开始之后记录的变量。在 NSW 数据中，一个很自然会被构造出来的变量是 1978 年的就业状况：这名男性那一年是否有任何收入。它能预测谁接受了培训，能改善得分的拟合，而它本身是培训的后果。
+
+模拟可以说明会发生什么，因为在模拟中真相是已知的。培训提高了就业的机会，就业提高了收入。这就是培训的全部效应；对受训者而言，它在结果的尺度上约为 3。
+
+```{python}
+#| label: post-treatment
+#| warning: false
+def job_world(n=4000, seed=15):
+    r = np.random.default_rng(seed)
+    skill = r.normal(0, 1, n)
+    a = r.binomial(1, 1 / (1 + np.exp(skill)))                    # 技能较低的人更多地报名
+    luck = r.uniform(size=n)
+    job0 = (luck < 1 / (1 + np.exp(-(skill - 0.5)))).astype(int)        # 未受训时是否就业
+    job1 = (luck < 1 / (1 + np.exp(-(skill + 1.0)))).astype(int)        # 受训时是否就业
+    employed = np.where(a == 1, job1, job0)
+    y = 10 + 2 * skill + 10 * employed + r.normal(0, 2, n)        # 培训通过就业起作用
+    return pd.DataFrame({"y": y, "treat": a, "skill": skill, "employed": employed,
+                         "effect": 10 * (job1 - job0)})
+
+def att_weighted(d, covariates):
+    e = sp.propensity_score(d, treatment="treat", covariates=covariates)
+    c = d.treat == 0
+    return d.y[~c].mean() - np.average(d.y[c], weights=(e / (1 - e))[c])
+
+runs = []
+for seed in range(200):
+    d = job_world(seed=seed)
+    runs.append({"true effect on the trained": d.effect[d.treat == 1].mean(),
+                 "no adjustment": d.y[d.treat == 1].mean() - d.y[d.treat == 0].mean(),
+                 "score on skill": att_weighted(d, ["skill"]),
+                 "score on skill and employment": att_weighted(d, ["skill", "employed"])})
+runs = pd.DataFrame(runs)
+runs.agg(["mean", "std"]).round(2)
+```
+
+```{python}
+#| label: fig-zh-ps-post
+#| fig-cap: "两百项模拟研究，其中培训只通过提高就业来提高收入。按处理前协变量加权能找回这一效应。把培训之后的就业状况加入得分，虽然改善了得分的拟合，却消除了要估计的那个效应。"
+#| fig-height: 3
+true_att = runs["true effect on the trained"].mean()
+zh_label = {"no adjustment": "不做调整", "score on skill": "得分只含技能",
+            "score on skill and employment": "得分含技能和就业"}   # 图例的中文名称
+fig, ax = plt.subplots(figsize=(8, 3))
+edges = np.linspace(-1.5, 5, 60)
+for col, colour in [("no adjustment", "#aaaaaa"), ("score on skill", BLUE), ("score on skill and employment", ORANGE)]:
+    ax.hist(runs[col], bins=edges, color=colour, alpha=0.75, edgecolor="white", linewidth=0.4, label=zh_label[col])
+ax.axvline(true_att, color=GREEN, lw=1.8)
+ax.text(true_att + 0.08, 62, "真实效应", color=GREEN, fontsize=8.5)
+ax.set_ylim(0, 72)
+ax.legend(frameon=False, fontsize=8.5, loc="upper center", bbox_to_anchor=(0.5, 1.0))
+ax.set_xlabel("培训对收入的估计效应")
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+只按技能加权，得到的是正确答案。加入处理后变量，估计值就移到了零附近。得分拟合得更好了，而就业——唯一不平衡的那一列——现在也平衡了。诊断结果中没有任何东西表明估计值已经被毁掉。在这个世界里，在就业状况相同的人中，培训对收入没有进一步的效应，而这正是调整后的比较所报告的。[第 12 章](12-bias.qmd)把这称为坏控制（bad control）。防范它的办法不是一项统计检验，而是在拟合得分之前，列出每个变量是何时测量的。
+
+### 数据无法支撑的估计目标
+
+第二个错误不需要模拟。只要求“培训的效应”而不说明是对谁的效应，许多软件的默认值就是 ATE。
+
+```{python}
+#| label: ate
+e = obs.ps8
+w_ate = np.where(obs.treat == 1, 1 / e, 1 / (1 - e))
+t_rows = (obs.treat == 1).to_numpy()
+ate = (np.average(obs.re78[t_rows], weights=w_ate[t_rows])
+       - np.average(obs.re78[~t_rows], weights=w_ate[~t_rows]))
+wt_t = w_ate[t_rows]
+print(f"用逆概率加权得到的“ATE”：{ate:,.0f} 美元")
+print(f"一名受训者的最大权重：{wt_t.max():,.0f}；"
+      f"他占加权受训组的 {100 * wt_t.max() / wt_t.sum():.0f}%")
+print(f"受训者的有效人数：{wt_t.sum() ** 2 / (wt_t ** 2).sum():.1f}")
+```
+
+ATE 问的是：如果让每一位 PSID 户主都参加一个面向长期失业者的项目，会发生什么。要回答它，185 名受训者必须替代 2,490 名调查受访者，而权重显示了这是怎样做到的：一名受训者的协变量恰好与一个典型住户相似，于是被计算了几千次。估计值为负一万美元，它描述的就是这个人。这正是 Stata 信息中那 153 个“completely determined”（完全确定）的观测所警告的情形。算术是正确的，数字却毫无用处：估计目标必须是数据能够提供信息的那一个。
+
+如果明确说出来，进一步收窄估计目标是正当的。**卡尺**（caliper）拒绝距离超过某一设定值的匹配，找不到可接受匹配的受训者被剔除。这样得到的估计值，描述的是那些有对应者的受训者。
+
+```{python}
+#| label: caliper
+_, pairs = match_att(obs, "ps8")
+gap = np.abs(pairs.score - pairs.match_score)
+grid = []
+for width in [0.05, 0.02, 0.01, 0.005, 0.002, 0.001, 0.0005]:
+    keep = gap <= width
+    grid.append({"caliper": width, "trained kept": int(keep.sum()),
+                 "estimate": (pairs.re78 - pairs.match_re78)[keep].mean(),
+                 "mean score of those kept": pairs.score[keep].mean(),
+                 "mean 1975 earnings of those kept": 1000 * obs.re75k[obs.treat == 1].to_numpy()[keep.to_numpy()].mean()})
+grid = pd.DataFrame(grid)
+print(grid.to_string(index=False, formatters={"caliper": "{:g}".format, "estimate": "{:,.0f}".format,
+      "mean score of those kept": "{:.2f}".format, "mean 1975 earnings of those kept": "{:,.0f}".format}))
+```
+
+```{python}
+#| label: ojs-caliper
+#| echo: false
+ojs_define(
+    cp_grid={"w": grid.caliper.tolist(), "n": grid["trained kept"].tolist(),
+             "est": grid.estimate.round(0).tolist(),
+             "re75": grid["mean 1975 earnings of those kept"].round(0).tolist()},
+    cp_gap=gap.round(8).tolist(), cp_score=pairs.score.round(4).tolist(),
+    cp_bench=round(float(benchmark), 0),
+)
+```
+
+::: {.interactive}
+**动手试一试：收紧卡尺。** 每个点是一名受训者：横向是他的倾向得分，纵向是他与最近匹配对象之间的距离，采用对数尺度。滑块设定允许的最大距离。位于横线上方的人变成灰色，被剔除。
+
+最先被剔除的是得分最高的人，也就是最典型的 NSW 参加者，因为在调查中找不到与他们对应的人。随着他们离开，估计值在变，它所描述的人群也在变：看看留下来的人 1975 年的平均收入。更紧的卡尺换来了更好的匹配，代价是回答了一个关于另一群人的问题。
+
+```{ojs}
+//| echo: false
+viewof cp_i = Inputs.range([0, cp_grid.w.length - 1], {value: 0, step: 1, label: "卡尺（从宽到紧）"})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290,
+  marginLeft: 60,
+  x: {domain: [0, 1], label: "受训者的倾向得分"},
+  y: {type: "log", domain: [0.000005, 0.1], label: "与最近匹配对象的距离", tickFormat: "~g"},
+  marks: [
+    Plot.dot(cp_gap, {x: (d, i) => cp_score[i], y: d => Math.max(d, 0.000006),
+                      fill: d => d <= cp_grid.w[cp_i] ? BLUE : "#c9ccd1", r: 3}),
+    Plot.ruleY([cp_grid.w[cp_i]], {stroke: ORANGE, strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>卡尺</small><b>${cp_grid.w[cp_i]}</b></div>
+<div><small>保留的受训者</small><b>${cp_grid.n[cp_i]} / 185</b></div>
+<div><small>对保留者的估计值</small><b>${cp_grid.est[cp_i].toLocaleString("en")}</b></div>
+<div><small>他们 1975 年的平均收入</small><b>${cp_grid.re75[cp_i].toLocaleString("en")}</b></div>
+<div><small>实验，全部 185 人</small><b>${cp_bench.toLocaleString("en")}</b></div>
+</div>`
+```
+:::
+
+### 其他错误，以及能够防范它们的请求
+
+- **为了拟合度而调整得分模型。** 一个几乎完美地预测处理的得分，恰恰是缺乏重叠的信号。目标是平衡，而不是很高的曲线下面积（AUC）；那些能预测处理却不能预测结果的变量会损失精度，还可能放大残留的任何隐藏偏差（[第 12 章](12-bias.qmd)）。
+- **用检验来检查平衡。** 在一个 60 人的匹配样本中，t 检验未能拒绝原假设，只说明样本很小。标准化差值不会随样本变小而缩小。
+- **对匹配估计值使用配对 t 检验或自助法。** t 检验忽略了匹配对象被重复使用、得分是估计出来的这两点。自助法之所以失效，是因为最近邻匹配不是数据的光滑函数。
+- **不断尝试各种设定，直到答案看起来对头。** 拟合与检查的循环，只有在看不到结果的情况下才是正当的。一个在每一轮都打印估计值的智能体，已经把它变成了一场搜索。[第 31 章](../chapters/31-forking-paths.qmd)会回到这个问题。
+- **把卡尺估计值或截尾后的估计值报告为 ATT。** 它是对保留者的效应，报告应当说明剔除了哪些人。
+
+```text
+估计培训对受训男性 1978 年收入的效应（ATT），以 PSID 受访者作为比较组。
+
+第 1 阶段，不要读取 re78 这一列：列出每个变量及其测量年份，只使用
+1976 年之前测量的变量。拟合倾向得分，为两组分别画出它的分布，并报告
+加权后比较组的有效样本量和最大的十个权重。报告调整前后每个协变量的
+标准化差值，包括平方项和零收入指示变量。把得分模型以及匹配或加权后的
+样本保存到磁盘。然后停下来给我看。
+
+第 2 阶段，在我回复之后：用保存的样本计算一次估计值，所用标准误要考虑
+匹配或得分是估计出来的这一点。如果剔除了任何受训者，说明剔除了多少人，
+以及他们与保留者有何不同。第 2 阶段不要修改得分模型。
+```
+
+## 与实验基准比较：像试验那样的平衡，以及 NSW 的实验估计值
+
+[第 13 章](13-experimental-benchmark.qmd)为本部分各章设定了两项检验：对受训者的估计值与实验的 1,794 美元相比较；以及把同一方法应用到 260 名随机对照上，用他们代替受训者，此时答案应当为零，因为这一比较中没有任何人接受过培训。
+
+```{python}
+#| label: benchmark
+#| warning: false
+placebo = pd.concat([controls.assign(treat=1), psid], ignore_index=True)
+
+def run_all(d, covariates):
+    out = {}
+    r = sp.match(d, y="re78", treat="treat", covariates=covariates, method="psm",
+                 se_method="abadie_imbens_2016")
+    out["matching"] = (r.estimate, r.se)
+    r = sp.ipw(d, y="re78", treat="treat", covariates=covariates, estimand="ATT", se_method="sandwich")
+    out["weighting"] = (r.estimate, r.se)
+    r = sp.ebalance(d, y="re78", treat="treat", covariates=covariates)
+    out["entropy balancing"] = (r.estimate, r.se)
+    return out
+
+rows = []
+for who, d in [("trained", obs), ("randomized controls", placebo)]:
+    for spec, covs in [("eight covariates", x8), ("richer model", x14)]:
+        for method, (estimate, se) in run_all(d, covs).items():
+            rows.append({"in place of the treated": who, "score model": spec, "method": method,
+                         "estimate": estimate, "se": se})
+results = pd.DataFrame(rows)
+results.pivot(index=["method", "score model"], columns="in place of the treated",
+              values=["estimate", "se"]).round(0)
+```
+
+```{python}
+#| label: fig-zh-ps-benchmark
+#| fig-cap: "以 PSID 为比较组的倾向得分估计值，附 95% 区间。左：受训者，实验给出 1,794 美元（阴影带为其 95% 区间）。右：用随机对照组代替受训者，答案为零。实心点使用八个协变量的得分，空心点使用更丰富的得分。"
+#| fig-height: 3.6
+fig, axes = plt.subplots(1, 2, figsize=(8, 3.6), sharey=True)
+methods = ["matching", "weighting", "entropy balancing"]
+zh_method = {"matching": "匹配", "weighting": "加权", "entropy balancing": "熵平衡"}   # 纵轴标签的中文名称
+for ax, who, target in [(axes[0], "trained", benchmark), (axes[1], "randomized controls", 0.0)]:
+    if who == "trained":
+        ax.axvspan(benchmark - 1.96 * benchmark_se, benchmark + 1.96 * benchmark_se, color=GREEN, alpha=0.13)
+    ax.axvline(target, color=GREEN, lw=1.8)
+    for i, method in enumerate(methods):
+        for spec, offset, filled in [("eight covariates", 0.15, True), ("richer model", -0.15, False)]:
+            r = results[(results["in place of the treated"] == who) & (results.method == method)
+                        & (results["score model"] == spec)].iloc[0]
+            yy = len(methods) - 1 - i + offset
+            ax.plot([r.estimate - 1.96 * r.se, r.estimate + 1.96 * r.se], [yy, yy], color=BLUE, lw=1.8)
+            ax.scatter(r.estimate, yy, s=40, zorder=3, edgecolor=BLUE, linewidth=1.6,
+                       facecolor=BLUE if filled else "white")
+    ax.set_yticks(range(len(methods)))
+    ax.set_yticklabels([zh_method[m] for m in methods[::-1]])
+    ax.tick_params(axis="y", length=0, labelcolor=INK)
+    ax.spines["left"].set_visible(False)
+    ax.set_ylim(-0.6, len(methods) - 0.4)
+    ax.set_xlim(-3400, 5200)
+    ax.set_xlabel("1978 年收入（美元）")
+    ax.set_title("受训者" if who == "trained" else "安慰剂：随机对照组",
+                 fontsize=9.5, color=INK, loc="left")
+axes[0].text(benchmark + 110, 2.45, "实验", color=GREEN, fontsize=8.5)
+axes[1].text(110, 2.45, "零", color=GREEN, fontsize=8.5)
+fig.tight_layout()
+plt.show()
+```
+
+对受训者而言，六个估计值中有五个在 1,750 到 2,750 美元之间，第六个接近 100。六个区间都包含实验估计值，而且都很宽：标准误为 750 到 1,250 美元，而实验的标准误是 671，尽管比较组的规模几乎是实验对照组的十倍。有效样本量已经解释了原因。
+
+安慰剂检验对这种方法更为严苛。使用八个协变量的得分时，三个安慰剂估计值都在零的约一个标准误之内。使用更丰富的得分——一个细心的分析者可能因其拟合更好而偏爱它——时，熵平衡和加权对从未受过培训的人发现了 1,092 和 1,637 美元的“效应”，距离零约两个标准误。更丰富的模型给更少的一批调查受访者更大的权重，而这几个人与 NSW 参加者之间的差别，是协变量没有捕捉到的。
+
+正如[第 14 章](14-outcome-regression.qmd)在其同类图形中所指出的，两个面板只是一份证据：一个把对照组放在零以上的比较组，也会把受训者放在实验结果以上大致相同的距离；说“大致”，是因为安慰剂检验中的得分是重新拟合的。在同一个样本上比较这两章。回归调整在两种设定下对受训者给出 791 和 1,536。倾向得分方法给出的答案更集中在实验结果附近，彼此之间却相距远得多。在这些数据上，两类方法都不可靠，而原因是共同的。PSID 中与受训者相似的人很少。回归通过延伸一条直线来填补这一空缺，这是看不见的。加权和匹配通过反复使用那少数几个人来填补它，这会显露出来：表现为十或四十的有效样本量，表现为 `teffects ipw` 的拒绝，也表现为得分一变就移动几千美元的估计值。倾向得分并没有解决重叠问题。它测量了这个问题。
+
+@dehejia1999causal 报告说，在这些数据上，倾向得分方法接近实验基准；@smith2005does 则表明，这一结论在多大程度上依赖于样本和设定。上面六个估计值的离散，就是这场争论的缩影。
+
+### 像试验那样的平衡
+
+本部分标题所许下的承诺，是仿效一项随机实验，而平衡正是可以不借助结果来评判这一点的地方。
+
+```{python}
+#| label: balance-summary
+summary_cols = ["unadjusted", "weighted, eight", "matched, eight", "weighted, richer",
+                "matched, richer", "the experiment"]
+pd.DataFrame({"最大 |差值|": balance[summary_cols].abs().max(),
+              "|差值| 中位数": balance[summary_cols].abs().median(),
+              "超过 0.1 的协变量个数": (balance[summary_cols].abs() > 0.1).sum()}).round(2)
+```
+
+按中位数看，调整后的样本与实验平衡得一样好；在放进得分的协变量上，加权样本甚至更好。按最大差值看，八个协变量的样本要差得多，更丰富的样本也只是打成平手：每个样本至少有一行，实验在不借助任何模型的情况下就把它保持在偶然范围之内。倾向得分分析可以在放进它的那些协变量上、在两组都出现的那部分样本中，做得看起来像一项试验。它做不到的，是随机分配无需要求就能做到的事情：对这张表的每一行如此，对那些没有人记录过的变量也是如此。
+
+## 检查清单
+
+在报告倾向得分分析得出的效应之前：
+
+- [ ] 已经指明估计目标（ATT、ATE 或对重叠总体的效应），而且它是数据能够提供信息的那一个。
+- [ ] 得分中的每个协变量都是在处理之前测量的，而且这份清单是在拟合得分之前写下来的。
+- [ ] 已经为两组画出得分的分布，并报告了有效样本量和最大的权重。
+- [ ] 平衡以标准化差值的形式报告，不仅针对均值，也针对平方项和关键指示变量，调整前后都有。
+- [ ] 得分模型是根据平衡确定的，确定时没有读取结果，此后也没有再改动。
+- [ ] 如果通过截尾或卡尺剔除了一些人，报告说明了剔除了多少人、他们是谁，以及估计目标已经改变。
+- [ ] 标准误考虑了得分是估计出来的，对匹配而言，还考虑了匹配对象的重复使用。
+- [ ] 已经运行了第二种不同的方法或得分模型，并报告了两个答案。
+- [ ] 在有未处理组可用时，已经把这一方法作为安慰剂检验在其上运行。
+
+| | 在分层实验中 | 在倾向得分分析中 |
+|---|---|---|
+| 分配概率 | 在方案中设定 | 用模型估计 |
+| 已测量协变量上的平衡 | 在偶然范围内可以期待 | 必须构建并检查 |
+| 未测量协变量上的平衡 | 在偶然范围内可以期待 | 只能假定 |
+| 重叠 | 由设计保证 | 常常很差；在得分中可以看到 |
+| 设计阶段的结果 | 尚未测量 | 已在文件中；必须不去读取 |
+| 估计值描述的是谁 | 所有被随机分配的人 | 匹配或截尾之后留下的人 |
+
+[第 14 章](14-outcome-regression.qmd)的结果模型和本章的处理模型，都可能是错的。下一章把两者结合起来，使得只要其中任何一个是对的，估计值就仍然成立。
