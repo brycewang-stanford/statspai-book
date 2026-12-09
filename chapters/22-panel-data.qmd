@@ -1,30 +1,1685 @@
----
-stub: true
----
-
 # Panel Data and Fixed Effects {#sec-panel-data}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+Part IV adjusted for the confounders somebody had measured. A panel offers
+a way to adjust for some that nobody measured. A **panel** is a data set in
+which the same units, people or firms or states, are observed more than
+once. If a unit is seen both with and without the treatment, it can be
+compared with itself, and everything about it that did not change between
+the two observations is held fixed without being named.
 
-- **Data:** castle_doctrine, sasp_panel
-- **Functions:** `sp.feols`, `sp.hausman_test`, `sp.regtable`
-- **Stata counterpart:** xtreg, reghdfe (community), hausman
-- **Starting material:** Mostly Harmless Econometrics ch. 5, notebook 07
-:::
+A **fixed-effects regression** makes that comparison for every unit at once.
+This chapter shows what the regression does to the data, which is to
+subtract each unit's own mean, and what follows from that: which
+confounders it removes and which it leaves, which experiment it imitates,
+why its default standard errors are too small, and how it can end up
+estimating an effect from five units or from none while reporting a
+coefficient as usual. The two designs of the next chapters,
+difference-in-differences in @sec-difference-in-differences and staggered
+adoption in @sec-staggered-did, are fixed-effects regressions with a
+particular treatment, and they inherit everything here.
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+from scipy import stats
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+warnings.filterwarnings("ignore")      # sp counts the specifications fitted in a session
+
+def slope(x, y):
+    """Slope of the least-squares line of y on x."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    return ((x - x.mean()) * (y - y.mean())).sum() / ((x - x.mean()) ** 2).sum()
+
+def pooled(x, y):
+    """Pooled OLS slope for arrays shaped (..., units, periods)."""
+    xd = x - x.mean((-1, -2), keepdims=True)
+    return (xd * y).sum((-1, -2)) / (xd ** 2).sum((-1, -2))
+
+def within(x, y):
+    """Within slope: subtract each unit's mean, then OLS."""
+    xd = x - x.mean(-1, keepdims=True)
+    return (xd * y).sum((-1, -2)) / (xd ** 2).sum((-1, -2))
+```
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## Within and between variation
 
+### Four towns, three years
+
+Four towns are observed for three years. For each town and year we have the
+number of police officers per 1,000 residents and the number of burglaries
+per 1,000 residents. The numbers are made up so that every step can be
+checked with a pencil, and so that we know the truth: each extra officer
+prevents two burglaries.
+
+```{python}
+#| label: towns
+towns = pd.DataFrame({
+    "town": np.repeat(list("ABCD"), 3), "year": np.tile([1, 2, 3], 4),
+    "police": [1, 2, 3, 4, 3, 5, 5, 7, 6, 8, 9, 7],
+    "burglary": [9, 4, 5, 8, 13, 9, 17, 13, 12, 16, 17, 21],
+})
+towns.pivot(index="town", columns="year", values=["police", "burglary"])
+```
+
+The variation in `police` has two parts. Town D has about eight officers
+per 1,000 and town A about two: that is variation **between** units. Town A
+went from one officer to three: that is variation **within** a unit. The
+two parts can tell opposite stories, and three regressions separate them.
+
+```{python}
+#| label: towns-by-hand
+means = towns.groupby("town")[["police", "burglary"]].transform("mean")
+towns["police_dm"] = towns.police - means.police          # deviation from the town's mean
+towns["burglary_dm"] = towns.burglary - means.burglary
+
+town_means = towns.groupby("town")[["police", "burglary"]].mean()
+print(town_means.T)
+
+b_pooled = slope(towns.police, towns.burglary)
+b_between = slope(town_means.police, town_means.burglary)
+b_within = (towns.police_dm * towns.burglary_dm).sum() / (towns.police_dm ** 2).sum()
+print(f"\npooled {b_pooled:.2f}   between {b_between:.2f}   within {b_within:.2f}")
+```
+
+**Pooled OLS** ignores the panel and fits one line to the twelve points.
+Its slope is 1.53: more police, more burglaries. The **between** regression
+uses the four town means, (2, 6), (4, 10), (6, 14) and (8, 18). Each step
+of two officers goes with four more burglaries, a slope of 2. The
+**within** regression uses each town's deviations from its own mean. Town A
+has police deviations $-1, 0, 1$ and burglary deviations $3, -2, -1$, and
+the same calculation over all four towns gives $-2$, the truth.
+
+The towns with the most burglaries hired the most police. That is all the
+between slope records, and pooled OLS mixes it with the within slope.
+@fig-fe-clouds shows the three lines. Look at each colour separately: every
+town's own points fall from left to right, while the four clouds together
+rise.
+
+```{python}
+#| label: fig-fe-clouds
+#| fig-cap: "Four towns, three years each. The pooled line through all twelve points slopes up. The within lines, one per town with a common slope, slope down. Hollow markers are the town means, which the between regression uses."
+#| fig-alt: "Scatter plot of burglaries against police officers per 1,000 residents. Four clusters of three points, coloured by town, are arranged from lower left to upper right. A dashed dark line through all points rises with slope 1.53. Through each cluster a short solid line in the town's colour falls with slope minus 2. Four hollow circles mark the town means, which lie on a rising dotted line of slope 2."
+#| fig-height: 3.8
+colours = dict(zip("ABCD", [BLUE, ORANGE, GREEN, PURPLE]))
+fig, ax = plt.subplots(figsize=(7, 3.8))
+for name, g in towns.groupby("town"):
+    c, mx, my = colours[name], g.police.mean(), g.burglary.mean()
+    ax.scatter(g.police, g.burglary, color=c, s=42, zorder=3)
+    span = np.array([g.police.min() - 0.5, g.police.max() + 0.5])
+    ax.plot(span, my + b_within * (span - mx), color=c, lw=2)
+    ax.scatter(mx, my, s=70, facecolor="white", edgecolor=c, linewidth=1.6, zorder=2)
+    ax.text(span[1] + 0.12, my + b_within * (span[1] - mx), f"town {name}", color=c,
+            fontsize=9, va="center")
+grid = np.array([0.3, 9.6])
+ax.plot(grid, towns.burglary.mean() + b_pooled * (grid - towns.police.mean()),
+        color=INK, lw=1.6, ls="--")
+ax.plot(grid, towns.burglary.mean() + b_between * (grid - towns.police.mean()),
+        color=MUTED, lw=1.1, ls=":")
+ax.text(9.75, 19.0, f"pooled, slope {b_pooled:.2f}", color=INK, fontsize=9, va="center")
+ax.text(9.75, 21.3, "between, slope 2", color=MUTED, fontsize=9, va="center")
+ax.text(0.3, 21.3, "within: slope −2 in every town", color=INK, fontsize=9, va="center")
+ax.set_xlim(0, 12.2)
+ax.set_ylim(0, 23)
+ax.set_xlabel("police officers per 1,000 residents")
+ax.set_ylabel("burglaries per 1,000 residents")
+fig.tight_layout()
+plt.show()
+```
+
+The three slopes are tied together by one identity. Write $S_W$ for the
+sum of squared within-town deviations of police and $S_B$ for the sum of
+squared deviations of the town means from the overall mean, counted once
+per row. Then
+
+$$
+\hat\beta_{\text{pooled}} \;=\; \frac{S_W}{S_W + S_B}\,\hat\beta_{\text{within}}
+\;+\; \frac{S_B}{S_W + S_B}\,\hat\beta_{\text{between}} .
+$$
+
+In words: pooled OLS is an average of the within and the between slope,
+each weighted by its share of the variation in the regressor. Here
+$S_W = 8$ and $S_B = 60$, so pooled OLS puts $60/68 = 88$ per cent of its
+weight on the between slope: $(8 \times -2 + 60 \times 2)/68 = 1.53$. Most
+of what distinguishes one observation's police from another's is which
+town it is, so pooled OLS mostly compares towns.
+
+### Three ways to the within slope
+
+The within slope can be computed three ways. Subtract town means, as
+above. Or keep the raw data and add a dummy variable for every town, the
+**least-squares dummy-variable** regression. Or take **first differences**,
+this year minus last year, which also removes anything constant within a
+town.
+
+```{python}
+#| label: three-routes
+dummies = sp.regress("burglary ~ police + C(town)", towns)
+absorbed = sp.feols("burglary ~ police | town", towns)
+
+change = towns.assign(d_police=towns.groupby("town").police.diff(),
+                      d_burglary=towns.groupby("town").burglary.diff()).dropna()
+b_fd = (change.d_police * change.d_burglary).sum() / (change.d_police ** 2).sum()
+
+two = towns[towns.year <= 2][["town", "police", "burglary"]]       # the first two years only
+dm = two[["police", "burglary"]] - two.groupby("town").transform("mean")
+ch = two.groupby("town").diff().dropna()
+
+print("sp.regress:", dummies.params.round(2).to_dict())
+pd.Series({
+    "demeaned by hand": b_within,
+    "town dummies, sp.regress": dummies.params["police"],
+    "town effects absorbed, sp.feols": absorbed.params["police"],
+    "first differences, three years": b_fd,
+    "two years only: demeaned": (dm.police * dm.burglary).sum() / (dm.police ** 2).sum(),
+    "two years only: first differences": (ch.police * ch.burglary).sum() / (ch.police ** 2).sum(),
+}).round(3).to_frame("slope on police")
+```
+
+Demeaning and dummies are the same estimator. A regression with town
+dummies fits each town its own intercept, and the least-squares intercept
+of a town is whatever puts the line through that town's mean point, so the
+slope is fitted to deviations from town means. The dummy coefficients are
+the **fixed effects**: `sp.regress` reports an intercept of 10 for town A
+and 8, 16 and 24 more for the others. Those levels, 10, 18, 26 and 34, are
+the baseline burglary rates the data were built from. `sp.feols` takes the town after the `|` and returns the slope
+without ever forming the dummies.
+
+First differences are a different estimator of the same quantity. With two
+periods the two agree exactly, $-2.43$ in both rows, because a deviation
+from a two-period mean is half the change. With three or more they
+weight the data differently: demeaning compares each year with the town's
+average, differencing compares it only with the year before. Here they
+give $-2$ and $-1.82$. If the model is right both are unbiased and the gap
+is noise. A large gap in a real panel is worth an explanation, and the
+usual ones are the three problems of the next section.
+
+### How wrong pooled OLS is depends on one correlation
+
+The town effect biases pooled OLS only because it is correlated with
+police. The next simulation makes that correlation adjustable. Forty towns
+are observed for five years. A town's baseline $a_i$ is standard normal.
+Police is $5 + \lambda a_i$ plus noise, and burglaries are
+$20 + 6a_i - 2\,\text{police}$ plus noise. With $\lambda = 0$ the baseline
+has nothing to do with police.
+
+```{python}
+#| label: lambda-world
+gen = np.random.default_rng(31)
+base = {"a": gen.normal(0, 1, 40), "u": gen.normal(0, 1, (40, 5)), "e": gen.normal(0, 1, (40, 5))}
+
+def forty_towns(lam):
+    x = 5 + lam * base["a"][:, None] + base["u"]
+    y = 20 + 6 * base["a"][:, None] - 2 * x + base["e"]
+    return pd.Series({"pooled": pooled(x, y), "between": slope(x.mean(1), y.mean(1)),
+                      "within": within(x, y), "share of police variation within":
+                      ((x - x.mean(1, keepdims=True)) ** 2).sum() / ((x - x.mean()) ** 2).sum()})
+
+pd.DataFrame({lam: forty_towns(lam) for lam in (-1.0, 0.0, 1.0, 1.5)}).round(2).rename_axis(
+    columns="lambda")
+```
+
+```{python}
+#| label: ojs-lambda
+#| echo: false
+ojs_define(lw_base={"a": base["a"].round(4).tolist(), "u": base["u"].round(4).tolist(),
+                    "e": base["e"].round(4).tolist()})
+```
+
+::: {.interactive}
+**Try it: slide the correlation between the town effect and police.** The
+dots are the 200 town-years. The orange line is pooled OLS. Each short blue
+line is one town's within line: it passes through that town's mean and
+has the within slope. The dashed line has the true slope, $-2$. At
+$\lambda = 1$ the picture is @fig-fe-clouds with forty towns. Move the
+slider to zero: the clouds stop lining up, and pooled OLS agrees with the
+within estimate. Move it negative, so that high-burglary towns have fewer
+police: pooled OLS is now too steep. The blue lines never change slope.
+
+```{ojs}
+//| echo: false
+viewof lw_lam = Inputs.range([-1, 1.5], {value: 1, step: 0.1, label: "λ: town effect in police"})
+```
+
+```{ojs}
+//| echo: false
+lw_rows = lw_base.a.flatMap((a, i) => lw_base.u[i].map((u, t) => {
+  const x = 5 + lw_lam * a + u;
+  return {i, x, y: 20 + 6 * a - 2 * x + lw_base.e[i][t]};
+}))
+lw_fit = {
+  const mx = d3.mean(lw_rows, d => d.x), my = d3.mean(lw_rows, d => d.y);
+  const towns = d3.groups(lw_rows, d => d.i).map(([i, g]) =>
+    ({i, mx: d3.mean(g, d => d.x), my: d3.mean(g, d => d.y), lo: d3.min(g, d => d.x), hi: d3.max(g, d => d.x), g}));
+  let sw = 0, swy = 0, sb = 0, sby = 0;
+  for (const t of towns) {
+    for (const d of t.g) { sw += (d.x - t.mx) ** 2; swy += (d.x - t.mx) * (d.y - t.my); }
+    sb += t.g.length * (t.mx - mx) ** 2; sby += t.g.length * (t.mx - mx) * (t.my - my);
+  }
+  return {mx, my, towns, within: swy / sw, between: sby / sb, pooled: (swy + sby) / (sw + sb), share: sw / (sw + sb)};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 400,
+  marginLeft: 46,
+  x: {domain: [-1, 11], label: "police officers per 1,000 residents"},
+  y: {domain: [-12, 32], label: "burglaries per 1,000 residents"},
+  marks: [
+    Plot.dot(lw_rows, {x: "x", y: "y", r: 2.6, fill: MUTED, fillOpacity: 0.5, clip: true}),
+    Plot.link(lw_fit.towns, {x1: "lo", x2: "hi", y1: d => d.my + lw_fit.within * (d.lo - d.mx),
+      y2: d => d.my + lw_fit.within * (d.hi - d.mx), stroke: BLUE, strokeWidth: 1.4, clip: true}),
+    Plot.line([-1, 11], {x: d => d, y: d => lw_fit.my - 2 * (d - lw_fit.mx), stroke: GREEN, strokeDasharray: "5,4", strokeWidth: 1.6, clip: true}),
+    Plot.line([-1, 11], {x: d => d, y: d => lw_fit.my + lw_fit.pooled * (d - lw_fit.mx), stroke: ORANGE, strokeWidth: 2.6, clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>pooled OLS</small><b style="color:${ORANGE}">${lw_fit.pooled.toFixed(2)}</b></div>
+<div><small>between</small><b>${lw_fit.between.toFixed(2)}</b></div>
+<div><small>within</small><b style="color:${BLUE}">${lw_fit.within.toFixed(2)}</b></div>
+<div><small>truth</small><b style="color:${GREEN}">−2.00</b></div>
+<div><small>share of police variation that is within</small><b>${(100 * lw_fit.share).toFixed(0)}%</b></div>
+</div>`
+```
+:::
+
+The readout at $\lambda = 1$ repeats the third column of the table: pooled
+OLS reports $+0.79$ where the truth is $-2$. At $\lambda = -1$ it reports
+$-4.82$. The last cell explains the size of the bias through the identity above: as
+$|\lambda|$ grows, more of the variation in police is between towns, and
+pooled OLS leans further on the between slope. At $\lambda = 0$ the between
+slope is itself near $-2$, since nothing about a town's level of police
+predicts its baseline, and all three estimators agree. Keep that case in
+mind. It is the assumption random effects will need.
+
+### A real panel: 257 providers, four sessions each
+
+The Survey of Adult Service Providers (Cunningham and Kendall 2011) asked
+sex workers about individual sessions with clients. `sp.load_dataset`
+ships the real survey file, 1,787 rows. With `analytic_sample=True` it
+returns the balanced extract that Cunningham's *Causal Inference: The
+Mixtape* uses to teach fixed effects: rows with no missing modelling
+variable, from providers with exactly four sessions.
+
+```{python}
+#| label: sasp
+sasp = (sp.load_dataset("sasp_panel", analytic_sample=True)
+        .sort_values(["id", "session"]).reset_index(drop=True))
+print(f"simulated: {sasp.attrs['simulated']};  {len(sasp):,} sessions, "
+      f"{sasp.id.nunique()} providers, {sasp.groupby('id').size().unique()} sessions each")
+```
+
+The outcome `lnw` is the log hourly wage of the session. `unsafe` is 1 if
+the session involved unprotected sex, `llength` is the log length of the
+session, and `reg` is one of the session's client characteristics, which
+the Mixtape describes as marking a regular client. The question of the
+original study is whether providers are paid a premium for unprotected sex.
+A provider-level variable such as `schooling` is recorded once and repeated
+on her four rows.
+
+Before any regression, split each variable's standard deviation into its
+two parts.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sasp-xtsum
+cols = ["lnw", "unsafe", "llength", "reg", "schooling"]
+by_id = sasp.groupby("id")[cols]
+pd.DataFrame({"overall": sasp[cols].std(), "between": by_id.mean().std(),
+              "within": (sasp[cols] - by_id.transform("mean")).std()}).round(3)
+```
+
+## Stata
+
+`sasp22.dta` holds the same 1,028 rows, saved with `sasp.to_stata()`.
+
+```stata
+use sasp22, clear
+xtset id session
+xtsum lnw unsafe schooling
+```
+
+```text
+Variable         |      Mean   Std. dev.       Min        Max |    Observations
+-----------------+--------------------------------------------+----------------
+lnw      overall |  5.566014   .5047209   4.094345   7.290748 |     N =    1028
+         between |             .4085677   4.575724   6.998916 |     n =     257
+         within  |             .2971585    3.82294   7.076471 |     T =       4
+                 |                                            |
+unsafe   overall |   .561284   .4964716          0          1 |     N =    1028
+         between |             .4412663          0          1 |     n =     257
+         within  |             .2287726   -.188716   1.311284 |     T =       4
+                 |                                            |
+school~g overall |  14.63035   1.398125         11         16 |     N =    1028
+         between |             1.400172         11         16 |     n =     257
+         within  |                    0   14.63035   14.63035 |     T =       4
+```
+
+:::
+
+The two programs agree. Wages vary more between providers than within
+them. `unsafe` varies mostly between providers: its within standard
+deviation is half its between one, and most providers do the same thing in
+all four sessions. `schooling` has no within variation at all. Now the
+four estimators of the towns, on the real panel. `sp.panel` runs each from
+one formula, and the first line of output counts the providers whose
+`unsafe` ever changes.
+
+```{python}
+#| label: sasp-four
+varies = sasp.groupby("id").unsafe.nunique() > 1
+print(f"providers whose 'unsafe' differs across their sessions: {varies.sum()} of {len(varies)}")
+spec = "lnw ~ unsafe + llength + reg"
+fits = {m: sp.panel(sasp, spec, entity="id", time="session", method=m)
+        for m in ("pooled", "be", "fe", "fd")}
+pd.DataFrame({name: fits[m].params.drop("Intercept", errors="ignore") for name, m in
+              [("pooled", "pooled"), ("between", "be"), ("within", "fe"),
+               ("first differences", "fd")]}).round(3)
+```
+
+Pooled OLS puts the premium for unprotected sex at 1.5 log points. The
+between regression, which compares providers, gives a small negative
+number. The within regression, which compares a provider's sessions with
+each other, gives 4.8 log points. The pattern is the towns' pattern, less
+extreme: providers who more often have unprotected sex are on average
+lower-paid for reasons that are theirs, and the pooled estimate mixes that
+with what happens when one provider changes what she does. The coefficient
+on session length moves the same way, from $-0.28$ pooled to $-0.43$
+within. First differences agree with the within estimate on `llength` and
+not on `unsafe`, where they give 0.4 log points. That coefficient rests on
+66 providers, and its standard error, which we come to, is about 3 log
+points under either method.
+
 ## What fixed effects adjust for, and what they cannot
+
+### In the language of graphs
+
+Write the model the towns were built from:
+
+$$
+Y_{it} = \alpha_i + \beta D_{it} + \varepsilon_{it} .
+$$
+
+In words: the outcome of unit $i$ in period $t$ is a level $\alpha_i$ that
+belongs to the unit and never changes, plus $\beta$ for each unit of
+treatment, plus a shock. The **unit effect** $\alpha_i$ is not one variable.
+It is the sum of every cause of the outcome that is constant over the
+panel: a town's geography, its housing stock, its age structure if that
+moves slowly enough, and whatever else nobody thought to record.
+
+In the graphs of @sec-causal-graphs, $\alpha_i$ is a node with arrows into
+the outcome in every period, and, when it matters, into treatment in every
+period. Every backdoor path from $D_{it}$ to $Y_{it}$ that runs through a
+time-invariant cause runs through that node. Comparing a unit with itself
+conditions on it. The left panel of @fig-fe-dag shows the case where that
+is enough. The right panel adds the two things it does not reach.
+
+```{python}
+#| label: fig-fe-dag
+#| fig-cap: "Left: the unit effect is the only common cause of treatment and outcome, and conditioning on the unit (the box) blocks every backdoor path. Right: a time-varying confounder and a feedback from last period's outcome to this period's treatment open paths (orange) that do not pass through the unit effect."
+#| fig-alt: "Two causal graphs with treatment and outcome in two periods. In the left graph a boxed node labelled unit effect has arrows into both treatments and both outcomes, and each treatment has an arrow to its own outcome. In the right graph the same structure is shown with two additions drawn in orange: a node for a time-varying cause with arrows into second-period treatment and outcome, and an arrow from the first-period outcome to the second-period treatment."
+#| fig-height: 3.3
+def draw_dag(ax, pos, edges, styles=None, boxed=(), title=None, width=0.3, height=0.17):
+    """A small causal-graph drawer, as in the chapter on graphs."""
+    styles = styles or {}
+    xs, ys = zip(*pos.values())
+    ax.set_xlim(min(xs) - 0.65, max(xs) + 0.65)
+    ax.set_ylim(min(ys) - 0.25, max(ys) + 0.25)
+    ax.axis("off")
+    ax.set_title(title, fontsize=10, loc="left", color=INK)
+    patches = {}
+    for name, (x, y) in pos.items():
+        w = width if name.startswith("$") else 0.065 * len(name) + 0.16
+        square = name in boxed
+        patches[name] = FancyBboxPatch(
+            (x - w / 2, y - height / 2), w, height,
+            boxstyle="square,pad=0.01" if square else "round,pad=0.01,rounding_size=0.07",
+            facecolor="white", edgecolor=INK if square else "#bbbbbb",
+            linewidth=1.6 if square else 1, zorder=2)
+        ax.add_patch(patches[name])
+        ax.text(x, y, name, ha="center", va="center", fontsize=9, color=INK, zorder=3)
+    for a, b in edges:
+        colour, lw = styles.get((a, b), (MUTED, 1.2))
+        ax.add_patch(FancyArrowPatch(pos[a], pos[b], patchA=patches[a], patchB=patches[b],
+                                     arrowstyle="-|>", mutation_scale=13, color=colour,
+                                     linewidth=lw, shrinkA=2, shrinkB=2, zorder=1))
+
+unit = "unit effect"
+d1, y1, d2, y2, shock = "$D_{i1}$", "$Y_{i1}$", "$D_{i2}$", "$Y_{i2}$", "shock, period 2"
+pos = {unit: (1.0, 1.0), d1: (0.0, 0.5), y1: (0.6, 0.0), d2: (2.0, 0.5), y2: (1.4, 0.0)}
+edges = [(unit, k) for k in pos if k != unit] + [(d1, y1), (d2, y2)]
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.3), gridspec_kw={"width_ratios": [1, 1.3]})
+draw_dag(axes[0], pos, edges, boxed=(unit,), title="What a unit effect blocks")
+pos2 = {**pos, shock: (2.75, 0.0)}
+extra = [(shock, d2), (shock, y2), (y1, d2)]
+draw_dag(axes[1], pos2, edges + extra, boxed=(unit,), title="What it leaves open",
+         styles={e: (ORANGE, 1.8) for e in extra})
+fig.tight_layout()
+plt.show()
+```
+
+A fixed-effects regression therefore handles one class of confounder
+completely and needs no list of its members. Three things lie outside that
+class.
+
+- **Time-varying confounders.** A recession that hits some towns in some
+  years raises burglaries and cuts police budgets. It changes within the
+  town, so it is not in $\alpha_i$.
+- **Feedback.** A bad year for burglaries leads the council to hire. Then
+  this year's treatment depends on last year's shock. The assumption that
+  rules this out is **strict exogeneity**: the shock $\varepsilon_{it}$ is
+  unrelated to the unit's treatment in every period, past, present and
+  future. It is stronger than it looks, because demeaning mixes all of a
+  unit's periods into each of its observations.
+- **Anything that does not vary within the unit.** The regression cannot
+  estimate what it has subtracted.
+
+A simulation shows the first two. It has 200 towns and a true effect of
+$-2$, and each scenario switches on one arrow.
+
+```{python}
+#| label: scenarios
+def town_panel(T, fixed=0.0, moving=0.0, feedback=0.0, reps=400, n=200, seed=11):
+    """reps panels of n towns and T years. True effect of police: -2."""
+    g = np.random.default_rng(seed)
+    a = g.normal(0, 1, (reps, n, 1))                     # town effect
+    w = g.normal(0, 1, (reps, n, T))                     # a shock that changes each year
+    e = g.normal(0, 1, (reps, n, T))
+    last = np.concatenate([np.zeros((reps, n, 1)), e[:, :, :-1]], axis=2)   # last year's shock
+    x = fixed * a + moving * w + feedback * last + g.normal(0, 1, (reps, n, T))
+    y = 2 * a - 2 * x + 2 * moving * w + e
+    return x, y
+
+cases = {"no confounding": {}, "town effect drives police": {"fixed": 1.0},
+         "yearly shock drives police and burglary": {"moving": 1.0},
+         "police respond to last year's burglaries": {"feedback": 0.5}}
+rows = []
+for name, arrows in cases.items():
+    for T in (3, 5, 20):
+        x, y = town_panel(T, **arrows)
+        rows.append({"scenario": name, "years": T, "pooled": pooled(x, y).mean(),
+                     "within": within(x, y).mean()})
+scen = pd.DataFrame(rows).set_index(["scenario", "years"])
+scen.round(2).unstack("years").loc[list(cases)]
+```
+
+```{python}
+#| label: fig-fe-scenarios
+#| fig-cap: "Average estimate over 400 simulated panels of five years, by scenario. The true effect is −2. The within estimator repairs confounding by the town effect and nothing else."
+#| fig-alt: "Dot plot with four rows, one per scenario, and the average estimate on the horizontal axis with a vertical line at the truth, minus 2. In the first row both the pooled and the within dot sit on the line. In the second the pooled dot is near minus 1 and the within dot on the line. In the third both dots are near minus 1. In the fourth the pooled dot is on the line and the within dot slightly to its left, near minus 2.08."
+#| fig-height: 2.6
+five = scen.xs(5, level="years").loc[list(cases)[::-1]]
+fig, ax = plt.subplots(figsize=(7, 2.6))
+ax.axvline(-2, color=INK, lw=1)
+ax.hlines(range(4), five.pooled, five.within, color="#cccccc", lw=1.5, zorder=1)
+ax.scatter(five.pooled, range(4), color=ORANGE, s=50, zorder=2)
+ax.scatter(five.within, range(4), color=BLUE, s=50, zorder=3)
+ax.text(-1.03, 2.32, "pooled", color=ORANGE, fontsize=9, ha="center")
+ax.text(-2.0, 2.32, "within", color=BLUE, fontsize=9, ha="center")
+ax.text(-1.98, 3.42, "truth", color=INK, fontsize=9)
+ax.set_yticks(range(4))
+ax.set_yticklabels(five.index)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.5, 3.7)
+ax.set_xlim(-2.3, -0.8)
+ax.set_xlabel("average estimate of the effect of police")
+fig.tight_layout()
+plt.show()
+```
+
+Read @fig-fe-scenarios from the top. With no confounding both estimators
+are right. When the town effect drives police, pooled OLS is at $-1$ and
+the within estimator at $-2$. When a yearly shock drives both, the two
+estimators are equally wrong: demeaning removed nothing, because the shock
+has no town-level component. In the last row pooled OLS is right and the
+within estimator is not. A bad year for burglaries raises next year's
+police. That is harmless to pooled OLS, since next year's shock is
+unrelated to it. But the within estimator measures each year's burglaries
+from the town's average, and the average contains the bad year. The table shows the size: the
+bias is 0.14 with three years, 0.08 with five and 0.02 with twenty. It is
+a bias of short panels, of order $1/T$, and most panels in applied work are
+short.
+
+### What does not vary cannot be estimated
+
+Ask for the return to schooling in the provider panel with provider effects
+in the model.
+
+```{python}
+#| label: time-invariant
+try:
+    sp.feols("lnw ~ unsafe + llength + reg + schooling | id", sasp)
+except Exception as err:
+    print(type(err).__name__ + ":", str(err).splitlines()[0])
+```
+
+`sp.feols` refuses. Stata's `xtreg, fe` on the same rows runs, prints
+`note: schooling omitted because of collinearity.` and reports the other
+three coefficients. Neither is a software limitation. After demeaning,
+`schooling` is a column of zeros. The package documents twelve
+provider-level variables in this file, among them age, body mass index and
+race, and none of their coefficients is identified once provider effects
+are in. This is the price of the method. The comparison that removes every
+fixed confounder also removes every fixed cause of interest.
+
+### Two-way fixed effects: demean twice
+
+Units share shocks as well as having levels of their own. A national
+recession or a change in how crimes are counted moves every state in the
+same year. Add a **time effect** $\gamma_t$, one intercept per period:
+
+$$
+Y_{it} = \alpha_i + \gamma_t + \beta D_{it} + \varepsilon_{it} .
+$$
+
+In words: a unit's outcome is its own level, plus whatever happened to
+everybody that period, plus the effect of treatment. This is the **two-way
+fixed-effects** model. In a balanced panel, where every unit is seen in
+every period, it is fitted by demeaning twice: subtract the unit mean,
+subtract the period mean, and add back the overall mean, which was
+subtracted twice.
+
+The real panel for this is the state-year file of Cheng and Hoekstra
+(2013): 50 states, 2000 to 2010. `sp.load_dataset("castle_doctrine")` ships
+the real data. The paper studies the effect of castle-doctrine laws on
+homicide, and @sec-staggered-did takes that question up. Here we leave the
+law alone and use three of the paper's time-varying controls to see what
+each layer of fixed effects does: `l_police`, a police measure in logs,
+`unemployrt` and `poverty`. The outcome `l_homicide` is the log homicide
+rate per 100,000.
+
+```{python}
+#| label: castle-twoway
+castle = sp.load_dataset("castle_doctrine")
+print(f"simulated: {castle.attrs['simulated']};  {castle.sid.nunique()} states, "
+      f"{castle.year.min()} to {castle.year.max()}, {len(castle)} rows")
+
+def demean_twice(v):
+    return (v - v.groupby(castle.sid).transform("mean")
+            - v.groupby(castle.year).transform("mean") + v.mean())
+
+xs = ["l_police", "unemployrt", "poverty"]
+X2 = np.column_stack([demean_twice(castle[v]) for v in xs])
+by_hand = np.linalg.lstsq(X2, demean_twice(castle.l_homicide), rcond=None)[0]
+
+m_pooled = sp.feols("l_homicide ~ l_police + unemployrt + poverty", castle, vcov={"CRV1": "sid"})
+m_state = sp.feols("l_homicide ~ l_police + unemployrt + poverty | sid", castle,
+                   vcov={"CRV1": "sid"})
+m_twoway = sp.feols("l_homicide ~ l_police + unemployrt + poverty | sid + year", castle,
+                    vcov={"CRV1": "sid"})
+print("demeaned twice by hand:", dict(zip(xs, by_hand.round(4))))
+print(sp.regtable(m_pooled, m_state, m_twoway, model_labels=["Pooled", "State FE", "Two-way FE"],
+                  stats=["N", "r2"], digits=3).to_text())
+```
+
+The by-hand coefficients are those of the third column. `sp.regtable` puts
+the three models side by side with a row for each set of fixed effects.
+Across states, more police and more poverty go with more homicide, and the
+pooled coefficients are large. With state effects the coefficient on
+police falls from 1.22 to 0.06 and that on poverty from 0.085 to 0.006:
+what the pooled regression found was a comparison of states with each
+other. State effects alone leave a negative coefficient on unemployment,
+and year effects remove it. Unemployment rose in nearly every state in
+2009 and 2010 while homicide fell, and a shock common to all states is
+what a year effect absorbs. In the third column no coefficient is
+distinguishable from zero. The standard errors are clustered by state, for
+reasons the clustering section gives.
+
+None of the three columns is an estimate of a causal effect. Police
+respond to homicide, which is the feedback of the last section, and
+unemployment and poverty move with a great deal else. Fixed effects
+changed which comparison the coefficient describes. Whether that
+comparison is causal is a separate argument.
+
+### Fixed effects magnify measurement error
+
+@sec-bias showed that classical error in a regressor shrinks its
+coefficient by the regressor's reliability, the share of its variance that
+is signal. Demeaning changes that share for the worse. Take a regressor
+whose true value has variance 4, of which 3 is between units and 1 is
+within, measured with an error of variance 1 that is fresh each period.
+Pooled, the reliability is $4/(4+1) = 0.8$. After demeaning, the three
+units of between-unit signal are gone and all of the noise is still there:
+$1/(1+1) = 0.5$. In general,
+
+$$
+\text{reliability within} \;=\;
+\frac{\operatorname{Var}_{\text{within}}(X)}
+     {\operatorname{Var}_{\text{within}}(X) + \operatorname{Var}(U)} .
+$$
+
+In words: the within estimator is attenuated by the share of the
+within-unit variation in the measured regressor that is real. The more
+persistent the true regressor, the smaller that share.
+
+```{python}
+#| label: fig-fe-attenuation
+#| fig-cap: "Estimate as a share of the true effect when the regressor is measured with classical error, against the share of the true regressor's variance that lies between units. Dots are averages over 200 simulated panels; lines are the reliability formulas. Pooled OLS keeps 80 per cent of the effect throughout. The within estimator keeps less and less."
+#| fig-alt: "Line chart. The horizontal axis is the share of the true regressor's variance that is between units, from 0 to 0.95. A flat orange line at 0.8 with dots on it is labelled pooled. A blue curve with dots on it, labelled within, starts at 0.8 on the left, passes 0.5 at a between share of 0.75 and falls to about 0.17 at 0.95."
+#| fig-height: 3
+def noisy_regressor(between_share, reps=200, n=300, T=5, seed=3):
+    g = np.random.default_rng(seed)
+    truth = (g.normal(0, np.sqrt(4 * between_share), (reps, n, 1))
+             + g.normal(0, np.sqrt(4 * (1 - between_share)), (reps, n, T)))
+    y = -2 * truth + g.normal(0, 1, (reps, n, T))
+    measured = truth + g.normal(0, 1, (reps, n, T))
+    return pooled(measured, y).mean() / -2, within(measured, y).mean() / -2
+
+shares = np.array([0, 0.25, 0.5, 0.75, 0.9, 0.95])
+kept = np.array([noisy_regressor(s) for s in shares])
+print(pd.DataFrame(kept, index=pd.Index(shares, name="between share"),
+                   columns=["pooled", "within"]).round(3).T)
+
+fine = np.linspace(0, 0.95, 96)
+fig, ax = plt.subplots(figsize=(7, 3))
+ax.plot(fine, np.full_like(fine, 0.8), color=ORANGE, lw=1.6)
+ax.plot(fine, 4 * (1 - fine) / (4 * (1 - fine) + 1), color=BLUE, lw=1.6)
+ax.scatter(shares, kept[:, 0], color=ORANGE, s=32, zorder=3)
+ax.scatter(shares, kept[:, 1], color=BLUE, s=32, zorder=3)
+ax.text(0.3, 0.84, "pooled", color=ORANGE, fontsize=9)
+ax.text(0.5, 0.56, "within", color=BLUE, fontsize=9)
+ax.set_xlabel("share of the true regressor's variance that is between units")
+ax.set_ylabel("estimate / true effect")
+ax.set_ylim(0, 1)
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-fe-attenuation the simulated dots sit on the formulas. At a
+between share of 0.75, the worked case, the within estimator recovers half
+the effect. At 0.95 it recovers a sixth. Regressors such as union
+membership, firm size or a state's policy stance are of this kind: most of
+their variation is between units, and a good part of the within-unit
+changes in the data are coding errors. Griliches and Hausman (1986) set
+the argument out. A coefficient that shrinks towards zero when fixed
+effects are added has two readings, less confounding or more noise, and
+the regression cannot say which.
 
 ## The experiment a fixed-effects regression imitates
 
+The experiment is the **crossover trial**. Each participant receives the
+treatment in some periods and the control in others, and a coin decides
+the order. Nobody is compared with anybody else. Each participant is their
+own control, and everything constant about them cancels in the difference.
+The analysis of a crossover trial is a regression of the outcome on
+treatment with participant and period effects, which is the two-way model
+of the last section.
+
+| Component | Crossover trial | Fixed-effects regression on a panel | Gap |
+|---|---|---|---|
+| Units | Enrolled, and all receive both conditions | Whoever is in the panel | Units whose treatment never changes contribute nothing |
+| Assignment | The order of conditions is randomized within each participant | The unit chose when to be treated | Timing must be as good as random within the unit: strict exogeneity |
+| Carryover | A washout period between conditions | None | This period's outcome is assumed to depend on this period's treatment only |
+| Contrast | The average effect in the people enrolled | An average over units that switch, weighted by how much they switch | A different population, with weights nobody chose |
+| Analysis | Within-person differences, period effects | The within estimator, period effects | The same |
+
+The table follows the protocol of @sec-target-trial. Two of its gaps can be
+shown at work.
+
+### Timing that is chosen
+
+Two hundred workers are followed for five years. A course is available in
+years 2 to 5, a worker can take it in any of those years, and taking it
+raises that year's earnings by 1. In the first version of the simulation a
+coin decides, each year, whether the worker takes the course. In the
+second, workers take it in the year after a bad year.
+
+```{python}
+#| label: fig-fe-timing
+#| fig-cap: "Two-way fixed-effects estimates of the effect of a course in 2,000 simulated panels. The true effect is 1. When a coin decides the years in which a worker takes the course, the estimates centre on the truth. When workers take it after a bad year, every estimate is too large."
+#| fig-alt: "Two histograms on a common axis running from 0.7 to 1.7, with a vertical line at 1. The blue histogram, labelled timing by coin, is centred on 1 and spans about 0.8 to 1.2. The orange histogram, labelled course after a bad year, is centred near 1.4 and does not overlap the line."
+#| fig-height: 2.8
+def twoway(z):
+    """Subtract unit and period means from arrays shaped (..., units, periods)."""
+    return (z - z.mean(-1, keepdims=True) - z.mean(-2, keepdims=True)
+            + z.mean((-1, -2), keepdims=True))
+
+def course(after_bad_year, reps=2000, n=200, T=5, seed=5):
+    g = np.random.default_rng(seed)
+    shock = g.normal(0, 1, (reps, n, T))
+    d = (g.random((reps, n, T)) < 0.5).astype(float)          # a coin each year
+    if after_bad_year:
+        d[:, :, 1:] = shock[:, :, :-1] < 0                    # last year was below par
+    d[:, :, 0] = 0
+    y = g.normal(0, 1, (reps, n, 1)) + 1.0 * d + shock
+    dd = twoway(d)
+    return (dd * y).sum((1, 2)) / (dd ** 2).sum((1, 2))
+
+by_coin, by_choice = course(False), course(True)
+print(f"mean estimate, timing by coin: {by_coin.mean():.2f};  "
+      f"course after a bad year: {by_choice.mean():.2f}")
+
+fig, ax = plt.subplots(figsize=(7, 2.8))
+bins = np.linspace(0.7, 1.7, 61)
+ax.hist(by_coin, bins=bins, color=BLUE, alpha=0.75)
+ax.hist(by_choice, bins=bins, color=ORANGE, alpha=0.75)
+ax.axvline(1, color=INK, lw=1.2)
+top = ax.get_ylim()[1]
+ax.set_ylim(0, top * 1.18)
+ax.text(0.99, top * 1.07, "timing by coin", color=BLUE, fontsize=9, ha="right")
+ax.text(1.4, top * 1.07, "course after a bad year", color=ORANGE, fontsize=9, ha="center")
+ax.set_xlabel("estimated effect of the course (truth: 1)")
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+With the coin the regression recovers 1.00. With chosen timing it reports
+1.40 (@fig-fe-timing). Nothing about the workers differs between the two
+versions, and worker effects are in both regressions. What differs is the
+year. A worker who enrols after a bad year would have earned more this
+year than last without any course, because a bad year is mostly bad luck
+and luck does not repeat. The regression credits the recovery to the
+course. Ashenfelter (1978) found this dip in the earnings of trainees
+before they enrolled, and it is the feedback arrow of @fig-fe-dag in its
+most common form. People and governments act when things have gone badly.
+
+### Whose effect it is
+
+Suppose the effect differs across units. Take 30,000 patients observed for
+four periods. A third are never treated. A third are treated in one period
+of the four, and the drug raises their score on a mobility scale by 3. A
+third are treated in two periods, and for them it raises the score by 1.
+
+```{python}
+#| label: weights
+g = np.random.default_rng(1)
+n_p, T_p = 30_000, 4
+periods_treated = g.integers(0, 3, n_p)                         # 0, 1 or 2
+effect = np.array([5.0, 3.0, 1.0])[periods_treated]            # the never-treated: 5, never seen
+order = g.random((n_p, T_p)).argsort(1)
+d = (order < periods_treated[:, None]).astype(float)           # which periods, at random
+y = g.normal(0, 1, (n_p, 1)) + effect[:, None] * d + g.normal(0, 1, (n_p, T_p))
+
+v = d.var(1)                                         # within-patient variance of treatment
+print(f"within estimate:               {within(d, y):.2f}")
+print(f"average effect, all patients:  {effect.mean():.2f}")
+print(f"average effect, ever treated:  {effect[periods_treated > 0].mean():.2f}")
+print(f"variance-weighted average:     {(v * effect).sum() / v.sum():.2f}")
+print("within-patient variance of treatment by group:",
+      [round(float(v[periods_treated == k].mean()), 4) for k in range(3)])
+```
+
+Treatment here is randomized in time, so the estimate is a causal effect
+of something. It is 1.86, which is neither the average over all patients
+nor the average over the treated ones. The within estimator weights each
+unit by the within-unit variance of its treatment:
+
+$$
+\hat\beta_{\text{within}} \;\longrightarrow\;
+\frac{\sum_i V_i\,\tau_i}{\sum_i V_i},
+\qquad V_i = \frac{1}{T}\sum_t \left(D_{it} - \bar D_i\right)^2 .
+$$
+
+In words: each unit's own effect $\tau_i$ counts in proportion to how much
+its treatment moved. A patient treated in one period of four has
+$V_i = \tfrac14 \times \tfrac34 = 0.1875$. One treated in two of four has
+$0.25$. One never treated has zero. So
+$(0.1875 \times 3 + 0.25 \times 1)/0.4375 = 1.86$. The never-treated third
+would have benefited most, by 5, and the regression is silent about them.
+In a model with period effects they would help to estimate those, and
+that is all.
+
+The provider panel shows the same thing on real data. Only 66 providers
+ever change `unsafe`.
+
+```{python}
+#| label: sasp-switchers-only
+switchers = sasp[sasp.id.map(varies)]
+pd.Series({
+    "unsafe only, all 257 providers": sp.feols("lnw ~ unsafe | id", sasp).params["unsafe"],
+    "unsafe only, the 66 who switch": sp.feols("lnw ~ unsafe | id", switchers).params["unsafe"],
+    "with llength and reg, all 257": sp.feols(spec + " | id", sasp).params["unsafe"],
+}).round(4).to_frame("within coefficient on unsafe")
+```
+
+Dropping the 191 providers who never switch leaves the coefficient
+unchanged to every digit. They were contributing nothing to it. The third
+row is a different warning. Adding session length and the regular-client
+indicator moves the within estimate from $-0.009$ to $0.048$. Session
+length varies from one session to the next, so the provider effect does
+not absorb it, and it is related to both the wage and the kind of session.
+The provider effect did not make the comparison of sessions a randomized
+one.
+
 ## High-dimensional fixed effects: sp.feols and reghdfe
+
+### Why not dummies, and why not demean twice
+
+One set of fixed effects is cheap: subtract group means. Two sets in a
+balanced panel are cheap as well: subtract twice. The panels of applied
+work are seldom that tidy. Workers enter and leave, change firms, and are observed
+for different numbers of years, and the model has an effect for each
+worker, each firm and each year. With 3,000 workers the dummy-variable
+regression has more than 3,000 columns. With three million it cannot be
+formed at all.
+
+Double demeaning also stops being exact. Remove the last row of the four
+towns, as if town D's third year had been lost, and subtract town means
+and then year means from `police`.
+
+```{python}
+#| label: sweeps-by-hand
+def sweep(v, groups):
+    """Subtract group means, for one grouping after another."""
+    for g in groups:
+        v = v - (np.bincount(g, v) / np.bincount(g))[g]
+    return v
+
+gap = towns.drop(index=11)
+codes = [pd.factorize(gap[c])[0] for c in ("town", "year")]
+v = gap.police.to_numpy(float)
+for k in range(1, 7):
+    v = sweep(v, codes)
+    town_mean = np.bincount(codes[0], v) / np.bincount(codes[0])
+    print(f"after sweep {k}: largest town mean left in the residual = "
+          f"{np.abs(town_mean).max():.6f}")
+```
+
+After one sweep the year means are zero, but subtracting them has put a
+little of each town's mean back. The second sweep removes most of that,
+and each sweep after it cuts what is left by the same factor. This is the
+**method of alternating projections**: demean by one set of groups, then
+the next, and repeat until nothing changes. What it converges to is the
+residual from a regression on all the dummies at once, which is the thing
+we wanted (Guimarães and Portugal 2010; Gaure 2013). The regression of the
+swept outcome on the swept regressors then gives the same coefficients as
+the dummy regression, by the same argument as for one set of means. No
+dummy is ever created, and memory use is a few columns the length of the
+data.
+
+### Workers, firms and years
+
+A simulated matched panel shows it at a more realistic size. There are
+3,000 workers and 150 firms over six years. Workers enter in different
+years, stay for one to six, and sometimes move. Able workers sort into
+high-paying firms, and both able workers and high-paying firms do more
+training. The true effect of an hour of training on the log wage is 0.01.
+
+```{python}
+#| label: jobs
+def make_jobs(n_workers=3000, n_firms=150, years=6, seed=23):
+    g = np.random.default_rng(seed)
+    ability = g.normal(0, 1, n_workers)
+    premium = np.sort(g.normal(0, 1, n_firms))              # firm 0 pays least
+
+    def pick_firm(i):                                       # able workers land at better payers
+        return int(np.clip(g.normal(0.5 + 0.2 * ability[i], 0.2), 0, 0.999) * n_firms)
+
+    rows = []
+    for i in range(n_workers):
+        first = g.integers(0, years)
+        last = min(years, first + g.integers(1, years + 1))
+        firm = pick_firm(i)
+        for t in range(first, last):
+            if t > first and g.random() < 0.2:
+                firm = pick_firm(i)
+            rows.append((i, firm, 2015 + t))
+    jobs = pd.DataFrame(rows, columns=["worker", "firm", "year"])
+    a, p = ability[jobs.worker], premium[jobs.firm]
+    jobs["training"] = np.clip(10 + 3 * a + 3 * p + g.normal(0, 3, len(jobs)), 0, None).round(1)
+    jobs["lwage"] = (3 + 0.3 * a + 0.2 * p + 0.02 * (jobs.year - 2015)
+                     + 0.01 * jobs.training + g.normal(0, 0.1, len(jobs)))
+    return jobs
+
+jobs = make_jobs()
+seen_once = jobs.groupby("worker").worker.transform("size") == 1
+print(f"{len(jobs):,} rows; {jobs.worker.nunique():,} workers, of whom {seen_once.sum()} are "
+      f"seen in one year only and {(jobs.groupby('worker').firm.nunique() > 1).sum()} change firm")
+```
+
+The estimator is a loop around `sweep`.
+
+```{python}
+#| label: fig-fe-sweeps
+#| fig-cap: "The coefficient on training after each sweep of demeaning by worker, firm and year, for the first 60 sweeps. It starts near the worker-effects-only estimate and settles on the three-way estimate, the horizontal line."
+#| fig-alt: "Line chart with the sweep number from 1 to 60 on the horizontal axis and the coefficient on training on the vertical axis. The blue curve starts near 0.017 at the first sweep and falls quickly, then slowly, towards a horizontal dark line at 0.010, which it reaches to plotting accuracy after about 40 sweeps."
+#| fig-height: 2.8
+groups = [pd.factorize(jobs[c])[0] for c in ("worker", "firm", "year")]
+y_t, x_t = jobs.lwage.to_numpy(), jobs.training.to_numpy(float)
+path = []
+for n_sweeps in range(1, 5001):
+    y_new, x_new = sweep(y_t, groups), sweep(x_t, groups)
+    path.append((x_new @ y_new) / (x_new @ x_new))
+    moved = max(np.abs(y_new - y_t).max(), np.abs(x_new - x_t).max())
+    y_t, x_t = y_new, x_new
+    if moved < 1e-8:
+        break
+print(f"{n_sweeps} sweeps; coefficient {path[0]:.5f} after one, {path[9]:.5f} after ten, "
+      f"{path[-1]:.7f} at the end")
+
+fig, ax = plt.subplots(figsize=(7, 2.8))
+ax.axhline(path[-1], color=INK, lw=1)
+ax.plot(range(1, 61), path[:60], color=BLUE, lw=2)
+ax.text(60, path[-1] + 0.0004, "three-way estimate", color=INK, fontsize=9, ha="right")
+ax.set_xlabel("sweeps of worker, firm and year means")
+ax.set_ylabel("coefficient on training")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-fe-sweeps shows why one pass is not enough here: after a single sweep
+the coefficient is far from where it ends. Our loop needs a few hundred
+sweeps to move nothing by more than $10^{-8}$. `sp.feols` and Stata's
+`reghdfe` (Correia 2016) do the same job with accelerated versions of the
+same idea.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: feols-jobs
+ols = sp.feols("lwage ~ training", jobs)
+one = sp.feols("lwage ~ training | worker", jobs, vcov={"CRV1": "worker"})
+three = sp.feols("lwage ~ training | worker + firm + year", jobs, vcov={"CRV1": "worker"})
+kept = sp.feols("lwage ~ training | worker + firm + year", jobs, vcov={"CRV1": "worker"},
+                fixef_rm="none")
+fe_sasp = sp.feols(spec + " | id", sasp, vcov={"CRV1": "id"})
+for name, r, v in [("no fixed effects", ols, "training"), ("worker", one, "training"),
+                   ("worker + firm + year", three, "training"),
+                   ("the same, singletons kept", kept, "training"),
+                   ("providers: unsafe", fe_sasp, "unsafe"),
+                   ("providers: llength", fe_sasp, "llength"), ("providers: reg", fe_sasp, "reg")]:
+    print(f"{name:26s} {r.params[v]:10.7f}  se {r.std_errors[v]:.7f}  rows {int(r.nobs):,}")
+```
+
+## Stata
+
+`reghdfe` is a community command (`ssc install reghdfe`; it needs
+`ftools`). Version 6.13.1 is installed here. `jobs22.dta` and `sasp22.dta`
+are the two data frames above.
+
+```stata
+use jobs22, clear
+reghdfe lwage training, absorb(worker firm year) vce(cluster worker)
+
+use sasp22, clear
+xtset id session
+xtreg lnw unsafe llength reg, fe vce(cluster id)
+```
+
+```text
+(dropped 969 singleton observations)
+(MWFE estimator converged in 30 iterations)
+
+HDFE Linear regression                            Number of obs   =      6,541
+Absorbing 3 HDFE groups                           F(   1,   2030) =     383.56
+Statistics robust to heteroskedasticity           Prob > F        =     0.0000
+                                                  R-squared       =     0.9748
+                                                  Adj R-squared   =     0.9621
+                                                  Within R-sq.    =     0.0776
+Number of clusters (worker)  =      2,031         Root MSE        =     0.0998
+
+                             (Std. err. adjusted for 2,031 clusters in worker)
+------------------------------------------------------------------------------
+             |               Robust
+       lwage | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+    training |   .0099937   .0005103    19.58   0.000      .008993    .0109944
+       _cons |   3.098274   .0054143   572.24   0.000     3.087656    3.108893
+------------------------------------------------------------------------------
+
+                                   (Std. err. adjusted for 257 clusters in id)
+------------------------------------------------------------------------------
+             |               Robust
+         lnw | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+      unsafe |   .0484885   .0299294     1.62   0.106    -.0104508    .1074277
+     llength |  -.4295266   .0239608   -17.93   0.000     -.476712   -.3823411
+         reg |  -.0436851   .0191586    -2.28   0.023    -.0814137   -.0059566
+       _cons |   7.386697   .1035475    71.34   0.000     7.182783     7.59061
+-------------+----------------------------------------------------------------
+```
+
+:::
+
+Without fixed effects the coefficient on training is 0.076, more than
+seven times the truth. Worker effects bring it to 0.018, and worker, firm
+and year effects to 0.0099937, which is the number our loop stopped at and
+the number `reghdfe` prints. The standard errors agree to the last digit
+shown, 0.0005103. On the provider panel `sp.feols` reproduces `xtreg, fe`
+with clustered standard errors in every digit. Stata's `areg` with the same
+options gives the same coefficients and a standard error for `unsafe` of
+0.0346 where the other three give 0.0299. `areg` counts the 257 absorbed
+means as estimated parameters in its small-sample correction, and the
+others do not when the fixed effect is nested in the cluster. With few
+observations per unit the choice matters, and a table should say which
+command made it.
+
+Both programs drop 969 rows before estimating. A **singleton** is a
+fixed-effect group with one observation: here, a worker seen in one year.
+The worker's own effect fits that row exactly, its residual is zero, and it
+carries no information about the coefficient. The fourth row of the table
+shows that keeping the singletons changes nothing in the estimate. It does
+change the count of clusters, from 2,031 to 3,000, and so the standard
+error, slightly here and more when singletons are a large share of the
+data. `reghdfe` warns when asked to keep them. Report the number of
+observations after singletons are dropped, since that is the sample the
+estimate comes from.
 
 ## Clustering in panels
 
+### Why the default standard error is too small
+
+@sec-cluster-block-power showed that children in one village are not
+independent pieces of evidence, and that a standard error which treats them
+so is too small by the square root of the design effect. The rows of one
+state in a panel are in the same position, with years in place of
+children. A state with a high homicide rate this year has a high rate next
+year for reasons the regression has not explained. If the regressor also
+persists, each further year of the same state repeats much of what the
+last one said, about the regressor and about the error together.
+
+For clusters of equal size $T$, the default variance is too small by
+roughly the factor
+
+$$
+1 + (T - 1)\,\rho_x\,\rho_e ,
+$$
+
+where $\rho_x$ and $\rho_e$ are the correlations, within a unit, of the
+regressor and of the error after the fixed effects are removed (Moulton
+1986). In words: the damage is the product of two persistences. The design
+effect of @sec-cluster-block-power is the case $\rho_x = 1$, a treatment
+that is constant within the village. If either correlation is zero the
+default is fine.
+
+A placebo makes this concrete on real outcomes. Take the 50 states and 11
+years of log homicide rates. Invent a policy: 21 states chosen at random
+adopt it in a year drawn at random from 2002 to 2009 and keep it. It does
+nothing, since it does not exist. Regress the homicide rate on the policy
+with state and year effects, 2,000 times, and count how often each kind
+of standard error rejects at the 5 per cent level. Then repeat with a
+"policy" that is redrawn for every state in every year.
+
+```{python}
+#| label: placebo
+Y = castle.pivot(index="sid", columns="year", values="l_homicide").to_numpy()
+
+def placebo(Y, stays_on=True, n_treated=21, reps=2000, seed=7):
+    """Rejection rates of three standard errors for a regressor that does nothing."""
+    g = np.random.default_rng(seed)
+    n, T = Y.shape[-2:]
+    if stays_on:
+        chosen = g.random((reps, n)).argsort(1) < n_treated
+        start = g.integers(2, T - 1, (reps, n))
+        d = ((np.arange(T) >= start[:, :, None]) & chosen[:, :, None]).astype(float)
+    else:
+        d = (g.random((reps, n, T)) < 0.2).astype(float)
+    dd, yy = twoway(d), twoway(Y) if Y.ndim == 3 else twoway(Y)[None]
+    ssd = (dd ** 2).sum((1, 2))
+    b = (dd * yy).sum((1, 2)) / ssd
+    e = yy - b[:, None, None] * dd
+    N = n * T
+    se = {"default": np.sqrt((e ** 2).sum((1, 2)) / (N - n - T) / ssd),
+          "robust (HC1)": np.sqrt((dd ** 2 * e ** 2).sum((1, 2)) * N / (N - n - T)) / ssd,
+          "clustered by state": np.sqrt(((dd * e).sum(2) ** 2).sum(1)
+                                        * n / (n - 1) * (N - 1) / (N - T - 1)) / ssd}
+    crit = {"clustered by state": stats.t.ppf(0.975, n - 1)}
+    out = {k: (np.abs(b / s) > crit.get(k, 1.96)).mean() for k, s in se.items()}
+    out["sd of the estimates"] = b.std()
+    out["mean default se"] = se["default"].mean()
+    out["mean clustered se"] = se["clustered by state"].mean()
+    return pd.Series(out)
+
+rates = pd.DataFrame({"a policy that stays on": placebo(Y),
+                      "redrawn every year": placebo(Y, stays_on=False)})
+rates.round(3)
+```
+
+```{python}
+#| label: fig-fe-placebo
+#| fig-cap: "Share of 2,000 placebo policies found significant at the 5 per cent level in the real state-year homicide panel, by standard error. Left group: a policy that is adopted and stays. Right group: a regressor redrawn every year."
+#| fig-alt: "Bar chart with two groups of three bars and a horizontal line at 5 per cent. In the left group, for a policy that stays on, the default and heteroskedasticity-robust bars are both near 21 per cent and the clustered bar is near 5 per cent. In the right group, for a regressor redrawn every year, all three bars are near 5 per cent."
+#| fig-height: 3
+fig, ax = plt.subplots(figsize=(7, 3))
+kinds = ["default", "robust (HC1)", "clustered by state"]
+for j, (kind, colour) in enumerate(zip(kinds, [ORANGE, PURPLE, BLUE])):
+    heights = rates.loc[kind].to_numpy(float)
+    ax.bar(np.arange(2) + (j - 1) * 0.26, heights, width=0.24, color=colour)
+    ax.text(-0.26 + j * 0.26, heights[0] + 0.008, kind.replace(" by", "\nby"), color=colour,
+            fontsize=8.5, ha="center", va="bottom")
+ax.axhline(0.05, color=INK, lw=1)
+ax.text(1.42, 0.056, "nominal 5%", color=INK, fontsize=8.5, ha="right")
+ax.set_xticks([0, 1])
+ax.set_xticklabels(rates.columns)
+ax.tick_params(axis="x", length=0, labelcolor=INK)
+ax.set_ylabel("share found significant")
+ax.set_ylim(0, 0.3)
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-fe-placebo the default standard error finds a policy that does not
+exist significant in 22 per cent of the draws, and the
+heteroskedasticity-robust one in 21 per cent. Robust standard errors allow
+each row its own variance and still treat the rows as independent, so they
+repair nothing here. Clustering by state brings the rate to 4 per cent.
+The last three rows of the table say the same thing in another way: the
+estimates vary across draws with a standard deviation of 0.050, the default
+standard error averages 0.032 and the clustered one 0.050.
+
+The right-hand group is the product formula at work. The homicide series
+are the same and as persistent as before, but a regressor that is redrawn
+every year has no persistence, and all three standard errors are right.
+Policies, memberships and institutions are of the first kind. Bertrand,
+Duflo and Mullainathan (2004) made the point with placebo laws on wage
+data, and it is the reason the next two chapters cluster by state.
+
+### In sp.feols, and when clusters are few
+
+`sp.feols` takes the choice in `vcov`: nothing for the default, which is
+also the default of Stata's `xtreg, fe` and `reghdfe`, `"HC1"` for robust
+and `{"CRV1": "sid"}` to cluster by state. In Stata the clustered version
+is `vce(cluster sid)`.
+
+Clustering is not the end of it. The clustered standard error is itself
+estimated from the clusters, and @sec-cluster-block-power showed that it
+fails when there are few of them, or few treated ones. The placebo shows
+the second case on this panel, where the number of states stays at 50 and
+only the number adopting the invented policy changes.
+
+```{python}
+#| label: few-treated
+few = pd.Series({k: placebo(Y, n_treated=k)["clustered by state"] for k in (2, 4, 8, 21)})
+print(few.round(3).rename_axis("states adopting").to_frame("rejection rate, clustered").T)
+
+adopters = np.random.default_rng(404).choice(castle.sid.unique(), 2, replace=False)
+fake = castle.assign(policy=(castle.sid.isin(adopters) & (castle.year >= 2006)).astype(int))
+for name, how in [("default", {}), ("robust (HC1)", {"vcov": "HC1"}),
+                  ("clustered by state", {"vcov": {"CRV1": "sid"}}),
+                  ("wild cluster bootstrap", {"vce": "wild", "cluster": "sid", "seed": 22})]:
+    r = sp.feols("l_homicide ~ policy | sid + year", fake, **how)
+    print(f"{name:24s} coefficient {r.params['policy']:.4f}   p = {r.pvalues['policy']:.3f}")
+```
+
+With 21 adopting states of 50 the clustered standard error rejects a true
+null 4 per cent of the time. With eight it is 8 per cent, with four 15,
+and with two 31. Fifty clusters are not enough when the regressor moves in
+two of them. The four lines below the table are one such draw, with two
+adopting states: the clustered p-value, 0.22, is the smallest of the
+four. `vce="wild"` asks `sp.feols` for the wild cluster bootstrap of
+@sec-cluster-block-power, which gives 0.42 here. One draw settles
+nothing. In that chapter's simulations the bootstrap held its level better
+when few clusters were treated, and with very few it rejected too rarely
+instead of too often. The count that matters is the number of
+units whose treatment changes, and the last section of this chapter comes
+back to it.
+
 ## Random effects and the Hausman test
+
+### A weighted average of within and between
+
+Fixed effects throw the between variation away because it may be
+confounded by the unit effect. If it is not, that is waste. The **random
+effects** estimator assumes the unit effect is unrelated to the regressors,
+the case $\lambda = 0$ of the first widget, and under that assumption it
+uses both kinds of variation, giving the between part less weight because
+it carries the extra noise of the unit effects.
+
+It is computed by partial demeaning. Subtract from every variable not the
+whole unit mean but a fraction $\theta$ of it, and run OLS:
+
+$$
+Y_{it} - \theta\,\bar Y_i \quad\text{on}\quad X_{it} - \theta\,\bar X_i,
+\qquad
+\theta = 1 - \sqrt{\frac{\sigma_\varepsilon^2}{\sigma_\varepsilon^2 + T\,\sigma_\alpha^2}} .
+$$
+
+In words: the more of a unit mean's variance is due to the unit effect and
+the less to averaged-out shocks, the more of the mean is subtracted. With
+$\theta = 0$ this is pooled OLS and with $\theta = 1$ it is the within
+estimator. The two variances are estimated from residuals: $\sigma_\varepsilon^2$
+from the within regression, and $\sigma_\alpha^2$ from the between
+regression, whose residual variance is $\sigma_\alpha^2 + \sigma_\varepsilon^2/T$.
+
+```{python}
+#| label: re-by-hand
+xcols, T_s, n_s = ["unsafe", "llength", "reg"], 4, sasp.id.nunique()
+unit_mean = sasp.groupby("id")[["lnw"] + xcols].transform("mean")
+
+def partial_demean(theta):
+    """OLS after subtracting theta times the unit mean; returns coefficients and their variance."""
+    X = np.column_stack([np.full(len(sasp), 1 - theta), sasp[xcols] - theta * unit_mean[xcols]])
+    y = (sasp.lnw - theta * unit_mean.lnw).to_numpy()
+    b = np.linalg.lstsq(X, y, rcond=None)[0]
+    resid = y - X @ b
+    return pd.Series(b[1:], xcols), resid, np.linalg.pinv(X.T @ X)[1:, 1:]
+
+b_fe, e_fe, xtx_fe = partial_demean(1.0)
+s2_e = (e_fe ** 2).sum() / (n_s * T_s - n_s - 3)
+between = sasp.groupby("id")[["lnw"] + xcols].mean()
+Xb = np.column_stack([np.ones(n_s), between[xcols]])
+e_b = between.lnw - Xb @ np.linalg.lstsq(Xb, between.lnw, rcond=None)[0]
+s2_a = (e_b ** 2).sum() / (n_s - 4) - s2_e / T_s
+theta = 1 - np.sqrt(s2_e / (s2_e + T_s * s2_a))
+b_re, e_re, xtx_re = partial_demean(theta)
+print(f"sigma_e = {np.sqrt(s2_e):.4f}, sigma_alpha = {np.sqrt(s2_a):.4f}, theta = {theta:.4f}")
+pd.DataFrame({"pooled (theta = 0)": partial_demean(0.0)[0],
+              f"random effects (theta = {theta:.2f})": b_re, "within (theta = 1)": b_fe}).round(4)
+```
+
+The shocks have standard deviation 0.24 and the provider effects 0.38, so
+$\theta = 1 - \sqrt{0.0588/(0.0588 + 4 \times 0.146)} = 0.70$: random
+effects subtract 70 per cent of each provider's mean. Its coefficients lie
+between the pooled and the within ones, nearer the within. For a single
+regressor the position can be written down. With $S_W$ and $S_B$ as in the
+first section and $\psi = (1-\theta)^2$,
+
+$$
+\hat\beta_{\text{RE}} = \frac{S_W\,\hat\beta_{\text{within}} + \psi\,S_B\,\hat\beta_{\text{between}}}
+{S_W + \psi\,S_B} ,
+$$
+
+which is the pooled identity with the between variation marked down by
+$\psi$. Here $\psi = 0.09$: a unit of between variation counts for a
+tenth of a unit of within variation.
+
+```{python}
+#| label: ojs-theta
+#| echo: false
+theta_grid = np.linspace(0, 1, 101)
+curve = pd.DataFrame([partial_demean(t)[0] for t in theta_grid])
+ojs_define(th_grid={"theta": theta_grid.round(2).tolist(), "unsafe": curve.unsafe.round(5).tolist(),
+                    "llength": curve.llength.round(5).tolist()}, th_re=round(float(theta), 4))
+```
+
+::: {.interactive}
+**Try it: from pooled OLS to fixed effects.** The slider is $\theta$, the
+share of each provider's mean that is subtracted before the regression.
+The two curves are the coefficients on `unsafe` and on `llength` at every
+$\theta$. The slider starts at 0.70, the random-effects value. At the left end
+is pooled OLS and at the right end the within estimator. The coefficient
+on `llength` falls from $-0.28$ to $-0.43$ on the way and that on `unsafe`
+rises from 0.015 to 0.048. Neither changes sign, and random effects has
+travelled most of the distance.
+
+```{ojs}
+//| echo: false
+viewof th_t = Inputs.range([0, 1], {value: 0.7, step: 0.01, label: "θ: share of the unit mean removed"})
+```
+
+```{ojs}
+//| echo: false
+th_i = Math.round(th_t * 100)
+th_rows = th_grid.theta.flatMap((t, i) => [
+  {t, v: th_grid.unsafe[i], name: "unsafe"}, {t, v: th_grid.llength[i], name: "llength"}])
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290,
+  marginLeft: 50,
+  marginRight: 70,
+  x: {domain: [0, 1], label: "θ"},
+  y: {domain: [-0.5, 0.1], label: "coefficient"},
+  marks: [
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.ruleX([th_re], {stroke: MUTED, strokeDasharray: "4,3"}),
+    Plot.text([{x: th_re, y: 0.085, text: "random effects"}], {x: "x", y: "y", text: "text", textAnchor: "end", dx: -5, fill: MUTED}),
+    Plot.line(th_rows, {x: "t", y: "v", z: "name", stroke: d => d.name === "unsafe" ? BLUE : ORANGE, strokeWidth: 2.4}),
+    Plot.dot([{t: th_t, v: th_grid.unsafe[th_i], c: BLUE}, {t: th_t, v: th_grid.llength[th_i], c: ORANGE}],
+      {x: "t", y: "v", fill: "c", r: 5.5, stroke: "white"}),
+    Plot.text([{y: th_grid.unsafe[100], text: "unsafe", c: BLUE}, {y: th_grid.llength[100], text: "llength", c: ORANGE}],
+      {x: 1, y: "y", text: "text", fill: "c", textAnchor: "start", dx: 8})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>θ</small><b>${th_t.toFixed(2)}</b></div>
+<div><small>weight on between variation, ψ</small><b>${((1 - th_t) ** 2).toFixed(3)}</b></div>
+<div><small>coefficient on unsafe</small><b style="color:${BLUE}">${th_grid.unsafe[th_i].toFixed(3)}</b></div>
+<div><small>coefficient on llength</small><b style="color:${ORANGE}">${th_grid.llength[th_i].toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+### The Hausman test
+
+If the random-effects assumption holds, the within and the random-effects
+estimators are estimating the same thing and should differ only by noise.
+If it fails, random effects is biased and the within estimator is not, and
+they should differ by more. Hausman (1978) turns the comparison into a
+test. Take session length. The two coefficients are $-0.4295$ and
+$-0.4026$, a difference of $-0.0269$. Random effects is the efficient
+estimator under its own assumption, and for that reason the variance of
+the difference is the difference of the variances:
+$0.0155^2 - 0.0149^2 = 0.0042^2$. The difference is 6.4 of its standard
+errors. For several coefficients at once,
+
+$$
+H = (\hat\beta_{\text{FE}} - \hat\beta_{\text{RE}})'
+\left[\hat V_{\text{FE}} - \hat V_{\text{RE}}\right]^{-1}
+(\hat\beta_{\text{FE}} - \hat\beta_{\text{RE}}) ,
+$$
+
+which is compared with a chi-squared distribution with as many degrees of
+freedom as there are coefficients. In words: how far apart the two
+estimates are, measured in the units of the extra sampling noise that
+fixed effects carry.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: hausman
+V_fe = s2_e * xtx_fe
+V_re = (e_re ** 2).sum() / (len(sasp) - 4) * xtx_re
+gap_fe_re = (b_fe - b_re).to_numpy()
+H = gap_fe_re @ np.linalg.solve(V_fe - V_re, gap_fe_re)
+print(f"by hand: H = {H:.2f}, p = {stats.chi2.sf(H, 3):.1e}")
+
+re = sp.panel(sasp, spec, entity="id", time="session", method="re")
+test = sp.hausman_test(sasp, y="lnw", x=xcols, id="id", time="session")
+print(f"sp.panel, method='re': theta = {re.model_info['theta']:.4f}, "
+      f"coefficients {re.params[xcols].round(4).to_dict()}")
+print(f"sp.hausman_test: chi2({test['df']}) = {test['statistic']:.2f}, p = {test['pvalue']:.1e}, "
+      f"recommendation: {test['recommendation']}")
+```
+
+## Stata
+
+```stata
+use sasp22, clear
+xtset id session
+quietly xtreg lnw unsafe llength reg, fe
+estimates store fe
+quietly xtreg lnw unsafe llength reg, re
+estimates store re
+display "theta = " e(theta) ",  sigma_u = " e(sigma_u) ",  sigma_e = " e(sigma_e)
+hausman fe re
+```
+
+```text
+theta = .69764809,  sigma_u = .38214924,  sigma_e = .24243389
+
+                 ---- Coefficients ----
+             |      (b)          (B)            (b-B)     sqrt(diag(V_b-V_B))
+             |       fe           re         Difference       Std. err.
+-------------+----------------------------------------------------------------
+      unsafe |    .0484885     .0400451        .0084434        .0165107
+     llength |   -.4295266    -.4026332       -.0268934        .0042018
+         reg |   -.0436851    -.0409758       -.0027094        .0042339
+------------------------------------------------------------------------------
+                          b = Consistent under H0 and Ha; obtained from xtreg.
+           B = Inconsistent under Ha, efficient under H0; obtained from xtreg.
+
+Test of H0: Difference in coefficients not systematic
+
+    chi2(3) = (b-B)'[(V_b-V_B)^(-1)](b-B)
+            =  42.05
+Prob > chi2 = 0.0000
+```
+
+:::
+
+The by-hand calculation, `sp.hausman_test` and Stata's `hausman` give the
+same statistic, 42.05 on three degrees of freedom, and `sp.panel` has
+Stata's $\theta$ and the coefficients in column `(B)`. The test rejects. Most of the statistic comes from session length.
+
+What the rejection says is limited, in both directions.
+
+- **A rejection** says the provider effects are correlated with the
+  regressors, so random effects, pooled OLS and the between regression are
+  all biased for the within-provider coefficient. It does not say the
+  within estimate is causal. Both estimators assume there is no
+  time-varying confounder and no feedback, and the test compares them with
+  each other, never with the truth. In the scenario where a yearly shock
+  drove police and burglary, the two would agree and both be wrong.
+- **A failure to reject** says the two estimates are within noise of each
+  other. With a regressor that barely varies within units, the within
+  estimate is so imprecise that almost nothing is rejected. The test's
+  recommendation to "use random effects" is then a statement about power.
+- **The classical statistic assumes the random-effects model is fully
+  right**, with shocks that are independent over time and have equal
+  variance. The clustering section gave reasons to doubt that in any panel.
+
+The third point has a repair that also shows what the test is doing.
+Mundlak (1978) adds the unit means of the regressors to the random-effects
+regression. The coefficients on the regressors then equal the within
+estimates exactly, the coefficients on the means are the gaps between the
+between and the within slopes, and a test that the means' coefficients are
+zero is the Hausman test in regression form, which can be clustered.
+
+```{python}
+#| label: mundlak
+cre = sp.panel(sasp, spec, entity="id", time="session", method="mundlak", cluster="id")
+joint = cre.test("_mean_unsafe = 0, _mean_llength = 0, _mean_reg = 0")
+print(pd.DataFrame({"coefficient": cre.params, "clustered se": cre.std_errors}).round(4).T)
+print(f"\njoint test of the three means, clustered by provider: "
+      f"chi2(3) = {joint['statistic']:.2f}, p = {joint['pvalue']:.1e}")
+print(sp.regtable(fits["pooled"], re, fe_sasp, stats=["N"], digits=3,
+                  model_labels=["Pooled", "Random effects", "Fixed effects"]).to_text())
+```
+
+The first three coefficients are the within estimates of the table above.
+The mean of `llength` has a coefficient of 0.277, which is the between
+slope, $-0.152$, minus the within slope, $-0.430$. The clustered test still
+rejects, with a statistic of 22 where the classical one was 42. The
+`sp.regtable` call puts the three estimators side by side as a paper would
+print them.
 
 ## Asking the agent, and where agents go wrong: fixed effects that absorb the treatment
 
+Fixed effects have a reputation as the safe choice, and an agent asked to
+"control for everything" will add them freely: unit effects, time effects,
+region-by-year effects, unit-specific trends. Each one removes variation
+in the treatment along with the confounding. The regression never reports
+how much is left. It prints a coefficient and a standard error whether the
+treatment still varies in two hundred units, in five, or in none.
+
+Give an agent the state panel and ask for the effect of castle-doctrine
+laws on homicide, controlling for as much as possible. Whether these laws
+changed homicide is the question of @sec-staggered-did. Here the laws are
+only an example of a treatment that 21 of 50 states adopt, and we look at
+what the fixed effects leave of it. Three things the agent may do follow.
+
+**A treatment that never varies within the unit.** The agent codes the
+treatment as "states that passed a law" and adds state dummies.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: absorbed
+castle["ever"] = castle.effyear.notna().astype(int)
+castle["region"] = castle[["northeast", "midwest", "south", "west"]].to_numpy().argmax(1) + 1
+castle["region_year"] = castle.region * 10_000 + castle.year
+castle["state_year"] = castle.sid * 10_000 + castle.year
+
+with warnings.catch_warnings(record=True) as notes:
+    warnings.simplefilter("always")
+    lsdv = sp.regress("l_homicide ~ ever + C(sid)", castle)
+print(f"sp.regress with state dummies: ever = {lsdv.params['ever']:.4f}, "
+      f"se = {lsdv.std_errors['ever']:.4f}, t = {lsdv.tvalues['ever']:.1f}")
+print("  " + next(str(w.message) for w in notes if "omitted" in str(w.message))[:88])
+state_means = castle.groupby("state").l_homicide.mean()
+print(f"  mean log homicide rate, Alabama minus Wyoming: "
+      f"{state_means['Alabama'] - state_means['Wyoming']:.4f}")
+for formula in ("l_homicide ~ ever | sid + year", "l_homicide ~ post | state_year"):
+    try:
+        sp.feols(formula, castle)
+    except Exception as err:
+        print(f"sp.feols('{formula}'): {type(err).__name__}: {str(err).splitlines()[0][:75]}")
+```
+
+## Stata
+
+`castle22.dta` is the state panel, saved with `castle.to_stata()`.
+
+```stata
+use castle22, clear
+generate byte ever = !missing(effyear)
+regress l_homicide ever i.sid, notable
+display "ever = " _b[ever] ",  se = " _se[ever] ",  t = " _b[ever]/_se[ever]
+```
+
+```text
+note: 51.sid omitted because of collinearity.
+
+      Source |       SS           df       MS      Number of obs   =       550
+-------------+----------------------------------   F(49, 500)      =     93.79
+       Model |  172.444962        49  3.51928494   Prob > F        =    0.0000
+    Residual |  18.7615581       500  .037523116   R-squared       =    0.9019
+-------------+----------------------------------   Adj R-squared   =    0.8923
+       Total |   191.20652       549  .348281457   Root MSE        =    .19371
+
+ever = 1.0948633,  se = .08259773,  t = 13.255368
+```
+
+:::
+
+Both programs report that states with a law have a log homicide rate 1.09
+higher, with a t statistic of 13. The number is the difference between the
+mean of Alabama, the first state, and the mean of Wyoming, the last. The
+indicator is an exact sum of state dummies, so one column had to go, and
+both programs dropped the last state's dummy and kept the treatment. Each
+printed a note about collinearity, about state 51 and not about `ever`,
+and an agent summarizing the output will not quote it. `sp.feols` refuses
+the same model when the state is absorbed, and it refuses state-by-year
+effects, which on a state-year panel leave one observation per cell.
+`reghdfe` with `absorb(sid#year)` drops all 550 rows as singletons and
+stops. The refusals are correct. An agent that meets one and switches to
+the dummy-variable regression to "get it to run" has found the one route
+to a number.
+
+**A treatment that survives in a handful of units.** The more common case
+passes without any error. Count what is left of the treatment after each
+set of fixed effects: residualize it on them, as the regression does, and
+look at the residual.
+
+```{python}
+#| label: identifying-variation
+def identifying_variation(data, treat, fes, unit):
+    """What a set of fixed effects leaves of a treatment."""
+    left = sp.demean(data[[treat]].to_numpy(float), data[fes], drop_singletons=False)[0][:, 0]
+    by_unit = pd.Series(left ** 2).groupby(data[unit].to_numpy()).sum()
+    fit = sp.feols(f"l_homicide ~ {treat} | {' + '.join(fes)}", data, vcov={"CRV1": unit})
+    total = ((data[treat] - data[treat].mean()) ** 2).sum()
+    return {"units whose treatment changes": int((data.groupby(unit)[treat].nunique() > 1).sum()),
+            "share of treatment variance left": (left ** 2).sum() / total,
+            "units with any variation left": int((by_unit > 1e-10).sum()),
+            "std. error of the coefficient": fit.std_errors[treat]}
+
+pd.DataFrame({" + ".join(f): identifying_variation(castle, "post", f, "sid")
+              for f in (["sid"], ["sid", "year"], ["sid", "region_year"])}).round(3)
+```
+
+```{python}
+#| label: fig-fe-regions
+#| fig-cap: "States and adopting states by census region. With region-by-year effects each adopting state is compared only with states of its own region in the same year."
+#| fig-alt: "Horizontal bar chart with four rows for the Northeast, Midwest, South and West. Grey bars give the number of states: 9, 12, 16 and 13. Blue bars inside them give the number that adopted a law: 0, 7, 11 and 3."
+#| fig-height: 2.2
+regions = castle.drop_duplicates("sid").assign(
+    region=lambda d: d.region.map({1: "Northeast", 2: "Midwest", 3: "South", 4: "West"}))
+count = regions.groupby("region").ever.agg(["size", "sum"]).loc[
+    ["West", "South", "Midwest", "Northeast"]]
+fig, ax = plt.subplots(figsize=(7, 2.2))
+ax.barh(count.index, count["size"], color="#d5d8dd", height=0.6)
+ax.barh(count.index, count["sum"], color=BLUE, height=0.6)
+for k, (states, adopters) in enumerate(count.to_numpy()):
+    ax.text(states + 0.2, k, f"{adopters} of {states} adopt", va="center", fontsize=9, color=INK)
+ax.set_xlim(0, 21)
+ax.set_xticks(range(0, 21, 4))
+ax.set_xlabel("states")
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+The first row of the table is the number to ask for before anything else:
+21 states ever change treatment, so the design is an experiment with 21
+treated units at best. State effects leave 76 per cent of the variance of
+`post`, state and year effects 49 per cent, and state and region-by-year
+effects 37 per cent, and the standard error grows from 0.056 to 0.066 as
+the variation goes. With region-by-year effects nine states have no
+variation left at all. @fig-fe-regions shows which: no north-eastern state
+adopted, so within the Northeast in any year there is nothing to compare,
+and those states no longer serve even as controls. The West's comparison
+rests on three adopters. Add state-specific trends and more goes. None of
+this is visible in a regression table, where the row "Region × year FE:
+Yes" reads as rigour.
+
+The instruction that prevents both failures asks for the count before the
+estimate.
+
+```text
+Before estimating anything with fixed effects, report for the treatment:
+1. how many units ever change treatment status, and how many never do;
+2. the share of its variance left after each set of fixed effects you
+   propose, obtained by residualizing the treatment on them;
+3. how many units, and how many clusters, still have non-zero residual
+   treatment variation.
+If any regressor is dropped, omitted or flagged as collinear, stop and
+show me the message verbatim. Do not replace absorbed fixed effects with
+dummy variables to make a model run. Cluster standard errors at the level
+at which treatment is assigned, and say how many clusters are treated.
+```
+
 ## Checklist
+
+Before reporting a fixed-effects estimate:
+
+- [ ] The pooled, between and within estimates have been compared, and the
+  reason they differ is stated.
+- [ ] The number of units whose treatment changes is reported, with the
+  share of treatment variance left after the fixed effects.
+- [ ] No coefficient is reported for a variable that is constant within a
+  unit, and every collinearity or omission note has been read.
+- [ ] The time-varying confounders the unit effects cannot remove are
+  named, and the main ones are in the model or argued away.
+- [ ] Feedback from past outcomes to treatment has been considered, above
+  all in short panels and when units choose treatment after bad periods.
+- [ ] First-difference and within estimates have been compared, and a
+  large gap explained.
+- [ ] The possibility that a smaller coefficient reflects measurement
+  error in a persistent regressor has been addressed.
+- [ ] Standard errors are clustered at the level of treatment assignment,
+  the number of clusters and of treated clusters is given, and with few a
+  wild cluster bootstrap is used.
+- [ ] The number of observations is the number after singletons are
+  dropped, and the command and its small-sample correction are named.
+- [ ] Random effects, if used, come with a Hausman or Mundlak test, and a
+  rejection is not offered as evidence that the within estimate is causal.
+
+The next chapter takes the simplest panel there is, two groups and two
+periods, where one group's treatment switches on and the other's never
+does, and asks what has to be true for the within comparison to be causal
+there.
+
