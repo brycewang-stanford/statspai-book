@@ -66,7 +66,7 @@ KIND = {"o": "official", "c": "community", "h": "official commands, by hand"}
 ROWS, CHECKED = [], []
 
 
-def row(section, stata, kind, call, sec, note, find=None, where="block"):
+def row(section, stata, kind, call, sec, note, find=None, where="block", silent=False):
     """One pairing. `find` is a literal piece of the chapter's Stata code."""
     text = chapter_text[sec]
     find = find or stata
@@ -83,7 +83,9 @@ def row(section, stata, kind, call, sec, note, find=None, where="block"):
         lookup(name)                          # the function exists in the installed StatsPAI
         assert f"sp.{name}" in text, f"{sec}: chapter never names sp.{name}"
         CHECKED.append(name)
-    ROWS.append(dict(section=section, stata=stata, kind=kind, call=call, sec=sec, note=note, ran=ran))
+    # silent: the chapter ran the command and it prints nothing (it draws a graph), so no log follows the block
+    assert not (silent and ran), f"{sec}: {find!r} is marked silent but a log follows its block"
+    ROWS.append(dict(section=section, stata=stata, kind=kind, call=call, sec=sec, note=note, ran=ran, silent=silent))
 
 
 def cell(s):
@@ -98,7 +100,7 @@ def show(section):
     print("| Stata | StatsPAI | Chapter | Agreement, or the known difference |")
     print("|:---|:---|:---|:---|")
     for r in [r for r in ROWS if r["section"] == section]:
-        status = KIND[r["kind"]] + ("" if r["ran"] else "; **not run**")
+        status = KIND[r["kind"]] + ("" if r["ran"] else "; run, prints nothing" if r["silent"] else "; **not run**")
         print(f"| `{cell(r['stata'])}`<br>*{status}* | {cell(r['call'])} | @{r['sec']} | {cell(r['note'])} |")
 ```
 
@@ -275,16 +277,17 @@ row(S, "foreach y in y y_alt y_rate {` ... `quietly reghdfe ...` ... `post", "c"
     "specifications and finds four below 0.05 in data with no effect, the best of them in the same corner "
     "that the chapter's full search found.",
     find="quietly reghdfe `y' treat x1 x2 `cond', absorb(`fe') vce(`v')")
-row(S, "speccurve", "c", "`sc.plot()` of the `sp.spec_curve` result", "sec-forking-paths",
-    "Named as the community command that draws the figure from stored estimates.",
-    find="the community command `speccurve`", where="text")
-row(S, "rwolf y y_alt y_rate, indepvar(treat) controls(x1 x2) vce(cluster unit) cluster(unit) reps(1000)", "c",
+row(S, "speccurve, param(treat) panel(clustered unit_fe late)", "c", "`sc.plot()` of the `sp.spec_curve` result", "sec-forking-paths",
+    "Draws the 36 estimates of the Stata loop in order of size, above a panel that marks each specification's "
+    "choices. The command prints nothing, so the chapter shows no log for it. The two figures are not of the same grid.",
+    silent=True)
+row(S, "rwolf y y_alt y_rate, indepvar(treat) controls(x1 x2) vce(cluster unit) cluster(unit) reps(1000) seed(31)", "c",
     'the chapter\'s own `romano_wolf(panel, ["y", "y_alt", "y_rate"])`, written out in the chapter with a cluster bootstrap',
     "sec-forking-paths",
-    "Not installed on the machine that built the chapter, so there is no output to compare. The chapter does "
-    "not use `sp.romano_wolf`. In StatsPAI 1.49.0, when the bootstrap draws a unit twice the two copies are "
-    "counted as one cluster, and the adjusted p-values come out too small: 0.07 where the chapter's own code gives 0.21.",
-    where="text")
+    "Adjusted p-values 0.40, 0.20 and 0.40 in Stata and 0.41, 0.21 and 0.41 in the chapter's code: two sets of "
+    "1,000 bootstrap draws. The chapter does not use `sp.romano_wolf`. In StatsPAI 1.49.0, the version used in "
+    "this book, when the bootstrap draws a unit twice the two copies are counted as one cluster and the adjusted "
+    "p-values come out too small, 0.07 where the chapter's code gives 0.21; version 1.50.0 corrects it.")
 ```
 
 ```{python}
@@ -694,9 +697,10 @@ Each row has four parts.
 #| label: checks
 names = sorted(set(CHECKED))
 print(f"{len(ROWS)} rows from {len({r['sec'] for r in ROWS})} chapters; "
-      f"{sum(r['ran'] for r in ROWS)} with Stata output in the chapter, {sum(not r['ran'] for r in ROWS)} not run")
+      f"{sum(r['ran'] for r in ROWS)} with Stata output in the chapter, {sum(r['silent'] for r in ROWS)} run with nothing printed, "
+      f"{sum(not r['ran'] and not r['silent'] for r in ROWS)} not run")
 print(f"community commands: {sum(r['kind'] == 'c' for r in ROWS)} rows, "
-      f"{sum(r['kind'] == 'c' and not r['ran'] for r in ROWS)} of them not run")
+      f"{sum(r['kind'] == 'c' and not r['ran'] and not r['silent'] for r in ROWS)} of them not run")
 print(f"{len(names)} distinct sp functions named; all exist in StatsPAI {sp.__version__} "
       f"and all are named in the chapter cited")
 ```
@@ -704,7 +708,8 @@ print(f"{len(names)} distinct sp functions named; all exist in StatsPAI {sp.__ve
 Those counts come from the checks the page ran while building its tables.
 For every row, the Stata code was found in a Stata block of the chapter
 cited, and the block is followed by a block of output, directly or after
-one short sentence, unless the row is marked not run. Every `sp.` name was looked up in the installed package
+one short sentence, unless the row is marked not run or names a command
+that prints nothing. Every `sp.` name was looked up in the installed package
 and found in the text of that chapter. A row that failed either check
 would have stopped the build.
 
