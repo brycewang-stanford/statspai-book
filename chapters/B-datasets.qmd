@@ -1,22 +1,572 @@
----
-stub: true
----
-
 # Datasets Used in This Book {#sec-datasets}
 
-::: {.callout-note appearance="simple"}
-## Planned for this appendix
+Every table in this appendix is printed by code that asks the installed
+package or reads the chapter files. The package side is StatsPAI's
+`sp.list_datasets()` catalogue and the `attrs` dictionary that each data
+frame carries; the chapter files are searched for the calls that load
+data. One column is written by hand, in the last table, and its caption
+says so.
 
-- **Data:** all
-- **Functions:** `sp.datasets.list_datasets`
-- **Stata counterpart:** use, webuse
-- **Starting material:** src/statspai/datasets
-:::
+One habit matters more than any table here. Several famous dataset names
+return **simulated replicas** by default: rows drawn from a random number
+generator calibrated to a published estimate, in which no person, state or
+election ever existed. The data frame says which it is. Print the flag
+first.
+
+```{python}
+#| label: setup
+import inspect
+import re
+import warnings
+from pathlib import Path
+
+import pandas as pd
+import statspai as sp
+
+pd.set_option("display.width", 200, "display.max_colwidth", 70)
+print("StatsPAI", sp.__version__)
+
+df = sp.load_dataset("card_1995")
+print("simulated:", df.attrs["simulated"])        # the first line of any analysis
+```
+
+```{python}
+#| label: helpers
+#| code-fold: true
+#| code-summary: "Code: read the catalogue, load what is on this machine, and search the chapters"
+catalogue = sp.list_datasets().set_index("name")
+
+# Load every dataset that needs no download. A fetched dataset is loaded only
+# if a verified copy is already in the cache, and never downloaded from here.
+frames, not_loaded = {}, []
+with warnings.catch_warnings(record=True) as first_loads:
+    warnings.simplefilter("always")               # keep the replica warnings for a later cell
+    for name, row in catalogue.iterrows():
+        if row.delivery == "shipped":
+            frames[name] = sp.load_dataset(name)
+        elif row.available_offline:
+            frames[name] = sp.load_dataset(name, download=False)
+        else:
+            not_loaded.append(name)
+
+# Which chapters load which dataset: search the chapter files for the calls.
+chapter_files = sorted(p for p in Path(".").glob("[0-9][0-9]-*.qmd") if "stub: true" not in p.read_text()[:200])
+sec_id = {p: re.search(r"^# .*\{#(sec-[\w-]+)\}", p.read_text(), re.M).group(1) for p in chapter_files}
+
+
+def python_cells(text):
+    return "\n".join(re.findall(r"```\{python\}\n(.*?)\n```", text, re.S))
+
+
+def chapters_using(pattern):
+    """Chapters whose executed Python cells match the pattern, as cross-references."""
+    hits = [f"@{sec_id[p]}" for p in chapter_files if re.search(pattern, python_cells(p.read_text()))]
+    return ", ".join(hits) if hits else "not used"
+
+
+def used(name):
+    return chapters_using(rf"load_dataset\(\s*['\"]{name}['\"]|sp\.datasets\.{name}\(")
+
+
+def show(table):
+    """Print a data frame as a Markdown table, so that cross-references resolve."""
+    print(table.to_markdown(index=False))
+```
 
 ## Bundled datasets
 
+A **bundled** dataset is shipped inside the package and loads without a
+network connection. The catalogue calls this `delivery == "shipped"`. The
+table lists each one with the shape and the `simulated` flag of the data
+frame that a bare `sp.load_dataset(name)` returned on the machine that
+built this page, and the chapters whose code loads it.
+
+```{python}
+#| label: tbl-data-bundled
+#| tbl-cap: "Bundled datasets in the installed StatsPAI, as loaded with no arguments."
+#| tbl-colwidths: [18,17,11,9,23,22]
+#| output: asis
+#| echo: false
+shipped = catalogue[catalogue.delivery == "shipped"]
+show(pd.DataFrame({
+    "Name": [f"`{n}`" for n in shipped.index],
+    "Design in the catalogue": shipped.design.to_list(),
+    "Rows × columns": [f"{frames[n].shape[0]:,} × {frames[n].shape[1]}" for n in shipped.index],
+    "`attrs[\"simulated\"]`": [str(frames[n].attrs["simulated"]) for n in shipped.index],
+    "Source study": shipped.paper.to_list(),
+    "Chapters": [used(n) for n in shipped.index],
+}))
+```
+
+`sp.load_dataset("name")` and `sp.datasets.name()` are the same loader; the
+book uses both spellings. Four calls in the chapters pass an argument that
+selects the rows a chapter needs. The search below finds them and runs
+each.
+
+```{python}
+#| label: loader-arguments
+calls = sorted(set(re.findall(r"(?:sp\.load_dataset\(\"\w+\"|sp\.datasets\.\w+\()[^)\n]*=[^)\n]*\)",
+                              "\n".join(python_cells(p.read_text()) for p in chapter_files))))
+for call in calls:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        d = eval(call.replace(")", ", download=False)") if "jel_medicaid" in call else call)
+    print(f"{call:<58} {d.shape[0]:>6,} rows   simulated: {d.attrs['simulated']}")
+```
+
+The complete-case Thornton sample is the 2,834 people of
+@sec-potential-outcomes to @sec-regression-in-experiments. The analytic
+SASP sample is the balanced panel of @sec-panel-data. `nsw_dw` with
+`simulated=False` is the real file of 185 trained men and 2,490 PSID
+respondents that @sec-experimental-benchmark describes, and
+`sample="2x2"` is the county panel with which
+@sec-difference-in-differences begins.
+
+The `attrs` hold more than the flag. For a real extract they give the
+source and, for several, the estimates StatsPAI's own tests pin against
+Stata or the published table.
+
+```{python}
+#| label: attrs-example
+for key, value in frames["castle_doctrine"].attrs.items():
+    print(f"{key:<38} {str(value)[:86]}")
+```
+
+The line `stata_csdid_simple_gvar_effyear` is the pair of numbers, 0.110383
+and 0.0387242, that @sec-staggered-did obtains from `sp.callaway_santanna`
+and from `csdid`.
+
 ## Fetched datasets
+
+A **fetched** dataset is real data that StatsPAI downloads from its public
+source the first time it is asked for, checks against a recorded SHA-256
+hash, and keeps in a cache (`~/.cache/statspai/datasets` unless the
+environment variable `STATSPAI_DATA_DIR` says otherwise). The catalogue's
+`available_offline` column says whether a verified copy is already there.
+Listing the catalogue downloads nothing.
+
+To build this page we loaded only the fetched datasets that were already
+in the cache, with `download=False`, which raises an error instead of
+reaching for the network. The last column says which those were.
+
+```{python}
+#| label: tbl-data-fetched
+#| tbl-cap: "Fetched datasets."
+#| tbl-colwidths: [13,9,24,24,14,16]
+#| output: asis
+#| echo: false
+fetched = catalogue[catalogue.delivery == "fetched"]
+rows = []
+for n, r in fetched.iterrows():
+    d = frames.get(n)
+    rows.append({
+        "Name": f"`{n}`",
+        "Rows in the catalogue": f"{r.n_obs:,}",
+        "Source study": r.paper,
+        "Licence recorded in `attrs`": d.attrs.get("licence", "") if d is not None else "not loaded",
+        "Chapters": used(n),
+        "Loaded for this page": (f"yes: {d.shape[0]:,} × {d.shape[1]}, simulated {d.attrs['simulated']}"
+                                 if d is not None else "no: not in the cache; catalogue metadata only"),
+    })
+show(pd.DataFrame(rows))
+```
+
+```{python}
+#| label: fetched-urls
+for n in fetched.index:
+    if n in frames:
+        a = frames[n].attrs
+        print(f"{n:<14} sha256 {a['sha256'][:12]}  {a['source_url']}")
+```
+
+Three of the five are used in this book. `lalonde_panel` holds the National
+Supported Work experiment and is the most used file of Part IV;
+`jel_medicaid` and `bacon_divorce` carry @sec-difference-in-differences
+and part of @sec-staggered-did. `rust_bus` and `china_shock` belong to
+methods the book does not cover.
+
+One bundled name has a fetched real variant. `mpdta` returns a simulated
+replica; `sp.load_dataset("mpdta", simulated=False)` fetches the original
+county panel. The catalogue names such variants in its `real_variant`
+column.
+
+```{python}
+#| label: real-variants
+for n, text in catalogue.real_variant.dropna().items():
+    print(f"{n:<8} {text}")
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    try:
+        real_mpdta = sp.load_dataset("mpdta", simulated=False, download=False)
+        print(f"\nmpdta, simulated=False: {real_mpdta.shape}, simulated: {real_mpdta.attrs['simulated']}, "
+              f"columns {list(real_mpdta.columns)}")
+    except Exception as err:                       # not in the cache on this machine
+        print(f"\nmpdta, simulated=False: not loaded ({type(err).__name__})")
+```
+
+The real `mpdta` has one more column than the replica and a `treat` column
+with a different meaning, as its `attrs["notes"]` says. @sec-staggered-did
+uses the replica, labelled as such, to check arithmetic only.
+
+### Pinning a dataset
+
+A fetched file can change at its source. `sp.load_dataset` takes a
+`sha256=` argument, at least twelve leading characters of
+`df.attrs["sha256"]`, and refuses data whose hash differs.
+
+```{python}
+#| label: pin
+pinned = "lalonde_panel" if "lalonde_panel" in frames else None
+if pinned:
+    digest = frames[pinned].attrs["sha256"][:12]
+    same = sp.load_dataset(pinned, sha256=digest, download=False)
+    print(f"sp.load_dataset('{pinned}', sha256='{digest}') -> {same.shape}")
+    try:
+        sp.load_dataset(pinned, sha256="0" * 12, download=False)
+    except Exception as err:
+        print(f"with a wrong hash: {type(err).__name__}: {str(err).splitlines()[0][:110]}")
+```
+
+### Files the book downloads itself
+
+Three chapters need rows that StatsPAI does not ship, and fetch them with
+`urlretrieve`, once, keeping a local copy. The list is the result of
+searching the chapter files for web addresses of data files.
+
+```{python}
+#| label: tbl-data-downloads
+#| tbl-cap: "Data files downloaded by chapter code."
+#| tbl-colwidths: [30,70]
+#| output: asis
+#| echo: false
+rows = []
+for p in chapter_files:
+    for url in sorted(set(re.findall(r"https?://[^\s\"')]+\.(?:dta|zip|csv)", python_cells(p.read_text())))):
+        rows.append({"Chapter": f"@{sec_id[p]}", "Address, as the chapter has it": f"<{url}>"})
+show(pd.DataFrame(rows))
+```
+
+The `thornton_hiv.dta` file is the full replication file of Thornton's
+experiment from the repository of Cunningham's *Causal Inference: The
+Mixtape*. The bundled `thornton_hiv` holds the baseline variables and the
+outcome of @sec-randomized-experiments; the follow-up outcomes that
+@sec-broken-experiments needs, such as condoms bought, are only in the
+full file. `asciiqob.zip` is the extract of the 1980 census, 329,509 men,
+that Angrist and Pischke distribute with *Mostly Harmless Econometrics*.
+@sec-instrumental-variables uses it because the bundled
+`angrist_krueger_1991` is a simulated replica of 5,000 rows.
+
+`sp.load_dataset` also accepts `"provider:name"` for data that other
+packages maintain (`"wooldridge:wage1"`, `"causaldata:castle"`,
+`"rdatasets:AER/CPS1985"`). StatsPAI ships none of that data and the book
+does not use it.
+
+### Handing the data to Stata
+
+Stata has `use` for a file on disk and `webuse` for the examples on its
+own server. The book uses only the first, and never on a file from
+elsewhere. Each chapter writes the exact rows of its Python analysis with
+`df.to_stata("name.dta", write_index=False)`, from a cell marked
+`#| eval: false` or from a line quoted in the text, and the Stata block
+opens that file with `use name, clear`. The two programs therefore see
+the same rows, including any filtering and any column built in Python.
+The `.dta` files are working files: the repository's `.gitignore` excludes
+`chapters/*.dta`, so a reader who wants to run the Stata code runs the
+`to_stata` line first. These are the files the Stata blocks open.
+
+```{python}
+#| label: tbl-data-dta
+#| tbl-cap: "Stata files written by the chapters."
+#| tbl-colwidths: [40,60]
+#| output: asis
+#| echo: false
+rows = []
+for p in chapter_files:
+    blocks = "\n".join(re.findall(r"```stata\n(.*?)\n```", p.read_text(), re.S))
+    names = list(dict.fromkeys(re.findall(r"^\s*use (\w+), clear", blocks, re.M)))
+    if names:
+        rows.append({"Chapter": f"@{sec_id[p]}", "Files opened with `use`": ", ".join(f"`{n}.dta`" for n in names)})
+show(pd.DataFrame(rows))
+```
 
 ## Simulated data
 
+A simulated replica has the column names and roughly the published
+estimate of a famous study, and none of its data. It is useful for
+checking that code runs and that arithmetic is right. An estimate from it
+is not a finding about the study. The table gives the flag for every name
+in the catalogue, read from the `attrs` of the frame a bare call returned,
+and the call that returns real data where one exists.
+
+```{python}
+#| label: tbl-data-simulated
+#| tbl-cap: "The `simulated` flag of every catalogue entry, replicas first."
+#| tbl-colwidths: [26,12,20,24,18]
+#| output: asis
+#| echo: false
+rows = []
+for n, r in catalogue.iterrows():
+    d = frames.get(n)
+    flag = d.attrs["simulated"] if d is not None else r.simulated
+    assert bool(flag) == bool(r.simulated), n                    # the frame and the catalogue agree
+    rows.append({
+        "`sp.load_dataset(name)`": f"`{n}`",
+        "`simulated`": f"**{flag}**" if flag else str(flag),
+        "What a bare call returns": r.source,
+        "Real data instead": (f"`{r.real_variant.split(':')[0]}`" if isinstance(r.real_variant, str)
+                              else ("none in StatsPAI" if flag else "already real")),
+        "Flag read from": "the loaded frame" if d is not None else "the catalogue (not loaded)",
+    })
+show(pd.DataFrame(rows).sort_values("`simulated`", ascending=False, key=lambda s: s.str.contains("True")))
+```
+
+Four points about that table come up in the chapters.
+
+- **`nsw_dw` is a replica unless told otherwise.** The bare call returns
+  simulated rows; `simulated=False` returns the real sample.
+  @sec-experimental-benchmark opens with this, and every chapter of Part IV
+  takes its NSW rows from `lalonde_panel` instead.
+- **`angrist_krueger_1991`, `basque_terrorism` and `german_reunification`
+  have no real variant in the package.** @sec-instrumental-variables
+  downloads the real census extract. @sec-synthetic-control uses the German
+  replica once, labelled, to show a failure of fit, and does not use the
+  Basque one for any result.
+- **`mpdta` is a replica** with a fetched real variant.
+- **`california_prop99` is two different things.** The catalogue entry is
+  the real panel of @abadie2010synthetic. The top-level function of the
+  same name is not.
+
+```{python}
+#| label: prop99-two
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    top_level = sp.california_prop99()
+catalogued = sp.load_dataset("california_prop99")
+for label, d in [("sp.california_prop99()", top_level),
+                 ('sp.load_dataset("california_prop99")', catalogued)]:
+    print(f"{label:<38} simulated: {d.attrs['simulated']!s:<6} columns: {list(d.columns)}")
+```
+
+A replica comes with a warning, and the warning is easy to lose. The
+code at the top of this page kept every warning raised while it loaded
+the catalogue for the first time. Here they are, and then what a second
+load of the same names raises.
+
+```{python}
+#| label: replica-warning
+import textwrap
+
+replica_warnings = [w for w in first_loads if "simulated" in str(w.message).lower()]
+print(f"first load of the {len(frames)} datasets: {len(replica_warnings)} warnings about simulated data")
+if replica_warnings:
+    print(textwrap.fill(str(replica_warnings[0].message), 78, initial_indent="  ", subsequent_indent="  "))
+
+with warnings.catch_warnings(record=True) as again:
+    warnings.simplefilter("always")
+    second = {n: sp.load_dataset(n) for n in catalogue.index[catalogue.simulated & (catalogue.delivery == "shipped")]}
+print(f"\nsecond load of the {len(second)} replicas: {len(again)} warnings")
+print("flag on each frame:", {n: bool(d.attrs["simulated"]) for n, d in second.items()})
+```
+
+A second load in the same session is silent, and so is any load in a
+session that filters warnings, which is how most agents run code. The
+flag is on the frame every time.
+
+The loaders in `sp.datasets` that the catalogue does not list are these.
+
+```{python}
+#| label: uncatalogued
+extra = [n for n in dir(sp.datasets)
+         if not n.startswith("_") and inspect.isfunction(getattr(sp.datasets, n))
+         and getattr(sp.datasets, n).__module__.startswith("statspai.datasets")
+         and n not in catalogue.index
+         and not any(q.default is q.empty and q.kind in (q.POSITIONAL_ONLY, q.POSITIONAL_OR_KEYWORD)
+                     for q in inspect.signature(getattr(sp.datasets, n)).parameters.values())
+         and n != "list_datasets"]
+for n in extra:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            d = getattr(sp.datasets, n)()
+        print(f"sp.datasets.{n}(): {d.shape}, simulated: {d.attrs.get('simulated')}")
+    except Exception as err:
+        print(f"sp.datasets.{n}(): not called here ({type(err).__name__})")
+```
+
+### Data-generating functions
+
+Simulation with a known truth is a different thing from a replica, and
+the book uses it on purpose: to check an estimator where the answer was
+chosen by us. StatsPAI's generators are named `sp.dgp_*`. Each takes a
+`seed`, and each returned frame records the truth it was built with in
+`attrs`. The table calls every generator once with `seed=1` and its other
+arguments at their defaults.
+
+```{python}
+#| label: tbl-data-dgp
+#| tbl-cap: "The data-generating functions of the installed StatsPAI, called with `seed=1`."
+#| tbl-colwidths: [19,31,10,22,18]
+#| output: asis
+#| echo: false
+rows = []
+for n in sorted(x for x in dir(sp) if x.startswith("dgp_")):
+    f = getattr(sp, n)
+    out = f(seed=1)
+    truth = ({k: v for k, v in out.attrs.items()
+              if k.startswith("true") and not callable(v) and len(str(v)) < 45}
+             if isinstance(out, pd.DataFrame) else {})
+    truth = ", ".join(f"`{k}` = {v}" for k, v in truth.items())
+    rows.append({
+        "Function": f"`sp.{n}`",
+        "What it generates": (f.__doc__ or "").strip().split("\n")[0].rstrip("."),
+        "Returns": (f"{out.shape[0]:,} × {out.shape[1]}" if isinstance(out, pd.DataFrame) else type(out).__name__),
+        "Truth recorded in `attrs`": truth or "see the docstring",
+        "Chapters": chapters_using(rf"sp\.{n}\("),
+    })
+show(pd.DataFrame(rows))
+```
+
+The two the book relies on take arguments that set how hard the problem
+is. `sp.dgp_observational` has `confounding`, the strength with which the
+first covariate drives treatment, and `hidden_confounding`, which adds a
+cause of treatment and outcome and leaves it out of the file.
+`sp.dgp_cluster_rct` has `icc`, the intraclass correlation of
+@sec-cluster-block-power.
+
+```{python}
+#| label: dgp-signatures
+for n in ["dgp_observational", "dgp_cluster_rct"]:
+    print(f"sp.{n}{inspect.signature(getattr(sp, n))}\n")
+```
+
+`sp.dag_simulate(name)` generates data from a named causal graph, for the
+collider examples of @sec-causal-graphs. It records no truth in `attrs`;
+its docstring states it.
+
+```{python}
+#| label: dag-simulate
+for name in re.findall(r"- ``'(\w+)'``", sp.dag_simulate.__doc__):
+    d = sp.dag_simulate(name, n=1000, seed=1)
+    print(f"sp.dag_simulate('{name}'): columns {list(d.columns)}, attrs {d.attrs}")
+print("used in:", chapters_using(r"sp\.dag_simulate\("))
+```
+
+Most simulations in the book are not made by these functions. They are a
+few lines of NumPy written in the chapter, with the seed and the true
+effect visible in the cell, because the point of each is a particular
+mechanism: the frail patients of @sec-target-trial, the clinic of
+@sec-g-methods, the simulated country of @sec-difference-in-differences.
+
 ## Which datasets come with an experimental benchmark
+
+The rule of this book is to compare an estimate with an experiment where
+one exists (@sec-causal-questions, @sec-experimental-benchmark). An
+experimental benchmark needs a file that contains a randomized treatment
+arm and a randomized control arm. Two of the real datasets above do.
+
+```{python}
+#| label: benchmark-arms
+thornton = sp.datasets.thornton_hiv(complete_case=True)
+print("thornton_hiv, complete cases: people by randomized incentive (any)")
+print(thornton.groupby("any").size().rename({0: "no incentive", 1: "incentive"}).to_string())
+
+if "lalonde_panel" in frames:
+    panel = frames["lalonde_panel"]
+    people = panel[panel.year == 1975].assign(
+        source=lambda d: d["sample"].map({1: "NSW experiment", 2: "CPS survey", 3: "PSID survey"}),
+        arm=lambda d: d.treated.map({1.0: "trained", 0.0: "control"}).fillna("not randomized"),
+        dw=lambda d: d.dwincl.map({1.0: "yes", 0.0: "no"}).fillna("-"))
+    print("\nlalonde_panel: people by sample, randomized arm and Dehejia-Wahba subsample")
+    print(people.groupby(["source", "arm", "dw"]).size().rename("people").to_string())
+```
+
+- **`thornton_hiv`** is a randomized experiment throughout: cash
+  incentives to collect an HIV test result, assigned by lot
+  [@thornton2008demand]. It is the data of @sec-potential-outcomes to
+  @sec-regression-in-experiments and of @sec-heterogeneous-effects.
+  @sec-broken-experiments and @sec-instrumental-variables use the fuller
+  file of the same experiment listed above, the second as the case where
+  the instrument was randomized.
+- **`lalonde_panel`** contains the National Supported Work experiment in
+  its rows with `sample == 1`: the `treated` column is the random
+  assignment. With `dwincl == 1` these are the 185 trained men and 260
+  randomized controls whose difference in mean 1978 earnings, 1,794
+  dollars, is the benchmark of @sec-experimental-benchmark. The same file
+  holds the CPS and PSID survey respondents that the observational
+  analyses use in place of the controls.
+
+The two bundled files that carry the NSW name do not contain the
+experiment. Each has the trained men and a survey comparison group, and no
+randomized control.
+
+```{python}
+#| label: nsw-one-arm
+real_dw = sp.load_dataset("nsw_dw", simulated=False)
+for label, d in [('nsw_dw, simulated=False', real_dw), ("nsw_lalonde", frames["nsw_lalonde"])]:
+    print(f"{label:<24} treat = 1: {int((d.treat == 1).sum()):>4}   treat = 0: {int((d.treat == 0).sum()):>5}"
+          f"   simulated: {d.attrs['simulated']}")
+```
+
+In both, `treat = 0` marks survey respondents, so the difference in means
+by `treat` is the naive observational comparison and not an experimental
+estimate. @sec-experimental-benchmark also found that the comparison rows
+of `nsw_lalonde`, described as PSID in the metadata, match the CPS sample
+of `lalonde_panel` row for row.
+
+No other real dataset in the catalogue is an experiment. `nhefs` is an
+observational follow-up study, and nobody knows the right answer for it.
+`card_1995`, `lee_2008_senate`, `castle_doctrine`, `sasp_panel`,
+`california_prop99` and the fetched difference-in-differences panels are
+natural experiments at best: the chapters argue for their designs and
+cannot check them against a randomized result.
+
+Where no experiment exists, the chapters build one. The table lists every
+section titled "Against the experimental benchmark", found by searching
+the chapter files, and beside it the source of the benchmark as that
+section states it.
+
+```{python}
+#| label: tbl-data-benchmarks
+#| tbl-cap: "Sections titled 'Against the experimental benchmark' and what each is checked against. The third column is written by hand from the section."
+#| tbl-colwidths: [18,42,40]
+#| output: asis
+#| echo: false
+benchmark_source = {
+    "sec-outcome-regression": "Real: the NSW experiment in `lalonde_panel`. Also `sp.dgp_observational`, true effect 0.5",
+    "sec-propensity-score": "Real: the NSW experiment in `lalonde_panel`, with the randomized controls as a placebo group",
+    "sec-doubly-robust": "Real: the NSW experiment in `lalonde_panel`",
+    "sec-double-ml": "Real: the NSW experiment in `lalonde_panel`",
+    "sec-heterogeneous-effects": "Real: the NSW experimental sample of `lalonde_panel`, for subgroups and calibration",
+    "sec-instrumental-variables": "Real: Thornton's experiment, from the downloaded `thornton_hiv.dta`; the instrument was randomized",
+    "sec-regression-discontinuity": "No experiment: real `lee_2008_senate` rows in a narrow window, analysed as if randomized",
+    "sec-difference-in-differences": "Simulated: states expand by a coin and then by selection; true effect −10",
+    "sec-staggered-did": "Simulated: a clinic rollout with randomized timing",
+    "sec-synthetic-control": "No experiment: placebo-in-space on the real `california_prop99` panel, as a randomization test",
+    "sec-g-methods": "Simulated: a sequentially randomized trial with known assignment probabilities",
+    "sec-survival": "Simulated: a randomized trial with unmeasured frailty and a known hazard ratio of 0.5",
+    "sec-off-policy": "Simulated: logs from a randomized policy and a simulated A/B test",
+}
+rows = []
+for p in chapter_files:
+    for heading in re.findall(r"^## (Against the experimental benchmark[^\n]*)", p.read_text(), re.M):
+        rows.append({"Chapter": f"@{sec_id[p]}",
+                     "Section title": heading.replace("Against the experimental benchmark: ", ""),
+                     "Benchmark": benchmark_source[sec_id[p]]})
+assert len(rows) == len(benchmark_source)          # a new benchmark section must be described here
+show(pd.DataFrame(rows))
+```
+
+@sec-sensitivity has no section under that title and uses the same NSW
+rows: its sensitivity ranges are drawn under the benchmark figure of
+@sec-experimental-benchmark, where the right answer is known. In
+@sec-regression-discontinuity and @sec-synthetic-control the word
+"benchmark" is used differently. Nothing was randomized, and the section
+examines the design's claim to resemble an experiment.
+
+A benchmark that we simulated proves less than one that somebody ran. It
+shows that the estimator recovers the truth in a world built to the
+estimator's assumptions, or how it fails in a world built to break them.
+It says nothing about whether the real data satisfy those assumptions.
+The real benchmarks of this book are two, the NSW experiment and
+Thornton's, and both are estimates with standard errors of their own.
