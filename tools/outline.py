@@ -720,6 +720,8 @@ def main() -> None:
             outline.append(f"{n}. **{title}**. " + "; ".join(sections) + ".")
         outline.append("")
 
+    # Every work cited in the book; each chapter also lists its own at its end.
+    yml_lines.append("    - references.qmd")
     yml_lines.append("  appendices:")
     outline += ["## Appendices", ""]
     for a_i, (stem, title, sections, data, funcs, stata, source) in enumerate(
