@@ -1,6 +1,6 @@
 # Directing and Auditing an Agent {#sec-directing-agents}
 
-Every method chapter of this book ends with a section on how an agent gets
+Every method chapter of this book has a section on how an agent gets
 that method wrong. The failures differ in their statistics and agree in
 their shape. The agent was asked a question that left a choice open, it
 made the choice without saying so, and the number it returned was the
@@ -148,7 +148,7 @@ print(specs.groupby("timing").estimate.agg(["min", "max"]).round(3).to_string())
 ```{python}
 #| label: fig-dir-spread
 #| fig-cap: "Twenty answers to the one-line prompt, from the same 550 rows. Each row is one analysis an agent could defend, with its 95 per cent interval. Blue rows count the year the law took effect as treated; orange rows start the year after, as the file's own treatment column does."
-#| fig-alt: "Horizontal point-and-interval plot with twenty rows sorted by estimate, from 0.017 at the bottom to 0.110 at the top. The three lowest rows are orange and are Callaway-Sant'Anna and Sun-Abraham estimates with the later date. The three highest are blue and are the same estimators with the law year. Two-way fixed-effects rows of both colours fill the middle between 0.058 and 0.086. About half the intervals cross the vertical line at zero."
+#| fig-alt: "Horizontal point-and-interval plot with twenty rows sorted by estimate, from 0.017 at the bottom to 0.110 at the top. The three lowest rows are orange and are Callaway-Sant'Anna and Sun-Abraham estimates with the later date. The three highest are blue and are the same estimators with the law year. Two-way fixed-effects rows of both colours, and the two imputation rows, fill the middle between 0.058 and 0.086. About half the intervals cross the vertical line at zero."
 #| fig-height: 5.4
 def describe(r):
     if r.estimator != "Two-way fixed effects":
@@ -182,15 +182,16 @@ bottom. The lowest three estimates, near 0.02, and the highest three, at
 preparation: whether the year in which the law took effect counts as
 treated. @sec-staggered-did explains why that line matters so much to
 estimators that stake everything on the year before adoption. The
-regressions sit between, from 0.058 to 0.086, and whether their intervals
-exclude zero depends on whether states are weighted by population.
+regressions and the imputation estimator sit between, from 0.058 to
+0.086, and whether a regression's interval excludes zero depends on
+whether states are weighted by population.
 
 None of the twenty is a coding error. An agent that returns any one of
 them has answered the prompt. The prompt did not say which question it
 was asking: population weights change the estimand from the average state
 to the average resident, and the timing rule changes what "before" means.
-Three more choices do not appear in the figure because they change other
-things than the point estimate.
+Three more choices do not appear in the figure: the standard error, the
+scale of the outcome and the sample.
 
 ```{python}
 #| label: other-choices
@@ -370,7 +371,9 @@ plan = question.identify()
 print(plan.summary())
 ```
 
-The three assumptions are those of @sec-staggered-did. The plan names
+The first two assumptions are those of @sec-staggered-did. The third
+asks that the same units are observed throughout, which a balanced panel
+gives. The plan names
 `sp.did`, which on a panel with a cohort column runs the Callaway and
 Sant'Anna estimator, as the result below confirms.
 
@@ -593,8 +596,8 @@ this project the rules are these.
 
 Instructions are text, and the model usually follows them. A permission
 rule adds friction at the point where the sample can change. The StatsPAI
-server changes data through one tool, `transform_data`, so one `ask` rule
-puts a person in front of every filter made by that route.
+server builds a changed table through one tool, `transform_data`, so one
+`ask` rule puts a person in front of every filter made by that tool.
 
 ```json
 {
@@ -606,10 +609,17 @@ puts a person in front of every filter made by that route.
 }
 ```
 
-This is the mechanism of @sec-setup with two additions. The limit is the
-one stated there: a rule governs the agent's own tools, and a Python
-script that filters rows with pandas never meets it. So the rule is
-backed by a record, which is the subject of the next section.
+This is the mechanism of @sec-setup with two additions: the `ask` rule,
+and `deny` rules for the question and the brief. Two details go beyond
+what that chapter showed. One tool is named by the server's name, two
+underscores and the tool's name. And `ask` is checked before `allow`, so
+this one tool waits for an answer while the server's other tools run.
+The limit is the one stated there: a rule governs the agent's own tools,
+and a Python script that filters rows with pandas never meets it. The
+server has a second route as well: any of its tools accepts
+`data_sample_n`, which runs the call on a random subsample without
+`transform_data`. So the rule is backed by a record, which is the subject
+of the next section.
 
 **The third row is held by things that do not depend on the agent's
 cooperation.** Raw data are read-only at the operating system. The
@@ -617,7 +627,8 @@ question file is committed before the first estimator call, so its
 timestamp and the commit are earlier than any estimate, and a
 specification chosen afterwards has to differ from a file anyone can
 read. Dropped rows show in the `n_rows_before` and `n_rows_after` of
-every data operation. None of this makes a bad choice impossible. It
+every data operation, and a subsample in the `sample_n` of the reply's
+provenance. None of this makes a bad choice impossible. It
 makes one visible, and @sec-forking-paths shows how much that is worth
 against an agent that searches.
 
@@ -727,6 +738,7 @@ def audit_run(log, question, raw_file, raw_hash):
     provenance, args = reply["data_provenance"], head["arguments"]
     operations = [op for node in provenance.get("lineage", []) for op in node.get("operations", [])]
     dropped = [op for op in operations if op["n_rows_after"] < op["n_rows_before"]]
+    sampled = provenance.get("sample_n") or provenance["root"].get("sample_n")    # data_sample_n
     fitted = [e["tool"] for e in log if e["tool"] in ESTIMATORS]
     audited = any(e["tool"] == "audit_result" and e["arguments"].get("result_id") == reply.get("result_id")
                   for e in log[last:])
@@ -735,8 +747,8 @@ def audit_run(log, question, raw_file, raw_hash):
         ("raw file is the one we hashed, and is unchanged",
          provenance["root"].get("sha256") == raw_hash == hashlib.sha256(raw_file.read_bytes()).hexdigest(),
          provenance["root"].get("sha256", "no hash")[:16] + " ..."),
-        ("no rows dropped between the raw file and the headline", not dropped,
-         "; ".join(f"{op['op']} {op['arguments'].get('expr', '')}: {op['n_rows_before']} to "
+        ("no rows dropped between the raw file and the headline", not dropped and not sampled,
+         (f"a random subsample of {sampled} rows" if sampled else "") + "; ".join(f"{op['op']} {op['arguments'].get('expr', '')}: {op['n_rows_before']} to "
                    f"{op['n_rows_after']} rows" for op in dropped) or f"{reply['n_obs']} rows used"),
         ("estimator and columns are the question's",
          head["tool"] == "callaway_santanna" and (args["y"], args["g"], args["t"], args["i"]) ==
@@ -821,8 +833,10 @@ Read it from the bottom. `root` is the file: its path in our scratch
 project, its size, its modification time and its SHA-256 checksum, the
 fingerprint @sec-setup used to show a raw file being overwritten.
 `lineage` is everything done between the file and the estimator, newest
-first: the load, then the two operations that built `g`, each with the
-number of rows before and after. A filter cannot hide here. Two results
+first, so from the bottom: the load, then the two operations that built
+`g`, each with the number of rows before and after. A filter made with
+`transform_data` cannot hide here, and a call made with `data_sample_n`
+adds a `sample_n` field, which the audit above also looks for. Two results
 whose provenance has the same root hash and the same lineage were
 computed from the same table.
 
@@ -842,7 +856,7 @@ print({k: card[k] for k in ("function", "statspai_version", "python_version", "d
                             "reproducible")})
 ```
 
-The two estimates agree to every digit. The card records the function,
+The two estimates agree to the ten decimal places printed. The card records the function,
 the StatsPAI and Python versions and a hash of the data frame. It also
 says `seed: None` and `reproducible: False`. For this call that is
 caution on the software's part: the standard errors are analytic and
@@ -880,7 +894,7 @@ nothing of staggered adoption, and "design" in the sense of this book,
 the reason the comparison is fair, is not something a table can show.
 Three columns tie with confidence 1.0 as the unit: `state`, `sid` and
 `popwt`, the population weight, which qualifies because it is constant
-within a state. And the list ends with a regression discontinuity in the
+within a state. And the list includes a regression discontinuity in the
 state identifier with a cutoff at 26.5, at confidence 0.3. The function's
 documentation calls it a heuristic that is never definitive, and the
 ranked list is there so that a wrong first guess can be overridden.
@@ -905,8 +919,10 @@ for q in advice["identification"]["questions"]:
 This is the best of the five functions on the castle file, and its
 limits are instructive. Given a 0/1 treatment that switches on at
 different dates, it ranks Callaway and Sant'Anna first and Sun and
-Abraham second, and does not offer the two-way fixed-effects regression
-at all. The agent default of @sec-staggered-did is not on the list. It
+Abraham second. The agent default of @sec-staggered-did, one two-way
+fixed-effects coefficient, is not on the list. Its fourth entry,
+`sp.event_study`, is the plain event-study regression that the same
+chapter warns against. It
 states that the design was inferred from the shape of the data, and it
 asks the right question in so many words: when exactly did treatment
 start for each unit? It cannot answer it. We passed `post`, and it
@@ -1000,15 +1016,17 @@ print(sp.audit(default))
 ```
 
 On the agent's default regression the audit does what the chapter on
-staggered adoption did by hand. The line `staggered_twfe` fails: it has
-found that `post` switches on at several dates and computed the share of
-the regression's weight that falls on comparisons using already-treated
-states as controls, 2.4 per cent. That is the decomposition of
-@sec-staggered-did, run without being asked. A director who requires the
+staggered adoption did by hand. The line `staggered_twfe` fails. When
+the regression was fitted, `sp.feols` found that `post` switches on at
+several dates and computed the share of the regression's weight that
+falls on comparisons using already-treated states as controls, 2.4 per
+cent, and the audit reads that number from the result. That is the
+decomposition of @sec-staggered-did, run without being asked; with
+`treated` in place of `post` it gave the 3 per cent of that chapter. A director who requires the
 audit in the hand-back gets this line whether or not the agent understood
 the problem. The last line of that audit counts the specifications of
-this outcome fitted in the session: 15, because this page fitted the
-regressions of @fig-dir-spread. The count covers the regression
+this outcome fitted in the session: 15, the twelve regressions of
+@fig-dir-spread and three more fitted on this page. The count covers the regression
 functions only. The Callaway and Sant'Anna fits are not in it.
 
 On the briefed estimate the audit fails `parallel_trends`, with a
@@ -1097,7 +1115,7 @@ of a test of sample size.
 ```{python}
 #| label: fig-dir-matrix
 #| fig-cap: "What four of the checks say about five analyses of the castle panel. Each cell is the output of the function named above it on the analysis named beside it. Blue cells are a clean bill and orange cells a flag. Grey means the result has no report block. Only the first row is the analysis the brief asks for."
-#| fig-alt: "A grid of five rows and four columns. The columns are sp.preflight, sp.audit, sp.assumption_audit and the report status. The preflight column reads PASS in all five rows. The audit column reads 1 failed in the first three rows and 2 failed in the last two. The assumption audit column reads grade A in every row. The report column reads caution for the briefed analysis and for the late adoption date, adjusted for Montana alone, and none for the two regressions."
+#| fig-alt: "A grid of five rows and four columns. The columns are sp.preflight, sp.audit, sp.assumption_audit and the report status. The preflight column reads PASS in all five rows. The audit column reads 1 failed, 2 failed, 1 failed, 2 failed and 3 failed. The assumption audit column reads grade A in every row. The report column reads caution for the briefed analysis and for the late adoption date, adjusted for Montana alone, and none for the two regressions."
 #| fig-height: 3.3
 late_cs = sp.callaway_santanna(castle, **{**cs_args, "g": "g_next"})
 montana_cs = sp.callaway_santanna(montana, **cs_args)
@@ -1187,14 +1205,15 @@ Reading the two together used to be the caller's job, and a caller in a
 hurry reports the usual interval. The report block does the reading and
 returns one of four statuses. In the installed version they are named
 `conventional`, `adjusted`, `caution` and `refuse`. The first two hand
-back an estimate to report, which is the "estimate" of this section's
-title; the server's instructions to agents say to report
+back an estimate to report without a caveat, which is the "estimate" of
+this section's title; the server's instructions to agents say to report
 `report.estimate` and `report.ci` and not the top-level interval, and
 under `refuse` to report no number.
 
 In Python the block is `result.report()`. Through the server it is the
 `report` field of an estimator reply at the default level of detail, and
 the hurried run above showed that it is absent at `detail="minimal"`.
+It is absent at `detail="standard"` too.
 We also made the headline call from a Claude Code session, through the
 registered server, and it returned the same status, estimate and
 diagnostics. A byte budget on a reply, `max_output_bytes`, shortens the
@@ -1268,7 +1287,8 @@ The first is the incumbency study of @lee2008randomized from
 
 The second is the return to schooling of @sec-instrumental-variables,
 with proximity to a four-year college as the instrument. The first-stage
-F is 16.7. The block cites @lee2022valid: below an F of 104.7 the usual
+F is 16.7 with classical standard errors; that chapter reported the
+robust 17.5. The block cites @lee2022valid: below an F of 104.7 the usual
 interval with the 1.96 critical value covers too rarely. So the status is
 `adjusted`. The estimate is unchanged at 0.132. The interval reported is
 the Anderson-Rubin set, 0.038 to 0.261, in place of the Wald interval
@@ -1372,9 +1392,12 @@ print(json.dumps({k: dynamic[k] for k in ("status", "estimate", "ci", "ci_method
 Ask for the event-study aggregate of the same fit and the status becomes
 `adjusted`, with an estimate of $-0.029$ and an interval from $-0.083$
 to 0.024 in place of the conventional 0.110. Under the server's rule the
-agent reports that castle doctrine laws had no effect. The `basis` says
+agent reports a small negative estimate whose interval includes zero. The `basis` says
 how the number was made: the pre-period trend was continued in a straight
-line after adoption, and the effect is measured from that line.
+line after adoption, and the effect is measured from that line. The
+tool computed this aggregate's standard error with a bootstrap and a seed
+it drew itself, so the numbers under `conventional` change in the third
+decimal from one run to the next; the reported interval does not.
 
 ```{python}
 #| label: report-window
@@ -1400,8 +1423,8 @@ done. Give the same rule only the leads from six years before adoption,
 where at least twenty states contribute, and the interval is 0.025 to
 0.188 and excludes zero. The sign of the reported conclusion turns on
 three points that are mostly Montana. The block cannot know that.
-@sec-staggered-did set `window=(-5, 4)` for this reason, and the brief
-repeats it.
+@sec-staggered-did set `window=(-5, 4)`, which keeps the leads that all
+21 adopting states support, and the brief repeats it.
 
 The second example runs the other way. Suppose adoption years had been
 drawn by lottery, as in the stepped-wedge trial this design imitates. We
@@ -1430,7 +1453,8 @@ one lottery in twenty. Every shuffle keeps the cohort sizes of the real
 panel, 1, 13, 4, 2 and 1 states, and the test inherits the standard
 errors of the cohorts of one. The first sentence of the castle block's
 `basis`, with its p-value of $6 \times 10^{-10}$, is therefore what this
-test says of almost any panel with these cohort sizes. The block reports
+test says of almost any assignment of these adoption years to these
+states. The block reports
 its diagnostic faithfully and cannot ask whether the diagnostic is any
 good on these data. Nor can it use the one fact that would settle the
 matter in a lottery, that timing was randomized, because that fact is
@@ -1527,7 +1551,8 @@ for kind, entries in flags.items():
         failure = text.split("## Asking the agent, and where agents go wrong: ", 1)[1].splitlines()[0]
         print(f"| {seen} | {ask} | {failure[0].upper() + failure[1:]}: @sec-{sec} |")
 print("\n: Red flags in an agent's summary, by what the reader sees. The third column is the title "
-      "of the agent section of the chapter named, read from the chapter file. "
+      "of the agent section of the chapter named, read from the chapter file; the "
+      "first two columns are our wording. "
       "{#tbl-dir-flags tbl-colwidths=\"[36,36,28]\"}")
 ```
 
@@ -1546,8 +1571,8 @@ that it was run.
 
 *A missing number.* Each design has one or two numbers without which
 its estimate cannot be judged, and an agent's summary tends to give the
-estimate and leave them out. The checklists that end Parts II to VII
-are lists of these numbers. Paste the relevant one into the HAND BACK
+estimate and leave them out. The checklists that end the chapters of
+Parts II to VII are lists of these numbers. Paste the relevant one into the HAND BACK
 line of the brief.
 
 *The wrong quantity.* The estimate is correct and its name is not. The
