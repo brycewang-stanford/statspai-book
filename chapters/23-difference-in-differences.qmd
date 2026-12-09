@@ -1,30 +1,1656 @@
----
-stub: true
----
-
 # Difference-in-Differences {#sec-difference-in-differences}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+In January 2014 about half of the American states widened Medicaid, the
+public health insurance programme for people on low incomes, and the other
+half did not. Nobody tossed a coin. States chose, and the states that chose
+to expand were different from the rest long before 2014. A comparison of the
+two groups after the expansion measures those differences along with anything
+the expansion did.
 
-- **Data:** jel_medicaid (fetched), simulated with sp.dgp_did
-- **Functions:** `sp.did`, `sp.did_2x2`, `sp.event_study`, `sp.power_did`, `sp.dgp_did`
-- **Stata counterpart:** didregress, xtdidregress, reghdfe (community)
-- **Starting material:** Mostly Harmless Econometrics ch. 5, de Chaisemartin and D'Haultfoeuille ch. 3, docs/dev/modules/did.md
-:::
+**Difference-in-differences** (DiD) does not try to make the two groups
+alike. It lets them differ, and compares their *changes*: how much the
+outcome moved in the states that expanded, minus how much it moved over the
+same years in the states that did not. Whatever is fixed about a state drops
+out of its own change. Whatever happened to every state in those years drops
+out of the difference between the two changes. What is left is the effect,
+on one condition: that the two groups would have moved by the same amount if
+no one had expanded.
+
+That condition is called parallel trends, and this chapter is mostly about
+it. We compute the estimate by hand from four means, show which regression
+gives the same number, and spend some time on the standard error, which goes
+wrong more often than the estimate does. Then we look at the check everyone
+runs, the test for diverging trends before the policy, and at why passing it
+proves less than it seems to.
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+from scipy import stats
+
+warnings.filterwarnings("ignore")
+BLUE, ORANGE, INK, MUTED, GREEN = "#257de0", "#f47230", "#1c2333", "#666666", "#2a9d6f"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## The question: did Medicaid expansion change outcomes?
 
+The Affordable Care Act of 2010 offered every state federal money to extend
+Medicaid to adults with incomes up to 138 per cent of the poverty line. A
+Supreme Court ruling in 2012 made the extension optional. Some states took it
+up when it became available in January 2014, a few followed in later years,
+and others had still not expanded by the end of the decade. The question is
+whether insuring more poor adults lowered the death rate of working-age
+adults.
+
+The data are the running example of Baker, Callaway, Cunningham,
+Goodman-Bacon and Sant'Anna's guide to difference-in-differences in the
+*Journal of Economic Literature*.
+
+```{python}
+#| label: medicaid
+med = sp.load_dataset("jel_medicaid", sample="2x2")
+print("simulated:", med.attrs["simulated"])
+print(med.attrs["source_origin"])
+
+med = med.rename(columns={"crude_rate_20_64": "rate"})
+med["expand"] = (med.treat_year == 2014).astype(int)     # 1 if the state expanded in 2014
+med["post"] = (med.year >= 2014).astype(int)
+print(f"{len(med):,} rows: {med.county_code.nunique():,} counties, {med.year.min()} to {med.year.max()}")
+med.groupby("expand").agg(states=("state", "nunique"), counties=("county_code", "nunique"),
+                          adults_2013_millions=("set_wt", lambda s: s.sum() / 11 / 1e6)).round(1)
+```
+
+The file is real: county death counts from the Centers for Disease Control,
+as assembled by the authors. StatsPAI fetches it from their replication
+repository on first use and caches it. Each row is a county in a year. The
+outcome `rate` is deaths per 100,000 adults aged 20 to 64. The option
+`sample="2x2"` applies the authors' cleaning and keeps two groups of
+counties: those in the 22 states that expanded in 2014, and those in the 17
+states that had not expanded by 2019. States that expanded in between are
+left out here and come back in @sec-staggered-did. The column `set_wt` is the
+county's population aged 20 to 64 in 2013. Counties range from a few hundred
+adults to several million, so we follow the authors and weight every mean by
+it. A weighted mean of county rates is the death rate of the adults who live
+in those counties.
+
+```{python}
+#| label: naive
+def wmean(g, col="rate"):
+    return np.average(g[col], weights=g.set_wt)
+
+by_year = med.groupby(["year", "expand"]).apply(wmean).unstack()
+by_year.columns = ["did not expand", "expanded in 2014"]
+after = med[med.post == 1]
+print(f"2014 to 2019, expanded minus not: {wmean(after[after.expand == 1]) - wmean(after[after.expand == 0]):.1f}")
+ex = med[med.expand == 1]
+print(f"expansion states, 2014-19 minus 2009-13: {wmean(ex[ex.post == 1]) - wmean(ex[ex.post == 0]):.1f}")
+by_year.round(1).T
+```
+
+Two comparisons come to mind first, and they point in opposite directions.
+After 2014, the death rate in expansion states was about 54 per 100,000
+lower than in the others. But the death rate in expansion states was about
+20 *higher* after 2014 than before. One comparison says the expansion saved
+lives on a large scale and the other says it cost them.
+
+```{python}
+#| label: fig-did-raw
+#| fig-cap: "Deaths per 100,000 adults aged 20 to 64, by year, in counties of states that expanded Medicaid in 2014 and of states that had not expanded by 2019. Means are weighted by county population."
+#| fig-alt: "Two lines from 2009 to 2019. The orange line, states that did not expand, runs from about 370 to about 397. The blue line, states that expanded in 2014, runs from about 320 to about 345. The gap between them is about 50 throughout. Both lines are nearly flat until 2013 and rise from 2014 to 2017. A vertical line marks the start of 2014."
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.plot(by_year.index, by_year["did not expand"], color=ORANGE, lw=2.2, marker="o", ms=4)
+ax.plot(by_year.index, by_year["expanded in 2014"], color=BLUE, lw=2.2, marker="o", ms=4)
+ax.axvline(2013.5, color=INK, lw=0.9)
+ax.text(2013.6, 304, "expansion", fontsize=9, color=INK)
+ax.text(2009, 380, "did not expand", color=ORANGE, fontsize=9)
+ax.text(2009, 329, "expanded in 2014", color=BLUE, fontsize=9)
+ax.set_ylim(300, 410)
+ax.set_xticks(range(2009, 2020))
+ax.set_ylabel("deaths per 100,000\nadults aged 20 to 64")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-did-raw shows why both are wrong. The gap of about 50 between the lines
+was there in 2009, five years before any state expanded: the states that
+expanded were already healthier. And mortality rose after 2013 in *both*
+groups. These were the years of the opioid epidemic, and working-age death
+rates climbed across the country. The comparison across groups is confounded
+by everything that makes states different. The comparison over time is
+confounded by everything else that changed. The figure also suggests the way
+out: the two lines move together.
+
 ## The target trial: randomize which states expand
+
+Following @sec-target-trial, we write down the experiment first.
+
+| Component | Target trial | Emulation with the county file | Gap |
+|---|---|---|---|
+| Eligibility | States that had not expanded Medicaid before 2014 | The same: five early expanders are dropped | States that expanded from 2015 to 2019 are dropped as well |
+| Strategies | Expand in January 2014; do not expand through 2019 | The same | |
+| Assignment | A coin for each state | Each state's own decision | States chose. This is the whole problem |
+| Unit | The state is randomized; counties are measured | The same | 39 states, not 2,200 independent counties |
+| Follow-up | From January 2014 | The same | |
+| Outcome | Death rate of adults aged 20 to 64 | The same | Covers all adults, most of whom were never eligible |
+| Contrast | Mean rate in expansion states minus mean rate in the others | The change in one group minus the change in the other | Needs parallel trends |
+
+Three rows matter in what follows. Assignment is the row that DiD has to
+answer for. The unit row says this is a cluster-randomized trial in the sense
+of @sec-cluster-block-power, with 39 clusters, and the standard error will
+have to respect that. The outcome row is a warning about size: the expansion
+insured a few per cent of adults, so even a large effect on them is a small
+change in a rate that covers everyone.
+
+### A world where both paths are known
+
+The county file cannot show what would have happened in the expansion states
+without the expansion. A simulation can. The function below makes a country
+of 40 states with 20 counties each, from 2009 to 2019. Every county has a
+death rate without expansion that is built from five pieces: the state's
+usual level, the county's own level, a rise of 6 a year that every county
+shares, shocks that hit a whole state and fade slowly, and noise. Half the
+states expand in 2014, and expansion lowers the rate by 10 in every county
+of an expanding state from then on.
+
+```{python}
+#| label: world
+YEARS = np.arange(2009, 2020)
+
+def world(seed, assign="coin", effect=-10.0, drift=0.0, n_states=40, n_counties=20, anticipate=0.0):
+    """Counties in states, 2009-2019. Half the states expand in 2014."""
+    r = np.random.default_rng(seed)
+    T = len(YEARS)
+    level = r.normal(420, 50, n_states)                 # state's usual mortality rate
+    slope = r.normal(0, 1.0, n_states)                  # state's own yearly drift
+    shock = np.zeros((n_states, T))                     # state-year shocks, persistent
+    shock[:, 0] = r.normal(0, 5, n_states)
+    for t in range(1, T):
+        shock[:, t] = 0.7 * shock[:, t - 1] + r.normal(0, 5 * np.sqrt(1 - 0.7 ** 2), n_states)
+    # who expands
+    noise = r.normal(0, 1, n_states)
+    if assign == "coin":
+        score = noise
+    elif assign == "levels":                            # healthier states expand
+        score = -(level - 420) / 50 + 0.6 * noise
+    elif assign == "trends":                            # states on a better path expand
+        score = -slope / 1.0 + 0.6 * noise
+    else:
+        raise ValueError(assign)
+    expand_s = (score > np.median(score)).astype(int)
+    state = np.repeat(np.arange(n_states), n_counties)
+    n = len(state)
+    county = r.normal(0, 60, n)                         # county's own level
+    t = np.arange(T) - 4                                # 0 in 2013
+    y0 = (level[state] + county)[:, None] + 6.0 * t[None, :] + (slope[state] + drift * expand_s[state])[:, None] * t[None, :] \
+         + shock[state] + r.normal(0, 25, (n, T))
+    post = (YEARS >= 2014)[None, :]
+    d = expand_s[state][:, None] * post
+    y1 = y0 + effect
+    y = np.where(d == 1, y1, y0)
+    if anticipate:
+        y = y + anticipate * expand_s[state][:, None] * (YEARS == 2013)[None, :]
+    return {"y": y, "y0": y0, "expand": expand_s[state], "state": state, "expand_s": expand_s, "effect": effect}
+
+sim = world(2014, assign="levels")
+E, C = sim["expand"] == 1, sim["expand"] == 0
+pre, post = YEARS < 2014, YEARS >= 2014
+pd.Series({
+    "counties in expanding states": E.sum(),
+    "mean rate 2009-13, expanding states": sim["y"][E][:, pre].mean(),
+    "mean rate 2009-13, other states": sim["y"][C][:, pre].mean(),
+    "after 2014, expanding minus other": sim["y"][E][:, post].mean() - sim["y"][C][:, post].mean(),
+    "expanding states, after minus before": sim["y"][E][:, post].mean() - sim["y"][E][:, pre].mean(),
+    "true effect on expanding states": (sim["y"] - sim["y0"])[E][:, post].mean(),
+}).round(1).to_frame("value")
+```
+
+The argument `assign` decides which states expand. With `"coin"` it is
+chance. With `"levels"`, used here, states with lower death rates are more
+likely to expand, as in the real data. With `"trends"`, used later, states
+whose death rates are on a better path are more likely to expand. The
+simulated country reproduces the two wrong answers of the last section: the
+comparison across groups is far too favourable and the comparison over time
+has the wrong sign. The true effect is $-10$.
+
+```{python}
+#| label: fig-did-paths
+#| fig-cap: "The simulated country, with healthier states more likely to expand. Solid lines are observed mean death rates. The dashed line is the mean rate the expanding states would have had without expansion, which no data set contains."
+#| fig-alt: "Three lines from 2009 to 2019. An orange solid line for states that do not expand rises steadily. A blue solid line for expanding states lies well below it, rises in parallel until 2013, dips slightly in 2014 where it would otherwise have risen, and then rises in parallel again, about 10 lower. A blue dashed line continues the blue pre-2014 path after 2013, parallel to the orange line. A bracket in 2019 between the dashed and solid blue lines is labelled effect, minus 10."
+m = lambda a, rows: a[rows].mean(0)
+fig, ax = plt.subplots(figsize=(7, 3.5))
+ax.plot(YEARS, m(sim["y"], C), color=ORANGE, lw=2.2, marker="o", ms=4)
+ax.plot(YEARS, m(sim["y"], E), color=BLUE, lw=2.2, marker="o", ms=4)
+ax.plot(YEARS[4:], m(sim["y0"], E)[4:], color=BLUE, lw=1.6, ls="--")
+ax.axvline(2013.5, color=INK, lw=0.9)
+top, bottom = m(sim["y0"], E)[-1], m(sim["y"], E)[-1]
+ax.annotate("", xy=(2019.25, top), xytext=(2019.25, bottom), arrowprops=dict(arrowstyle="<->", color=INK, lw=1.1))
+ax.text(2019.4, (top + bottom) / 2, "effect,\n$-10$", fontsize=8.5, va="center")
+ax.text(2009, m(sim["y"], C)[0] + 7, "do not expand: observed", color=ORANGE, fontsize=9)
+ax.text(2011.3, m(sim["y"], E)[2] - 9, "expand: observed", color=BLUE, fontsize=9)
+ax.text(2016.2, m(sim["y0"], E)[7] + 9, "expand, had they not:\nnever observed", color=BLUE, fontsize=8.5, ha="right")
+ax.set_xlim(2008.6, 2020.6)
+ax.set_xticks(range(2009, 2020))
+ax.set_ylabel("deaths per 100,000")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-did-paths has the one line that matters and that is never seen: the
+dashed path of the expanding states without expansion. The effect is the gap
+between that path and the solid blue one. A study that had the dashed line
+would need no method at all.
+
+Compare this with the picture in @sec-regression-discontinuity. There, the
+two potential-outcome curves were each observed on one side of a cutoff, and
+the design read the effect off the single point where they met. Here the
+untreated path of the expanding states is observed for five years and then
+disappears. The design has to say where it went.
+
+### Whose effect
+
+The dashed line belongs to the states that expanded. DiD estimates what the
+expansion did *to them*, the **average treatment effect on the treated**
+(ATT) of @sec-potential-outcomes:
+
+$$
+\text{ATT} = E\big[\,Y_{\text{post}}(1) - Y_{\text{post}}(0) \mid D = 1\,\big].
+$$
+
+In words: among units that were treated, the average of the outcome after
+treatment minus what the outcome would have been at that date without it. It
+says nothing about what expansion would have done in Texas or Florida. In the
+simulation the effect is $-10$ everywhere and the distinction is invisible.
+In the real data the states that declined may well have differed in what
+expansion would have done for them, and the design is silent about that.
 
 ## What replaces randomization: parallel trends and no anticipation
 
+### Four means
+
+Collapse the simulated country to two groups and two periods, before and
+after.
+
+```{python}
+#| label: four-means
+cells = pd.DataFrame(
+    {"2009-13": [sim["y"][E][:, pre].mean(), sim["y"][C][:, pre].mean()],
+     "2014-19": [sim["y"][E][:, post].mean(), sim["y"][C][:, post].mean()]},
+    index=["expanding states", "other states"])
+cells["change"] = cells["2014-19"] - cells["2009-13"]
+cells.loc["difference"] = cells.loc["expanding states"] - cells.loc["other states"]
+cells.round(1)
+```
+
+Read the bottom right corner. The death rate rose in the expanding states and
+it rose by more in the others. The difference between the two changes, the
+difference in differences, is close to the true $-10$. Neither wrong answer
+of the first section has survived: the gap in levels between the groups
+cancels inside each row, and the rise that everyone shared cancels between
+the rows.
+
+Why should that work? Write the mean of the untreated outcome for group $g$
+in period $t$ as $E[Y_t(0) \mid D = g]$. The change we observe in the
+expanding states is
+
+$$
+\underbrace{E[Y_{\text{post}}(1) - Y_{\text{post}}(0) \mid D = 1]}_{\text{ATT}}
+\;+\; \underbrace{E[Y_{\text{post}}(0) - Y_{\text{pre}}(0) \mid D = 1]}_{\text{what would have happened anyway}} ,
+$$
+
+and the change we observe in the other states is only the second kind of
+term, for them. Subtracting,
+
+$$
+\text{DiD} \;=\; \text{ATT} \;+\;
+\Big( E[Y_{\text{post}}(0) - Y_{\text{pre}}(0) \mid D = 1] - E[Y_{\text{post}}(0) - Y_{\text{pre}}(0) \mid D = 0] \Big).
+$$
+
+In words: the difference in differences is the effect on the treated plus the
+difference between the two groups in how their untreated outcomes would have
+changed. This is the selection-bias decomposition of @sec-causal-questions,
+with changes in place of levels.
+
+### Parallel trends
+
+The **parallel trends assumption** says the bracket is zero:
+
+$$
+E[Y_{\text{post}}(0) - Y_{\text{pre}}(0) \mid D = 1] \;=\; E[Y_{\text{post}}(0) - Y_{\text{pre}}(0) \mid D = 0] .
+$$
+
+In words: without treatment, the average outcome of the treated group would
+have changed by as much as the average outcome of the comparison group did.
+The dashed line in @fig-did-paths is parallel to the orange one.
+
+It helps to say what the assumption does *not* require. It does not require
+the groups to be alike. In the simulation the expanding states have death
+rates far below the others, by construction, and the estimate is fine. Any
+difference between the groups that is constant over time is allowed, measured
+or not. This is what DiD offers in place of the adjustment methods of Part
+IV. Those had to measure every confounder. DiD allows unmeasured confounders,
+provided their effect on the outcome does not change over the study period.
+
+What it does require is a statement about a path that was never taken. It
+cannot be tested, for the same reason exchangeability could not: the data
+that would test it are the dashed line.
+
+::: {.callout-note title="Intuition"}
+A randomized experiment makes the two groups comparable in levels, so a
+difference in levels is the effect. DiD asks for less and gets less. It
+asks only that the groups be comparable in changes, and a difference in
+changes is the effect. An experiment gets comparability from the coin. DiD
+gets it from an argument about why two groups that differ would nonetheless
+have moved together.
+:::
+
+The figure below lets you break the assumption. It draws two groups and two
+periods, and you set three things: how far apart the groups start, how much
+more the treated group would have changed anyway, and the true effect.
+
+::: {.interactive}
+**Try it: what cancels and what does not.** The comparison group goes from
+420 to 426. Move the gap in levels first and watch the DiD estimate. Then
+move the difference in trends.
+
+```{ojs}
+//| echo: false
+viewof dd_gap = Inputs.range([-80, 80], {value: -50, step: 5, label: "Gap in levels, treated minus comparison"})
+viewof dd_trend = Inputs.range([-15, 15], {value: 0, step: 1, label: "Extra change the treated would have had anyway"})
+viewof dd_effect = Inputs.range([-20, 20], {value: -10, step: 1, label: "True effect on the treated"})
+```
+
+```{ojs}
+//| echo: false
+dd_pts = {
+  const c0 = 420, c1 = 426, t0 = 420 + dd_gap;
+  return {
+    c0, c1, t0,
+    t1: t0 + 6 + dd_trend + dd_effect,      // treated, observed after
+    truth: t0 + 6 + dd_trend,               // treated, untreated path (not observed)
+    assumed: t0 + 6                         // what parallel trends assumes
+  };
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 320,
+  marginLeft: 50,
+  marginRight: 150,
+  x: {domain: [-0.15, 1.15], ticks: [0, 1], tickFormat: d => (d === 0 ? "before" : "after"), label: null},
+  y: {domain: [320, 520], label: "Mean outcome"},
+  marks: [
+    Plot.line([[0, dd_pts.c0], [1, dd_pts.c1]], {stroke: ORANGE, strokeWidth: 2.5}),
+    Plot.line([[0, dd_pts.t0], [1, dd_pts.t1]], {stroke: BLUE, strokeWidth: 2.5}),
+    Plot.line([[0, dd_pts.t0], [1, dd_pts.assumed]], {stroke: BLUE, strokeDasharray: "5 4"}),
+    Plot.line([[0, dd_pts.t0], [1, dd_pts.truth]], {stroke: GREEN, strokeDasharray: "2 3", strokeWidth: 2}),
+    Plot.dot([[0, dd_pts.c0], [1, dd_pts.c1]], {fill: ORANGE, r: 5}),
+    Plot.dot([[0, dd_pts.t0], [1, dd_pts.t1]], {fill: BLUE, r: 5}),
+    Plot.text([[1, dd_pts.c1]], {text: () => "comparison", dx: 10, textAnchor: "start", fill: ORANGE}),
+    Plot.text([[1, dd_pts.t1]], {text: () => "treated, observed", dx: 10, textAnchor: "start", fill: BLUE, dy: dd_effect <= 0 ? 10 : -10}),
+    Plot.text([[1, dd_pts.assumed]], {text: () => "assumed without treatment", dx: 10, textAnchor: "start", fill: BLUE, dy: dd_effect <= 0 ? -10 : 10, fillOpacity: 0.7}),
+    Plot.text(dd_trend === 0 ? [] : [[1, dd_pts.truth]], {text: () => "true path without treatment", dx: 10, textAnchor: "start", fill: GREEN, dy: dd_trend > 0 ? -12 : 12})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>true effect</small><b>${dd_effect}</b></div>
+  <div><small>after: treated minus comparison</small><b>${dd_pts.t1 - dd_pts.c1}</b></div>
+  <div><small>treated: after minus before</small><b>${dd_pts.t1 - dd_pts.t0}</b></div>
+  <div><small>difference in differences</small><b>${(dd_pts.t1 - dd_pts.t0) - (dd_pts.c1 - dd_pts.c0)}</b></div>
+  <div><small>its error</small><b>${dd_trend}</b></div>
+</div>`
+```
+
+The blue dashed line is where DiD assumes the treated group would have
+ended: its starting point plus the change in the comparison group. The
+estimate is the distance from there to the observed blue point. Moving the
+gap in levels moves the first comparison and leaves DiD on the truth. Moving
+the difference in trends pulls the green dotted line, the true untreated
+path, away from the blue dashed one, and DiD is wrong by exactly that amount.
+:::
+
+### The scale decides which trends are parallel
+
+Parallel trends is a statement about differences, and so it depends on the
+scale of the outcome. Suppose that without expansion every state's death rate
+would have risen by 5 per cent. A state at 320 rises by 16 and a state at 370
+by 18.5. On the scale of deaths per 100,000 the paths are not parallel. On
+the logarithmic scale they are exactly parallel.
+
+```{python}
+#| label: fig-did-scale
+#| fig-cap: "Two groups whose untreated outcomes both grow by 5 per cent a year. In levels the higher group pulls away. In logarithms the two paths are parallel. Parallel trends can hold on one scale and fail on the other."
+#| fig-alt: "Two panels, each with two rising lines over six years. Left panel, rate per 100,000: an orange line from 370 to about 472 and a blue line from 320 to about 408, with the gap widening from 50 to about 64. Right panel, logarithm of the rate: the same two lines are straight and exactly parallel."
+yrs = np.arange(6)
+hi, lo = 370 * 1.05 ** yrs, 320 * 1.05 ** yrs
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3))
+for ax, f, label in [(axes[0], lambda v: v, "rate per 100,000"), (axes[1], np.log, "log of the rate")]:
+    ax.plot(yrs, f(hi), color=ORANGE, lw=2.2, marker="o", ms=4)
+    ax.plot(yrs, f(lo), color=BLUE, lw=2.2, marker="o", ms=4)
+    ax.set_ylabel(label)
+    ax.set_xlabel("year")
+axes[0].set_title(f"gap grows from {hi[0] - lo[0]:.0f} to {hi[-1] - lo[-1]:.0f}", fontsize=9.5, color=INK)
+axes[1].set_title("gap constant", fontsize=9.5, color=INK)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-did-scale makes the point that there is no such thing as parallel
+trends without a scale. If the groups start at different levels, as they
+nearly always do, then parallel in levels and parallel in logs cannot both
+hold unless nothing is changing. An analyst who reports whichever of the two
+gives the cleaner result has made a choice with consequences. The scale
+should be argued from the mechanism: would the common shock, here the opioid
+epidemic, have added the same number of deaths per 100,000 in every state, or
+multiplied every state's rate by the same factor?
+
+### No anticipation
+
+The second assumption concerns the period before. DiD uses the treated
+group's outcome before treatment as its untreated outcome. That is right only
+if treatment has not started to act yet. The **no-anticipation assumption**
+says that before the treatment date, the observed outcome of the treated
+group is its untreated outcome:
+
+$$
+Y_{\text{pre}} = Y_{\text{pre}}(0) \quad \text{for the treated group.}
+$$
+
+In words: nothing about the coming treatment changed outcomes before it
+arrived.
+
+It fails when people act on what they know is coming. Hospitals in expansion
+states may have changed how they treated uninsured patients in late 2013,
+once the date was certain. It also fails in a subtler way, when the outcome
+before treatment is *why* the unit was treated. Ashenfelter (1978) noticed
+that workers who enrol in training programmes have unusually low earnings in
+the year before they enrol. That is often what sends them there. Their
+earnings would have recovered anyway. Measured from the bottom of the dip,
+the recovery looks like an effect of training.
+
+```{python}
+#| label: fig-did-break
+#| fig-cap: "Two ways the assumptions fail, in the simulated country with a true effect of minus 10. Left: the expanding states were already on a better path, by 1.5 a year. Right: the death rate in the expanding states was pushed up by 8 in 2013, the last year before expansion. Dashed lines show the path that a comparison of 2013 with 2014 assumes."
+#| fig-alt: "Two panels showing the difference in mean death rates between expanding and other states by year, relative to 2013. Left panel: the points fall steadily from about plus 6 in 2009 to zero in 2013, then drop to about minus 11.8 in 2014 and keep falling to about minus 19 in 2019. Right panel: the points are near minus 8 from 2009 to 2012, zero in 2013, and near minus 18 from 2014 on. Each panel has a horizontal dashed line at zero after 2013 and a horizontal line at minus 10 labelled true effect."
+def gap_by_year(w):
+    d = w["y"][w["expand"] == 1].mean(0) - w["y"][w["expand"] == 0].mean(0)
+    return d - d[4]
+
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2), sharey=True)
+panels = [("on a better path already", [gap_by_year(world(s, drift=-1.5)) for s in range(200)]),
+          ("a bad last year before", [gap_by_year(world(s, anticipate=8.0)) for s in range(200)])]
+for ax, (title, gaps) in zip(axes, panels):
+    g = np.mean(gaps, axis=0)
+    ax.axhline(0, color=MUTED, lw=1, ls="--")
+    ax.axhline(-10, color=GREEN, lw=1.2)
+    ax.plot(YEARS, g, color=BLUE, lw=2, marker="o", ms=4)
+    ax.axvline(2013.5, color=INK, lw=0.9)
+    ax.set_title(title, fontsize=9.5, color=INK)
+    ax.set_xticks([2009, 2011, 2013, 2015, 2017, 2019])
+    print(f"{title}: 2014 gap {g[5]:.1f}, mean gap 2014-19 {g[5:].mean():.1f}")
+axes[0].text(2009, -11.5, "true effect", color=GREEN, fontsize=8.5, va="top")
+axes[0].set_ylabel("expanding minus other,\nrelative to 2013")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-did-break averages 200 simulated countries for each failure, so that
+the noise is gone and only the bias is left. On the left the expanding
+states' death rates were falling relative to the others before 2014, and
+simply went on doing so. The comparison of 2013 with 2014 is off by one
+year's worth of drift, and the error grows with every year added. On the
+right, a bad 2013 in the expanding states makes the starting point too high,
+and every later year is compared with it. The two panels differ in a way that
+will matter later: the first failure shows before 2014 as a slope, and the
+second shows as a single point out of line.
+
+### When would parallel trends be believable?
+
+The assumption is about the dashed line, so the defence has to be an argument
+and not a statistic. Three kinds of argument carry weight.
+
+*What decided treatment.* Parallel trends is most credible when the reason
+for treatment is unrelated to where the outcome was heading. A state that
+expanded Medicaid because of who won the 2010 election for governor is a
+better case than one that expanded because its hospitals were failing.
+
+*What else changed.* Anything that hit the treated group at the treatment
+date, and not the comparison group, is attributed to the treatment. DiD
+cannot separate two policies that arrive together. The Affordable Care Act
+opened subsidized insurance exchanges in January 2014 as well, in every
+state. That is harmless, because both groups got it. A state law passed in
+the same month in expansion states only would not be.
+
+*How the groups moved before.* If the two groups tracked each other for years
+before the treatment, it is more plausible that they would have gone on doing
+so. This is evidence, and it is the only one of the three that can be
+plotted, which is why it gets so much attention. It is evidence about the
+past. A later section takes up how much it is worth.
+
 ## Doing it by hand: the 2x2 table of means
+
+### Four means from the county file
+
+The simplest version uses two years: 2013, the last before the expansion,
+and 2014, the first after.
+
+```{python}
+#| label: by-hand
+two = med[med.year.isin([2013, 2014])]
+cells = two.groupby(["expand", "year"]).apply(wmean).unstack()
+cells.index = ["did not expand", "expanded in 2014"]
+cells["change"] = cells[2014] - cells[2013]
+did_hand = cells.loc["expanded in 2014", "change"] - cells.loc["did not expand", "change"]
+print(cells.round(2))
+print(f"\ndifference in differences: {did_hand:.3f}")
+
+plain = two.groupby(["expand", "year"]).rate.mean().unstack()
+print(f"without population weights: {(plain.loc[1, 2014] - plain.loc[1, 2013]) - (plain.loc[0, 2014] - plain.loc[0, 2013]):.3f}")
+```
+
+Between 2013 and 2014 the death rate rose by 3.74 per 100,000 in the
+expansion states and by 6.30 in the others. The difference in differences is
+$-2.56$: the death rate in expansion states rose by 2.56 per 100,000 less
+than parallel trends predicts. This is the estimate in the fourth column of
+Table 5 of Baker and co-authors.
+
+The last line is a caution. Without the population weights the estimate is
+$+0.12$. Nothing is wrong with either number. The weighted one is about the
+average adult and the unweighted one about the average county, and most
+counties are small and rural. They are different estimands, in the sense of
+@sec-potential-outcomes, and the choice between them should be made before
+looking at which is larger.
+
+```{python}
+#| label: fig-did-2x2
+#| fig-cap: "The 2x2 comparison for Medicaid expansion, 2013 to 2014. The dashed line gives the expansion states the change observed in the other states. The estimate is the distance from its end to the observed 2014 mean."
+#| fig-alt: "Two panels sharing a time axis with 2013 and 2014. Upper panel: an orange line for states that did not expand rises from 376.4 to 382.7. Lower panel: a blue solid line for expansion states rises from 322.7 to 326.5, and a blue dashed line rises from 322.7 to 329.0. A bracket at 2014 between 329.0 and 326.5 is labelled DiD, minus 2.56."
+c0, c1 = cells.loc["did not expand", [2013, 2014]]
+t0, t1 = cells.loc["expanded in 2014", [2013, 2014]]
+fig, (a1, a2) = plt.subplots(2, 1, figsize=(6.2, 4.2), sharex=True)
+a1.plot([2013, 2014], [c0, c1], color=ORANGE, lw=2.2, marker="o")
+a1.text(2013.02, c0 + 2.2, f"{c0:.1f}", color=ORANGE, fontsize=9)
+a1.text(2013.98, c1 + 1.2, f"{c1:.1f}", color=ORANGE, fontsize=9, ha="right")
+a1.text(2013.5, c0 - 1.5, f"did not expand: change {c1 - c0:+.2f}", color=ORANGE, fontsize=9, ha="center")
+a1.set_ylim(c0 - 4, c1 + 5)
+a2.plot([2013, 2014], [t0, t1], color=BLUE, lw=2.2, marker="o")
+a2.plot([2013, 2014], [t0, t0 + c1 - c0], color=BLUE, lw=1.5, ls="--")
+a2.text(2013.02, t0 + 2.2, f"{t0:.1f}", color=BLUE, fontsize=9)
+a2.text(2013.5, t0 - 1.5, f"expanded: change {t1 - t0:+.2f}", color=BLUE, fontsize=9, ha="center")
+a2.annotate("", xy=(2014.04, t0 + c1 - c0), xytext=(2014.04, t1), arrowprops=dict(arrowstyle="<->", color=INK, lw=1.1))
+a2.text(2014.07, (t1 + t0 + c1 - c0) / 2, f"DiD\n{did_hand:.2f}", fontsize=9, va="center")
+a2.set_ylim(t0 - 4, t0 + c1 - c0 + 5)
+a2.set_xticks([2013, 2014])
+a2.set_xlim(2012.9, 2014.3)
+for a in (a1, a2):
+    a.set_ylabel("deaths per 100,000")
+fig.tight_layout()
+plt.show()
+```
+
+### The same number from a regression
+
+Four means are the fitted values of a regression with four coefficients.
+Regress the outcome on a dummy for the expanding group, a dummy for the later
+period, and their product:
+
+$$
+Y_{it} = \alpha + \beta\,\text{expand}_i + \gamma\,\text{post}_t + \tau\,(\text{expand}_i \times \text{post}_t) + \varepsilon_{it} .
+$$
+
+In words: $\alpha$ is the comparison group's mean before, $\beta$ the gap
+between the groups before, $\gamma$ the change in the comparison group, and
+$\tau$ the extra change in the expanding group. The coefficient on the
+product is the difference in differences.
+
+```{python}
+#| label: regression
+def wls(X, y, w):
+    Xw = X * w[:, None]
+    return np.linalg.solve(Xw.T @ X, Xw.T @ y)
+
+y, w = two.rate.to_numpy(), two.set_wt.to_numpy()
+X = np.column_stack([np.ones(len(two)), two.expand, two.post, two.expand * two.post])
+coef = wls(X, y, w)
+print(pd.Series(coef, index=["constant", "expand", "post", "expand x post"]).round(3).to_string())
+
+wide = two.pivot(index="county_code", columns="year", values="rate")
+change = (wide[2014] - wide[2013]).to_numpy()
+first = two[two.year == 2013].set_index("county_code").loc[wide.index]
+Xd = np.column_stack([np.ones(len(first)), first.expand])
+print(f"\nregression of each county's change on expand: {wls(Xd, change, first.set_wt.to_numpy())[1]:.3f}")
+```
+
+The four coefficients are the table: 376.40 is the comparison mean in 2013,
+$-53.68$ the gap between the groups that year, 6.30 the change in the
+comparison group, and $-2.56$ the estimate. The second computation gets the
+same number another way. Subtract each county's 2013 rate from its 2014 rate
+and compare the average change across the two groups. This form shows what
+the design does with fixed differences between counties: each county is
+compared with itself first, so anything constant about it has gone before
+the groups are compared.
+
+With more than two periods the same regression is written with a dummy for
+every unit and every period, the two-way fixed effects regression of
+@sec-panel-data:
+
+$$
+Y_{it} = \alpha_i + \lambda_t + \tau D_{it} + \varepsilon_{it},
+$$
+
+where $D_{it}$ is 1 for expansion counties from 2014 on. When every treated
+unit starts treatment at the same date, as here, its $\tau$ is the mean
+change from all the years before to all the years after, in one group minus
+the other. When units start at different dates this regression can go badly
+wrong, and @sec-staggered-did is about that.
+
+### The standard error: how many independent things are there?
+
+The table has 4,400 county-years behind it, and it is tempting to compute a
+standard error as if they were 4,400 independent draws. They are not, in two
+ways that push in opposite directions.
+
+```{python}
+#| label: three-se
+for label, kw in [("default (robust, no clustering)", {}),
+                  ("clustered by county", {"cluster": "county_code"}),
+                  ("clustered by state", {"cluster": "state"})]:
+    r = sp.did_2x2(two, y="rate", treat="expand", time="post", weights="set_wt", **kw)
+    print(f"{label:34s} estimate {r.estimate:.3f}   standard error {r.se:6.3f}")
+```
+
+The estimate never changes and the standard error goes from 16.5 to 1.5 to
+2.0. The first is far too large. A county in 2013 and the same county in 2014
+are nearly the same observation, and the DiD estimate is built from their
+difference, in which the county's level cancels. A standard error that treats
+the two rows as unrelated keeps all the variation between counties in its
+noise. Clustering by county recognizes the pair and the standard error falls
+by a factor of eleven.
+
+The second step goes the other way. Medicaid was expanded by states. Counties
+in the same state share its economy, its hospitals and its other policies, so
+their changes move together. The trial in the table above randomizes 39
+states, and @sec-cluster-block-power showed that in such a trial the number
+of clusters, not the number of people in them, sets the precision. Clustering
+by state raises the standard error by a third.
+
+How much this matters depends on how long the panel is. With several years on
+each side, anything persistent that hits a state, such as a plant closure or
+an epidemic that arrives early, shows up in many of its rows.
+Bertrand, Duflo and Mullainathan (2004) made the point by assigning laws that
+did not exist to states at random and counting how often a regression found
+an effect. We do the same in the simulated country, with the true effect set
+to zero. The function `twfe` computes the two-way fixed effects estimate on
+the full eleven years and three standard errors for it.
+
+```{python}
+#| label: placebo
+def twfe(y, expand, state, years=YEARS, first=2014):
+    """TWFE estimate on a balanced panel with one adoption date, and three standard errors."""
+    post = (years >= first).astype(float)
+    d = expand[:, None] * post[None, :]
+    dd = d - d.mean(1, keepdims=True) - d.mean(0, keepdims=True) + d.mean()
+    yy = y - y.mean(1, keepdims=True) - y.mean(0, keepdims=True) + y.mean()
+    sdd = (dd ** 2).sum()
+    b = (dd * yy).sum() / sdd
+    e = yy - b * dd
+    n, T = y.shape
+    se_iid = np.sqrt((e ** 2).sum() / (n * T - n - T) / sdd)
+    score_c = (dd * e).sum(1)
+    se_county = np.sqrt((score_c ** 2).sum()) / sdd
+    score_s = np.bincount(state, weights=score_c)
+    G = len(score_s)
+    se_state = np.sqrt(G / (G - 1) * (score_s ** 2).sum()) / sdd
+    return b, se_iid, se_county, se_state
+
+runs = np.array([twfe(w["y"], w["expand"], w["state"])
+                 for w in (world(s, "coin", effect=0.0) for s in range(1000))])
+placebo = pd.DataFrame({
+    "mean standard error": runs[:, 1:].mean(0),
+    "share of runs with |t| > 1.96": (np.abs(runs[:, [0]] / runs[:, 1:]) > 1.96).mean(0),
+}, index=["default", "clustered by county", "clustered by state"])
+print(f"standard deviation of the 1,000 estimates: {runs[:, 0].std():.2f}")
+placebo.round(3)
+```
+
+```{python}
+#| label: fig-did-placebo
+#| fig-cap: "One thousand simulated countries in which expansion does nothing. Each panel is the histogram of t-statistics from the same two-way fixed effects estimates, with a different standard error. Shaded bars are results that would be reported as significant at the 5 per cent level."
+#| fig-alt: "Three histograms of t-statistics on a common axis from minus 8 to 8, with vertical lines at minus 1.96 and 1.96. With the default standard error the histogram is wide, and 39 per cent of its area lies outside the lines. Clustered by county it is nearly as wide, with 35 per cent outside. Clustered by state it is close to a standard normal curve, with 7 per cent outside."
+fig, axes = plt.subplots(1, 3, figsize=(7.6, 2.7), sharey=True)
+bins = np.linspace(-8, 8, 41)
+for ax, k, label in zip(axes, [1, 2, 3], placebo.index):
+    t = np.clip(runs[:, 0] / runs[:, k], -7.9, 7.9)
+    ax.hist(t[np.abs(t) <= 1.96], bins=bins, color=MUTED, alpha=0.55)
+    ax.hist(t[np.abs(t) > 1.96], bins=bins, color=ORANGE)
+    for v in (-1.96, 1.96):
+        ax.axvline(v, color=INK, lw=0.8)
+    ax.set_title(f"{label}\n{(np.abs(t) > 1.96).mean():.0%} significant", fontsize=9.5, color=INK)
+    ax.set_xlabel("t-statistic")
+axes[0].set_ylabel("simulated countries")
+fig.tight_layout()
+plt.show()
+```
+
+The estimates are unbiased in every panel of @fig-did-placebo: they are the
+same estimates. What differs is the yardstick. Across the 1,000 countries the
+estimate has a standard deviation of 2.5. The default standard error says
+1.1 and the one clustered by county says 1.2. With either, an expansion that
+does nothing is declared significant in more than a third of countries.
+Clustered by state the standard error averages 2.4 and the rejection rate is
+7 per cent. That is still above 5, because 40 clusters is not many, and with
+fewer the wild cluster bootstrap of @sec-cluster-block-power is the usual
+repair (`vce="wild"` in `sp.did_2x2`).
+
+The rule is the one from experiments. Cluster at the level at which treatment
+was assigned. @sec-panel-data runs the same exercise on a real panel and
+gives more detail.
+
+### One estimate per year: the event study
+
+Two years out of eleven is a thin use of the file. The comparison of 2013
+with 2014 can be repeated for every year, always against 2013:
+
+$$
+\hat\tau_t = \big(\bar Y_{1,t} - \bar Y_{1,2013}\big) - \big(\bar Y_{0,t} - \bar Y_{0,2013}\big), \qquad t = 2009, \dots, 2019 .
+$$
+
+In words: for each year, how much further the expansion states are from their
+own 2013 level than the other states are from theirs. This set of estimates
+is an **event study**. For 2014 and later, $\hat\tau_t$ estimates the effect
+$t - 2013$ years on. For 2012 and earlier there is no effect to estimate.
+Those coefficients compare changes over a period when neither group was
+treated, and under parallel trends and no anticipation they should be zero.
+
+```{python}
+#| label: event-by-hand
+def event_study(y, expand, state, w=None):
+    """Event-study estimates relative to 2013 from state means, with a covariance clustered by state."""
+    w = np.ones(len(expand)) if w is None else w
+    groups = np.unique(state)
+    ys = np.vstack([np.average(y[state == s], axis=0, weights=w[state == s]) for s in groups])
+    ws = np.array([w[state == s].sum() for s in groups])
+    ex = np.array([expand[state == s][0] for s in groups])
+    ch = np.delete(ys - ys[:, [4]], 4, axis=1)                    # change from 2013: ten columns
+    coef, V = np.zeros(10), np.zeros((10, 10))
+    for g, sign in [(1, 1), (0, -1)]:
+        a, share = ch[ex == g], ws[ex == g] / ws[ex == g].sum()
+        mean_g = share @ a
+        coef += sign * mean_g
+        dev = (a - mean_g) * share[:, None]
+        V += dev.T @ dev * len(a) / (len(a) - 1)
+    return coef, V, len(groups)
+
+Y = med.pivot(index="county_code", columns="year", values="rate")
+info = med[med.year == 2013].set_index("county_code").loc[Y.index]
+state_code = info.state.astype("category").cat.codes.to_numpy()
+es_coef, es_V, G = event_study(Y.to_numpy(), info.expand.to_numpy(), state_code, info.set_wt.to_numpy())
+es = pd.DataFrame({"estimate": es_coef, "standard error": np.sqrt(np.diag(es_V))},
+                  index=pd.Index(np.delete(YEARS, 4), name="year"))
+es["t"] = es.estimate / es["standard error"]
+es.round(2).T
+```
+
+```{python}
+#| label: fig-did-event
+#| fig-cap: "Event study for Medicaid expansion: the difference between expansion states and other states in the change in the death rate since 2013, with 95 per cent intervals from standard errors clustered by state. The 2014 point is the 2x2 estimate."
+#| fig-alt: "Eleven points from 2009 to 2019 with vertical interval bars, around a horizontal line at zero. The pre-2014 points are at about 4.1, minus 0.5, 2.8 and 2.8, with 2013 fixed at zero. The 2014 point is at minus 2.6 and the later points lie between minus 1.7 and plus 1.8. The intervals are about plus or minus 4 near 2013 and widen to about plus or minus 15 by 2017. Every interval includes zero."
+fig, ax = plt.subplots(figsize=(7, 3.4))
+yrs = es.index.to_numpy()
+ax.axhline(0, color=MUTED, lw=1)
+ax.axvline(2013.5, color=INK, lw=0.9)
+ax.errorbar(yrs, es.estimate, yerr=1.96 * es["standard error"], fmt="o", color=BLUE, ecolor=BLUE, elinewidth=1.3, capsize=3, ms=5)
+ax.plot([2013], [0], "o", color=INK, ms=5)
+ax.text(2013, 1.2, "reference\nyear", fontsize=8, ha="center", color=INK)
+ax.set_xticks(range(2009, 2020))
+ax.set_ylabel("difference in change since 2013,\ndeaths per 100,000")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-did-event is the figure a DiD paper is expected to show. To the right of
+the line are the effects by year: $-2.6$ in 2014, $-1.7$ in 2015, and then
+estimates on both sides of zero with intervals that widen to about $\pm 15$.
+The further from 2013, the more the states have drifted apart for reasons of
+their own, and the less the comparison can say. The honest summary of the
+right half is that the file is consistent with a reduction of a few deaths
+per 100,000, with no effect, and with a small increase.
+
+To the left are the four estimates that should be zero. They are 4.1, $-0.5$,
+2.8 and 2.8. None is more than 1.5 standard errors from zero. We come back
+to them, because whether "none is individually significant" is the right
+reading of those four points is the subject of a later section.
+
+### How large an effect could this design see?
+
+Before leaving the hand calculations, one piece of arithmetic that should be
+done before any DiD and usually is not. The standard error of the 2x2
+estimate is about 2 deaths per 100,000, so the design can reliably detect an
+effect of about 2.8 standard errors, by the rule of @sec-cluster-block-power:
+5.6 per 100,000, or 1.7 per cent of the death rate in expansion states.
+
+Is that a plausible size? The expansion raised insurance coverage among
+adults aged 20 to 64 in expansion states by a few percentage points relative
+to the others. Take 5 points as a generous round figure. If the whole effect
+on mortality runs through the newly insured, a fall of 5.6 per 100,000
+adults means a fall of $5.6 / 0.05 = 112$ per 100,000 newly insured, which
+is about a third of the death rate of 323. Insurance would have to cut
+mortality among those who gained it by a third within a year. The randomized
+Oregon experiment and other studies make effects of that size hard to
+believe. The design is underpowered for effects of a credible size, and the
+wide intervals in @fig-did-event say the same thing. A null result here is
+not evidence that insurance does nothing. Studies that found mortality
+effects of Medicaid expansion did it by linking death records to individuals
+who were likely to be eligible, which is a different outcome row in the
+protocol.
+
+`sp.power_did` does this calculation for a design that has not been run yet.
+It takes the number of units, the number of periods before and after, the
+standard deviation of the outcome and its correlation from one period to the
+next.
+
+```{python}
+#| label: power
+by_state = (med.groupby(["state", "year"]).apply(wmean).unstack())
+resid = by_state.sub(by_state.mean(1), axis=0).sub(by_state.mean(0), axis=1) + by_state.to_numpy().mean()
+sigma = resid.to_numpy().std()
+rho = np.corrcoef(resid.to_numpy()[:, :-1].ravel(), resid.to_numpy()[:, 1:].ravel())[0, 1]
+print(f"state-year residual: standard deviation {sigma:.1f}, correlation with the year before {rho:.2f}")
+for effect in (-2.5, -5.0, -10.0):
+    p = sp.power_did(n=39, effect_size=effect, n_periods=2, n_treated_periods=1, rho=rho, sigma=sigma,
+                     prop_treat=22 / 39)
+    print(f"true effect {effect:6.1f}: power {p.power:.2f}")
+```
+
+This calculation gives every state the same weight, so it is somewhat more
+pessimistic than the population-weighted estimate, in which large states
+count for more and are less noisy. The message is the same. With 39 states,
+an effect the size of the point estimate would be detected about one time
+in seven, and it takes an effect four times as large to be detected
+reliably.
 
 ## In StatsPAI and in Stata: sp.did and sp.event_study; didregress
 
+### The 2x2
+
+`sp.did_2x2` runs the interaction regression. `sp.did` is the general entry
+point for DiD designs, and it is used further down, where covariates come
+in. Stata has had `didregress` and `xtdidregress` since version 17.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-did
+did = sp.did_2x2(two, y="rate", treat="expand", time="post", weights="set_wt", cluster="state")
+print(did.summary())
+```
+
+## Stata
+
+The file `medicaid23.dta` holds the columns used here, written with
+`med.assign(treated=med.expand * med.post, state_id=...).to_stata(...)`.
+`didregress` takes the outcome and the treatment indicator in two sets of
+parentheses. The treatment indicator is `expand × post`: 1 in the periods a
+group is treated, not a group dummy.
+
+```stata
+use medicaid23, clear
+keep if inlist(year, 2013, 2014)
+didregress (rate) (treated) [aweight=set_wt], group(state_id) time(year)
+```
+
+```text
+Treatment and time information
+
+Time variable: year
+Control:       treated = 0
+Treatment:     treated = 1
+-----------------------------------
+             |   Control  Treatment
+-------------+---------------------
+Group        |
+    state_id |        17         22
+-------------+---------------------
+Time         |
+     Minimum |      2013       2014
+     Maximum |      2013       2014
+-----------------------------------
+
+Difference-in-differences regression                     Number of obs = 4,400
+Data type: Repeated cross-sectional
+
+                              (Std. err. adjusted for 39 clusters in state_id)
+------------------------------------------------------------------------------
+             |               Robust
+        rate | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+ATET         |
+     treated |
+   (1 vs 0)  |  -2.562875   1.989285    -1.29   0.205    -6.589972    1.464223
+------------------------------------------------------------------------------
+Note: ATET estimate adjusted for group effects and time effects.
+```
+
+:::
+
+Both give $-2.5629$, the number from the table of means. The standard errors
+are 1.981 and 1.989. The estimates are identical and the clustered variance
+is the same sum; the two programs scale it by different small-sample
+factors. `didregress` fits an effect for each of the 39 states and counts
+them when it corrects for degrees of freedom. `sp.feols` with state and year
+effects fits the same model and, like `reghdfe`, does not count effects that
+are nested in the clusters. Putting the factor back gives Stata's figure.
+
+```{python}
+#| label: sp-feols-2x2
+fe2 = sp.feols("rate ~ treated | state + year", data=two.assign(treated=two.expand * two.post),
+               weights="set_wt", vcov={"CRV1": "state"})
+n_obs, n_states = len(two), two.state.nunique()
+se_fe = fe2.std_errors["treated"]
+print(f"sp.feols: estimate {fe2.params['treated']:.6f}, standard error {se_fe:.6f}")
+print(f"times sqrt((N - 1) / (N - {n_states})): {se_fe * np.sqrt((n_obs - 1) / (n_obs - n_states)):.6f}")
+```
+
+A difference of 0.4 per cent in a standard error changes nothing here. It is
+worth knowing where it comes from, because the same convention produces
+larger gaps when there are many fixed effects and few observations in each.
+
+The 95 per cent interval runs from $-6.6$ to $+1.5$ deaths per 100,000. It
+includes zero, and it includes reductions twice the size of the point
+estimate.
+
+### All eleven years
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-twfe
+med["treated"] = med.expand * med.post
+fe = sp.feols("rate ~ treated | county_code + year", data=med, weights="set_wt", vcov={"CRV1": "state"})
+print(fe.summary())
+```
+
+## Stata
+
+```stata
+use medicaid23, clear
+xtset county_code year
+xtdidregress (rate) (treated) [aweight=set_wt], group(state_id) time(year)
+```
+
+```text
+Difference-in-differences regression                    Number of obs = 24,200
+Data type: Longitudinal
+
+                              (Std. err. adjusted for 39 clusters in state_id)
+------------------------------------------------------------------------------
+             |               Robust
+        rate | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+ATET         |
+     treated |
+   (1 vs 0)  |  -2.535779   6.757174    -0.38   0.710    -16.21496     11.1434
+------------------------------------------------------------------------------
+Note: ATET estimate adjusted for panel effects and time effects.
+```
+
+:::
+
+The two programs agree to the last digit shown: $-2.5358$ with a standard
+error of 6.757. Using all eleven years has left the point estimate almost
+where it was and more than tripled the standard error. More data gave a less
+precise answer. The reason is in @fig-did-event. The estimate is now the
+average of 2014 to 2019 measured from the average of 2009 to 2013, and the
+later years are the ones in which states had drifted furthest apart.
+Averaging in comparisons over long gaps brings in more noise than it averages
+away. A DiD is most precise close to the date of treatment.
+
+### The event study
+
+`sp.event_study` fits the regression with a dummy for each year relative to
+treatment. It wants a column giving each unit's first treated period, missing
+for units never treated.
+
+```{python}
+#| label: sp-event
+med["first_year"] = np.where(med.expand == 1, 2014.0, np.nan)
+ev = sp.event_study(med, y="rate", treat_time="first_year", time="year", unit="county_code",
+                    window=(-5, 5), cluster="state", weights="set_wt")
+table = ev.model_info["event_study"]
+table[["relative_time", "att", "se", "ci_lower", "ci_upper"]].round(2).T
+```
+
+The estimates are those of the hand calculation. The standard errors are a
+few per cent smaller than ours, 1.98 against 2.00 for 2014, because the hand
+version works from 39 state means and the regression from county rows with
+a different small-sample factor. Relative time $-1$ is 2013, the reference
+year. Stata's `xtdidregress` does not print these coefficients, but it tests
+them, which is where the next section begins.
+
+### Adding covariates
+
+Parallel trends may be more believable among counties that are alike. Poorer
+counties, or counties with higher unemployment, may have been on a different
+mortality path whatever their state did about Medicaid. **Conditional
+parallel trends** assumes that the untreated paths are parallel among
+counties with the same values of covariates measured before treatment. The
+estimators are the ones of Part IV, applied to changes: a regression of the
+change on covariates (@sec-outcome-regression), weights from a propensity
+score for being in an expansion state (@sec-propensity-score), or both at
+once (@sec-doubly-robust).
+
+```{python}
+#| label: sp-covariates
+X = ["perc_female", "perc_white", "perc_hispanic", "unemp_rate", "poverty_rate", "median_income"]
+base = two[two.year == 2013].set_index("county_code")[X]
+two13 = two.drop(columns=X).join(base, on="county_code")           # covariates held at their 2013 values
+rows = {}
+for name, est in [("outcome regression", "reg"), ("inverse probability weights", "ipw"), ("doubly robust", "dr")]:
+    r = sp.did(two13, y="rate", treat="expand", time="post", id="county_code", covariates=X,
+               weights="set_wt", cluster="state", estimator=est)
+    rows[name] = {"estimate": r.estimate, "standard error": r.se}
+pd.DataFrame(rows).T.round(2)
+```
+
+With six county characteristics from 2013 the doubly robust estimate is
+$-3.76$, the figure in Table 7 of Baker and co-authors, with a standard error
+of 2.4. The three estimators agree with one another to within a fraction of
+a standard error and with the unadjusted $-2.56$ to within one.
+
+Two cautions. The covariates are fixed at their 2013 values on purpose. A
+covariate measured after the expansion, such as the 2014 poverty rate, may
+have been changed by the expansion, and adjusting for it is the bad-control
+problem of @sec-bias. And a time-varying covariate added to the two-way fixed
+effects regression does not estimate the same thing as the estimators above.
+It gives $-1.37$ in the authors' Table 5, and the difference comes from the
+regression's own assumptions about how covariates enter, not from the data.
+
 ## Asking the agent, and where agents go wrong: treating a passed pre-trend test as proof
+
+Ask an agent for a difference-in-differences analysis and it will, if it is
+any good, check the trends before treatment. Then it will write a sentence
+like this one: "The pre-trend test does not reject (p = 0.68), which supports
+the parallel trends assumption." The sentence is in thousands of published
+papers. This section is about what it is worth.
+
+### Two tests, one file, two verdicts
+
+Stata offers two tests after `xtdidregress`.
+
+```stata
+estat ptrends
+estat granger
+```
+
+```text
+Parallel-trends test (pretreatment time period)
+H0: Linear trends are parallel
+
+F(1, 38) =   0.17
+Prob > F = 0.6794
+
+Granger causality test
+H0: No effect in anticipation of treatment
+
+F(4, 38) =   3.79
+Prob > F = 0.0108
+```
+
+The first passes comfortably. The second rejects at the 5 per cent level.
+They are run on the same eleven years of the same file. `sp.pretrends_test`
+on the event study gives the second.
+
+```{python}
+#| label: pretest-real
+pt = sp.pretrends_test(ev)
+print(f"{pt['stat_label']} = {pt['statistic']:.2f}, p = {pt['pvalue']:.4f}")
+
+pre_years = np.array([-4.0, -3.0, -2.0, -1.0, 0.0])               # 2009 to 2013; 2013 is the reference
+pre_coef = np.append(es_coef[:4], 0.0)
+slope = np.polyfit(pre_years, pre_coef, 1)[0]
+print(f"slope of a line through the five pre-period points: {slope:.2f} per year")
+```
+
+Neither test is wrong. They ask different questions. `estat ptrends` fits one
+straight line through the pre-period for each group and asks whether the two
+slopes differ. The line through the pre-period points of @fig-did-event has a
+slope of about $-0.5$ a year, which is small next to its noise. `estat
+granger` asks whether the four pre-period coefficients are jointly zero,
+without requiring them to lie on a line. They do not lie on a line: 4.1,
+$-0.5$, 2.8, 2.8, then 0. Three of four are positive and two are 1.4 standard
+errors up, and because the estimates for neighbouring years are strongly
+correlated the joint test finds that pattern unlikely under the null.
+
+An agent that runs the first test reports that the assumption is supported.
+An agent that runs the second reports that it is violated. An agent told to
+"check pre-trends" picks one, and what the user reads depends on which. So
+the first lesson is practical: a report must say which test was run, and show
+the plot.
+
+The second lesson is that neither verdict settles the matter. A rejection
+with 39 clusters deserves some caution, for the reason given earlier: tests
+based on few clusters reject too often. And a pass, as the next subsection
+shows, can sit on top of a badly biased estimate.
+
+### What a passed test is worth
+
+Go back to the simulated country, where the truth is known, and give the
+expanding states a death rate that falls by 1 per 100,000 a year relative to
+the others, expansion or no expansion. This is the left panel of
+@fig-did-break with a gentler slope. Parallel trends is false. The true
+effect is still $-10$. We draw 1,000 such countries, run the joint pre-trend
+test in each, and keep the two-way fixed effects estimate.
+
+```{python}
+#| label: pretest-sim
+def pretest(coef, V, G, k=4):
+    """Joint test that the first k (pre-period) event-study coefficients are zero."""
+    wald = coef[:k] @ np.linalg.solve(V[:k, :k], coef[:k])
+    f = wald * (G - 1 - k) / ((G - 2) * k)                        # Hotelling's scaling
+    return stats.f.sf(f, k, G - 1 - k)
+
+def one_country(seed, drift):
+    w = world(seed, "coin", drift=drift)
+    coef, V, G = event_study(w["y"], w["expand"], w["state"])
+    b, _, _, se = twfe(w["y"], w["expand"], w["state"])
+    return pretest(coef, V, G), b, se
+
+rows = []
+for drift in (0.0, -0.5, -1.0, -1.5, -2.0):
+    out = np.array([one_country(5000 + s, drift) for s in range(1000)])
+    passed = out[:, 0] > 0.05
+    covers = np.abs(out[:, 1] + 10) < stats.t.ppf(0.975, 39) * out[:, 2]
+    rows.append({"drift per year": drift, "test passes": passed.mean(),
+                 "mean estimate, all": out[:, 1].mean(), "mean estimate, passed": out[passed, 1].mean(),
+                 "interval covers -10, passed": covers[passed].mean()})
+    if drift == -1.0:
+        kept = out
+pass_table = pd.DataFrame(rows).set_index("drift per year")
+pass_table.round(3)
+```
+
+Read the row for a drift of $-1$. The test passes in 86 per cent of
+countries. In those countries the average estimate is $-15.4$, half as large
+again as the truth, and the 95 per cent interval contains the truth 42 per
+cent of the time. The test was run, it passed, and the estimate is wrong by
+more than two of its own standard errors.
+
+```{python}
+#| label: fig-did-pretest
+#| fig-cap: "One thousand simulated countries in which the expanding states' death rates drift down by 1 a year relative to the others whatever happens. The true effect is minus 10. Blue: estimates from countries where the joint pre-trend test did not reject at 5 per cent. Orange: countries where it did."
+#| fig-alt: "A stacked histogram of two-way fixed effects estimates from about minus 23 to minus 8. Most of the mass, in blue, is centred near minus 15.4. A smaller orange portion, the 14 per cent of countries where the test rejected, is centred slightly lower, near minus 16.7. A vertical green line marks the true effect at minus 10, in the right tail of the histogram."
+passed = kept[:, 0] > 0.05
+fig, ax = plt.subplots(figsize=(7, 3.2))
+bins = np.linspace(-24, -6, 37)
+ax.hist([kept[passed, 1], kept[~passed, 1]], bins=bins, stacked=True, color=[BLUE, ORANGE],
+        label=[f"test passed ({passed.mean():.0%})", f"test rejected ({1 - passed.mean():.0%})"])
+ax.axvline(-10, color=GREEN, lw=2)
+ax.text(-9.8, ax.get_ylim()[1] * 0.92, "true effect", color=GREEN, fontsize=9)
+ax.set_xlabel("two-way fixed effects estimate")
+ax.set_ylabel("simulated countries")
+ax.legend(frameon=False, fontsize=9, loc="upper left")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-did-pretest shows that the test hardly sorts the countries at all. The
+ones it passes and the ones it rejects have nearly the same estimates, and
+both are centred far from the truth. Two things are going on, and Roth
+(2022) set out both.
+
+The first is power. A drift of 1 a year puts the pre-period coefficients at
+4, 3, 2 and 1, and their standard errors are about 3. A test cannot see that.
+But five and a half years separate the middle of the pre-period from the
+middle of the post-period, so the same drift puts 5.5 into the estimate. The
+violation is too small to detect and large enough to matter. This is the
+usual situation and not a contrived one: the pre-period is short, the
+pre-period coefficients are noisy, and the bias accumulates over a longer
+span than the one being tested.
+
+The second is selection. Among countries with this drift, the ones that pass
+are those in which noise happened to flatten the pre-period points. Analyses
+that survive the test are a selected sample, and their estimates are not
+centred where the full set is.
+
+`sp.pretrends_power` computes the first of these for a fitted event study. It
+answers: if the true violation were a line with this slope, how often would
+the test notice?
+
+```{python}
+#| label: pretrends-power
+for s in (0.5, 1.0, 2.0):
+    pw = sp.pretrends_power(ev, slope=s)
+    print(f"true drift of {s:.1f} a year: individual tests reject with probability {pw['power']:.2f}, "
+          f"joint test {pw['power_joint']:.2f}")
+```
+
+On the Medicaid file a drift of 1 death per 100,000 a year would bias the
+2x2 estimate by 1 and the eleven-year estimate by 5.5. Looking at the
+pre-period coefficients one at a time would catch it about one time in
+four, and the joint test about one time in nine. A drift of that size could
+be present in this file and the tests would usually pass.
+
+The figure below repeats the simulation in the browser. Set the drift, and
+step through simulated countries one at a time. Each shows the event-study
+plot an analyst would look at.
+
+::: {.interactive}
+**Try it: would you have caught it?** Each sample is a country of 40 states
+in which the true effect is $-10$ and the expanding states drift by the
+amount you set. The rule applied here is the one people apply by eye: the
+test "passes" when none of the four pre-period intervals excludes zero.
+
+```{ojs}
+//| echo: false
+viewof pt_drift = Inputs.range([0, 2.5], {value: 1, step: 0.25, label: "Drift of expanding states, per year (downward)"})
+viewof pt_i = scrubber(d3.range(1, 301), {label: "Sample", delay: 350, initial: 0})
+```
+
+```{ojs}
+//| echo: false
+pt_samples = {
+  // State-year means: common trend removed, own drift, persistent shock, noise.
+  const r = rng(2323);
+  const G = 40, T = 11, ref = 4;
+  return d3.range(300).map(() => {
+    const expand = r.choose(G, G / 2);
+    const ch = [];                                   // per state: change from 2013 in each year
+    for (let s = 0; s < G; s++) {
+      const slope = r.normal(0, 1);
+      let shock = r.normal(0, 5);
+      const y = [];
+      for (let t = 0; t < T; t++) {
+        if (t > 0) shock = 0.7 * shock + r.normal(0, 5 * Math.sqrt(1 - 0.49));
+        y.push(slope * (t - ref) + shock + r.normal(0, 5.6));
+      }
+      ch.push(y.map(v => v - y[ref]));
+    }
+    return {expand, ch};
+  });
+}
+pt_fits = pt_samples.map(({expand, ch}) => {
+  const T = 11, ref = 4;
+  const rows = d3.range(T).filter(t => t !== ref).map(t => {
+    const val = s => ch[s][t] + (expand[s] ? -pt_drift * (t - ref) + (t > ref ? -10 : 0) : 0);
+    const a = d3.range(40).filter(s => expand[s]).map(val);
+    const b = d3.range(40).filter(s => !expand[s]).map(val);
+    const est = mean(a) - mean(b);
+    const se = Math.sqrt(sd(a) ** 2 / a.length + sd(b) ** 2 / b.length);
+    return {year: 2009 + t, est, se, pre: t < ref};
+  });
+  const pass = rows.filter(d => d.pre).every(d => Math.abs(d.est / d.se) < 1.96);
+  const post = mean(rows.filter(d => !d.pre).map(d => d.est));
+  return {rows, pass, post};
+})
+pt_now = pt_fits[pt_i - 1]
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  x: {domain: [2008.5, 2019.5], label: null, tickFormat: "d", ticks: 11},
+  y: {domain: [-45, 25], label: "Estimate relative to 2013"},
+  marks: [
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.ruleX([2013.5], {strokeDasharray: "4 3"}),
+    Plot.line([[2013.5, -10], [2019.5, -10]], {stroke: GREEN, strokeWidth: 2}),
+    Plot.text([[2019.4, -10]], {text: () => "true effect", dy: -8, textAnchor: "end", fill: GREEN}),
+    Plot.ruleX(pt_now.rows, {x: "year", y1: d => d.est - 1.96 * d.se, y2: d => d.est + 1.96 * d.se, stroke: d => d.pre ? ORANGE : BLUE, strokeWidth: 1.5}),
+    Plot.dot(pt_now.rows, {x: "year", y: "est", r: 4.5, fill: d => d.pre ? ORANGE : BLUE}),
+    Plot.dot([[2013, 0]], {r: 4.5, fill: "currentColor"}),
+    Plot.text([[2009, 22]], {text: () => pt_now.pass ? "Pre-period check: passes" : "Pre-period check: fails", textAnchor: "start", fontWeight: 600, fill: pt_now.pass ? GREEN : ORANGE})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+{
+  const passers = pt_fits.filter(f => f.pass);
+  return html`<div class="book-readout">
+    <div><small>true effect</small><b>−10</b></div>
+    <div><small>this sample: mean of 2014–19 estimates</small><b>${pt_now.post.toFixed(1)}</b></div>
+    <div><small>samples that pass, of 300</small><b>${(100 * passers.length / 300).toFixed(0)}%</b></div>
+    <div><small>mean estimate among those that pass</small><b>${passers.length ? mean(passers.map(f => f.post)).toFixed(1) : "–"}</b></div>
+    <div><small>bias built in by the drift</small><b>${(-3.5 * pt_drift).toFixed(1)}</b></div>
+  </div>`;
+}
+```
+
+Orange points are the four pre-period estimates and blue points the six
+after. With no drift, about four samples in five pass, since four tests at 5
+per cent each reject fairly often between them, and the estimates centre on
+$-10$. At a drift of 1 about three in five still pass, and the
+estimates that pass centre near $-14$, a little further from the truth than
+the average over all samples. The pre-period points sit a little above zero
+and inside their intervals, which is what a passed check looks like. It takes
+a drift of 2, which biases the estimate by 7, before three samples in four
+fail.
+:::
+
+### Bounding the damage instead of testing for it
+
+If a test cannot rule out a violation, the alternative is to say how large a
+violation the conclusion can stand. Rambachan and Roth (2023) do this by
+restricting how the difference in trends after treatment can relate to the
+one seen before. The simplest restriction says the difference in trends can
+bend, from one year to the next, by at most $M$. With $M = 0$ the pre-period
+drift is assumed to continue in a straight line. Larger values of $M$ allow
+it to bend more. `sp.honest_did` reports an interval for the effect at each
+$M$. @sec-staggered-did treats the method at length; here is what it says
+about the 2014 effect.
+
+```{python}
+#| label: honest
+honest = sp.honest_did(ev, e=0)
+honest.round(2)
+```
+
+```{python}
+#| label: fig-did-honest
+#| fig-cap: "Sensitivity of the 2014 effect of Medicaid expansion to violations of parallel trends. M is the largest allowed change, from one year to the next, in the slope of the difference in trends. The leftmost bar is the usual interval, which assumes the difference in trends is zero."
+#| fig-alt: "Seven vertical bars. The first, labelled parallel trends, runs from about minus 6.6 to 1.4. The next six are for M from 0 to about 6. At M equal to 0 the bar runs from about minus 4.6 to 1.0, and the bars widen steadily to about minus 10 to plus 10.6 at the largest M. Every bar includes zero, marked by a horizontal line."
+lo0, hi0 = ev.model_info["event_study"].set_index("relative_time").loc[0, ["ci_lower", "ci_upper"]]
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.axhline(0, color=MUTED, lw=1)
+ax.vlines(-1, lo0, hi0, color=INK, lw=3)
+ax.vlines(range(len(honest)), honest.ci_lower, honest.ci_upper, color=BLUE, lw=3)
+ax.set_xticks([-1] + list(range(len(honest))))
+ax.set_xticklabels(["parallel\ntrends"] + [f"M = {m:.1f}" for m in honest.M], fontsize=8.5)
+ax.set_ylabel("95 per cent interval for the\n2014 effect, deaths per 100,000")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-did-honest gives a plain answer for this file. The usual interval
+already includes zero, and so does every interval that allows for a
+difference in trends. There was no finding to overturn. Had the usual
+interval excluded zero, the figure would show the value of $M$ at which the
+conclusion gives way, the **breakdown value**, and the reader could judge
+whether a bend of that size is plausible given the bends visible before
+2013.
+
+### What to ask for
+
+The errors seen most often in agent-written DiD analyses:
+
+- **A passed pre-trend test reported as support for the design.** The
+  sentence quoted at the start of this section, with no statement of what
+  the test could have detected.
+- **An unnamed test.** "Pre-trends are insignificant" without saying whether
+  the test was of a linear trend or of the coefficients jointly. On the
+  Medicaid file these disagree.
+- **Standard errors clustered below the level of treatment,** or not at all.
+  With state policies and county or individual data, the default output of
+  nearly every regression command is wrong by a large factor.
+- **The longest window available.** Adding years far from the treatment date
+  to "use all the data", which here tripled the standard error and leans
+  hardest on parallel trends.
+- **Controls measured after treatment.** Time-varying covariates in a
+  two-way fixed effects regression, some of which the treatment moved.
+- **A scale chosen after the fact.** Levels in one table and logs in the
+  next, with the cleaner one promoted to the abstract.
+- **Two-way fixed effects with several adoption dates.** Not an issue in
+  this chapter's data, and the main subject of @sec-staggered-did.
+- **Speaking for the untreated.** "Medicaid expansion reduces mortality" in
+  place of "in the states that expanded".
+
+A prompt that closes most of these doors:
+
+```text
+This is a difference-in-differences design. Treatment was assigned by state
+in 2014; the data are counties. Weight by set_wt throughout.
+
+Before estimating any effect:
+1. Plot the weighted mean outcome by year for the two groups.
+2. Estimate the event study with 2013 as the reference year
+   (sp.event_study, cluster="state"). Show the plot and the table.
+3. Report sp.pretrends_test (joint test of the pre-period coefficients) and
+   name it. Then report sp.pretrends_power for a linear drift of 1 a year:
+   I want to know what the test could have detected, not only whether it
+   rejected.
+Stop and show me these.
+
+Then estimate once: the 2013-2014 comparison with sp.did_2x2, clustered by
+state. Do not add years to the main estimate. Do not add covariates measured
+after 2013. Do not switch to logs unless I ask.
+
+Then show sp.honest_did for the 2014 effect. State the estimate as an effect
+on the states that expanded, and say how large an effect the design could
+have detected.
+```
 
 ## Against the experimental benchmark: simulated data where expansion is randomized, then selected
 
+@sec-experimental-benchmark judged observational methods against an
+experiment on the same question. No one randomized Medicaid across states.
+The one randomized study of Medicaid, the Oregon lottery of 2008, assigned
+coverage to individuals in one state, and it answers a related but different
+question. So the benchmark here is the simulated country, where we can run
+the experiment and then spoil it.
+
+We generate 500 countries under each of three ways of deciding which states
+expand: a coin; healthier states more likely to expand; and states whose
+death rates are on a better path more likely to expand. In each country we
+compute four estimates. The true effect is $-10$ throughout.
+
+```{python}
+#| label: benchmark
+def four_estimates(w):
+    y, ex = w["y"], w["expand"] == 1
+    cross = y[ex][:, post].mean() - y[~ex][:, post].mean()
+    before_after = y[ex][:, post].mean() - y[ex][:, pre].mean()
+    did_2x2 = (y[ex][:, 5] - y[ex][:, 4]).mean() - (y[~ex][:, 5] - y[~ex][:, 4]).mean()
+    did_all = twfe(y, w["expand"], w["state"])[0]
+    return cross, before_after, did_2x2, did_all
+
+names = ["after: expanding minus other", "expanding: after minus before",
+         "DiD, 2013 to 2014", "DiD, all years"]
+bench = {a: np.array([four_estimates(world(1000 + s, a)) for s in range(500)])
+         for a in ("coin", "levels", "trends")}
+summary = pd.concat(
+    {a: pd.DataFrame({"mean": v.mean(0), "sd": v.std(0)}, index=names) for a, v in bench.items()}, axis=1)
+summary.round(1)
+```
+
+```{python}
+#| label: fig-did-benchmark
+#| fig-cap: "Estimates from 500 simulated countries under each assignment rule. The true effect is minus 10, marked by the vertical line. Each row is one estimator; the before-and-after comparison is omitted because it is far off the scale in every column."
+#| fig-alt: "A grid of nine histograms, three columns for assignment by coin, by levels and by trends, and three rows for the comparison across groups after expansion, the two-year DiD and the all-years DiD. Under the coin all three are centred on minus 10, with the cross-group comparison spread from about minus 60 to plus 40 and the two DiD estimators within a few units of minus 10. Under levels the cross-group histogram moves to about minus 77 while both DiD histograms stay on minus 10. Under trends the two-year DiD is centred near minus 11.4 and the all-years DiD near minus 17.5."
+fig, axes = plt.subplots(3, 3, figsize=(7.6, 4.6), sharey="row")
+titles = {"coin": "a coin", "levels": "healthier states expand", "trends": "states on a better path expand"}
+for j, a in enumerate(bench):
+    for i, k in enumerate([0, 2, 3]):
+        ax = axes[i, j]
+        lim = (-130, 50) if k == 0 else (-26, 2)
+        ax.hist(bench[a][:, k], bins=np.linspace(*lim, 46), color=BLUE if k else MUTED, alpha=0.85)
+        ax.axvline(-10, color=GREEN, lw=1.6)
+        ax.set_xlim(*lim)
+        if i == 0:
+            ax.set_title(titles[a], fontsize=9.5, color=INK)
+        if j == 0:
+            ax.set_ylabel(["across groups,\nafter", "DiD,\n2013 to 2014", "DiD,\nall years"][i], fontsize=9)
+fig.tight_layout()
+plt.show()
+```
+
+The table and @fig-did-benchmark read column by column.
+
+**A coin.** This is the experiment. The comparison across groups after
+expansion is unbiased, as @sec-randomized-experiments promised: its mean is
+$-10.6$. It is also nearly useless, with a standard deviation of 17, because
+states differ so much in their usual death rates that twenty against twenty
+is a noisy comparison. Both DiD estimates are unbiased too, and six or seven
+times as precise. Under randomization DiD is not needed for identification.
+It is a way of using each state's past as its own control, the same idea as
+the CUPED adjustment of @sec-online-experiments. The before-and-after
+comparison is $+23$ in every column: it measures the common rise in
+mortality, and nothing about assignment can fix it.
+
+**Healthier states expand.** The comparison across groups collapses to $-77$.
+Both DiD estimates stay on $-10$, with the same spread as under the coin.
+This is the case the method was built for. Selection on anything fixed costs
+nothing.
+
+**States on a better path expand.** Now parallel trends is false, and DiD has
+no defence. The two-year comparison is off by 1.4, one year's worth of the
+difference in drift. The all-years estimate is $-17.5$, off by 7.5. It is the
+more precise of the two and the more wrong, and its histogram barely touches
+the truth. The estimator that looked best under the coin is the worst here.
+
+The benchmark gives the chapter's conclusion in one line of the table. DiD
+replaces "the groups are comparable" with "the groups' changes are
+comparable". When that holds it does as well as an experiment and far better
+than a cross-section. When it fails, more data and longer windows make the
+answer more precisely wrong, and the data on hand will usually not say which
+world one is in.
+
+::: {.interactive}
+**Try it: the same estimator under three assignment rules.** Choose who
+expands and which estimator to use. The histogram shows 400 simulated
+countries of 40 states.
+
+```{ojs}
+//| echo: false
+viewof bm_assign = Inputs.radio(["A coin", "Healthier states expand", "States on a better path expand"],
+  {value: "A coin", label: "Who expands"})
+viewof bm_est = Inputs.radio(["Across groups, after", "DiD, 2013 to 2014", "DiD, all years"],
+  {value: "DiD, 2013 to 2014", label: "Estimator"})
+```
+
+```{ojs}
+//| echo: false
+bm_draws = {
+  const G = 40, T = 11, ref = 4;
+  const out = {};
+  ["A coin", "Healthier states expand", "States on a better path expand"].forEach((rule, m) => {
+    const r = rng(700 + m);
+    out[rule] = d3.range(400).map(() => {
+      const st = d3.range(G).map(() => {
+        const level = r.normal(0, 50), slope = r.normal(0, 1);
+        let shock = r.normal(0, 5);
+        const y = [];
+        for (let t = 0; t < T; t++) {
+          if (t > 0) shock = 0.7 * shock + r.normal(0, 5 * Math.sqrt(1 - 0.49));
+          y.push(level + slope * (t - ref) + shock + r.normal(0, 5.6));
+        }
+        const noise = r.normal();
+        const score = m === 0 ? noise : m === 1 ? -level / 50 + 0.6 * noise : -slope + 0.6 * noise;
+        return {y, score};
+      });
+      const cut = d3.median(st, s => s.score);
+      const E = st.filter(s => s.score > cut), C = st.filter(s => s.score <= cut);
+      const avg = (g, f) => mean(g.map(f));
+      const postMean = s => mean(s.y.slice(5)) - 10, preMean = s => mean(s.y.slice(0, 5));
+      return {
+        "Across groups, after": avg(E, postMean) - avg(C, s => mean(s.y.slice(5))),
+        "DiD, 2013 to 2014": avg(E, s => s.y[5] - 10 - s.y[4]) - avg(C, s => s.y[5] - s.y[4]),
+        "DiD, all years": avg(E, s => postMean(s) - preMean(s)) - avg(C, s => mean(s.y.slice(5)) - preMean(s))
+      };
+    });
+  });
+  return out;
+}
+bm_now = bm_draws[bm_assign].map(d => d[bm_est])
+bm_wide = bm_est === "Across groups, after"
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 260,
+  marginLeft: 46,
+  x: {domain: bm_wide ? [-130, 50] : [-28, 4], label: "Estimate"},
+  y: {label: "Simulated countries"},
+  marks: [
+    Plot.rectY(bm_now, Plot.binX({y: "count"}, {x: d => d, thresholds: bm_wide ? d3.range(-130, 50.1, 4) : d3.range(-28, 4.1, 0.8), fill: BLUE, fillOpacity: 0.8})),
+    Plot.ruleX([-10], {stroke: GREEN, strokeWidth: 2}),
+    Plot.text([-10], {x: d => d, frameAnchor: "top", dx: 6, textAnchor: "start", fill: GREEN, text: () => "true effect"}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>true effect</small><b>−10</b></div>
+  <div><small>mean of 400 estimates</small><b>${mean(bm_now).toFixed(1)}</b></div>
+  <div><small>standard deviation</small><b>${sd(bm_now).toFixed(1)}</b></div>
+  <div><small>bias</small><b>${(mean(bm_now) + 10).toFixed(1)}</b></div>
+</div>`
+```
+
+The simulation works with state means, so the numbers differ a little from
+the table above. Under the coin, switch between the estimators and compare
+the spreads: the horizontal axis changes scale between the first estimator
+and the other two. Then keep the all-years DiD and switch the assignment
+rule from the second to the third.
+:::
+
 ## Checklist
+
+Before reporting a difference-in-differences estimate:
+
+- [ ] The target trial is written down: who is treated, from what date, and
+  at what level treatment was assigned.
+- [ ] The estimate is described as an effect on the treated group.
+- [ ] There is an argument, in words, for why the two groups would have
+  moved together: what decided treatment, and what else changed at the same
+  date.
+- [ ] The scale of the outcome (levels or logs) was fixed in advance and the
+  reason is given.
+- [ ] The raw means by period are plotted for both groups.
+- [ ] The event study is shown with a stated reference period, including the
+  pre-period coefficients.
+- [ ] Any pre-trend test is named (linear trend or joint), and its power
+  against a stated violation is reported (`sp.pretrends_power`).
+- [ ] A sensitivity analysis says how large a violation of parallel trends
+  the conclusion survives (`sp.honest_did`).
+- [ ] Standard errors are clustered at the level of treatment assignment,
+  the number of clusters is reported, and with few clusters a wild
+  bootstrap is used.
+- [ ] The main estimate uses a window chosen in advance, close to the
+  treatment date.
+- [ ] Covariates, if any, are measured before treatment.
+- [ ] The report says how large an effect the design could have detected
+  (`sp.power_did`), and whether an effect of that size is plausible.
+- [ ] If units were treated at different dates, the analysis is not a
+  two-way fixed effects regression (@sec-staggered-did).
+
+For the Medicaid expansion of 2014 the result is this. In the 22 states that
+expanded, the death rate of adults aged 20 to 64 rose by 2.6 per 100,000 less
+between 2013 and 2014 than in the 17 states that had not expanded by 2019,
+with a 95 per cent interval from $-6.6$ to $+1.5$. The design could not have
+detected an effect of a plausible size, and the pre-period estimates leave
+room for a difference in trends that the tests could not have seen. The data
+do not show an effect and do not rule one out.
+
+Every unit in this chapter that was treated was treated on the same day. The
+next chapter takes up what happens when they are not.
