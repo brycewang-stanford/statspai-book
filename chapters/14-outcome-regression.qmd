@@ -14,13 +14,11 @@ adjustment** in econometrics, and the **parametric g-formula** or
 procedure: fit a model for the outcome given treatment and covariates,
 predict every person's outcome under each treatment, and average. The
 chapter also explains why the coefficient on treatment in a regression is
-sometimes that average and sometimes not, which is the point at which
-agents most often report the wrong number.
+sometimes that average and sometimes not, which is a point at which
+agents readily report the wrong number.
 
 ```{python}
 #| label: setup
-import warnings
-
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -121,9 +119,10 @@ ages.
 The trial that standardization imitates is the **conditionally randomized
 experiment**. People are sorted into groups by their covariates, and within
 each group a coin decides who is treated. The coin may be different in each
-group. @sec-cluster-block-power called this a stratified or blocked design,
-and its analysis was to estimate the effect inside each block and average
-the blocks.
+group. @sec-potential-outcomes analysed such an experiment by estimating
+the effect inside each group and averaging the groups, and
+@sec-cluster-block-power used the same idea, with one coin for all groups,
+under the name of blocking.
 
 ### One hundred smokers by hand
 
@@ -239,7 +238,6 @@ for _, c in cells.iterrows():
     ax.text(xpos[c.age] + 0.1, c.mean_gain, f"{c.people} people", fontsize=8.5,
             color=colour, va="center")
 for age, x in xpos.items():
-    lo, hi = effect.index.get_loc(age), None
     y0 = cells[(cells.age == age) & (cells.quit == 0)].mean_gain.iloc[0]
     y1 = cells[(cells.age == age) & (cells.quit == 1)].mean_gain.iloc[0]
     ax.annotate("", xy=(x - 0.07, y1 - 0.25), xytext=(x - 0.07, y0 + 0.25),
@@ -443,7 +441,7 @@ can have the first and fail the second.
 The failure is worst where the two groups do not share the same covariate
 values, because there the model is not interpolating between observations
 but extending a line beyond them. A simulation makes it visible. One
-covariate $x$ raises the outcome along a curve. Treatment adds exactly 1
+covariate $x$ moves the outcome along a curve. Treatment adds exactly 1
 for everyone. Treated people tend to have high $x$.
 
 ```{python}
@@ -513,10 +511,11 @@ right of where that line was fitted. The line is too low there, so the
 effect comes out near 3 when it is 1. The effect on the untreated uses the
 treated line far to its left and errs the other way, below zero. The
 effect on everyone averages the two errors, and in this symmetric example
-they nearly cancel, which is luck: it reads 1.18 while both of its halves
-are badly wrong. With a squared term all three are within 0.2 of 1. Nothing in
-the regression output distinguishes the two models. Both have small
-standard errors and a high $R^2$.
+they nearly cancel, which is an accident of the design and would not
+survive unequal group sizes: it reads 1.18 while both of its halves are
+badly wrong. With a squared term all three are within 0.2 of 1. Nothing in
+the output of the straight-line model warns of this: its standard errors
+are small and its $R^2$ is 0.84.
 
 ::: {.interactive}
 **Try it: bend the truth, separate the groups.** The first slider sets how
@@ -527,8 +526,8 @@ has data, and thin lines are their extensions.
 
 Set the curve to zero: the straight model is right, and the gap between
 groups does no harm. Set the gap to zero with a strong curve: the model is
-wrong, but both groups cover the same $x$ and the estimates are still
-close. The bias needs both, a wrong shape and groups that do not overlap.
+wrong, but both groups cover the same $x$ and the estimates stay within
+about 0.15 of the truth. The bias needs both, a wrong shape and groups that do not overlap.
 
 ```{ojs}
 //| echo: false
@@ -585,13 +584,13 @@ Plot.plot({
   x: {domain: [-3.2, 5.6], label: "covariate x"},
   y: {domain: [-4, 24], label: "outcome"},
   marks: [
-    Plot.dot(ex_data, {x: "x", y: "y", r: 2, fill: d => d.a ? BLUE : ORANGE, fillOpacity: 0.35}),
-    Plot.line(d3.range(-3.2, 5.61, 0.1), {x: d => d, y: d => d + ex_curve * d * d, stroke: ORANGE, strokeDasharray: "2,3"}),
-    Plot.line(d3.range(-3.2, 5.61, 0.1), {x: d => d, y: d => 1 + d + ex_curve * d * d, stroke: BLUE, strokeDasharray: "2,3"}),
+    Plot.dot(ex_data, {x: "x", y: "y", r: 2, fill: d => d.a ? BLUE : ORANGE, fillOpacity: 0.35, clip: true}),
+    Plot.line(d3.range(-3.2, 5.61, 0.1), {x: d => d, y: d => d + ex_curve * d * d, stroke: ORANGE, strokeDasharray: "2,3", clip: true}),
+    Plot.line(d3.range(-3.2, 5.61, 0.1), {x: d => d, y: d => 1 + d + ex_curve * d * d, stroke: BLUE, strokeDasharray: "2,3", clip: true}),
     Plot.line([-3.2, 5.6], {x: d => d, y: d => ex_fit.l0(d), stroke: ORANGE, strokeWidth: 1, strokeOpacity: 0.6, clip: true}),
     Plot.line([-3.2, 5.6], {x: d => d, y: d => ex_fit.l1(d), stroke: BLUE, strokeWidth: 1, strokeOpacity: 0.6, clip: true}),
-    Plot.line(ex_fit.r0, {x: d => d, y: d => ex_fit.l0(d), stroke: ORANGE, strokeWidth: 3}),
-    Plot.line(ex_fit.r1, {x: d => d, y: d => ex_fit.l1(d), stroke: BLUE, strokeWidth: 3})
+    Plot.line(ex_fit.r0, {x: d => d, y: d => ex_fit.l0(d), stroke: ORANGE, strokeWidth: 3, clip: true}),
+    Plot.line(ex_fit.r1, {x: d => d, y: d => ex_fit.l1(d), stroke: BLUE, strokeWidth: 3, clip: true})
   ]
 })
 ```
@@ -610,13 +609,15 @@ html`<div class="book-readout">
 
 Two things follow for practice. First, positivity matters to outcome
 regression as much as it does to weighting, but it fails quietly. When a
-kind of person is never treated, a weight blows up and the analyst sees
-it. A regression just extends its line, and the output looks the same as
+kind of person is almost never treated, a weight blows up and the analyst
+sees it. A regression just extends its line, and the output looks the same as
 it would with perfect overlap. The overlap plot of @sec-target-trial is
 therefore part of this method too. Second, flexibility in the model is
 cheap insurance where the groups overlap and no insurance where they do
-not: a squared term cannot be estimated from one group in a region where
-that group has no data.
+not. The squared term rescued the example above only because the truth
+was exactly a square. A richer model still has to be extended beyond its
+group's data, and it is extended along whatever shape it happened to
+fit.
 
 ## Doing it by hand: standardization: predict under each treatment, then average
 
@@ -702,7 +703,7 @@ Plot.plot({
   height: 330,
   marginLeft: 50,
   x: {domain: [24, 75], label: "age in 1971"},
-  y: {domain: [-12, 16], label: "weight change, kg"},
+  y: {domain: [-24, 32], label: "weight change, kg"},
   marks: [
     Plot.ruleY([0], {strokeOpacity: 0.25}),
     Plot.dot(ar_rows, {x: "age", y: "y", r: 2.5, fill: d => d.q ? BLUE : ORANGE, fillOpacity: 0.3, clip: true}),
@@ -788,7 +789,7 @@ Sometimes exactly, sometimes not at all.
 
 ```{python}
 #| label: coefficient
-no_product = sp.regress(formula.replace(" + qsmk:smokeintensity", ""), nh)
+no_product = sp.regress(formula.replace(" + qsmk:smokeintensity", ""), nh, robust="hc1")
 b_q, b_qs = fit.params["qsmk"], fit.params["qsmk:smokeintensity"]
 
 print("model without the product term")
@@ -889,7 +890,8 @@ print(f"estimate {standardized_effect(np.arange(len(y))):.3f}, bootstrap SE {se_
       f"95% interval {lo_boot:.2f} to {hi_boot:.2f}")
 ```
 
-The estimates of the last two chapters can now be put side by side. The
+The estimates of @sec-target-trial and of this chapter can now be put side
+by side. The
 weighted estimate is recomputed here with the propensity model of
 @sec-target-trial.
 
@@ -996,8 +998,9 @@ programs, and the bootstrap gives 0.489. The regression was fitted with
 heteroskedasticity-robust standard errors, `robust="hc1"` and
 `vce(robust)`, which are the same estimator. With the default
 homoskedastic errors the delta-method figure would be 0.44, a tenth
-smaller than the bootstrap: the spread of weight change is not the same at
-every age, and the bootstrap does not assume it is.
+smaller than the bootstrap: weight change varies more among the quitters,
+who are the smaller group, and the bootstrap does not assume equal
+spread.
 
 `sp.margins` and Stata's `margins` do not refit anything. They take the
 coefficient covariance matrix from the one regression and carry it through
@@ -1076,8 +1079,10 @@ The two programs agree to every digit shown, on the estimates and on the
 standard errors. `se_method="analytic"` is the standard error `teffects`
 reports: it treats the regression coefficients and the average over people
 as estimated together, and needs no bootstrap. Stata calls the ATT the
-ATET. The `POmean` row is the standardized mean if nobody quit, 1.77 kg,
-the number we computed by hand as 1.76 from the one-regression model.
+ATET. The `POmean` row of the first table is the standardized mean if
+nobody quit, 1.77 kg, the number we computed by hand as 1.76 from the
+one-regression model. In the second table it is the same mean among the
+quitters only.
 
 With a separate regression in each group the ATE is 3.44, against 3.52
 from the model with one product term. The difference between them is a
@@ -1188,8 +1193,8 @@ calculation by hand agree on the risks, the difference and its standard
 error. The Stata output shows only the `qsmk` row of the logit table; the
 other coefficients are omitted here.
 
-This says that these data do not show an effect of quitting on death over
-twenty years, with an interval wide enough to include a benefit of three
+This says that these data do not show an effect of quitting on death in
+the ten years after 1982, with an interval wide enough to include a benefit of three
 points. It does not say that quitting has none: the selection problems
 listed in @sec-target-trial apply to this outcome with more force than to
 weight, since the people in the file all survived to 1982.
@@ -1203,7 +1208,7 @@ way, and `sp.poisson` fits the underlying regression.
 ## Asking the agent, and where agents go wrong: reporting a logit coefficient as the effect
 
 Ask an agent for "the effect of quitting on mortality, adjusted for
-covariates" and it will, more often than not, fit the logistic regression
+covariates" and a likely response is to fit the logistic regression
 above and report the coefficient or its exponential: "an odds ratio of
 1.03". For the linear model we saw that the coefficient equals the
 standardized effect when treatment has no product terms. For a logistic
@@ -1237,9 +1242,11 @@ no error and no sampling: every patient belongs to a group in which the
 odds ratio is 9, and the odds ratio for the population is not 9.
 
 The risk difference does not behave this way. It is 0.4 in each half and
-0.4 overall, because an average of differences is the difference of the
-averages. A measure with that property is called **collapsible**. The odds
-ratio is not collapsible, and the reason is in @fig-scurve.
+0.4 overall. @sec-potential-outcomes called a measure **collapsible** when
+its value for the population is a weighted average of its values in the
+subgroups. The risk difference is, the risk ratio is with different
+weights, and the odds ratio is not. @fig-scurve shows the same fact on the
+scale a logistic model works on.
 
 ```{python}
 #| label: fig-scurve
@@ -1296,9 +1303,8 @@ circles are $\log 5.44$ apart.
 So the coefficient of a logistic regression that includes a covariate
 answers a conditional question: by what factor do the odds change for
 people who share this value of the covariate? Its value depends on which
-covariates are in the model, even in an experiment, and it moves further
-from the population figure every time a covariate that predicts the
-outcome is added. It is not an estimate of what happens to the population
+covariates are in the model, even in an experiment, and it generally moves
+further from 1 as covariates that predict the outcome are added. It is not an estimate of what happens to the population
 if everyone is treated.
 
 ::: {.interactive}
@@ -1337,10 +1343,10 @@ nc = {
 Plot.plot({
   height: 320,
   marginLeft: 50,
-  x: {domain: [-4.2, 4.6], label: "log-odds"},
+  x: {domain: [-4.2, 5], label: "log-odds"},
   y: {domain: [0, 1], label: "risk"},
   marks: [
-    Plot.line(d3.range(-4.2, 4.61, 0.1), {x: d => d, y: d => nc.ex(d), stroke: "#bbbbbb", strokeWidth: 1.5}),
+    Plot.line(d3.range(-4.2, 5.01, 0.1), {x: d => d, y: d => nc.ex(d), stroke: "#bbbbbb", strokeWidth: 1.5}),
     Plot.line(nc.p0, {x: d => nc.lo(d), y: d => d, stroke: ORANGE, strokeDasharray: "5,4"}),
     Plot.line(nc.p1, {x: d => nc.lo(d), y: d => d, stroke: BLUE, strokeDasharray: "5,4"}),
     Plot.dot(nc.p0, {x: d => nc.lo(d), y: d => d, fill: ORANGE, r: 5}),
@@ -1377,9 +1383,11 @@ of the two standardized risks.
 This chapter's method is short, and the mistakes agents make with it are
 mostly mistakes of reporting the wrong object from a correct fit.
 
-- **A logit, probit or Poisson coefficient reported as the effect.** It is
-  a conditional contrast on the scale of the model, and it changes with
-  the covariate list.
+- **A logit or probit coefficient reported as the effect.** It is a
+  conditional contrast on the scale of the model, and it changes with the
+  covariate list. A Poisson coefficient is a ratio and not a difference;
+  without product terms its exponential does equal the standardized ratio,
+  since the risk ratio is collapsible.
 - **The coefficient on treatment in a model with product terms.** With
   `qsmk:smokeintensity` in the model, the 2.56 on `qsmk` is the effect at
   zero cigarettes. Agents add interactions when asked about heterogeneity
@@ -1483,8 +1491,11 @@ The rows for the randomized controls are a placebo. Those 260 men were not
 trained, so a method that removes selection should find no effect when
 they are put in place of the trained. It finds minus 953 and minus 128
 against the PSID, and about minus 1,100 and minus 700 against the CPS.
-The linear model fails the test by more than one standard error in the
-PSID and by more than two in the CPS.
+In units of its standard error the placebo estimate is 1.4 and 0.2 in the
+PSID, and 2.6 and 1.7 in the CPS. Only the linear model against the CPS is
+clearly rejected. The CPS model with squares is borderline, and the PSID
+placebos, with standard errors near 700 dollars, cannot tell a bias of
+1,000 dollars from none.
 
 ```{python}
 #| label: fig-ra-benchmark
@@ -1517,16 +1528,24 @@ plt.show()
 
 Read the figure for what it does and does not show. Regression adjustment
 took comparisons that were wrong by 10,000 and 17,000 dollars and brought
-them within the experiment's confidence interval in all four
-specifications. That is most of the distance. But the four answers range from 690 to 1,536, the
-choice between them was made by adding or leaving out four squared terms,
-and the placebo says that the two linear models have not removed the
-selection. An analyst without the experiment would not know which to
-believe, and as @sec-experimental-benchmark warned, an analyst with the
-experiment can find agreement by searching. The reason is the one in
-@fig-extrapolate. The model is fitted to survey households and asked to
-predict for unemployed men with almost no earnings, a corner of the
-covariate space where the comparison group is thin.
+them to within about 1,000 dollars of the experiment. That is most of the
+distance. All four estimates fall inside the experiment's confidence
+interval, which @sec-experimental-benchmark called a weak test, and it is:
+the interval is 2,600 dollars wide. The two panels are also one piece of
+evidence and not two. The trained and the randomized controls differ by
+the experimental effect, so a model that puts the trained 1,000 dollars
+too low puts the controls 1,000 dollars below zero. What the placebo adds
+is that it can be run without an experiment's treated arm, on any group
+known to be untreated.
+
+The four answers range from 690 to 1,536, and the choice between them was
+made by adding or leaving out four squared terms. An analyst without the
+experiment would not know which to believe, and as
+@sec-experimental-benchmark warned, an analyst with the experiment can
+find agreement by searching. The reason is the one in @fig-extrapolate.
+The model is fitted to survey households and asked to predict for
+unemployed men with almost no earnings, a corner of the covariate space
+where the comparison group is thin.
 
 ::: {.panel-tabset}
 
@@ -1579,12 +1598,12 @@ answer to that question is the control group's mean, 4,555.
 ### A simulation where the truth is known
 
 An experiment to check against is rare. The other way to test a method is
-to build the data. `sp.dgp_observational` draws two covariates, assigns
-treatment with a probability that depends on them, and generates an
-outcome that is linear in the covariates with a true effect of 0.5. Its
-`confounding` argument sets how strongly the first covariate drives
-treatment. Its `hidden_confounding` argument adds a variable that affects
-both treatment and outcome and is left out of the file.
+to build the data, and @sec-experimental-benchmark set up the generator
+for it: `sp.dgp_observational`, with two covariates, an outcome that is
+linear in them, a true effect of 0.5, a `confounding` dial for how
+strongly the first covariate drives treatment, and a `hidden_confounding`
+argument that adds a cause of both treatment and outcome and leaves it out
+of the file.
 
 ```{python}
 #| label: known-truth
@@ -1642,10 +1661,13 @@ right: with stronger selection the two groups share less of the covariate
 space and the predictions lean more on extrapolation, which a correct
 model survives at a cost in precision.
 
-On the right the estimate is off by about 0.5 at every strength, the size
-of the hidden confounding, and the band is as narrow as on the left. More data
-would make it narrower still around the wrong number. Nothing computed
-from the file distinguishes the two panels. That is conditional
+On the right the estimate is off by about 0.5, the size of the hidden
+confounding, and the band is as narrow as on the left. The error shrinks a
+little at the strongest settings, to 0.44, because there the hidden term
+also bends the relationship between outcome and covariates and the
+straight-line model is wrong as well. More data would make the band
+narrower still around the wrong number. Nothing computed from the outcome,
+the treatment and the two covariates distinguishes the two panels. That is conditional
 exchangeability failing, and it is the subject of @sec-sensitivity.
 
 ## Checklist
