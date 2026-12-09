@@ -340,7 +340,7 @@ Plot.plot({
   marks: [
     Plot.dot(col_shown, {x: "beauty", y: "talent", r: 3,
       fill: d => d.star ? BLUE : "none", stroke: d => d.star ? BLUE : MUTED, fillOpacity: 0.75}),
-    Plot.line([[-3.5, col_cut + 3.5], [3.5, col_cut - 3.5]], {stroke: ORANGE, strokeDasharray: "4 3"}),
+    Plot.line([[-3.5, col_cut + 3.5], [3.5, col_cut - 3.5]], {stroke: ORANGE, strokeDasharray: "4 3", clip: true}),
     Plot.line([-3.5, 3.5].map(x => [x, col_fit.my + col_fit.slope * (x - col_fit.mx)]), {strokeWidth: 2, clip: true})
   ]
 })
@@ -685,7 +685,7 @@ Under "See" with the default settings the blue dot sits to the right of
 the orange one, further down its line, and the difference in means is
 well below 3. Under "Do" the two dots have nearly the same age and the
 difference is close to 3 whatever the sliders say. With the first slider
-at zero the two modes agree, because age no longer affects quitting and
+at zero both modes give about 3, because age no longer affects quitting and
 there is no arrow for the intervention to remove.
 :::
 
@@ -717,8 +717,9 @@ show_paths(G, "quit", "gain")
 Two paths are **causal**: every arrow on them points away from `quit`.
 Together they carry the effect, 2 kg along the direct arrow and 1 kg
 through appetite. One is a **backdoor path**: it starts with an arrow
-*into* `quit`. The fourth leaves `quit` along an arrow and meets a
-collider. Neither of the last two is an effect of quitting on anything.
+*into* `quit`. The remaining one, `quit -> clinic <- gain`, leaves `quit` along an arrow
+and meets a collider. Neither the backdoor path nor this one is an effect of
+quitting on anything.
 
 ### When a path is open
 
@@ -739,8 +740,8 @@ by its collider, as the last column shows. Now condition on `clinic`.
 show_paths(G, "quit", "gain", given=["clinic"])
 ```
 
-The fourth path opens. Conditioning on `age` and nothing else would close
-the third instead.
+The path through `clinic` opens. Conditioning on `age` and nothing else
+would close the backdoor path instead.
 
 Two nodes are **d-separated** by $Z$ if every path between them is blocked
 given $Z$. The "d" is for "directional". If even one path is open they are
@@ -768,7 +769,7 @@ closes that path too.
 
 Since d-separation implies independence, a graph can be confronted with
 data. `implied_independencies` lists, for each pair of nodes with no arrow
-between them, the smallest sets that separate them. `test_implications`
+between them, the minimal sets that separate them. `test_implications`
 estimates the partial correlation for each and tests whether it is zero.
 
 ```{python}
@@ -838,9 +839,11 @@ sit close to zero:
  .sort_values("abs_r").head(4)[["x", "y", "given", "r"]].round(3))
 ```
 
-These are pairs joined by open paths whose contributions happen to cancel.
-The assumption that this never happens, that every d-connection shows up
-as a dependence, is called **faithfulness**. Adjustment does not need it.
+Two of them are pairs joined by open paths whose contributions cancel. The
+other two are real dependences too weak for 20,000 observations to tell
+from zero: they pass through a collider that is opened only by conditioning
+on its descendants. The assumption that the first kind never happens, that
+every d-connection shows up as a dependence, is called **faithfulness**. Adjustment does not need it.
 Learning a graph from data does, and the discovery section returns to
 these points.
 
@@ -1312,9 +1315,11 @@ print("adjustment sets:", as_lists(N2.adjustment_sets("qsmk", "wt82_71")))
 The revised graph makes two claims about the covariates. One passes
 easily. The other, that `age` and `sex` are independent, is borderline:
 the correlation is $-0.06$, and its corrected p-value is 0.07 as one test
-of six and 0.05 as one of two. Neither variable can cause the other, so if
+of six and 0.048 as one of two, a rejection at the 5 per cent level by a
+hair. Neither variable can cause the other, so if
 the association is real it comes from how people came to be in a sample of
-smokers, which is a subject for @sec-bias. We leave it. The adjustment set
+smokers, which is a subject for @sec-bias. We leave it, and say so: neither
+variable can be given an arrow into the other. The adjustment set
 is the same five variables under either graph, so the estimate does not
 move. That is the usual outcome of this exercise and it shows what the
 tests can reach. Arrows among
@@ -1399,7 +1404,8 @@ Stata has no command for causal graphs. Stata users draw and query them in
 DAGitty [@textor2016robust], a browser tool with an R package, and
 carry the adjustment set back to `regress` or `teffects` by hand. The
 `adjustment_sets` and `implied_independencies` methods are documented to
-return the same lists as DAGitty's functions of those names.
+return the same lists as DAGitty's `adjustmentSets()` (the minimal sets) and
+`impliedConditionalIndependencies()`.
 
 ## Single-world intervention graphs: graphs and potential outcomes together
 
@@ -1645,10 +1651,11 @@ effect of `quit` and `appetite`. Holding it fixed makes its two causes
 negatively associated, and in this cohort that induced association is the
 same size as the positive effect of quitting on appetite. The two cancel.
 The arrow from `quit` to `gain` is lost in a similar way. With a mediator
-held fixed, a collider opened and the confounder left out, the distortions
-add up to almost exactly the size of the direct effect.
-This is a failure of faithfulness, one of the near-zero orange points in
-@fig-dsep. We did not arrange it: it came with the round coefficients we
+held fixed, a collider opened, the confounder left out and `diet` held
+fixed too, the distortions add up to almost exactly the size of the direct
+effect. (Without `diet` the same set gave $-0.2$ in @fig-adjustment-sets.)
+Both are failures of faithfulness, and the first is one of the near-zero
+orange points in @fig-dsep. We did not arrange it: it came with the round coefficients we
 chose for the simulation. Having lost two true edges, the algorithm
 orients the rest from false premises and reverses four arrows. It also
 reports three colliders that its own tests imply and that it could not
@@ -1752,8 +1759,9 @@ and the agent did not run it, because nobody asked.
 
 The check is necessary and not sufficient. A graph with reversed arrows
 can sit in the same equivalence class as the truth and pass every test,
-and a graph that omits an unmeasured confounder can pass them too, as the
-NHEFS graph did. What the
+and a graph that omits an unmeasured confounder can pass them too:
+adding an unmeasured common cause of quitting and weight gain to the NHEFS
+graph changes none of its testable implications. What the
 data cannot settle, time order and subject knowledge must. Appetite was
 recorded after quitting. A variable measured after the treatment cannot be
 a cause of it, and that one fact, which is in the codebook and not in the
@@ -1773,7 +1781,7 @@ The errors seen most often:
   arrows, and a generated graph comes with no argument for any of them.
 - **The graph is drawn after the regression.** Asked to justify a
   specification, an agent will produce a graph whose adjustment set is the
-  control list already used. @sec-forking-paths returns to this.
+  control list already used. @sec-forking-paths takes up specification search.
 - **A discovery algorithm's output is used as the graph.** The result of
   `sp.pc_algorithm` or `sp.notears` is passed to `adjustment_sets` as if
   it were knowledge. On the cohort the PC graph has no arrow from
@@ -1835,7 +1843,7 @@ Before using a graph to choose what to adjust for:
 |---|---|---|---|
 | Conditioning on $Z$ | Blocks paths at mediators and common causes in $Z$; opens them at colliders | Compare within levels of $Z$ | $Z$ measured |
 | Intervening, $do(x)$ | Deletes the arrows into $X$ | Randomize $X$ | The power to assign |
-| Backdoor adjustment | Leaves the graph alone; blocks backdoor paths | Standardize over $Z$, or weight by $1 / P(x \mid z)$ | A set satisfying the criterion, and positivity |
+| Backdoor adjustment | Blocks backdoor paths (standardizing) or removes the arrows into $X$ (weighting) | Standardize over $Z$, or weight by $1 / P(x \mid z)$ | A set satisfying the criterion, and positivity |
 | Node splitting (SWIG) | Separates the chosen $X$ from the assigned $x$ | Nothing; a device for reading exchangeability | The same graph |
 | Discovery | Returns an equivalence class | Tests of conditional independence | Faithfulness, no unmeasured common causes |
 

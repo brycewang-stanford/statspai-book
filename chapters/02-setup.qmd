@@ -57,7 +57,7 @@ def dg_arrow(ax, p0, p1, text=None, colour=MUTED, both=False, dx=0.0, dy=0.12, h
 ```{python}
 #| label: fig-setup-architecture
 #| echo: false
-#| fig-cap: "The pieces this chapter installs and what talks to what. The agent reaches StatsPAI and Stata only through their servers, in blue, and reaches the project folder directly, in orange."
+#| fig-cap: "The pieces this chapter installs and what talks to what. The agent calls StatsPAI and Stata as tools through their servers (blue arrows) and works on the project folder directly (orange arrow); a script it runs there uses StatsPAI without the server."
 #| fig-alt: "Box diagram. You send a prompt to the coding agent. The agent exchanges context and replies with a language model on the provider's servers, outside your machine. On your machine the agent calls tools on the StatsPAI MCP server, which runs StatsPAI functions, and on the stata-code MCP server, which runs Stata. The agent also reads, edits and runs files in the project folder directly. StatsPAI and Stata read data from the project folder."
 fig, ax = plt.subplots(figsize=(7.2, 3.9))
 ax.set_xlim(0, 10); ax.set_ylim(0, 5.3); ax.axis("off")
@@ -155,7 +155,7 @@ print(sp.__version__)
 ```
 
 StatsPAI has more than a thousand functions, and nobody remembers their
-names. Three functions find them. `sp.search_functions` searches by keyword.
+names. Four functions find them. `sp.search_functions` searches by keyword.
 
 ```{python}
 #| label: search
@@ -277,9 +277,10 @@ instead, so that what you review is a call and its arguments.
 ## The StatsPAI MCP server, skills and plugins
 
 MCP is a protocol through which an agent calls tools that someone else has
-written. StatsPAI ships with an MCP server. Each tool is one StatsPAI
+written. StatsPAI ships with an MCP server. Most tools are one StatsPAI
 function, described well enough for an agent to choose it and fill in its
-arguments: `regress`, `did`, `rdrobust`, `audit_result` and so on.
+arguments: `regress`, `did`, `rdrobust` and so on. The rest work on data and
+on results already computed, such as `load_data` and `audit_result`.
 
 Four words recur from here on. They differ in what they are and in when
 they enter the agent's context.
@@ -383,15 +384,18 @@ ojs_define(tc_data={
 ```
 
 ::: {.interactive}
-**Try it: follow one tool call.** The slider steps through the six messages
-of one call, and the panel shows the content of the highlighted one. Steps 2
-to 5 are the messages produced by the code above. Steps 1 and 6 are worded
-by us, with the numbers of the reply. The model, which sits behind the
-agent, never touches the data: it sees step 5.
+**Try it: follow one tool call.** The slider steps through six hand-offs
+around one call, and the panel shows the content of the highlighted one. Steps 2,
+3 and 5 are taken from the code above. Steps 1, 4 and 6 are worded by us,
+with the numbers of the reply. The model, which sits behind the agent, does
+no arithmetic: it writes the request of step 2 and reads the reply, part of
+which is step 5. Here the six rows are inside the request, so the model has
+seen them. With a file path in their place it would see only what the reply
+reports.
 
 ```{ojs}
 //| echo: false
-viewof tc_k = scrubber([1, 2, 3, 4, 5, 6], {label: "Step", delay: 1800, initial: 1})
+viewof tc_k = scrubber([1, 2, 3, 4, 5, 6], {label: "Step", delay: 1800, initial: 0})
 ```
 
 ```{ojs}
@@ -491,7 +495,8 @@ and from inside Claude Code by typing `/mcp`, which lists the connected
 servers and their tools.
 
 The server offers a curated set of tools by default. `--profile core` gives a
-smaller set and `--profile full` gives every function. A smaller set leaves
+smaller set and `--profile full` gives 847 tools, one for each function the
+server exposes directly; the flag goes at the end of the registered command. A smaller set leaves
 more of the agent's context for your problem.
 
 The cost can be measured, because the tool list is text. We ask the server
@@ -512,7 +517,7 @@ _ = mcp_server.set_tool_profile("curated")      # back to the default
 ```{python}
 #| label: fig-setup-profiles
 #| echo: false
-#| fig-cap: "What each profile puts in the agent's context before any work starts: the number of tools and the length of their descriptions and schemas. Both axes are logarithmic."
+#| fig-cap: "What each profile puts in the agent's context before any work starts: the number of tools and the length of their descriptions and schemas. The horizontal axis of each panel is logarithmic."
 #| fig-alt: "Two horizontal bar charts on logarithmic axes. Left, number of tools: core 25, curated 45, full 847. Right, length of the tool list in thousands of characters: core 47, curated 88, full 2,938."
 fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.5), sharey=True)
 tc_names = ["full", "curated", "core"]
@@ -536,7 +541,9 @@ plt.show()
 
 @fig-setup-profiles shows the result. The default list has 45 tools and
 about 88 thousand characters. The full list has 847 tools and about 2.9
-million characters, all of it sent before your first question. Nothing is
+million characters, more than a model's context can hold: a client has to
+load the list before your first question, or defer the descriptions and
+search them. Nothing is
 lost with the default: among its tools are `search_functions`,
 `describe_function` and `call_function`, with which the agent finds and
 calls any other StatsPAI function.
@@ -546,7 +553,7 @@ calls any other StatsPAI function.
 If you installed `stata-code`, register its server in the same way:
 
 ```bash
-claude mcp add --scope user stata-code -- .venv/bin/stata-code-mcp
+claude mcp add --scope user stata-code -- /path/to/project/.venv/bin/stata-code-mcp
 ```
 
 `stata-code setup --codex` prints the entry for Codex. The agent then has a
@@ -881,15 +888,16 @@ and text, so anything the agent does to them can be inspected and undone.
 
 ```bash
 git init
+echo "data/raw/" >> .gitignore
 git add -A
 git commit -m "Project skeleton"
 ```
 
 Commit before each task you give the agent. Afterwards `git diff` shows
 exactly what it changed, and that diff is the first thing to read. Raw data
-usually stay out of the repository, because they are large or confidential:
-list `data/raw/` in `.gitignore` and keep a note of where the data came from
-and a checksum of each file.
+usually stay out of the repository, because they are large or confidential,
+which is why `data/raw/` went into `.gitignore` above; keep a note of where
+the data came from and a checksum of each file.
 
 A committed list of checksums does for the raw data what Git does for the
 code: compute them again, and a file that differs has been changed.
