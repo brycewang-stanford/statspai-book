@@ -34,6 +34,11 @@ plt.rcParams.update({
 })
 ```
 
+```{ojs}
+//| echo: false
+import { scrubber, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
 ## An observational study as a trial you could not run
 
 Does quitting smoking make people gain weight? The NHANES I Epidemiologic
@@ -53,6 +58,28 @@ print(f"{len(nhefs):,} smokers, {int(nhefs.qsmk.sum())} of whom quit; "
 
 nh = nhefs[nhefs.wt82_71.notna()].copy()
 nh.groupby("qsmk").wt82_71.agg(["size", "mean"]).round(2)
+```
+
+```{python}
+#| label: fig-nhefs-change
+#| fig-cap: "Weight change between the two examinations, for people who quit and people who kept smoking. The vertical lines are the two means. The distributions overlap almost entirely, and the question is about the 2.5 kg between the lines."
+#| fig-height: 3
+fig, ax = plt.subplots(figsize=(8, 3))
+bins = np.arange(-42, 50, 3)
+for q, colour, name in [(0, ORANGE, "kept smoking"), (1, BLUE, "quit")]:
+    y = nh.wt82_71[nh.qsmk == q]
+    ax.hist(y, bins=bins, density=True, color=colour, alpha=0.45, edgecolor="white", linewidth=0.6)
+    ax.axvline(y.mean(), color=colour, lw=2)
+ax.text(nh.wt82_71[nh.qsmk == 0].mean() - 1.2, 0.084, "kept smoking\nmean 2.0 kg", color=ORANGE,
+        fontsize=8.5, ha="right", va="top")
+ax.text(nh.wt82_71[nh.qsmk == 1].mean() + 1.2, 0.084, "quit\nmean 4.5 kg", color=BLUE,
+        fontsize=8.5, ha="left", va="top")
+ax.set_xlabel("weight in 1982 minus weight in 1971, kg")
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+ax.set_ylim(0, 0.086)
+fig.tight_layout()
+plt.show()
 ```
 
 Quitters gained 4.5 kg and continuing smokers 2.0 kg, a difference of 2.5
@@ -120,6 +147,54 @@ eligible, is assigned a strategy, and starts being followed. That day is
 analyst has to pick one. When eligibility, assignment and the start of
 follow-up are put on different days, the analysis can be biased even if
 treatment was otherwise as good as random.
+
+@fig-alignment draws the trial and three ways an analysis can depart from
+it. Each row is one person's timeline. In the first row the three events
+coincide. In each of the others one of them has moved, and the shaded
+stretch between the events is where the bias comes from.
+
+```{python}
+#| label: fig-alignment
+#| fig-cap: "Time zero in a trial and three misalignments. E is the day eligibility is met, A the day the treatment group is decided, F the day follow-up starts. A trial puts all three on one day."
+#| fig-height: 3.8
+rows = [
+    ("Target trial", dict(E=4, A=4, F=4), None,
+     "all three on one day"),
+    ("Immortal time", dict(E=4, A=9, F=4), (4, 9),
+     "group decided by what happens later: nobody in the treated group can die here"),
+    ("Prevalent users", dict(E=4, A=1, F=4), (1, 4),
+     "treatment began earlier: those who died or stopped here are missing"),
+    ("Selection after time zero", dict(E=8, A=4, F=4), (4, 8),
+     "eligibility checked later: people lost here are dropped, unevenly by group"),
+]
+fig, ax = plt.subplots(figsize=(8, 3.8))
+for i, (name, ev, shade, note) in enumerate(rows):
+    y = len(rows) - 1 - i
+    ax.plot([0.5, 12], [y, y], color="#cccccc", lw=1.2, zorder=1)
+    if shade:
+        ax.plot(shade, [y, y], color=ORANGE, lw=9, alpha=0.45, solid_capstyle="butt", zorder=2)
+    for x in sorted(set(ev.values())):
+        letters = "".join(k for k in "EAF" if ev[k] == x)
+        ax.scatter(x, y, s=42, color=INK, zorder=3)
+        ax.text(x, y + 0.2, letters, ha="center", va="bottom", fontsize=9.5,
+                color=INK, fontweight="bold")
+    ax.text(0.2, y, name, ha="right", va="center", fontsize=9.5, color=INK)
+    ax.text(0.5, y - 0.3, note, ha="left", va="top", fontsize=8.5,
+            color=MUTED if shade is None else "#b0531f")
+ax.annotate("", xy=(12.3, -0.75), xytext=(0.5, -0.75),
+            arrowprops=dict(arrowstyle="->", color=MUTED, lw=0.9))
+ax.text(12.3, -0.9, "time", ha="right", va="top", fontsize=8.5, color=MUTED)
+ax.set_xlim(-3.6, 12.6)
+ax.set_ylim(-1.2, len(rows) - 0.4)
+ax.axis("off")
+fig.tight_layout()
+plt.show()
+```
+
+The rest of this section works through the second row, which is the most
+common and the most damaging. The fourth row is what the NHEFS analysis
+does with its 63 missing weights, and the third comes up again in the
+list of agent errors at the end of the chapter.
 
 ### A drug that does nothing
 
@@ -213,6 +288,133 @@ fig.tight_layout()
 plt.show()
 ```
 
+The same thing shows in the share of each group that has died by each
+month.
+
+```{python}
+#| label: fig-curves
+#| fig-cap: "Share of each group dead by each month. The whole cohort is what either group would look like in the target trial, since the drug does nothing. The drug group's curve starts flat because its members had to be alive to join it."
+#| fig-height: 3.4
+def dead_by(g):
+    return [((g.died == 1) & (g.fu <= t)).mean() for t in range(months + 1)]
+
+fig, ax = plt.subplots(figsize=(8, 3.4))
+t_axis = np.arange(months + 1)
+ax.plot(t_axis, dead_by(cohort[cohort.ever == 0]), color=ORANGE, lw=2.2)
+ax.plot(t_axis, dead_by(cohort[cohort.ever == 1]), color=BLUE, lw=2.2)
+ax.plot(t_axis, dead_by(cohort), color=INK, lw=1.4, ls=":")
+ax.text(24.3, 0.781, "never took the drug", color=ORANGE, fontsize=8.5, va="center")
+ax.text(24.3, 0.270, "ever took the drug", color=BLUE, fontsize=8.5, va="center")
+ax.text(24.3, 0.413, "whole cohort", color=INK, fontsize=8.5, va="center")
+ax.set_xlim(0, 30)
+ax.set_xticks(range(0, 25, 6))
+ax.set_ylim(0, 0.85)
+ax.set_xlabel("months since discharge")
+ax.set_ylabel("share dead")
+fig.tight_layout()
+plt.show()
+```
+
+After six months 40 per cent of the never-treated group is dead and 4 per
+cent of the drug group. No drug works that fast. The never-treated group is
+where the early deaths were put, and the drug group is made of people who
+were still alive when they joined it.
+
+```{python}
+#| label: ojs-immortal
+#| echo: false
+im = cohort.head(300)
+ojs_define(im_pat={
+    "start": im.start.fillna(-1).astype(int).tolist(),
+    "fu": im.fu.astype(int).tolist(),
+    "died": im.died.astype(int).tolist(),
+})
+```
+
+::: {.interactive}
+**Try it: watch the two groups form.** Each mark is one of the first 300
+patients in the cohort. Everyone begins in the middle, alive and not on
+the drug. Press Play. A patient who dies before starting moves to the left
+and becomes an orange cross. A patient who starts the drug moves to the
+right as a blue dot, and turns into a blue cross if they die later.
+
+The readout is the ever-against-never comparison as it would stand if the
+study stopped in that month. "Never took the drug" is the left pile and
+whatever remains in the middle. Watch the middle: it loses its living
+members to the right and its dead to the left, so the group that is left
+to be called untreated is more and more a group of the dead. Nothing in
+the animation depends on what the drug does. Every patient's month of
+death was fixed before the first frame.
+
+```{ojs}
+//| echo: false
+viewof im_t = scrubber(d3.range(0, 25), {label: "Month", delay: 380, format: d => `month ${d}`})
+```
+
+```{ojs}
+//| echo: false
+im_state = im_pat.start.map((s, i) => {
+  const dead = im_pat.died[i] === 1 && im_pat.fu[i] <= im_t;
+  const started = s >= 0 && s < im_t;
+  return started ? (dead ? "drugDead" : "drugAlive") : (dead ? "neverDead" : "pool");
+})
+im_dots = {
+  const panel = {neverDead: 0, pool: 1, drugAlive: 2, drugDead: 2};
+  const count = [0, 0, 0], W = 12, out = [];
+  for (const st of ["neverDead", "pool", "drugDead", "drugAlive"])
+    im_state.forEach(s => {
+      if (s !== st) return;
+      const k = count[panel[st]]++;
+      out.push({x: panel[st] * 15 + (k % W), y: Math.floor(k / W), state: st});
+    });
+  return out;
+}
+im_n = ({
+  pool: im_state.filter(s => s === "pool").length,
+  neverDead: im_state.filter(s => s === "neverDead").length,
+  drugAlive: im_state.filter(s => s === "drugAlive").length,
+  drugDead: im_state.filter(s => s === "drugDead").length
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 340,
+  marginTop: 8,
+  x: {axis: null, domain: [-1, 42]},
+  y: {axis: null, domain: [-1, 28.5]},
+  marks: [
+    Plot.text([
+      {x: 5.5, text: `died before starting: ${im_n.neverDead}`},
+      {x: 20.5, text: `alive, not on the drug: ${im_n.pool}`},
+      {x: 35.5, text: `started the drug: ${im_n.drugAlive + im_n.drugDead}`}
+    ], {x: "x", y: 27.8, text: "text", fontSize: 12, fontWeight: 600}),
+    Plot.dot(im_dots.filter(d => d.state === "pool"), {x: "x", y: "y", r: 3.4, fill: MUTED}),
+    Plot.dot(im_dots.filter(d => d.state === "drugAlive"), {x: "x", y: "y", r: 3.4, fill: BLUE}),
+    Plot.dot(im_dots.filter(d => d.state === "neverDead"), {x: "x", y: "y", r: 3.4, symbol: "times", stroke: ORANGE, strokeWidth: 2}),
+    Plot.dot(im_dots.filter(d => d.state === "drugDead"), {x: "x", y: "y", r: 3.4, symbol: "times", stroke: BLUE, strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>never took the drug: dead / total</small><b>${im_n.neverDead} / ${im_n.neverDead + im_n.pool}</b></div>
+<div><small>risk, never</small><b>${(im_n.neverDead / (im_n.neverDead + im_n.pool)).toFixed(2)}</b></div>
+<div><small>took the drug: dead / total</small><b>${im_n.drugDead} / ${im_n.drugDead + im_n.drugAlive}</b></div>
+<div><small>risk, ever</small><b>${im_n.drugDead + im_n.drugAlive ? (im_n.drugDead / (im_n.drugDead + im_n.drugAlive)).toFixed(2) : "–"}</b></div>
+<div><small>risk, all 300</small><b>${((im_n.neverDead + im_n.drugDead) / 300).toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+Stop the animation at month 9. A quarter of the "never" group is dead,
+against 9 per cent of the drug group and 16 per cent of the 300 as a
+whole. The drug group is mostly recent arrivals, who were alive when they
+came, and the left pile has been filling since the first month.
+
 In terms of the protocol, this analysis assigns people to a strategy using
 information from after time zero. A trial cannot do that. Nobody is
 randomized on the basis of what they will do in month 9.
@@ -239,6 +441,68 @@ were classified as treated from month 0 on the strength of something they
 did later. A count of zero from this function does not mean there is no
 immortal time. The second line, one comparison written by hand, is the
 check that applies to this design.
+
+### Two repairs that only half work
+
+Once the problem has been pointed out, two fixes suggest themselves. Both
+are common in published work, and both are worth running, because each
+removes one fault and leaves or adds another.
+
+**Start the clock at treatment.** If the months before starting are the
+problem, leave them out: follow each drug user from the month they start,
+and everyone else from discharge.
+
+```{python}
+#| label: from-start
+users, others = cohort[cohort.ever == 1], cohort[cohort.ever == 0]
+from_start = pd.DataFrame({
+    "deaths": [others.died.sum(), users.died.sum()],
+    "months": [others.fu.sum(), (users.fu - users.start).sum()],
+}, index=["never took the drug, from discharge", "took the drug, from the start month"])
+from_start["deaths per 100 months"] = 100 * from_start.deaths / from_start.months
+from_start.round(2)
+```
+
+The drug users' months before starting have gone from their side, but they
+have not been given to anyone. The comparison group is still only the
+people who never started, most of whom are there because they died first.
+Its rate, 6.8 deaths per 100 months, is higher than the rate of the frail
+patients, 4. The two groups also have different time zeros: discharge for
+one, some later month for the other.
+
+**A landmark.** Pick a month, say month 6. Keep the patients alive at that
+point, group them by whether they have started the drug by then, and
+follow them from month 6 on.
+
+```{python}
+#| label: landmark
+landmark = 6
+alive = cohort[cohort.fu > landmark].copy()
+alive["by_landmark"] = (alive.start < landmark).astype(int)
+print(f"alive at month {landmark}: {len(alive):,} of {n:,}; "
+      f"risk of death by month 24 among them: {alive.died.mean():.3f}")
+alive.groupby("by_landmark").died.agg(["size", "mean"]).round(3)
+```
+
+This one is a legitimate design. Group membership uses only what is known
+at month 6, follow-up starts at month 6 for everyone, and there is no
+immortal time. The difference has shrunk from 51 points to about 15. It is not
+zero, because the two groups still differ in frailty:
+
+```{python}
+#| label: landmark-frail
+alive.groupby(["frail", "by_landmark"]).died.mean().unstack().round(3).rename_axis(
+    columns="started by month 6")
+```
+
+Within each frailty group the two risks are close, 2 points apart in one
+row and 5 in the other, and in opposite directions. The gap in the pooled
+table comes from who is in which column: 64 per cent of the non-frail had
+started by month 6, and 25 per cent of the frail.
+A landmark analysis removes immortal time and leaves confounding to be
+dealt with as usual. It also answers a narrower question than the one
+asked, about people who survived six months, and it calls a patient who
+starts in month 7 untreated.
 
 ### Doing it by hand: put person-time where it belongs
 
@@ -394,6 +658,27 @@ ps = sp.propensity_score(nh, treatment="qsmk", covariates=covariates)
 ps.groupby(nh.qsmk).describe()[["min", "25%", "50%", "75%", "max"]].round(3)
 ```
 
+```{python}
+#| label: fig-overlap
+#| fig-cap: "Estimated probability of quitting, for people who quit (up) and people who kept smoking (down). The two groups cover the same range, so for every kind of quitter there are continuing smokers to compare with."
+#| fig-height: 3.2
+fig, ax = plt.subplots(figsize=(8, 3.2))
+bins = np.linspace(0, 0.8, 41)
+top, _ = np.histogram(ps[nh.qsmk == 1], bins=bins)
+bottom, _ = np.histogram(ps[nh.qsmk == 0], bins=bins)
+ax.bar(bins[:-1], top, width=np.diff(bins), align="edge", color=BLUE, edgecolor="white", linewidth=0.6)
+ax.bar(bins[:-1], -bottom, width=np.diff(bins), align="edge", color=ORANGE, edgecolor="white", linewidth=0.6)
+ax.axhline(0, color=INK, lw=0.8)
+ax.text(0.62, 30, "quit", color=BLUE, fontsize=9)
+ax.text(0.62, -70, "kept smoking", color=ORANGE, fontsize=9)
+ax.set_yticks([-150, -100, -50, 0, 50])
+ax.set_yticklabels([150, 100, 50, 0, 50])
+ax.set_xlabel("estimated probability of quitting")
+ax.set_ylabel("people")
+fig.tight_layout()
+plt.show()
+```
+
 The covariates are the nine that *What If* uses in its Chapter 12, with
 squares of the continuous ones. The estimated probability of quitting runs
 from 0.05 to 0.78, and the two groups cover much the same range. Nobody is
@@ -447,12 +732,29 @@ print()
 print(crude.summary())
 ```
 
-The weights of the analysis plan come from the propensity score. A quitter
-with a low estimated probability of quitting is rare among quitters and
-stands for many people like them, so gets a large weight. Stabilized
-weights multiply a quitter's weight by the overall share who quit and a
-continuing smoker's by the share who did not, which keeps their mean near
-one.
+The weights of the analysis plan come from the propensity score. A small
+case shows what they do. Take 100 smokers, 60 older and 40 younger, and
+suppose half of the older ones quit and a quarter of the younger ones.
+
+| | Quit | Kept smoking | Probability of quitting | Weight if quit | Weight if not |
+|---|---|---|---|---|---|
+| Older | 30 | 30 | 0.50 | 1/0.50 = 2 | 1/0.50 = 2 |
+| Younger | 10 | 30 | 0.25 | 1/0.25 = 4 | 1/0.75 = 1.33 |
+
+Among the quitters, three in four are older. Among the continuing smokers,
+half are. Comparing the two groups compares different age mixes. Now count
+each person by their weight, one over the probability of the treatment they
+got. The quitters become $30 \times 2 = 60$ older and $10 \times 4 = 40$
+younger. The continuing smokers become $30 \times 2 = 60$ older and
+$30 \times 1.33 = 40$ younger. Both groups now have the age mix of all 100,
+which is what randomization would have given each arm. A person who got a
+treatment that was unlikely for people like them stands in for the many
+like them who got the other one.
+
+The real weights do the same with a probability that depends on nine
+covariates. Stabilized weights multiply a quitter's weight by the overall
+share who quit and a continuing smoker's by the share who did not, which
+keeps their mean near one and leaves the comparison unchanged.
 
 ::: {.panel-tabset}
 
@@ -518,6 +820,53 @@ estimated, and @sec-propensity-score shows what accounting for that does.
 Adjustment moved the estimate up, from 2.5 to 3.4 kg. The crude comparison
 understated the gain because quitters were older and heavier, and older
 and heavier people gained less over the decade.
+
+@fig-balance checks that the weights did to the real data what they did to
+the 100 smokers. For each covariate it shows the difference in means
+between quitters and continuing smokers, in units of the covariate's
+standard deviation, before and after weighting.
+
+```{python}
+#| label: fig-balance
+#| fig-cap: "Difference between quitters and continuing smokers in each baseline covariate, in standard deviations, before and after weighting. After weighting the two groups have nearly the same means, as two arms of a trial would."
+#| fig-height: 3.6
+base = ["age", "sex", "race", "education", "wt71", "smokeintensity", "smokeyrs", "exercise", "active"]
+w = np.asarray(weights)
+q = nh.qsmk.to_numpy() == 1
+
+def std_diff(x, wt):
+    spread = np.sqrt((x[q].var(ddof=1) + x[~q].var(ddof=1)) / 2)
+    return (np.average(x[q], weights=wt[q]) - np.average(x[~q], weights=wt[~q])) / spread
+
+balance = pd.DataFrame({
+    "before": [std_diff(nh[v].to_numpy(float), np.ones(len(nh))) for v in base],
+    "after": [std_diff(nh[v].to_numpy(float), w) for v in base],
+}, index=base).sort_values("before", key=np.abs)
+
+fig, ax = plt.subplots(figsize=(8, 3.6))
+ypos = np.arange(len(balance))
+ax.hlines(ypos, balance.before, balance.after, color="#cccccc", lw=1.5, zorder=1)
+ax.scatter(balance.before, ypos, color=ORANGE, s=45, zorder=2)
+ax.scatter(balance.after, ypos, color=BLUE, s=45, zorder=2)
+ax.axvline(0, color=INK, lw=0.8)
+ax.text(balance.before.iloc[-1], len(balance) - 0.45, "before weighting", color=ORANGE,
+        fontsize=8.5, ha="center")
+ax.text(0.012, len(balance) - 0.45, "after", color=BLUE, fontsize=8.5, ha="left")
+ax.set_yticks(ypos)
+ax.set_yticklabels(balance.index)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.6, len(balance) - 0.1)
+ax.set_xlabel("standardized difference in means, quit minus kept smoking")
+fig.tight_layout()
+plt.show()
+print(balance.abs().max().round(3).to_string())
+```
+
+Before weighting the largest difference is in age, close to 0.3 standard
+deviations. After weighting no covariate differs by more than a few
+hundredths. That is balance on the nine covariates in the model, and it
+says nothing about a tenth one that was not measured.
 
 If the assumptions of the last section hold, 3.4 kg is what the target
 trial would have found. The protocol table lists the reasons it might not
@@ -626,6 +975,64 @@ six months" and 40.5 per cent under "never start". The difference is under
 half a percentage point, and the truth is zero. The unweighted column
 repeats the by-hand cloning. Stata and StatsPAI agree to the digits shown.
 
+The weights can be read off a table. A "start within six months" clone can
+only be censored in month 5, and it stays if the patient is on the drug by
+then.
+
+```{python}
+#| label: ccw-weights-by-hand
+month5 = long[long.month == grace - 1].groupby("frail").on.agg(
+    alive="size", on_the_drug="sum", share_staying="mean")
+month5["weight"] = 1 / month5.share_staying
+month5.round(3)
+```
+
+Of the frail patients alive in month 5, a quarter are on the drug. Each of
+their clones that stays is counted four times, once for itself and three
+times for the frail clones that were censored. A non-frail clone is counted
+about 1.6 times. `sp.clone_censor_weight` rescales its weights, so the
+numbers it stores are smaller, but the ratio between frail and non-frail,
+which is what moves the estimate, is the same 2.5.
+
+@fig-composition shows what the weights repair. The dotted line is the
+share of frail patients among everyone still alive in each month. It falls,
+because the frail die faster, and a trial arm would follow it. The dashed
+lines are the two cloned arms before weighting.
+
+```{python}
+#| label: fig-composition
+#| fig-cap: "Share of frail patients among those still followed, by month. Dashed: the cloned arms after censoring. Solid: the same arms with the weights. Dotted: everyone alive in the cohort, which is what an arm of the target trial would look like."
+#| fig-height: 3.6
+fig, ax = plt.subplots(figsize=(8, 3.6))
+colours = {"start within 6 months": BLUE, "never start": ORANGE}
+for name, g in cloned.groupby("_strategy"):
+    plain = g.groupby("month").frail.mean()
+    weighted = (g.frail * g._ipcw).groupby(g.month).sum() / g._ipcw.groupby(g.month).sum()
+    ax.plot(plain.index, plain, color=colours[name], lw=1.6, ls="--")
+    ax.plot(weighted.index, weighted, color=colours[name], lw=2.4)
+    ax.text(23.4, plain.iloc[-1], name + ",\nunweighted", color=colours[name], fontsize=8.5, va="center")
+everyone = long.groupby("month").frail.mean()
+ax.plot(everyone.index, everyone, color=INK, lw=1.3, ls=":")
+ax.text(23.4, everyone.iloc[-1] + 0.005, "both arms, weighted,\nand the whole cohort", color=INK,
+        fontsize=8.5, va="center")
+ax.set_xlim(0, 30.5)
+ax.set_xticks(range(0, 24, 6))
+ax.set_ylim(0, 0.95)
+ax.set_xlabel("months since discharge")
+ax.set_ylabel("share frail")
+fig.tight_layout()
+plt.show()
+```
+
+The "never start" arm fills up with frail patients, since the others leave
+it when they start the drug: by the end nine in ten of its members are frail. The
+"start within six months" arm drops to a quarter frail in month 5, when
+the patients who have not started are removed. One arm is too sick and the
+other too healthy, and that is the whole of the 18-point gap in the
+unweighted column. With the weights both arms lie on the dotted line. They
+have the same mix of patients as each other and as the cohort in every
+month, which is the balance a trial has by construction.
+
 The table is a point estimate. The clones of one patient are not
 independent and the weights are estimated, so the usual standard error does
 not apply. The interval comes from a bootstrap that resamples patients and
@@ -678,6 +1085,131 @@ interval for the difference runs from about −4.5 to 3 percentage points and
 covers zero, the truth. The ever-versus-never difference of −51 points is
 nowhere near it. @sec-g-methods and @sec-survival use the same bootstrap
 with richer censoring models.
+
+```{python}
+#| label: fig-bootstrap
+#| fig-cap: "The 500 bootstrap estimates of the difference in 24-month risk between the two strategies. The truth is zero. The ever-against-never difference, −0.51, is far off the left of the plot."
+#| fig-height: 2.8
+fig, ax = plt.subplots(figsize=(8, 2.8))
+ax.hist(diff, bins=30, color=BLUE, alpha=0.75, edgecolor="white", linewidth=0.6)
+lo, hi = np.percentile(diff, [2.5, 97.5])
+ax.axvline(0, color=INK, lw=1.2)
+for edge in (lo, hi):
+    ax.axvline(edge, color=MUTED, lw=1, ls="--")
+ax.text(0.001, ax.get_ylim()[1] * 0.93, "truth", color=INK, fontsize=8.5)
+ax.text(lo - 0.001, ax.get_ylim()[1] * 0.93, "2.5%", color=MUTED, fontsize=8.5, ha="right")
+ax.text(hi + 0.001, ax.get_ylim()[1] * 0.93, "97.5%", color=MUTED, fontsize=8.5)
+ax.set_xlabel("difference in 24-month risk, start within six months minus never start")
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+The six months of the grace period were our choice, and a different choice
+is a different strategy. The same functions give the answer for any
+length.
+
+```{python}
+#| label: grace-grid
+def start_within(g):
+    return lambda d: (d["month"].to_numpy() < g - 1) | (d["on"].to_numpy() == 1)
+
+everyone_once = np.ones(n, int)
+never_arm = arms["never start"]
+grid = []
+for g in range(1, 13):
+    start_arm = at_risk(long, start_within(g), only_month=g - 1)
+    grid.append({
+        "grace": g,
+        "follow it": (cohort.start < g).mean(),
+        "start, unweighted": risk(clone(long, start_within(g))),
+        "start, weighted": weighted_risk(start_arm, everyone_once),
+        "never, unweighted": risk(clones["never start"]),
+        "never, weighted": weighted_risk(never_arm, everyone_once),
+    })
+grid = pd.DataFrame(grid).set_index("grace")
+grid.loc[[1, 3, 6, 12]].round(3)
+```
+
+```{python}
+#| label: ojs-grace
+#| echo: false
+ojs_define(
+    gr_grid={c.replace(", ", "_").replace(" ", "_"): grid[c].round(4).tolist() for c in grid.columns},
+    gr_truth=round(float(truth), 4),
+)
+```
+
+::: {.interactive}
+**Try it: change the grace period.** The slider sets how many months a
+patient has to start the drug. Dashed lines are the cloned and censored
+arms without weights, and solid lines are the same arms with weights. The
+green line is the risk under either strategy, since the drug does nothing.
+
+A grace period of one month means "start at discharge", which only one
+patient in ten did. A grace period of twelve months lets six in ten
+qualify. The unweighted "start" arm moves by seven points as the slider
+moves, because who gets censored changes. The weighted arm stays near the
+green line throughout.
+
+```{ojs}
+//| echo: false
+viewof gr_g = Inputs.range([1, 12], {value: 6, step: 1, label: "Grace period, months"})
+```
+
+```{ojs}
+//| echo: false
+gr_rows = d3.range(12).flatMap(i => [
+  {g: i + 1, arm: "start", kind: "unweighted", risk: gr_grid.start_unweighted[i]},
+  {g: i + 1, arm: "start", kind: "weighted", risk: gr_grid.start_weighted[i]},
+  {g: i + 1, arm: "never", kind: "unweighted", risk: gr_grid.never_unweighted[i]},
+  {g: i + 1, arm: "never", kind: "weighted", risk: gr_grid.never_weighted[i]}
+])
+gr_now = gr_rows.filter(d => d.g === gr_g)
+gr_pick = (arm, kind) => gr_now.find(d => d.arm === arm && d.kind === kind).risk
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  marginRight: 160,
+  x: {domain: [1, 12], ticks: 12, label: "months allowed for starting the drug"},
+  y: {domain: [0.2, 0.6], label: "24-month risk of death"},
+  marks: [
+    Plot.ruleY([gr_truth], {stroke: GREEN, strokeWidth: 2}),
+    Plot.ruleX([gr_g], {stroke: MUTED, strokeOpacity: 0.5}),
+    Plot.line(gr_rows.filter(d => d.kind === "unweighted"), {x: "g", y: "risk", z: "arm", stroke: d => d.arm === "start" ? BLUE : ORANGE, strokeDasharray: "5,4", strokeWidth: 1.8}),
+    Plot.line(gr_rows.filter(d => d.kind === "weighted"), {x: "g", y: "risk", z: "arm", stroke: d => d.arm === "start" ? BLUE : ORANGE, strokeWidth: 2.6}),
+    Plot.dot(gr_now, {x: "g", y: "risk", r: 5, fill: d => d.arm === "start" ? BLUE : ORANGE, stroke: "white"}),
+    Plot.text([
+      {y: gr_grid.never_unweighted[11], text: "never start, unweighted", c: ORANGE},
+      {y: gr_grid.start_unweighted[11], text: "start, unweighted", c: BLUE},
+      {y: gr_truth + 0.018, text: "truth", c: GREEN}
+    ], {x: 12, y: "y", text: "text", fill: "c", textAnchor: "start", dx: 8})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>patients who started in time</small><b>${(100 * gr_grid.follow_it[gr_g - 1]).toFixed(0)}%</b></div>
+<div><small>unweighted: start / never</small><b>${gr_pick("start", "unweighted").toFixed(3)} / ${gr_pick("never", "unweighted").toFixed(3)}</b></div>
+<div><small>unweighted difference</small><b>${(gr_pick("start", "unweighted") - gr_pick("never", "unweighted")).toFixed(3)}</b></div>
+<div><small>weighted: start / never</small><b>${gr_pick("start", "weighted").toFixed(3)} / ${gr_pick("never", "weighted").toFixed(3)}</b></div>
+<div><small>weighted difference (truth 0)</small><b>${(gr_pick("start", "weighted") - gr_pick("never", "weighted")).toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+Because this drug does nothing, every grace period has the same true
+answer. For a drug that works, the strategies differ: "start within one
+month" and "start within twelve" give patients different amounts of time on
+treatment, and their risks would differ. The grace period is part of the
+question and belongs in the protocol's second row.
 
 `sp.causal_question` is a lighter way of writing the question down. It
 records the treatment, outcome, population and design, and
@@ -762,8 +1294,8 @@ variable, or `stsplit` refuses to run.
 
 Give an agent the cohort file and ask whether the drug reduces mortality.
 Nothing in the request says when follow-up starts or what the comparison
-group is, so the agent chooses. We have now made that choice four ways on
-the same data.
+group is, so the agent chooses. We have now made that choice six ways on
+the same data. Three of them give a 24-month risk for each group:
 
 ```{python}
 #| label: four-answers
@@ -807,11 +1339,140 @@ plt.show()
 ```
 
 The first row is a reduction of 51 percentage points, the second 18, and
-the third less than half a point. The person-time split gave a rate ratio of 0.60. An agent
+the third less than half a point. The other three gave a rate ratio of 0.26
+with the clock started at treatment, a 15-point reduction from the
+landmark, and a rate ratio of 0.60 from the person-time split. An agent
 that runs the first analysis reports a large, highly significant benefit,
 with correct code and a correct standard error for the wrong comparison.
 No diagnostic it is likely to run will object, and
 `sp.immortal_time_check` returns zero.
+
+```{python}
+#| label: ojs-designs
+#| echo: false
+pick = pd.concat([
+    cohort[(cohort.ever == 1) & (cohort.start <= 5)].iloc[[0, 3, 7, 12, 20]],
+    cohort[(cohort.ever == 1) & (cohort.start > 5)].iloc[[1, 4, 9, 15, 22]],
+    cohort[(cohort.ever == 0) & (cohort.died == 1)].iloc[[0, 2, 5, 8, 11, 14]],
+    cohort[(cohort.ever == 0) & (cohort.died == 0)].iloc[[0, 1]],
+]).sort_values(["ever", "start", "fu"], ascending=[False, True, False])
+both_from_6 = float(alive.died.mean())
+ojs_define(
+    ds_pat={"start": pick.start.fillna(-1).astype(int).tolist(),
+            "fu": pick.fu.astype(int).tolist(), "died": pick.died.astype(int).tolist()},
+    ds_res={
+        "Ever against never": {
+            "a": f"{answers.treated.iloc[0]:.3f}", "b": f"{answers.untreated.iloc[0]:.3f}",
+            "unit": "24-month risk", "truth": f"{truth:.3f} in both groups",
+            "fault": "immortal time and confounding"},
+        "Clock starts at treatment": {
+            "a": f"{from_start['deaths per 100 months'].iloc[1]:.2f}",
+            "b": f"{from_start['deaths per 100 months'].iloc[0]:.2f}",
+            "unit": "deaths per 100 months", "truth": "equal rates within a frailty group",
+            "fault": "early deaths all on one side; two time zeros"},
+        "Landmark at month 6": {
+            "a": f"{alive[alive.by_landmark == 1].died.mean():.3f}",
+            "b": f"{alive[alive.by_landmark == 0].died.mean():.3f}",
+            "unit": "risk from month 6 to 24", "truth": f"{both_from_6:.3f} in both groups",
+            "fault": "confounding only"},
+        "Person-time split": {
+            "a": f"{rates['deaths per 100 months'].loc[1]:.2f}",
+            "b": f"{rates['deaths per 100 months'].loc[0]:.2f}",
+            "unit": "deaths per 100 months", "truth": "equal rates within a frailty group",
+            "fault": "confounding only"},
+        "Clone and censor": {
+            "a": f"{answers.treated.iloc[1]:.3f}", "b": f"{answers.untreated.iloc[1]:.3f}",
+            "unit": "24-month risk", "truth": f"{truth:.3f} in both arms",
+            "fault": "censoring that depends on frailty"},
+        "Clone, censor and weight": {
+            "a": f"{answers.treated.iloc[2]:.3f}", "b": f"{answers.untreated.iloc[2]:.3f}",
+            "unit": "24-month risk", "truth": f"{truth:.3f} in both arms",
+            "fault": "none, if frailty is measured"},
+    },
+)
+```
+
+The six analyses differ in one thing: which side each patient-month is
+counted on.
+
+::: {.interactive}
+**Try it: one cohort, six designs.** The lines are eighteen patients from
+the cohort, drawn the same way each time. A small tick marks the month a
+patient started the drug and a cross marks a death. Choose a design. Blue
+months are counted as treated, orange months as untreated, and thin grey
+months are not counted at all. With cloning, each patient has two lines,
+one for each strategy, and a clone turns grey when it is censored.
+
+The readout gives the result of that design on all 6,000 patients, what a
+correct analysis would show, and what is still wrong.
+
+```{ojs}
+//| echo: false
+viewof ds_design = Inputs.radio(Object.keys(ds_res), {value: "Ever against never", label: "Design"})
+```
+
+```{ojs}
+//| echo: false
+ds_segs = ds_pat.fu.flatMap((fu, i) => {
+  const s = ds_pat.start[i];
+  const seg = (x1, x2, kind, dy = 0) => x2 > x1 ? [{x1, x2, y: i + dy, kind}] : [];
+  if (ds_design === "Ever against never")
+    return seg(0, fu, s >= 0 ? "treated" : "untreated");
+  if (ds_design === "Clock starts at treatment")
+    return s >= 0 ? [...seg(0, s, "ignored"), ...seg(s, fu, "treated")] : seg(0, fu, "untreated");
+  if (ds_design === "Landmark at month 6") {
+    if (fu <= 6) return seg(0, fu, "ignored");
+    return [...seg(0, 6, "ignored"), ...seg(6, fu, s >= 0 && s < 6 ? "treated" : "untreated")];
+  }
+  if (ds_design === "Person-time split")
+    return s >= 0 ? [...seg(0, s, "untreated"), ...seg(s, fu, "treated")] : seg(0, fu, "untreated");
+  const endStart = s >= 0 && s <= 5 ? fu : Math.min(fu, 5);
+  const endNever = s >= 0 ? s : fu;
+  return [
+    ...seg(0, endStart, "treated", -0.2), ...seg(endStart, fu, "ignored", -0.2),
+    ...seg(0, endNever, "untreated", 0.2), ...seg(endNever, fu, "ignored", 0.2)
+  ];
+})
+ds_colour = ({treated: BLUE, untreated: ORANGE, ignored: "#c9ccd1"})
+ds_cloning = ds_design.startsWith("Clone")
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 400,
+  marginLeft: 20,
+  x: {domain: [0, 25], ticks: [0, 6, 12, 18, 24], label: "months since discharge"},
+  y: {axis: null, domain: [-0.7, ds_pat.fu.length - 0.3], reverse: true},
+  marks: [
+    ds_design === "Landmark at month 6" ? Plot.ruleX([6], {stroke: MUTED, strokeDasharray: "3,3"}) : null,
+    ds_cloning ? Plot.ruleX([5], {stroke: MUTED, strokeDasharray: "3,3"}) : null,
+    Plot.ruleY(ds_segs.filter(d => d.kind === "ignored"), {y: "y", x1: "x1", x2: "x2", stroke: ds_colour.ignored, strokeWidth: 1.5}),
+    Plot.ruleY(ds_segs.filter(d => d.kind !== "ignored"), {y: "y", x1: "x1", x2: "x2", stroke: d => ds_colour[d.kind], strokeWidth: ds_cloning ? 4 : 6}),
+    Plot.ruleX(ds_pat.start.map((s, i) => ({s, i})).filter(d => d.s >= 0), {x: "s", y1: d => d.i - 0.38, y2: d => d.i + 0.38, stroke: "#1c2333", strokeWidth: 1.5}),
+    Plot.dot(ds_pat.fu.map((fu, i) => ({fu, i})).filter(d => ds_pat.died[d.i] === 1), {x: "fu", y: "i", symbol: "times", stroke: "#1c2333", strokeWidth: 1.6, r: 4})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>${ds_res[ds_design].unit}</small><b>&nbsp;</b></div>
+<div><small>treated</small><b style="color:${BLUE}">${ds_res[ds_design].a}</b></div>
+<div><small>untreated</small><b style="color:${ORANGE}">${ds_res[ds_design].b}</b></div>
+<div><small>a correct analysis would show</small><b>${ds_res[ds_design].truth}</b></div>
+<div><small>what is still wrong</small><b>${ds_res[ds_design].fault}</b></div>
+</div>`
+```
+:::
+
+Go through them in order. In the first, drug users are blue from discharge,
+including the months before the tick. In the second those months turn grey
+and are lost. In the landmark design everything before month 6 is grey for
+everyone, and so is anyone who died before it. The person-time split is the
+first in which the months before the tick are orange. With cloning, every
+patient appears in both arms at month 0, which is the picture of a trial.
 
 This is a different failure from the ones in Part II. There the design was
 fixed by whoever ran the experiment, and the agent could only analyse it
