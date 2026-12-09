@@ -73,6 +73,137 @@ result is the record of what was planned before the data were examined and
 of everything that was run afterwards.
 :::
 
+Real searches are rarely over unrelated outcomes. They are over choices that
+each look reasonable: which measure, which sample, which controls, what to
+do with outliers. The next figure runs every combination of four such
+choices on one dataset and shows all the answers at once.
+
+::: {.interactive}
+**Try it: sixty reasonable analyses of one experiment.** Four hundred people,
+half treated at random, and again the treatment does nothing. There are three
+outcome measures, five samples, two sets of controls and two rules for
+outliers, which makes sixty specifications. One of them was written down in
+advance.
+
+```{ojs}
+//| echo: false
+viewof pc_order = Inputs.radio(["Sorted by estimate", "In the order run"],
+  {value: "Sorted by estimate", label: "Order"})
+```
+
+```{ojs}
+//| echo: false
+pc_data = {
+  const r = rng(41), n = 400;
+  const d = r.choose(n, n / 2);
+  const people = Array.from({length: n}, (_, i) => {
+    const x = r.normal(), shared = r.normal();
+    return {d: d[i], x, woman: r.bernoulli(0.5), young: r.bernoulli(0.5),
+      a: 0.6 * x + 0.7 * shared + 0.6 * r.normal(), b: 0.6 * x + 0.7 * shared + 0.6 * r.normal()};
+  });
+  const z = v => { const m = mean(v), s = sd(v); return v.map(u => (u - m) / s); };
+  const za = z(people.map(p => p.a)), zb = z(people.map(p => p.b)), zm = z(people.map(p => p.a + p.b));
+  people.forEach((p, i) => { p["Outcome: measure A"] = za[i]; p["Outcome: measure B"] = zb[i]; p["Outcome: mean of A and B"] = zm[i]; });
+  const outcomes = ["Outcome: measure A", "Outcome: measure B", "Outcome: mean of A and B"];
+  const samples = [["Sample: everyone", p => true], ["Sample: women", p => p.woman], ["Sample: men", p => !p.woman],
+    ["Sample: under 40", p => p.young], ["Sample: 40 and over", p => !p.young]];
+  const adjust = ["Controls: none", "Controls: baseline score"];
+  const trim = ["Outliers: kept", "Outliers: top and bottom 5% dropped"];
+  const ols = (rows, key, withX) => {
+    const res = v => {
+      const m = mean(v);
+      if (!withX) return v.map(u => u - m);
+      const xs = rows.map(p => p.x), mx = mean(xs);
+      const b = xs.reduce((s, x, i) => s + (x - mx) * (v[i] - m), 0) / xs.reduce((s, x) => s + (x - mx) ** 2, 0);
+      return v.map((u, i) => u - m - b * (xs[i] - mx));
+    };
+    const ry = res(rows.map(p => p[key])), rd = res(rows.map(p => p.d));
+    const sdd = rd.reduce((s, v) => s + v * v, 0);
+    const est = ry.reduce((s, v, i) => s + v * rd[i], 0) / sdd;
+    const rss = ry.reduce((s, v, i) => s + (v - est * rd[i]) ** 2, 0);
+    const se = Math.sqrt(rss / (rows.length - (withX ? 3 : 2)) / sdd);
+    return {est, se, p: 2 * (1 - pnorm(Math.abs(est / se)))};
+  };
+  const specs = [];
+  for (const o of outcomes) for (const [sname, keep] of samples) for (const [ai, aname] of adjust.entries()) for (const [ti, tname] of trim.entries()) {
+    let rows = people.filter(keep);
+    if (ti) {
+      const sorted = rows.map(p => p[o]).sort((u, v) => u - v);
+      const lo = sorted[Math.floor(0.05 * sorted.length)], hi = sorted[Math.ceil(0.95 * sorted.length) - 1];
+      rows = rows.filter(p => p[o] >= lo && p[o] <= hi);
+    }
+    specs.push({run: specs.length + 1, choices: [o, sname, aname, tname], n: rows.length, ...ols(rows, o, ai === 1),
+      planned: o === outcomes[0] && sname === "Sample: everyone" && ai === 1 && ti === 0});
+  }
+  return {specs, labels: [...outcomes, ...samples.map(s => s[0]), ...adjust, ...trim]};
+}
+pc_specs = {
+  const s = pc_order === "Sorted by estimate"
+    ? d3.sort(pc_data.specs, c => c.est)
+    : pc_data.specs;
+  return s.map((c, i) => ({...c, rank: i + 1, sig: c.p < 0.05}));
+}
+pc_planned = pc_specs.find(c => c.planned)
+pc_best = d3.greatest(pc_specs, c => c.est)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 250,
+  marginLeft: 215,
+  marginBottom: 8,
+  x: {domain: [0, 61], axis: null},
+  y: {label: "Estimated effect, in standard deviations (true effect: 0)", grid: true},
+  marks: [
+    Plot.ruleY([0], {strokeWidth: 1.5}),
+    Plot.ruleX(pc_specs, {x: "rank", y1: c => c.est - 1.96 * c.se, y2: c => c.est + 1.96 * c.se, stroke: c => c.sig ? ORANGE : MUTED, strokeOpacity: 0.7}),
+    Plot.dot(pc_specs, {x: "rank", y: "est", r: 3, fill: c => c.sig ? ORANGE : BLUE}),
+    Plot.dot([pc_planned], {x: "rank", y: "est", r: 8, stroke: "currentColor", strokeWidth: 1.5}),
+    Plot.text([pc_planned], {x: "rank", y: c => c.est + 1.96 * c.se, dy: -8, text: () => "planned", fontWeight: 600})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 270,
+  marginLeft: 215,
+  marginTop: 4,
+  x: {domain: [0, 61], axis: null},
+  y: {domain: pc_data.labels, label: null, tickSize: 0},
+  marks: [
+    Plot.ruleY([pc_data.labels[3], pc_data.labels[8], pc_data.labels[10]], {dy: -10, strokeOpacity: 0.25}),
+    Plot.dot(pc_specs.flatMap(c => c.choices.map(choice => ({rank: c.rank, choice, sig: c.sig}))),
+      {x: "rank", y: "choice", r: 2.6, fill: c => c.sig ? ORANGE : MUTED})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>true effect</small><b>0</b></div>
+  <div><small>planned specification</small><b>${pc_planned.est.toFixed(2)} (p = ${pc_planned.p.toFixed(2)})</b></div>
+  <div><small>most favourable specification</small><b>${pc_best.est.toFixed(2)} (p = ${pc_best.p.toFixed(3)})</b></div>
+  <div><small>specifications with p below 0.05</small><b>${pc_specs.filter(c => c.sig).length} of 60</b></div>
+  <div><small>median estimate</small><b>${d3.median(pc_specs, c => c.est).toFixed(2)}</b></div>
+</div>`
+```
+
+Each column is one specification. The upper panel gives its estimate with a
+95 per cent interval, and the dots below show which four choices produced
+it. Orange marks p below 0.05. The planned specification finds nothing, and
+neither does the curve taken as a whole: the estimates straddle zero and
+their median is close to it. The orange columns sit at one end, and the lower
+panel shows what they share, which is a subgroup. Any one of them, written
+up alone with a reason for the subgroup, would read as a finding. Sorting
+by estimate is what makes this visible; in the order run, the same columns
+are scattered. @sec-forking-paths builds this figure for a real search and
+shows how to compute a p-value for the whole curve.
+:::
+
 **In this part**
 
 - @sec-forking-paths: has an agent search specifications on data with a true
