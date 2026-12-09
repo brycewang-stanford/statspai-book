@@ -60,7 +60,7 @@ def md(text):
 def one_line(text, limit=170):
     """First sentence of a tool description, cut at a word if it is long."""
     text = " ".join(text.split())
-    m = re.search(r"(?<!al)(?<!e\.g)(?<!i\.e)\.(?=\s+[A-Z]|$)", text)
+    m = re.search(r"(?<!al)(?<!e\.g)(?<!i\.e)\.(?=\s+[A-Z0-9'\"]|$)", text)
     text = text[: m.end()] if m else text
     return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + " ..."
 ```
@@ -79,7 +79,7 @@ follow.
 | 1 | `load_data` | A file, a bundled dataset or a small inline table | `data_id` |
 | 2 | An estimator, with `as_handle=true` | `data_id` and the specification | The estimate, a `report` block, `result_id` |
 | 3 | `audit_result` | `result_id` | A verdict and a list of checks |
-| 4 | `sensitivity_from_result` | `result_id`, and the treatment for an OLS bound | Sensitivity of that fit |
+| 4 | `sensitivity_from_result` | `result_id`, and what the chosen method needs beside it | Sensitivity of that fit |
 | 5 | `bibtex` | Citation keys | Verified BibTeX entries |
 
 The first cell reads the tool list. `sp.all_schemas()` returns the schema
@@ -94,23 +94,39 @@ registry = {s["name"] for s in sp.all_schemas()}
 print(f"tools offered by the default profile: {len(tools)}")
 print(f"functions in the registry:            {len(registry)}")
 print(f"tools that are a registry function:   {len(set(tools) & registry)}")
-print(f"tools that exist only on the server:  {len(set(tools) - registry)}")
+print(f"tools that are not in the registry:   {len(set(tools) - registry)}")
+
+_ = mcp_server.set_tool_profile("full")
+mr_full = {t["name"] for t in mcp("tools/list")["tools"]}
+_ = mcp_server.set_tool_profile("curated")          # back to the default
+print(f"\ntools under --profile full:           {len(mr_full)}, "
+      f"of which registry functions: {len(mr_full & registry)}")
+print(f"registry functions with no tool:      {len(registry - mr_full)}")
 ```
 
 Most tools are one StatsPAI function under its own name, so the `regress`
-tool is `sp.regress`. The rest exist only on the server. They load data,
-work on handles, or chain several functions into one call.
+tool is `sp.regress`. The others are not in the registry. The cell lists
+them and marks any that is nevertheless a function of the package.
 
 ```{python}
 #| label: mr-server-only
 import textwrap
 
-print(textwrap.fill(", ".join(sorted(set(tools) - registry)), 78))
+mr_extra = sorted(set(tools) - registry)
+print(textwrap.fill(", ".join(mr_extra), 78))
+print("\nalso a function sp.<name>:", [t for t in mr_extra if hasattr(sp, t)])
 ```
+
+All but `causal` exist only on the server: they load data, work on
+handles, or chain several functions into one call. The second half of
+the first printout explains the 847 tools of @sec-setup: even the full
+profile lists only part of the registry, and the rest is reached through
+`call_function`.
 
 Each section below opens with a table of four columns. The name, the
 description and the required arguments are read from the tool's schema.
-The description is its first sentence. The last column is ours: the
+The description is its first sentence, cut at a word and ended with
+"..." when it is long. The last column is ours: the
 chapter of this book that teaches the method, with a dash where no chapter
 calls the tool's function. The assignment of tools to the five sections is
 ours as well.
@@ -136,6 +152,9 @@ MR_SECTIONS = {
 # tool -> (chapter id, a string that the chapter's source must contain)
 MR_CHAPTER = {
     "load_data": ("sec-first-analysis", "load_data"),
+    "transform_data": ("sec-directing-agents", "transform_data"),
+    "from_stata": ("sec-translation-table", "sp.from_stata"),
+    "from_r": ("sec-translation-table", "sp.from_r"),
     "detect_design": ("sec-directing-agents", "sp.detect_design"),
     "regress": ("sec-first-analysis", "sp.regress"),
     "feols": ("sec-panel-data", "sp.feols"),
@@ -223,10 +242,10 @@ tool_table("Data")
 ### The arguments every tool takes
 
 Beside its own arguments, every tool accepts the same ten for data,
-handles and output. Eight are in every tool's schema and two are listed
-only by the data tools. The table reads their type and description from
-the schema of `load_data` and counts the tools whose schema lists each
-one.
+handles and output. The table reads their type and description from the
+schema of `load_data` and counts the tools whose schema lists each one.
+Two are listed by a few tools only, and the cell under the table names
+them.
 
 ```{python}
 #| label: mr-tbl-shared
@@ -243,6 +262,29 @@ for mr_a in mr_shared:
     mr_rows.append(f"| `{mr_a}` | {mr_type} | {md(mr_p['description'])} | {mr_n} of {len(tools)} |")
 print("\n".join(mr_rows))
 ```
+
+```{python}
+#| label: mr-listed-by
+for mr_a in ["data_columns", "data_sample_n"]:
+    print(f"{mr_a:<14} listed by:", ", ".join(sorted(
+        t for t in tools if mr_a in tools[t]["inputSchema"]["properties"])))
+```
+
+Listed or not, every tool accepts them. A regression called with
+`data_sample_n` runs on a random subsample, and its provenance says so.
+
+```{python}
+#| label: mr-sample-n
+mr_card = call("load_data", dataset="card_1995")
+mr_sub = call("regress", data_id=mr_card["data_id"], formula="educ ~ nearc4",
+              data_sample_n=500, detail="minimal")
+print("n_obs:", mr_sub["n_obs"], "| sample_n in data_provenance:", mr_sub["data_provenance"]["sample_n"])
+```
+
+This matters for permissions. @sec-directing-agents puts an `ask` rule
+on `transform_data` so that a person sees every filter, and notes that
+the rule does not catch a subsample taken this way. The record does: the
+`sample_n` field above.
 
 The server's own reference for these arguments is the resource
 `statspai://arguments`. Its opening line states the rule for the first
@@ -551,10 +593,11 @@ for mr_level in ["minimal", "standard", "agent"]:
           f"next_calls: {'next_calls' in mr_r}")
 ```
 
-The `report` block comes only at the default level, `agent`. A session
-that sets `detail="minimal"` to save context gets the conventional
-interval and no sign that another one was preferred. Use `minimal` for
-intermediate steps and never for the fit whose numbers will be reported.
+The `report` block comes only at the default level, `agent`. It is absent
+at `standard` as well as at `minimal`. A session that lowers `detail` to
+save context gets the conventional interval and no sign that another one
+was preferred. Use the lower levels for intermediate steps and never for
+the fit whose numbers will be reported.
 
 ### When a call fails
 
@@ -641,9 +684,9 @@ for mr_c in audit["checks"]:
 print("\n".join(mr_rows))
 ```
 
-`verdict` repeats the report block as an instruction. Its `action` is one
-of four words, one for each status. The cell audits the four fits of the
-last section.
+`verdict` repeats the report block as an instruction. When the fit has a
+report block, its `action` is one of four words, one for each status. The
+cell audits the four fits of the last section.
 
 ```{python}
 #| label: mr-verdicts
@@ -676,8 +719,21 @@ show({"checks[2]": audit["checks"][2]})
 The `note` says what the tick means: an analysis was run. `coverage`
 rises when an agent runs the suggested functions, whatever they find.
 
-A fit that no reporting rule covers gets a verdict that says so. This is
-the ordinary regression of @sec-first-analysis.
+A fit without a report block gets one of two other actions. The cell
+calls the function that builds the verdict on an object with no report,
+once with no failed check and once with one.
+
+```{python}
+#| label: mr-actions
+from statspai.smart.audit import _verdict
+
+for mr_failed in (0, 1):
+    print(f"failed checks: {mr_failed}  ->", _verdict(object(), mr_failed))
+```
+
+`no_rule` means that no reporting rule covers the result, and
+`review_failed_checks` that none does and at least one check failed. This
+is the ordinary regression of @sec-first-analysis.
 
 ```{python}
 #| label: mr-audit-ols
@@ -712,8 +768,8 @@ for mr_label, mr_r in [("the first OLS fit, audited again", ols), ("the fit made
 The number belongs to a result and is fixed when the result is fitted: it
 counts the specifications tried up to that one, including those fitted
 without a handle. The last fit of a search therefore carries the length
-of the search. @sec-forking-paths is about why that number belongs in a
-report.
+of the search. @sec-forking-paths reads the same counter from Python,
+shows `sp.reset_spec_counter`, and asks for the number in every report.
 
 ## Sensitivity tools
 
@@ -755,15 +811,22 @@ to bring the estimate to zero. The field left out that matters most is
 The reply also carries a one-word `robustness` label. @sec-sensitivity
 explains why that word should not be quoted as a finding.
 
-The default method, `evalue`, needs a result that carries one causal
-estimate. Neither of the two fits above is of that kind, and the tool
-says so.
+The default method, `evalue`, is narrower than the handle workflow
+suggests. The cell sends the default call, a `result_id` and nothing
+else, for each fit on this page.
 
 ```{python}
 #| label: mr-sens-evalue
-mr_ev = call("sensitivity_from_result", result_id=fit["result_id"])
-print(mr_ev["error"])
+for mr_label, mr_r in [("ols", ols), ("instrument nearc4", fit)] + [
+        (k, v) for k, v in mr_fits.items() if k in ("discontinuity", "staggered adoption")]:
+    mr_ev = call("sensitivity_from_result", result_id=mr_r["result_id"])
+    print(f"{mr_label:<19}", mr_ev.get("error", "ran").splitlines()[0][:118])
 ```
+
+None of them runs on a handle alone. The regression fits are not of the
+class the method reads, and for the other two it asks for `sd`, the
+standard deviation of the outcome, because their estimates are on the
+outcome's own scale. Each error names what to pass.
 
 `honest_did_from_result` is the counterpart for difference-in-differences.
 It reads the event-study coefficients off a stored fit and returns the
@@ -814,14 +877,17 @@ print(cited["bibtex"]["lee2022valid"])
 ```
 
 An unknown key comes back empty and is listed under `unknown_keys`. The
-tool does not guess at an entry.
+tool does not make up an entry. It does list `suggestions`, existing keys
+with similar names. Here none of them is the work that was meant, and a
+suggested key is checked like any other before it is used.
 
 The rule for an agent follows from that. A citation key is written into a
-paper only if this tool, or `sp.bibtex` in Python, returned its entry. A
-work the tool does not hold is named in plain words, and a person checks
-it against the publisher's record before it gets a key. The project
-instructions in @sec-templates state the rule in two lines, and
-@sec-tables-replication uses `sp.bibtex` to cite the methods of a paper.
+paper only if this tool, or `sp.bibtex` in Python, resolved it to an
+entry. A work the tool does not hold is named in plain words and listed
+for a person, who takes its entry from the publisher's record by DOI.
+The project instructions in @sec-templates state the rule, and
+@sec-tables-replication uses `sp.bibtex` to cite the methods of a paper
+and gives the same rule in one line.
 
 This book's own bibliography follows the same rule with one more source
 allowed, stated in the file's header. The cell reads the book's
