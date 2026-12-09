@@ -64,6 +64,101 @@ equal and the error is zero. The chapters of this part ask which variables
 have to be measured in both places for that to work.
 :::
 
+The same reweighting answers a second question. A firm has a log of what
+happened under the rule it used, and wants to know what a rule it never ran
+would have earned.
+
+::: {.interactive}
+**Try it: score a rule that was never run.** A shop sent a coupon to
+customers at random, with the probability you set, and logged the spending
+of all 200. A coupon raises spending from 4 to 10 among new customers and
+lowers it from 7 to 6 among returning ones, who would have bought anyway.
+Choose a new rule and see what the log says about it.
+
+```{ojs}
+//| echo: false
+viewof po_q = Inputs.range([0.1, 0.9], {value: 0.3, step: 0.05, label: "Old rule: probability of a coupon"})
+viewof po_rule = Inputs.radio(["Coupon for new customers only", "Coupon for everyone", "Coupon for nobody"],
+  {value: "Coupon for new customers only", label: "New rule"})
+```
+
+```{ojs}
+//| echo: false
+po_groups = [
+  {name: "New customers", coupon: 10, none: 4},
+  {name: "Returning customers", coupon: 6, none: 7}
+]
+po_wants = g => po_rule === "Coupon for everyone" ? 1
+  : po_rule === "Coupon for nobody" ? 0
+  : g.name === "New customers" ? 1 : 0
+po_log = po_groups.flatMap(g => {
+  const k = Math.round(100 * po_q);
+  return d3.range(100).map(i => {
+    const a = i < k ? 1 : 0;
+    return {
+      group: g.name, a, col: i % 20, row: Math.floor(i / 20),
+      y: a ? g.coupon : g.none,
+      match: a === po_wants(g),
+      w: a ? 100 / k : 100 / (100 - k)
+    };
+  });
+})
+po_est = {
+  const used = po_log.filter(c => c.match);
+  return {
+    logged: d3.mean(po_log, c => c.y),
+    truth: d3.mean(po_groups, g => po_wants(g) ? g.coupon : g.none),
+    naive: d3.mean(used, c => c.y),
+    ips: d3.sum(used, c => c.w * c.y) / po_log.length,
+    n: used.length
+  };
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 200,
+  marginLeft: 10,
+  marginTop: 34,
+  fx: {domain: po_groups.map(g => g.name), label: null, padding: 0.1},
+  x: {axis: null, domain: d3.range(20)},
+  y: {axis: null, domain: d3.range(5)},
+  color: {domain: ["Got a coupon", "Did not"], range: [BLUE, ORANGE], legend: true},
+  marks: [
+    Plot.dot(po_log, {
+      fx: "group", x: "col", y: "row",
+      r: d => d.match ? 3 * Math.sqrt(d.w) : 3,
+      fill: d => d.a ? "Got a coupon" : "Did not",
+      fillOpacity: d => d.match ? 0.8 : 0.15
+    })
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>mean spending in the log, under the old rule</small><b>${po_est.logged.toFixed(2)}</b></div>
+  <div><small>true mean spending under the new rule</small><b>${po_est.truth.toFixed(2)}</b></div>
+  <div><small>log rows that agree with the new rule</small><b>${po_est.n} of 200</b></div>
+  <div><small>their plain mean</small><b>${po_est.naive.toFixed(2)}</b></div>
+  <div><small>their mean, weighted by 1 / probability</small><b>${po_est.ips.toFixed(2)}</b></div>
+</div>`
+```
+
+Each circle is a customer in the log, and everyone in a cell has that cell's
+mean spending. The faded customers received the action the new rule would
+not have chosen, so they say nothing about it. The rest are what the new
+rule would have done, in the wrong proportions: a customer whose action had
+probability 0.3 under the old rule stands for 1 / 0.3 customers. For the
+rule that treats the two groups differently, the plain mean of the agreeing
+rows is off unless the old probability was one half.
+The weighted mean is exact here, because the old rule's probabilities are
+known and none of them is zero. @sec-off-policy takes up what happens when
+they have to be estimated or come close to zero.
+:::
+
 **In this part**
 
 - @sec-transport: separates internal from external validity, carries a trial
