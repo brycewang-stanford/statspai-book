@@ -1,30 +1,1334 @@
----
-stub: true
----
-
 # The Propensity Score: Matching and Weighting {#sec-propensity-score}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+@sec-outcome-regression adjusted for confounders by modelling the outcome.
+This chapter models the treatment. For each person we estimate the
+probability that someone with their covariates is treated, the
+**propensity score**, and then use that one number to find, group or
+weight the people who can stand in for one another. Matching,
+stratification and inverse probability weighting are three ways of using
+it.
 
-- **Data:** nsw_dw, nsw_lalonde
-- **Functions:** `sp.match`, `sp.ipw`, `sp.ebalance`, `sp.propensity_score`, `sp.love_plot`, `sp.overlap_plot`, `sp.balance_vs_randomization`
-- **Stata counterpart:** teffects psmatch, teffects ipw, tebalance, psmatch2 and ebalance (community)
-- **Starting material:** What If ch. 12 and 15, Ding ch. 11 and 15, Imbens and Rubin ch. 12-18, notebook 04
-:::
+The appeal is that the outcome is not touched until the design is
+finished. The comparison group can be built, inspected and criticized
+before anyone has seen an estimate, as the arms of a trial are fixed
+before the outcome is measured. The cost appears in the same place. A
+model of treatment shows plainly when the treated and untreated are
+different kinds of people, and the data of this chapter are a case where
+they very nearly are.
+
+```{python}
+#| label: setup
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN = "#2a9d6f"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## The question: did job training raise earnings?
 
+The data are those of @sec-experimental-benchmark. The National Supported
+Work programme (NSW) assigned 185 men to job training and 260 to a control
+group, and the difference in their mean earnings in 1978 is the
+experimental answer. The observational study discards the 260 controls and
+compares the trained men with 2,490 respondents to a household survey, the
+Panel Study of Income Dynamics (PSID).
+
+```{python}
+#| label: data
+panel = sp.load_dataset("lalonde_panel")
+earnings = (panel.pivot(index="id", columns="year", values="re")
+            .rename(columns={1975: "re75", 1978: "re78"}))
+people = panel[panel.year == 1975].drop(columns=["year", "re"]).merge(earnings, on="id")
+
+def prepare(rows, treat):
+    """Add the treatment column and the transformed covariates."""
+    d = rows.assign(treat=treat)
+    d["re74k"], d["re75k"] = d.re74 / 1000, d.re75 / 1000          # thousands of dollars
+    d["u74"], d["u75"] = (d.re74 == 0).astype(int), (d.re75 == 0).astype(int)
+    for v in ["age", "educ", "re74k", "re75k"]:
+        d[v + "2"] = d[v] ** 2
+    return d
+
+nsw = people[(people["sample"] == 1) & (people.dwincl == 1)]
+trained = prepare(nsw[nsw.treated == 1], 1)
+controls = prepare(nsw[nsw.treated == 0], 0)          # the randomized controls
+psid = prepare(people[people["sample"] == 3], 0)
+
+experiment = sp.regress("re78 ~ treat", pd.concat([trained, controls]), robust="hc2")
+benchmark, benchmark_se = experiment.params["treat"], experiment.std_errors["treat"]
+obs = pd.concat([trained, psid], ignore_index=True)   # the observational study
+
+print(f"simulated data: {panel.attrs['simulated']}")
+print(f"experiment           : {benchmark:8,.0f} dollars (standard error {benchmark_se:,.0f})")
+print(f"trained minus PSID   : {trained.re78.mean() - psid.re78.mean():8,.0f} dollars")
+```
+
+The naive comparison says training cost these men 15,000 dollars a year.
+The experiment says it raised their earnings by about 1,800. The eight
+covariates are age, years of schooling, indicators for being Black,
+Hispanic, married and without a high-school degree, and earnings in 1974
+and 1975.
+
+```{python}
+#| label: first-look
+x8 = ["age", "educ", "black", "hisp", "married", "nodegree", "re74k", "re75k"]
+obs.groupby("treat")[x8 + ["u75"]].mean().round(2).T.rename(columns={0: "PSID", 1: "trained"})
+```
+
+The two groups differ on every line. The trained men are nine years
+younger, mostly unmarried, and earned about 1,500 dollars in 1975 against
+19,000; six in ten of them earned nothing that year, against one in ten of
+the survey respondents. The estimand throughout is the effect on the
+trained, the ATT: what training did for the men who got it. The opposite
+question, what training would do for a typical PSID household, is one
+these data cannot answer, as we shall see.
+
 ## The target trial: a stratified experiment with unknown assignment probabilities
+
+### What we would do if we knew the probabilities
+
+Suppose NSW had been run as a stratified experiment on the whole
+population: for each kind of man, a known probability of being offered
+training, high for the unemployed and low for the employed. Twenty men
+make the point.
+
+```{python}
+#| label: toy
+toy = pd.DataFrame({
+    "group": ["no job last year"] * 8 + ["had a job"] * 12,
+    "p_train": [0.5] * 8 + [1 / 6] * 12,
+    "treat": [1, 1, 1, 1, 0, 0, 0, 0] + [1, 1] + [0] * 10,
+    "earnings": [6, 4, 7, 3, 3, 5, 2, 2] + [15, 13] + [11, 13, 12, 14, 10, 12, 13, 11, 12, 12],
+})
+toy.groupby(["group", "treat"], sort=False).earnings.agg(["size", "mean"])
+```
+
+Training raises earnings by 2 in each group: from 3 to 5 among the men
+with no job, from 12 to 14 among the others. The crude comparison of all
+trained with all untrained gets the sign wrong, because two thirds of the
+trained come from the low-earning group and most of the untrained from the
+other.
+
+```{python}
+#| label: toy-estimates
+t, c = toy[toy.treat == 1], toy[toy.treat == 0]
+crude = t.earnings.mean() - c.earnings.mean()
+
+# stratify: the effect within each group, averaged over where the trained are
+within = toy.groupby("group").apply(
+    lambda g: g.earnings[g.treat == 1].mean() - g.earnings[g.treat == 0].mean())
+share_trained = t.group.value_counts(normalize=True)
+stratified = (within * share_trained).sum()
+
+# weight: each untrained man counts p / (1 - p) times
+w = c.p_train / (1 - c.p_train)
+weighted = t.earnings.mean() - np.average(c.earnings, weights=w)
+
+print(f"crude {crude:.2f}   stratified {stratified:.2f}   weighted {weighted:.2f}   truth 2.00")
+print(f"weights: {w.iloc[0]:.1f} for an untrained man with no job, {w.iloc[-1]:.1f} for one who had a job")
+```
+
+Both repairs use the known probabilities. Stratification compares within
+groups that share a probability. Weighting counts each untrained man
+$p/(1-p)$ times, where $p$ is the probability that a man like him is
+trained: 1 for a man with no job and 0.2 for a man who had one. The
+weights turn the untrained into a group with the same mix as the trained.
+Four jobless and ten employed untrained men become, in weighted counts,
+$4 \times 1 = 4$ and $10 \times 0.2 = 2$, two to one, as among the
+trained.
+
+These are ATT weights. The weights of @sec-target-trial, $1/p$ for the
+treated and $1/(1-p)$ for the untreated, make both groups look like the
+whole population and estimate the ATE. Here the treated are left alone
+and only the comparison group is reshaped.
+
+### One number is enough
+
+The 20 men had one covariate. With eight, the trial would have a stratum
+for every combination, and @sec-outcome-regression showed how quickly that
+runs out of people. The result that makes this chapter possible is due to
+@rosenbaum1983central. Write $e(L)$ for the probability of treatment
+given the covariates $L$,
+
+$$
+e(L) = \Pr(A = 1 \mid L).
+$$
+
+Then people with the same value of $e(L)$ have the same distribution of
+covariates whether they are treated or not. The score is a **balancing
+score**: sort people by this one number and the eight covariates are
+balanced inside each group, although the groups were not formed on any of
+them.
+
+The reason can be seen in a table. Take two kinds of men who differ in
+their covariates but have the same probability of training, say 0.25.
+
+```{python}
+#| label: fig-ps-toy
+#| fig-cap: "Two kinds of men with different covariates and the same propensity score, 0.25. Among those trained and among those not trained the mix of the two kinds is the same, 40 to 60. Within a level of the score, treatment tells nothing about the covariates."
+#| fig-height: 2.6
+kinds = pd.DataFrame({"kind": ["young, no degree", "older, degree"], "men": [400, 600], "score": [0.25, 0.25]})
+kinds["trained"] = kinds.men * kinds.score
+kinds["not trained"] = kinds.men - kinds.trained
+
+fig, ax = plt.subplots(figsize=(8, 2.6))
+for i, col in enumerate(["trained", "not trained"]):
+    left = 0
+    for (_, k), colour in zip(kinds.iterrows(), [BLUE, ORANGE]):
+        share = k[col] / kinds[col].sum()
+        ax.barh(1 - i, share, left=left, color=colour, edgecolor="white", height=0.55)
+        ax.text(left + share / 2, 1 - i, f"{k.kind}\n{k[col]:.0f} men, {100 * share:.0f}%",
+                ha="center", va="center", color="white", fontsize=8.5)
+        left += share
+ax.set_yticks([1, 0])
+ax.set_yticklabels(["trained (250)", "not trained (750)"])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.set_xlim(0, 1)
+ax.set_xticks([])
+for side in ["left", "bottom"]:
+    ax.spines[side].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+A quarter of each kind is trained, so each kind makes up the same share of
+the trained as of the untrained. Pooling the two kinds does no harm: the
+comparison of trained and untrained inside the pool is a comparison of
+like with like. If the two kinds had different scores, the kind with the
+higher score would be over-represented among the trained, and pooling
+would confound. The score is the coarsest summary of the covariates that
+is still safe to stratify on.
+
+The catch is in the heading of this section. In the stratified experiment
+the probabilities are in the protocol. In an observational study they are
+unknown and have to be estimated from the same data, with a model.
 
 ## What replaces randomization: unconfoundedness and overlap
 
+Two conditions carry the method. They are the exchangeability and
+positivity of @sec-target-trial under the names used in this literature.
+
+**Unconfoundedness.** Given the covariates, treatment is independent of
+the potential outcomes: among men with the same age, schooling and
+earnings history, who was trained was as good as random. If that holds
+given $L$, Rosenbaum and Rubin's second result is that it also holds
+given $e(L)$ alone. The score does not weaken the assumption or strengthen
+it. It makes it usable. Whether the eight covariates are enough is an
+argument about how men came to enrol in NSW, of the kind
+@sec-causal-graphs sets out, and no balance table can settle it: balance
+on what was measured says nothing about what was not.
+
+**Overlap.** Every kind of person in the target population has a
+probability of treatment strictly between 0 and 1. For the ATT the
+requirement is one-sided: for each kind of man who was trained there must
+be men like him who were not, so $e(L) < 1$ wherever the trained are
+found. Where the score is 1, or so close to 1 that the comparison group
+holds a handful of such men, the data are silent.
+
+Overlap can be examined, and with a propensity score it is examined on one
+axis.
+
+```{python}
+#| label: scores
+#| warning: false
+x14 = x8 + ["age2", "educ2", "re74k2", "re75k2", "u74", "u75"]
+scores = {"eight covariates": sp.propensity_score(obs, treatment="treat", covariates=x8),
+          "with squares and zero-earnings indicators": sp.propensity_score(obs, treatment="treat", covariates=x14)}
+obs["ps8"], obs["ps14"] = scores.values()
+
+summary = pd.DataFrame({
+    name: {"PSID: median score": s[obs.treat == 0].median(),
+           "PSID: share below 0.01": (s[obs.treat == 0] < 0.01).mean(),
+           "PSID: number above 0.5": (s[obs.treat == 0] > 0.5).sum(),
+           "trained: median score": s[obs.treat == 1].median(),
+           "trained: number above 0.9": (s[obs.treat == 1] > 0.9).sum()}
+    for name, s in scores.items()})
+summary.round(4)
+```
+
+Two models of the score are fitted, and both are used for the rest of the
+chapter. The first has the eight covariates as they are. The second adds
+the squares of age, schooling and the two earnings variables, and
+indicators for having earned nothing in 1974 and in 1975, in the spirit of
+the specifications @dehejia1999causal used for these data.
+
+```{python}
+#| label: fig-ps-overlap
+#| fig-cap: "Estimated propensity scores of the 185 trained men (up) and the 2,490 PSID respondents (down), from the model with eight covariates. The horizontal axis is on the log-odds scale so that scores near 0 and 1 are visible. The bars are counts, on a square-root scale."
+#| fig-height: 3.6
+def logit_scale(p):
+    return np.log(p / (1 - p))
+
+fig, ax = plt.subplots(figsize=(8, 3.6))
+edges = np.linspace(-16, 4, 51)
+up, _ = np.histogram(logit_scale(obs.ps8[obs.treat == 1]), bins=edges)
+down, _ = np.histogram(logit_scale(obs.ps8[obs.treat == 0]).clip(-16, 4), bins=edges)
+ax.bar(edges[:-1], np.sqrt(up), width=np.diff(edges), align="edge", color=BLUE, edgecolor="white", linewidth=0.5)
+ax.bar(edges[:-1], -np.sqrt(down), width=np.diff(edges), align="edge", color=ORANGE, edgecolor="white", linewidth=0.5)
+ax.axhline(0, color=INK, lw=0.8)
+ticks = [1e-6, 1e-4, 0.01, 0.1, 0.5, 0.9, 0.98]
+ax.set_xticks([logit_scale(p) for p in ticks])
+ax.set_xticklabels(["0.000001", "0.0001", "0.01", "0.1", "0.5", "0.9", "0.98"])
+counts = [10, 50, 150]
+ax.set_yticks([np.sqrt(v) for v in counts[:2]] + [0] + [-np.sqrt(v) for v in counts])
+ax.set_yticklabels([10, 50, 0, 10, 50, 150])
+ax.text(-15.5, 5, "trained", color=BLUE, fontsize=9)
+ax.text(-15.5, -11, "PSID", color=ORANGE, fontsize=9)
+ax.set_xlabel("estimated probability of being in the trained group")
+ax.set_ylabel("men")
+fig.tight_layout()
+plt.show()
+```
+
+Four in five PSID respondents have a score below 0.01. For them the model
+is saying that men like this are essentially never in the programme, and
+they will play no part in the weighting or matching that follows. At the other end, a few dozen
+survey respondents have scores above one half, and they are asked to stand
+in for most of the 185 trained men. @sec-experimental-benchmark showed the
+same thing one covariate at a time, in the earnings distributions of
+@fig-nsw-overlap. The score puts all eight on one axis.
+
+A useful summary is how many people the reweighted comparison group is
+worth. If weights $w_i$ are very unequal, a weighted mean is as noisy as a
+plain mean of a much smaller sample, whose size is the **effective sample
+size**
+
+$$
+n_{\text{eff}} = \frac{(\sum_i w_i)^2}{\sum_i w_i^2}.
+$$
+
+It equals the number of people when all weights are equal and falls
+towards 1 as one weight comes to dominate.
+
+::: {.interactive}
+**Try it: how much selection can weighting stand?** A simulated population
+of 2,000 has one covariate, and the slider sets how strongly it drives
+treatment. Bars above the line are the scores of the treated and bars
+below those of the untreated. The readout gives the effective size of the
+untreated group after it has been weighted to look like the treated.
+
+At zero the design is a randomized experiment: every score is one half and
+every weight equal. Move right. The two histograms slide apart, the
+untreated who resemble the treated become rare, and a few of them carry
+most of the weight. At the far right the comparison rests on a few dozen
+people, though the file still has a thousand untreated rows in it.
+
+```{ojs}
+//| echo: false
+viewof ov_s = Inputs.range([0, 4], {value: 1, step: 0.25, label: "Strength of selection"})
+```
+
+```{ojs}
+//| echo: false
+ov_base = {
+  const r = rng(15);
+  return d3.range(2000).map(() => ({x: r.normal(), u: r.uniform()}));
+}
+ov = {
+  const rows = ov_base.map(d => {
+    const e = 1 / (1 + Math.exp(-ov_s * d.x));
+    return {e, a: d.u < e ? 1 : 0};
+  });
+  const c = rows.filter(d => d.a === 0), w = c.map(d => d.e / (1 - d.e));
+  const sw = d3.sum(w), top = d3.sum(w.slice().sort(d3.descending).slice(0, 10));
+  return {rows, n0: c.length, n1: rows.length - c.length,
+          ess: sw * sw / d3.sum(w, v => v * v), top10: top / sw, maxw: d3.max(w)};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280,
+  marginLeft: 50,
+  x: {domain: [0, 1], label: "propensity score"},
+  y: {label: "people", tickFormat: d => Math.abs(d)},
+  marks: [
+    Plot.rectY(ov.rows.filter(d => d.a === 1), Plot.binX({y: "count"}, {x: "e", thresholds: d3.range(0, 1.001, 0.025), fill: BLUE})),
+    Plot.rectY(ov.rows.filter(d => d.a === 0), Plot.binX({y: g => -g.length}, {x: "e", thresholds: d3.range(0, 1.001, 0.025), fill: ORANGE})),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>treated / untreated</small><b>${ov.n1} / ${ov.n0}</b></div>
+<div><small>effective untreated sample</small><b>${ov.ess.toFixed(0)}</b></div>
+<div><small>largest weight</small><b>${ov.maxw.toFixed(1)}</b></div>
+<div><small>weight held by the top 10 people</small><b>${(100 * ov.top10).toFixed(0)}%</b></div>
+</div>`
+```
+:::
+
 ## Doing it by hand: the propensity score, stratification and inverse probability weights
+
+The score has been estimated: `sp.propensity_score` fits a logistic
+regression of `treat` on the covariates and returns the fitted
+probabilities. Everything else in this section is arithmetic on that
+column and the outcome.
+
+### Stratification
+
+Cut the score into blocks, compare trained and untrained within each
+block, and average the block differences using the number of trained men
+in each. Five blocks are the traditional choice; here they are the
+fifths of the trained men's scores.
+
+```{python}
+#| label: strata
+def stratify(d, score, blocks=5):
+    cuts = np.quantile(d.loc[d.treat == 1, score], np.linspace(0, 1, blocks + 1))
+    cuts[0], cuts[-1] = 0, 1
+    block = pd.cut(d[score], cuts, labels=False, include_lowest=True)
+    out = d.groupby(block).apply(lambda g: pd.Series({
+        "score from": g[score].min(), "to": g[score].max(),
+        "trained": (g.treat == 1).sum(), "PSID": (g.treat == 0).sum(),
+        "difference in re78": g.re78[g.treat == 1].mean() - g.re78[g.treat == 0].mean(),
+        "difference in re75k": g.re75k[g.treat == 1].mean() - g.re75k[g.treat == 0].mean()}))
+    return out
+
+blocks8 = stratify(obs, "ps8")
+att_strata = np.average(blocks8["difference in re78"], weights=blocks8.trained)
+print(blocks8.round(3).to_string())
+print(f"\nstratified estimate of the ATT: {att_strata:,.0f} dollars")
+```
+
+The first block holds a fifth of the trained and 2,436 of the 2,490 survey
+respondents. The last block, with scores above 0.89, holds a fifth of the
+trained and four respondents, and its difference of 4,000 dollars is a
+comparison with the mean of those four. The last column is the check that
+matters: within a block, earnings in 1975 should be about the same for
+trained and untrained if the score has done its work. In the top two
+blocks they are. In the first block they differ by almost 15,000 dollars,
+because that block runs from scores of practically zero to one in three
+and the two groups sit at opposite ends of it. The block's difference in
+1978 earnings is the crude comparison over again, it gets a fifth of the
+weight, and the stratified estimate is negative. Five blocks are too
+coarse for these data. Finer blocks help, and the limit of ever finer
+blocks is the next method.
+
+### Weighting
+
+Give each comparison person the weight $e/(1-e)$ directly, as in the
+example of the twenty men.
+
+```{python}
+#| label: weights
+def ipw_att(d, score):
+    """ATT by weighting the comparison group; returns estimate and effective sample size."""
+    c = d[d.treat == 0]
+    wt = c[score] / (1 - c[score])
+    estimate = d.re78[d.treat == 1].mean() - np.average(c.re78, weights=wt)
+    return estimate, wt.sum() ** 2 / (wt ** 2).sum(), wt
+
+for name, score in [("eight covariates", "ps8"), ("richer model", "ps14")]:
+    estimate, n_eff, wt = ipw_att(obs, score)
+    top = wt.sort_values(ascending=False)
+    print(f"{name:<17}: ATT {estimate:6,.0f}   effective PSID sample {n_eff:5.1f}   "
+          f"largest weight is {100 * top.iloc[0] / wt.sum():4.1f}% of the total, "
+          f"top ten {100 * top.iloc[:10].sum() / wt.sum():.0f}%")
+```
+
+With eight covariates the weighted estimate is 1,759 dollars, next to an
+experimental 1,794. Before taking that as success, read the rest of the
+line. The 2,490 survey respondents are worth about 43 people. With the
+richer model, which fits the treatment better, the estimate is 2,745 and
+the comparison group is worth about ten people, one of whom carries a
+quarter of all the weight.
+
+```{python}
+#| label: fig-ps-weights
+#| fig-cap: "How the weight of the comparison group is distributed. The PSID respondents are sorted from the largest weight to the smallest, and the curve is the share of total weight held by the first k of them. The dotted curve is what equal weights would give."
+#| fig-height: 3.3
+fig, ax = plt.subplots(figsize=(8, 3.3))
+for (name, score), colour in zip([("eight covariates", "ps8"), ("richer model", "ps14")], [BLUE, ORANGE]):
+    wt = ipw_att(obs, score)[2].sort_values(ascending=False).to_numpy()
+    share = np.cumsum(wt) / wt.sum()
+    ax.plot(np.arange(1, len(wt) + 1), share, color=colour, lw=2.2)
+    k50 = int(np.searchsorted(share, 0.5)) + 1
+    ax.scatter(k50, share[k50 - 1], color=colour, zorder=3, s=30)
+    where = (k50 * 1.5, 0.42) if colour == BLUE else (1.15, 0.7)
+    ax.text(*where, f"{name}: half the weight\nis on {k50} people", color=colour, fontsize=8.5, va="center")
+everyone = np.arange(1, 2491)
+ax.plot(everyone, everyone / 2490, color=INK, lw=0.9, ls=":")
+ax.text(250, 0.2, "equal weights", color=INK, fontsize=8.5, ha="right")
+ax.set_xscale("log")
+ax.set_xlim(1, 2490)
+ax.set_ylim(0, 1.02)
+ax.set_xlabel("PSID respondents, from largest weight to smallest (log scale)")
+ax.set_ylabel("share of total weight")
+fig.tight_layout()
+plt.show()
+```
+
+An estimate that leans on ten people is an estimate of those ten people's
+earnings. Its standard error, properly computed, is large, and it moves
+when the model moves, because a small change in a fitted probability near
+1 is a large change in $e/(1-e)$. That is what the two rows show: a
+thousand dollars between two reasonable models.
+
+### Matching
+
+Matching uses the score to choose, for each trained man, the survey
+respondent with the nearest score, and compares each trained man with his
+match. The same respondent may be chosen more than once; this is matching
+with replacement.
+
+```{python}
+#| label: matching
+def match_att(d, score):
+    """One nearest neighbour on the score, with replacement."""
+    t, c = d[d.treat == 1], d[d.treat == 0]
+    gap = np.abs(t[score].to_numpy()[:, None] - c[score].to_numpy()[None, :])
+    nearest = gap.argmin(axis=1)
+    pairs = pd.DataFrame({"score": t[score].to_numpy(), "match_score": c[score].to_numpy()[nearest],
+                          "re78": t.re78.to_numpy(), "match_re78": c.re78.to_numpy()[nearest],
+                          "match_id": c.id.to_numpy()[nearest]})
+    return (pairs.re78 - pairs.match_re78).mean(), pairs
+
+for name, score in [("eight covariates", "ps8"), ("richer model", "ps14")]:
+    estimate, pairs = match_att(obs, score)
+    used = pairs.match_id.value_counts()
+    print(f"{name:<17}: ATT {estimate:6,.0f}   {len(used)} different PSID men used for 185 trained; "
+          f"the most used is matched {used.iloc[0]} times; largest score gap {np.abs(pairs.score - pairs.match_score).max():.3f}")
+```
+
+Of 2,490 survey respondents, matching uses 69 in one specification and 54
+in the other, and a single respondent serves as the match for more than
+twenty of the trained. The estimate is 2,126 dollars with the first model
+and 107 with the second. Nothing was done wrong in either run. The
+comparison group contains very few men who resemble the trained, and
+which few are picked depends on the third decimal place of a fitted
+probability.
+
+```{python}
+#| label: ojs-matching
+#| echo: false
+estimate8, pairs8 = match_att(obs, "ps8")
+order = np.random.default_rng(15).permutation(len(pairs8))
+shown = pairs8.iloc[order].reset_index(drop=True)
+times_used = shown.groupby("match_id").cumcount() + 1
+ojs_define(
+    mt_pairs={"s": shown.score.round(4).tolist(), "ms": shown.match_score.round(4).tolist(),
+              "y": shown.re78.round(0).tolist(), "my": shown.match_re78.round(0).tolist(),
+              "used": times_used.tolist(), "mid": shown.match_id.astype(int).tolist()},
+    mt_pool=np.sort(obs.ps8[obs.treat == 0].to_numpy())[::-1][:400].round(4).tolist(),
+    mt_final=round(float(estimate8), 0),
+)
+```
+
+::: {.interactive}
+**Try it: watch the matches being made.** Blue dots on the top line are
+the trained men at their propensity scores, and orange dots on the bottom
+line are the 400 PSID respondents with the highest scores; the other
+2,090, all with scores below 0.021, are not drawn. Press Play. Each trained man in turn is
+joined to the nearest survey respondent. An orange dot grows each time
+the same man is used again.
+
+Watch the right-hand side. Dozens of trained men have scores above 0.8,
+where there are very few orange dots, so the lines converge on the same
+few respondents. The running estimate swings by hundreds of dollars as
+single pairs are added, and it is still moving when the last man is
+matched.
+
+```{ojs}
+//| echo: false
+viewof mt_k = scrubber(d3.range(0, 186), {label: "Trained men matched", delay: 90, initial: 0, format: d => `${d} of 185`})
+```
+
+```{ojs}
+//| echo: false
+mt_rows = d3.range(185).map(i => ({i, s: mt_pairs.s[i], ms: mt_pairs.ms[i], y: mt_pairs.y[i],
+                                   my: mt_pairs.my[i], used: mt_pairs.used[i], mid: mt_pairs.mid[i]}))
+mt_shown = mt_rows.slice(0, mt_k)
+mt_use = Array.from(d3.rollup(mt_shown, v => ({ms: v[0].ms, n: v.length}), d => d.mid).values())
+mt_last = mt_k > 0 ? mt_rows[mt_k - 1] : null
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 260,
+  marginLeft: 70,
+  x: {domain: [0, 1], label: "propensity score"},
+  y: {domain: [-0.25, 1.25], ticks: [0, 1], tickFormat: d => d ? "trained" : "PSID", label: null, tickSize: 0},
+  r: {range: [2.5, 16], domain: [1, 20]},
+  marks: [
+    Plot.link(mt_shown, {x1: "s", x2: "ms", y1: 1, y2: 0, stroke: MUTED, strokeOpacity: 0.35}),
+    mt_last ? Plot.link([mt_last], {x1: "s", x2: "ms", y1: 1, y2: 0, stroke: "#1c2333", strokeWidth: 2}) : null,
+    Plot.dot(mt_pool, {x: d => d, y: 0, r: 2, fill: ORANGE, fillOpacity: 0.35}),
+    Plot.dot(mt_rows, {x: "s", y: 1, r: 2.5, fill: BLUE, fillOpacity: 0.35}),
+    Plot.dot(mt_shown, {x: "s", y: 1, r: 3, fill: BLUE}),
+    Plot.dot(mt_use, {x: "ms", y: 0, r: "n", fill: ORANGE, stroke: "white"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>this pair: trained / match, 1978 earnings</small><b>${mt_last ? `${mt_last.y.toLocaleString("en")} / ${mt_last.my.toLocaleString("en")}` : "–"}</b></div>
+<div><small>this match has now been used</small><b>${mt_last ? `${mt_last.used} time${mt_last.used > 1 ? "s" : ""}` : "–"}</b></div>
+<div><small>different PSID men used so far</small><b>${mt_use.length}</b></div>
+<div><small>average difference so far</small><b>${mt_k ? Math.round(mean(mt_shown.map(d => d.y - d.my))).toLocaleString("en") : "–"}</b></div>
+<div><small>all 185</small><b>${mt_final.toLocaleString("en")}</b></div>
+</div>`
+```
+:::
+
+### Checking balance, before looking at the outcome
+
+All three methods claim to have built a comparison group that resembles
+the trained. That claim can be checked on the covariates alone. The usual
+measure is the standardized mean difference: the difference in a
+covariate's mean between the trained and the adjusted comparison group,
+divided by the covariate's standard deviation. A value of 0.1 is a common
+informal threshold, and a randomized experiment provides the natural
+yardstick: the 185 trained and 260 randomized controls of NSW.
+
+```{python}
+#| label: balance
+def smd(d, weights, covariates):
+    """Standardized differences, trained minus weighted comparison group."""
+    t, c = d[d.treat == 1], d[d.treat == 0]
+    w_c = np.asarray(weights)[(d.treat == 0).to_numpy()]
+    spread = np.sqrt((t[covariates].var() + c[covariates].var()) / 2)      # raw-sample spread
+    weighted_mean = (c[covariates].mul(w_c, axis=0)).sum() / w_c.sum()
+    return (t[covariates].mean() - weighted_mean) / spread
+
+def matching_weights(d, score):
+    """Weight of each row in the matched sample: how many times it was chosen."""
+    counts = match_att(d, score)[1].match_id.value_counts()
+    return np.where(d.treat == 1, 1.0, d.id.map(counts).fillna(0))
+
+show = x8 + ["u74", "u75"]
+ones = np.ones(len(obs))
+balance = pd.DataFrame({
+    "unadjusted": smd(obs, ones, show),
+    "weighted, eight": smd(obs, np.where(obs.treat == 1, 1, obs.ps8 / (1 - obs.ps8)), show),
+    "weighted, richer": smd(obs, np.where(obs.treat == 1, 1, obs.ps14 / (1 - obs.ps14)), show),
+    "matched, eight": smd(obs, matching_weights(obs, "ps8"), show),
+    "matched, richer": smd(obs, matching_weights(obs, "ps14"), show),
+})
+experiment_rows = pd.concat([trained, controls])
+balance["the experiment"] = smd(experiment_rows, np.ones(len(experiment_rows)), show)
+balance.round(2)
+```
+
+```{python}
+#| label: fig-ps-balance
+#| fig-cap: "Standardized differences between the trained men and each comparison group. Grey: the PSID as it is. Blue: the PSID weighted or matched on the eight-covariate score. Green: the randomized controls of the experiment. The shaded band is plus or minus 0.1."
+#| fig-height: 4
+fig, ax = plt.subplots(figsize=(8, 4))
+ypos = np.arange(len(show))[::-1]
+ax.axvspan(-0.1, 0.1, color="#eeeeee", zorder=0)
+ax.axvline(0, color=INK, lw=0.8)
+series = [("unadjusted", "#aaaaaa", "o", "PSID, unadjusted"), ("weighted, eight", BLUE, "o", "weighted"),
+          ("matched, eight", BLUE, "D", "matched"), ("the experiment", GREEN, "s", "randomized controls")]
+for col, colour, marker, label in series:
+    ax.scatter(balance[col], ypos, color=colour, marker=marker, s=38, zorder=3,
+               facecolor="white" if marker == "D" else colour, linewidth=1.5, label=label)
+ax.set_yticks(ypos)
+ax.set_yticklabels(show)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("standardized difference, trained minus comparison group")
+ax.legend(frameon=False, fontsize=8.5, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=4)
+fig.tight_layout()
+plt.show()
+print(balance.abs().max().round(2).to_string())
+```
+
+Unadjusted, the groups are up to 1.8 standard deviations apart. Weighting
+on the eight-covariate score brings all eight covariates to within 0.1.
+That is closer than the experiment, where chance left the share without a
+degree 0.3 apart; with 185 and 260 men a difference of 0.1 is about one
+standard error. Matching does less well, with age and marriage still a
+quarter of a standard deviation apart.
+
+Now read the row for `u74`. Whether a man earned nothing in 1974 was not
+in the eight-covariate model. After weighting it is 0.8 standard
+deviations out of balance, and after matching 1.3: the comparison group
+has the right mean earnings for 1974 and the wrong share of men with no
+earnings at all. A score balances what was put into it. The experiment
+balanced this variable, and every other, without being asked. The richer
+model includes the indicators and brings them to 0.2 or 0.3, at the price
+seen above: an effective sample of ten.
+
+This is the working loop of the method. Fit a score, check balance, change
+the score model, check again, and only then compute the estimate. The
+discipline that makes it legitimate is that the outcome plays no part in
+the loop.
+
+### The same data, six answers
+
+```{python}
+#| label: six-answers
+by_hand = pd.DataFrame({
+    "stratified, five blocks": [np.average(stratify(obs, s)["difference in re78"],
+                                           weights=stratify(obs, s).trained) for s in ["ps8", "ps14"]],
+    "weighted": [ipw_att(obs, s)[0] for s in ["ps8", "ps14"]],
+    "matched": [match_att(obs, s)[0] for s in ["ps8", "ps14"]],
+}, index=["eight covariates", "richer model"]).T
+by_hand["experiment"] = benchmark
+by_hand.round(0)
+```
+
+The six estimates range over several thousand dollars. One of them is
+within 40 dollars of the experiment. An analyst who had only the survey
+data would have no way of knowing which.
 
 ## In StatsPAI and in Stata: sp.match, sp.ipw and sp.ebalance; teffects psmatch and teffects ipw
 
+### Matching
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-match
+m = sp.match(obs, y="re78", treat="treat", covariates=x8, method="psm",
+             se_method="abadie_imbens_2016")
+print(f"ATT {m.estimate:.3f}   standard error {m.se:.4f}   "
+      f"95% interval {m.ci[0]:,.0f} to {m.ci[1]:,.0f}")
+info = m.model_info
+print(f"matching: {info['n_matches']} neighbour, with replacement: {info['replace']}, "
+      f"trained matched: {info['n_matched_treated']} of {info['n_treated']}")
+print(f"largest |standardized difference| before {info['max_abs_smd_before']:.2f}, "
+      f"after {info['max_abs_smd_after']:.2f}")
+```
+
+## Stata
+
+```stata
+use nsw15, clear
+teffects psmatch (re78) (treat age educ black hisp married nodegree re74k re75k), atet
+tebalance summarize
+```
+
+```text
+Treatment-effects estimation                   Number of obs      =      2,675
+Estimator      : propensity-score matching     Matches: requested =          1
+Outcome model  : matching                                     min =          1
+Treatment model: logit                                        max =          4
+------------------------------------------------------------------------------
+             |              AI robust
+        re78 | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+ATET         |
+       treat |
+   (1 vs 0)  |   2125.713   966.1251     2.20   0.028     232.1427    4019.284
+------------------------------------------------------------------------------
+
+Covariate balance summary
+
+                         Raw      Matched
+-----------------------------------------
+Number of obs =        2,675          370
+Treated obs   =          185          185
+Control obs   =        2,490          185
+-----------------------------------------
+
+-----------------------------------------------------------------
+                |Standardized differences          Variance ratio
+                |        Raw     Matched           Raw    Matched
+----------------+------------------------------------------------
+            age |  -1.009433    .3330452      .4696319   1.045716
+           educ |   -.680517   -.0046864      .4254861   .6125052
+          black |   1.479803    .0577596      .7073935   .9019139
+           hisp |   .1285908   -.0437869       1.78589   .8559928
+        married |  -1.842335    .2638774       1.33076   1.746507
+       nodegree |   .8792132    .0469477      .9795803   .9603584
+          re74k |  -1.717826    -.264189      .1328501   1.623487
+          re75k |  -1.774367   -.2230375      .0560565   .9364201
+-----------------------------------------------------------------
+```
+
+:::
+
+The two programs give 2,125.713 with a standard error of 966.125, and the
+estimate is the one computed by hand. The file `nsw15.dta` holds the 2,675
+rows of `obs`. Three details are needed for the agreement.
+
+- **The estimand.** `teffects` estimates the ATE unless told `atet`.
+  `sp.match` estimates the ATT unless told `estimand="ATE"`.
+- **Ties.** Stata reports that up to four comparison men were used for one
+  trained man: when several have the same score, both programs use all of
+  them and average. The by-hand code took the first. With eight
+  covariates that changed nothing in the digits shown; with the richer
+  model it is the difference between 107 by hand and 98 from the
+  packages.
+- **The standard error.** A difference in means of matched pairs is not a
+  difference of independent samples: matches are reused, and the score
+  they were matched on was itself estimated. @abadie2006large
+  derived a standard error for matching estimators, and @abadie2016matching the correction for an estimated score. Stata's "AI robust" is the
+  second, which `sp.match` computes with
+  `se_method="abadie_imbens_2016"`. The default of `sp.match` is the
+  first, which gives 978 here.
+
+A bootstrap, the default answer to hard standard errors elsewhere in this
+book, is not valid for nearest-neighbour matching with replacement. That
+is a result of @abadie2008failure, and it is the reason the
+analytic formulas matter here.
+
+`tebalance summarize` is Stata's balance table for the matched sample.
+After matching, age is still a third of a standard deviation apart, and
+marriage and earnings a quarter. Stata divides by the spread in the
+matched sample and the by-hand table by the spread in the raw sample,
+which is why its age figure is 0.33 and ours 0.26. By the informal 0.1
+rule this match has not balanced the covariates, and the estimate above
+should not have been looked at yet. The warning `sp.match` prints refers
+to @king2019why, who showed that matching on the score alone
+can leave covariates less balanced than matching on the covariates
+themselves; `sp.match(..., distance="mahalanobis")` does the latter.
+
+### Weighting
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-ipw
+ipw = sp.ipw(obs, y="re78", treat="treat", covariates=x8, estimand="ATT", se_method="sandwich")
+print(f"ATT {ipw.estimate:.3f}   standard error {ipw.se:.4f}   "
+      f"95% interval {ipw.ci[0]:,.0f} to {ipw.ci[1]:,.0f}")
+```
+
+## Stata
+
+```stata
+teffects ipw (re78) (treat age educ black hisp married nodegree re74k re75k), atet
+```
+
+```text
+treatment model has 153 observations completely determined; the model, as
+specified, is not identified
+r(322);
+```
+
+Stata declines. The same weights can be built by hand, as in
+@sec-target-trial:
+
+```stata
+quietly logit treat age educ black hisp married nodegree re74k re75k
+predict double ps, pr
+generate double w = cond(treat == 1, 1, ps / (1 - ps))
+regress re78 treat [pweight = w], vce(robust)
+```
+
+```text
+(sum of wgt is 369.2051438435569)
+
+Linear regression                               Number of obs     =      2,675
+                                                F(1, 2673)        =       3.68
+                                                Prob > F          =     0.0550
+                                                R-squared         =     0.0144
+                                                Root MSE          =     7285.7
+
+------------------------------------------------------------------------------
+             |               Robust
+        re78 | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       treat |   1758.851   916.3902     1.92   0.055    -38.05467    3555.756
+       _cons |   4590.293    711.869     6.45   0.000     3194.423    5986.162
+------------------------------------------------------------------------------
+```
+
+:::
+
+The point estimate is 1,758.851 in both and equals the hand calculation.
+The standard errors, 917.8 and 916.4, differ slightly because
+`se_method="sandwich"` accounts for the score having been estimated and
+the weighted regression treats the weights as known.
+
+The messages are the most informative output in this chapter.
+`teffects ipw` checks the fitted probabilities before it will estimate
+anything, finds 153 people whose treatment the logit predicts with
+near-certainty, and stops. `sp.ipw` counts 139 by a slightly different
+tolerance and goes on. These are survey respondents with scores next to
+zero; no trained man has a score above 0.94. For the ATE they would be
+fatal, since nobody trained resembles them. For the ATT they are
+harmless: their weight $e/(1-e)$ is next to nothing. Stata's rule does
+not distinguish the two cases, which is why the weights had to be built
+by hand.
+
+The line that bears on the ATT is the second warning from `sp.ipw`: the
+weighted comparison group has an effective size of 43 out of 2,490. That
+is the shortage at the top of the score, where the trained are. The
+by-hand code in either language reports neither fact, and the 1,759 it
+prints looks like any other coefficient. An agent that filters warnings
+out of its summary, or writes its own weights to get round an error
+without asking what the error meant, has removed the lines that said
+what these data support.
+
+### Balancing directly
+
+If balance is the goal, it can be made the definition of the weights.
+Entropy balancing [@hainmueller2012entropy] looks for weights on the comparison
+group that make its covariate means equal to those of the trained
+exactly, and among all such weights picks the set closest to equal. No
+score model is fitted explicitly, because the balance the model was meant
+to deliver is imposed.
+
+```{python}
+#| label: sp-ebalance
+#| warning: false
+eb8 = sp.ebalance(obs, y="re78", treat="treat", covariates=x8)
+eb14 = sp.ebalance(obs, y="re78", treat="treat", covariates=x14)
+for name, r in [("eight covariates", eb8), ("richer set", eb14)]:
+    print(f"{name:<17}: ATT {r.estimate:6,.0f}   standard error {r.se:,.0f}")
+```
+
+In Stata the method is the community command `ebalance` [@hainmueller2013ebalance], run as `ebalance treat age educ ..., targets(1)` and followed by
+a weighted regression. It is not installed on the machine that built this
+book, so no output is shown.
+
+Exact balance on the means is not overlap. The weights that achieve it
+here are concentrated too, since the same few survey respondents are the
+only ones who can supply the means of the trained. And means are not distributions: balancing mean earnings in 1975
+does not balance the share who earned nothing.
+
+### Helpers
+
+`sp.overlap_plot` draws the mirrored score histogram and `sp.love_plot`
+the balance plot from a data frame and a weight column, and `sp.trimming`
+drops people outside a region of common support. One function has no
+counterpart in Stata and belongs to the theme of this book.
+`sp.balance_vs_randomization` takes a matched sample and asks whether its
+covariate balance is what a randomized experiment on the same people
+would typically produce, by shuffling the treatment labels many times.
+
+```{python}
+#| label: sp-randomization
+#| warning: false
+times = matching_weights(obs, "ps8").astype(int)       # 185 trained and their 185 matches,
+matched_rows = obs.loc[obs.index.repeat(times)]        # a reused man appearing once per use
+check_match = sp.balance_vs_randomization(matched_rows, treat="treat", covariates=x8,
+                                          n_sim=1000, random_state=15)
+check_exp = sp.balance_vs_randomization(experiment_rows, treat="treat", covariates=x8,
+                                        n_sim=1000, random_state=15)
+pd.DataFrame({"matched sample, p-value": check_match.table["actual"],
+              "share of shuffles that balance better": check_match.table["share_better"],
+              "experiment, p-value": check_exp.table["actual"],
+              "share better ": check_exp.table["share_better"]}).loc[x8 + ["min_p"]].round(3)
+```
+
+Each p-value tests the difference in one covariate between the two groups,
+and the next column says how often a random split of the same people does
+better. A sample that looks like an experiment has shares scattered around
+one half. In the experiment only the degree indicator stands out, the
+chance imbalance already seen. In the matched sample, age, marriage and
+both earnings variables are further apart than almost any random split
+would leave them. The matched sample has 370 rows, the same count as in Stata's
+balance summary, and a man matched 26 times appears in it 26 times, which
+makes the tests somewhat too eager to reject. The function documents its own limit, and it is worth repeating:
+passing this check means the measured covariates are balanced about as
+well as a coin would balance them. A coin also balances the unmeasured
+ones.
+
 ## Asking the agent, and where agents go wrong: matching on post-treatment variables and ignoring overlap
+
+Propensity score analysis is a sequence of defensible-looking steps, and
+an agent will run all of them and return a tidy estimate. Two mistakes
+are common enough, and silent enough, to demonstrate.
+
+### A covariate measured after treatment
+
+The file an agent is handed often contains variables recorded after
+treatment began. In the NSW data a natural one to construct is employment
+in 1978: whether the man had any earnings that year. It predicts who was
+trained, it improves the fit of the score, and it is a consequence of
+training.
+
+A simulation shows what happens, since here the truth is known. Training
+raises the chance of being employed, and employment raises earnings. That
+is the whole effect of training, and for the trained it comes to about 3
+on the scale of the outcome.
+
+```{python}
+#| label: post-treatment
+#| warning: false
+def job_world(n=4000, seed=15):
+    r = np.random.default_rng(seed)
+    skill = r.normal(0, 1, n)
+    a = r.binomial(1, 1 / (1 + np.exp(skill)))                    # the less skilled enrol more
+    luck = r.uniform(size=n)
+    job0 = (luck < 1 / (1 + np.exp(-(skill - 0.5)))).astype(int)        # employed if not trained
+    job1 = (luck < 1 / (1 + np.exp(-(skill + 1.0)))).astype(int)        # employed if trained
+    employed = np.where(a == 1, job1, job0)
+    y = 10 + 2 * skill + 10 * employed + r.normal(0, 2, n)        # training acts through employment
+    return pd.DataFrame({"y": y, "treat": a, "skill": skill, "employed": employed,
+                         "effect": 10 * (job1 - job0)})
+
+def att_weighted(d, covariates):
+    e = sp.propensity_score(d, treatment="treat", covariates=covariates)
+    c = d.treat == 0
+    return d.y[~c].mean() - np.average(d.y[c], weights=(e / (1 - e))[c])
+
+runs = []
+for seed in range(200):
+    d = job_world(seed=seed)
+    runs.append({"true effect on the trained": d.effect[d.treat == 1].mean(),
+                 "no adjustment": d.y[d.treat == 1].mean() - d.y[d.treat == 0].mean(),
+                 "score on skill": att_weighted(d, ["skill"]),
+                 "score on skill and employment": att_weighted(d, ["skill", "employed"])})
+runs = pd.DataFrame(runs)
+runs.agg(["mean", "std"]).round(2)
+```
+
+```{python}
+#| label: fig-ps-post
+#| fig-cap: "Two hundred simulated studies in which training raises earnings only by raising employment. Weighting on the pre-treatment covariate recovers the effect. Adding employment after training to the score, which improves its fit, removes the effect being estimated."
+#| fig-height: 3
+true_att = runs["true effect on the trained"].mean()
+fig, ax = plt.subplots(figsize=(8, 3))
+edges = np.linspace(-1.5, 5, 60)
+for col, colour in [("no adjustment", "#aaaaaa"), ("score on skill", BLUE), ("score on skill and employment", ORANGE)]:
+    ax.hist(runs[col], bins=edges, color=colour, alpha=0.75, edgecolor="white", linewidth=0.4, label=col)
+ax.axvline(true_att, color=GREEN, lw=1.8)
+ax.text(true_att + 0.08, 62, "true effect", color=GREEN, fontsize=8.5)
+ax.set_ylim(0, 72)
+ax.legend(frameon=False, fontsize=8.5, loc="upper center", bbox_to_anchor=(0.5, 1.0))
+ax.set_xlabel("estimated effect of training on earnings")
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+Weighting on skill alone gives the right answer. Adding the post-treatment
+variable moves the estimate to near zero. The score fits better, and
+employment, the one column that was out of balance, is now balanced too.
+Nothing in the diagnostics says that the estimate has been destroyed. Among people with
+the same employment status, training has no further effect on earnings in
+this world, and that is what the adjusted comparison reports.
+@sec-bias called this a bad control. The defence is not a
+statistical check. It is a list of when each variable was measured, made
+before the score is fitted.
+
+### An estimand the data cannot support
+
+The second mistake needs no simulation. Ask for "the effect of training"
+without saying on whom, and the default in much software is the ATE.
+
+```{python}
+#| label: ate
+e = obs.ps8
+w_ate = np.where(obs.treat == 1, 1 / e, 1 / (1 - e))
+t_rows = (obs.treat == 1).to_numpy()
+ate = (np.average(obs.re78[t_rows], weights=w_ate[t_rows])
+       - np.average(obs.re78[~t_rows], weights=w_ate[~t_rows]))
+wt_t = w_ate[t_rows]
+print(f"'ATE' by inverse probability weighting: {ate:,.0f} dollars")
+print(f"largest weight on a trained man: {wt_t.max():,.0f}; "
+      f"he is {100 * wt_t.max() / wt_t.sum():.0f}% of the weighted trained group")
+print(f"effective number of trained men: {wt_t.sum() ** 2 / (wt_t ** 2).sum():.1f}")
+```
+
+The ATE asks what would happen if every PSID household head were put
+through a programme for the long-term unemployed. To answer it, the 185
+trained men must stand in for 2,490 survey respondents, and the weights
+show how: one trained man, whose covariates happen to resemble a typical
+household's, is counted thousands of times. The estimate is minus ten
+thousand dollars and describes him. This is the case the 153 "completely
+determined" observations in Stata's message were warning about. The
+arithmetic is correct and the number is useless: the estimand has to be
+one the data can inform.
+
+Narrowing the estimand further is legitimate if it is said out loud. A
+**caliper** refuses matches that are further apart than a set distance,
+and trained men with no acceptable match are dropped. The estimate then
+describes the trained men who have counterparts.
+
+```{python}
+#| label: caliper
+_, pairs = match_att(obs, "ps8")
+gap = np.abs(pairs.score - pairs.match_score)
+grid = []
+for width in [0.05, 0.02, 0.01, 0.005, 0.002, 0.001, 0.0005]:
+    keep = gap <= width
+    grid.append({"caliper": width, "trained kept": int(keep.sum()),
+                 "estimate": (pairs.re78 - pairs.match_re78)[keep].mean(),
+                 "mean score of those kept": pairs.score[keep].mean(),
+                 "mean 1975 earnings of those kept": 1000 * obs.re75k[obs.treat == 1].to_numpy()[keep.to_numpy()].mean()})
+grid = pd.DataFrame(grid)
+print(grid.to_string(index=False, formatters={"caliper": "{:g}".format, "estimate": "{:,.0f}".format,
+      "mean score of those kept": "{:.2f}".format, "mean 1975 earnings of those kept": "{:,.0f}".format}))
+```
+
+```{python}
+#| label: ojs-caliper
+#| echo: false
+ojs_define(
+    cp_grid={"w": grid.caliper.tolist(), "n": grid["trained kept"].tolist(),
+             "est": grid.estimate.round(0).tolist(),
+             "re75": grid["mean 1975 earnings of those kept"].round(0).tolist()},
+    cp_gap=gap.round(8).tolist(), cp_score=pairs.score.round(4).tolist(),
+    cp_bench=round(float(benchmark), 0),
+)
+```
+
+::: {.interactive}
+**Try it: tighten the caliper.** Each dot is a trained man: across, his
+propensity score; up, the distance to his nearest match on a logarithmic
+scale. The slider sets the largest distance allowed. Men above the line
+turn grey and are dropped.
+
+The men who are dropped first are the ones with the highest scores, the
+most typical NSW participants, because they are the ones without
+counterparts in the survey. The estimate changes as they go, and so does
+the group it describes: look at the mean 1975 earnings of the men who
+remain. A tighter caliper buys better matches by answering a question
+about a different set of people.
+
+```{ojs}
+//| echo: false
+viewof cp_i = Inputs.range([0, cp_grid.w.length - 1], {value: 0, step: 1, label: "Caliper (wide to tight)"})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290,
+  marginLeft: 60,
+  x: {domain: [0, 1], label: "propensity score of the trained man"},
+  y: {type: "log", domain: [0.000005, 0.1], label: "distance to nearest match", tickFormat: "~g"},
+  marks: [
+    Plot.dot(cp_gap, {x: (d, i) => cp_score[i], y: d => Math.max(d, 0.000006),
+                      fill: d => d <= cp_grid.w[cp_i] ? BLUE : "#c9ccd1", r: 3}),
+    Plot.ruleY([cp_grid.w[cp_i]], {stroke: ORANGE, strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>caliper</small><b>${cp_grid.w[cp_i]}</b></div>
+<div><small>trained men kept</small><b>${cp_grid.n[cp_i]} of 185</b></div>
+<div><small>estimate for those kept</small><b>${cp_grid.est[cp_i].toLocaleString("en")}</b></div>
+<div><small>their mean 1975 earnings</small><b>${cp_grid.re75[cp_i].toLocaleString("en")}</b></div>
+<div><small>experiment, all 185</small><b>${cp_bench.toLocaleString("en")}</b></div>
+</div>`
+```
+:::
+
+### The other errors, and a request that prevents them
+
+- **Tuning the score for fit.** A score that predicts treatment almost
+  perfectly is a sign of no overlap. The target is balance, not a high
+  area under the curve, and variables that predict treatment but not the
+  outcome cost precision and can amplify whatever hidden bias remains
+  (@sec-bias).
+- **Checking balance with tests.** A t-test that fails to reject in a
+  matched sample of 60 people is evidence of a small sample. Standardized
+  differences do not shrink with the sample.
+- **A paired t-test or a bootstrap for the matched estimate.** The
+  t-test ignores that matches are reused and the score was estimated. The
+  bootstrap fails because a nearest-neighbour match is not a smooth
+  function of the data.
+- **Trying specifications until the answer looks right.** The loop of
+  fitting and checking is legitimate only with the outcome out of sight.
+  An agent that prints the estimate at each pass has turned it into a
+  search. @sec-forking-paths returns to this.
+- **Reporting a caliper or trimmed estimate as the ATT.** It is the effect
+  for those kept, and the report should say who was dropped.
+
+```text
+Estimate the effect of training on 1978 earnings for the trained men (the
+ATT), using the PSID respondents as the comparison group.
+
+Stage 1, without reading the re78 column: list every variable with the
+year it was measured, and use only those measured before 1976. Fit a
+propensity score, plot it for both groups, and report the effective sample
+size of the weighted comparison group and the ten largest weights. Report
+standardized differences for every covariate before and after adjustment,
+including squares and the zero-earnings indicators. Save the score model
+and the matched or weighted sample to disk. Stop and show me.
+
+Stage 2, after I reply: compute the estimate once from the saved sample,
+with a standard error that allows for matching or for the estimated score.
+If any trained men were dropped, say how many and how they differ from
+those kept. Do not change the score model in stage 2.
+```
 
 ## Against the experimental benchmark: balance as in a trial, and the NSW experimental estimate
 
+@sec-experimental-benchmark set two tests for the chapters of this part:
+the estimate for the trained men against the experiment's 1,794 dollars,
+and the same method applied to the 260 randomized controls in place of the
+trained, where the answer should be zero because nobody in that comparison
+was trained.
+
+```{python}
+#| label: benchmark
+#| warning: false
+placebo = pd.concat([controls.assign(treat=1), psid], ignore_index=True)
+
+def run_all(d, covariates):
+    out = {}
+    r = sp.match(d, y="re78", treat="treat", covariates=covariates, method="psm",
+                 se_method="abadie_imbens_2016")
+    out["matching"] = (r.estimate, r.se)
+    r = sp.ipw(d, y="re78", treat="treat", covariates=covariates, estimand="ATT", se_method="sandwich")
+    out["weighting"] = (r.estimate, r.se)
+    r = sp.ebalance(d, y="re78", treat="treat", covariates=covariates)
+    out["entropy balancing"] = (r.estimate, r.se)
+    return out
+
+rows = []
+for who, d in [("trained", obs), ("randomized controls", placebo)]:
+    for spec, covs in [("eight covariates", x8), ("richer model", x14)]:
+        for method, (estimate, se) in run_all(d, covs).items():
+            rows.append({"in place of the treated": who, "score model": spec, "method": method,
+                         "estimate": estimate, "se": se})
+results = pd.DataFrame(rows)
+results.pivot(index=["method", "score model"], columns="in place of the treated",
+              values=["estimate", "se"]).round(0)
+```
+
+```{python}
+#| label: fig-ps-benchmark
+#| fig-cap: "Propensity-score estimates from the PSID comparison group, with 95 per cent intervals. Left: the trained men, where the experiment says 1,794 dollars (band: its 95 per cent interval). Right: the randomized controls in their place, where the answer is zero. Filled points use the eight-covariate score and open points the richer one."
+#| fig-height: 3.6
+fig, axes = plt.subplots(1, 2, figsize=(8, 3.6), sharey=True)
+methods = ["matching", "weighting", "entropy balancing"]
+for ax, who, target in [(axes[0], "trained", benchmark), (axes[1], "randomized controls", 0.0)]:
+    if who == "trained":
+        ax.axvspan(benchmark - 1.96 * benchmark_se, benchmark + 1.96 * benchmark_se, color=GREEN, alpha=0.13)
+    ax.axvline(target, color=GREEN, lw=1.8)
+    for i, method in enumerate(methods):
+        for spec, offset, filled in [("eight covariates", 0.15, True), ("richer model", -0.15, False)]:
+            r = results[(results["in place of the treated"] == who) & (results.method == method)
+                        & (results["score model"] == spec)].iloc[0]
+            yy = len(methods) - 1 - i + offset
+            ax.plot([r.estimate - 1.96 * r.se, r.estimate + 1.96 * r.se], [yy, yy], color=BLUE, lw=1.8)
+            ax.scatter(r.estimate, yy, s=40, zorder=3, edgecolor=BLUE, linewidth=1.6,
+                       facecolor=BLUE if filled else "white")
+    ax.set_yticks(range(len(methods)))
+    ax.set_yticklabels(methods[::-1])
+    ax.tick_params(axis="y", length=0, labelcolor=INK)
+    ax.spines["left"].set_visible(False)
+    ax.set_ylim(-0.6, len(methods) - 0.4)
+    ax.set_xlim(-3400, 5200)
+    ax.set_xlabel("dollars of 1978 earnings")
+    ax.set_title("the trained men" if who == "trained" else "placebo: the randomized controls",
+                 fontsize=9.5, color=INK, loc="left")
+axes[0].text(benchmark + 110, 2.45, "experiment", color=GREEN, fontsize=8.5)
+axes[1].text(110, 2.45, "zero", color=GREEN, fontsize=8.5)
+fig.tight_layout()
+plt.show()
+```
+
+For the trained men, five of the six estimates are between 1,750 and
+2,750 dollars and the sixth is near 100. All six intervals include the
+experimental estimate, and they are wide: standard errors of 750 to 1,250
+dollars against the experiment's 671, from a comparison group nearly ten
+times the size of the experiment's control group. The effective sample
+size explained why.
+
+The placebo is harder on the method. With the eight-covariate score the
+three placebo estimates are within about one standard error of zero. With
+the richer score, the one a careful analyst might prefer for its better
+fit, entropy balancing and weighting find "effects" of 1,092 and 1,637
+dollars for men who were never trained, about two standard errors from
+zero. The richer model weights a smaller set of survey respondents more
+heavily, and those few differ from NSW participants in ways the
+covariates do not capture.
+
+As @sec-outcome-regression noted for its own version of this figure, the
+two panels are one piece of evidence: a comparison group that puts the
+controls above zero puts the trained above the experiment by roughly the
+same amount, roughly because the score is refitted for the placebo. Compare the
+two chapters on the same sample. Regression adjustment gave 791 and 1,536
+for the trained under its two specifications. The propensity methods give
+answers centred nearer the experiment and much further apart from each
+other. Neither family is reliably right on these data, and the reason is
+shared. The PSID contains few men like the trained. Regression fills the
+gap by extending a line, which is invisible. Weighting and matching fill
+it by reusing the few, which shows up as an effective sample of ten or
+forty, as a refusal from `teffects ipw`, and as estimates that move by
+thousands of dollars when the score changes. The propensity score did not
+solve the overlap problem. It measured it.
+
+@dehejia1999causal reported that propensity score methods came close
+to the experimental benchmark in these data, and @smith2005does
+showed how much that conclusion depended on the sample and the
+specification. The spread of the six estimates above is that debate in
+miniature.
+
+### Balance as in a trial
+
+The promise in the title of this part was to emulate a randomized
+experiment, and balance is where that can be judged without the outcome.
+
+```{python}
+#| label: balance-summary
+summary_cols = ["unadjusted", "weighted, eight", "matched, eight", "weighted, richer",
+                "matched, richer", "the experiment"]
+pd.DataFrame({"largest |difference|": balance[summary_cols].abs().max(),
+              "median |difference|": balance[summary_cols].abs().median(),
+              "covariates beyond 0.1": (balance[summary_cols].abs() > 0.1).sum()}).round(2)
+```
+
+By the median, the adjusted samples are as well balanced as the
+experiment, and on the covariates that went into the score the weighted
+sample is better. By the largest difference the eight-covariate samples
+are far worse, and the richer ones only draw level: each has at least
+one row that the experiment, with no model at all, kept within chance. A propensity analysis can be made to look like a trial on the
+covariates that went into it, in the part of the sample where both groups
+are found. What it cannot do is what randomization does without being
+asked, for the rows of this table and for the variables nobody recorded.
+
 ## Checklist
+
+Before reporting an effect from a propensity score analysis:
+
+- [ ] The estimand is named (ATT, ATE or the effect for an overlap
+  population), and it is one the data can inform.
+- [ ] Every covariate in the score was measured before treatment, and the
+  list was written down before the score was fitted.
+- [ ] The score has been plotted for both groups, and the effective sample
+  size and largest weights are reported.
+- [ ] Balance is reported as standardized differences, for squares and
+  key indicators as well as means, before and after adjustment.
+- [ ] The score model was settled on balance, with the outcome unread,
+  and was not changed afterwards.
+- [ ] If people were trimmed or dropped by a caliper, the report says how
+  many, who they were, and that the estimand changed.
+- [ ] The standard error allows for the estimated score and, for
+  matching, the reuse of matches.
+- [ ] A second, different method or score model has been run, and both
+  answers are reported.
+- [ ] Where an untreated group is available, the method has been run on
+  it as a placebo.
+
+| | In a stratified experiment | In a propensity score analysis |
+|---|---|---|
+| Assignment probabilities | Set in the protocol | Estimated with a model |
+| Balance on measured covariates | Expected, within chance | Has to be built and checked |
+| Balance on unmeasured covariates | Expected, within chance | Assumed |
+| Overlap | Guaranteed by design | Often poor; visible in the scores |
+| The outcome during design | Not yet measured | In the file; must be left unread |
+| Who the estimate describes | Everyone randomized | Whoever remains after matching or trimming |
+
+The outcome model of @sec-outcome-regression and the treatment model of
+this chapter can each be wrong. The next chapter combines them so that the
+estimate survives if either one is right.
