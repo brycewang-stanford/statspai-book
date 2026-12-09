@@ -1,0 +1,1494 @@
+---
+lang: zh
+zh-source: "9486c88"
+---
+
+# 第 13 章　实验基准：观察数据的估计偏离多远？ {#sec-zh-experimental-benchmark .unnumbered}
+
+[English](../chapters/13-experimental-benchmark.qmd) | **简体中文**
+
+前三章说明了观察研究依赖哪些假设，以及它可能怎样出错。本章要在一个已知正确答案的案例中，度量它究竟错了多少。20 世纪 70 年代，美国的一个就业培训项目通过抽签录取申请者，因此项目对收入的效应可以直接从均值之差读出。LaLonde（1986）随后提出这样一个问题：如果没有随机分配的对照组，而改用全国性调查中的人作为对照，分析者会得出什么结论？Dehejia 和 Wahba（1999）用一个子样本和其他方法重新研究了这个问题。从那以后，这份数据就一直是检验观察性方法的试验场。
+
+我们用它做三件事。第一，确定实验给出的答案，以及这个答案的精确程度。第二，用调查受访者替换随机对照组，看看均值比较以及随后的回归离这个答案有多远。第三，说明把估计值与基准相比较，能说明方法的什么，又不能说明什么。大多数研究并没有实验可供核对，所以本章还要构建它的替代品：一个由我们自己设定真实效应的模拟。
+
+第 14 章到第 18 章的末尾各有一节，题为“对照实验基准”。它们要用到的数字和数据文件都在这里准备好。
+
+```{python}
+#| label: setup
+import itertools
+import textwrap
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 问题：就业培训是否提高了收入？
+
+国家支持工作示范项目（National Supported Work demonstration，NSW）为就业记录很差的人提供一段有补贴的工作经历。申请者被随机分配：要么进入项目，要么进入对照组，后者在劳动力市场上自谋出路，项目对其不做任何干预。结果是项目结束后 1978 年的收入。1974 年和 1975 年的收入也有记录，它们在项目之前。
+
+因果问题就是[第 1 章](01-causal-questions.qmd)的那种问题：受过培训的工人在 1978 年的收入，比他们在没有这个项目时的收入多出多少？用[第 4 章](04-potential-outcomes.qmd)的术语来说，这是对进入 NSW 的那些人的处理组平均处理效应（ATT）。它并不是关于这个项目对一个普通美国工人会有什么作用的陈述，因为普通工人从来就不符合项目的入选条件。
+
+### 三个文件，其中一个是模拟的
+
+StatsPAI 以三个名称提供这份数据。智能体最先写出的分析骨架通常是这样的。
+
+```{python}
+#| label: replica-warning
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    replica = sp.load_dataset("nsw_dw")
+
+for w in caught:                       # StatsPAI 每个会话只警告一次
+    print(w.category.__name__)
+    print(textwrap.fill(str(w.message), 76))
+print("\n是否为模拟数据：", replica.attrs["simulated"])
+```
+
+默认的 `nsw_dw` 是一份模拟复制品。它的每一行都由一个按已发表汇总统计量校准过的随机数生成器抽出，其中没有一个人真实存在过。它有它的用处，我们会在讨论模拟的那一节回到它，但用它算出的估计值并不是关于 NSW 的发现。警告会说明这一点，但只在一个会话中第一次调用时说一次，而 `replica.attrs["simulated"]` 在每次调用时都是 `True`。如果智能体在运行代码时过滤掉了警告（很多智能体都这样做），或者第二次载入这个文件，它就什么也看不到，并会把复制品的数字当作 LaLonde 的数字来报告。本章其余部分使用的都是真实数据；任何分析这些文件的代码，第一个代码块都应当打印出这个标记。
+
+```{python}
+#| label: three-files
+psid_file = sp.load_dataset("nsw_dw", simulated=False)
+cps3_file = sp.load_dataset("nsw_lalonde")
+panel = sp.load_dataset("lalonde_panel")
+
+for name, d in {"nsw_dw, simulated=False": psid_file, "nsw_lalonde": cps3_file,
+                "lalonde_panel": panel}.items():
+    print(f"{name:<24} 模拟：{d.attrs['simulated']!s:<6} 形状：{d.shape}")
+```
+
+前两个文件是规模不大的横截面数据，都有一列 `treat`。
+
+```{python}
+#| label: two-small-files
+pd.DataFrame({"nsw_dw, simulated=False": psid_file.treat.value_counts(),
+              "nsw_lalonde": cps3_file.treat.value_counts()}).rename_axis("treat")
+```
+
+两个文件都包含 185 名受过培训的工人。`treat = 0` 的行，在一个文件中是 2,490 人，在另一个文件中是 429 人，而在两个文件中，这些人都不是随机对照组，而是调查受访者。所以，这两个带有 NSW 名称的文件都不包含这项实验本身：每个文件只有实验的一组。实验的答案无法从它们算出，`nsw_dw` 的文档也是这么说的。
+
+第三个文件包含了缺失的部分。`lalonde_panel` 是一个面板，包含 1975 年和 1978 年观测到的 19,204 人，首次使用时下载并缓存。它的 `sample` 列把 NSW 实验与两个调查样本区分开来，`treated` 列记录随机分配的结果。
+
+```{python}
+#| label: people
+earnings = (panel.pivot(index="id", columns="year", values="re")
+            .rename(columns={1975: "re75", 1978: "re78"}))
+people = (panel[panel.year == 1975].drop(columns=["year", "re"])
+          .merge(earnings, on="id"))
+people["source"] = people["sample"].map({1: "NSW", 2: "CPS", 3: "PSID"})
+
+(people.assign(arm=people.treated.map({1.0: "trained", 0.0: "control"}).fillna("not in the experiment"),
+               dw=people.dwincl.map({1.0: "yes", 0.0: "no"}).fillna("-"))
+ .groupby(["source", "arm", "dw"]).size().rename("people").reset_index()
+ .rename(columns={"dw": "Dehejia-Wahba subsample"}))
+```
+
+经过这样的重整，每人一行，包含三年的收入：项目前的 `re74` 和 `re75`，以及项目后的 `re78`，单位是美元每年。NSW 的行是 LaLonde 实验样本中的 722 名男性，其中 297 人受训，425 人为对照。`dwincl` 标记出 Dehejia 和 Wahba 保留的 445 人，即有 1974 年收入数据的那些人：185 名受训者和 260 名对照。其余 18,482 人来自两项住户调查：当前人口调查（Current Population Survey，CPS）和收入动态面板研究（Panel Study of Income Dynamics，PSID）。没有人对他们做过任何分配。
+
+这 185 名受训者在三个文件中是同一批人，而面板中的 2,490 名 PSID 受访者正是 `nsw_dw` 中的对照行。
+
+```{python}
+#| label: same-people
+dw = people[(people.source == "NSW") & (people.dwincl == 1)].copy()
+dw["treat"] = dw.treated.astype(int)
+trained, controls = dw[dw.treat == 1].copy(), dw[dw.treat == 0].copy()
+psid = people[people.source == "PSID"].assign(treat=0)
+cps = people[people.source == "CPS"].assign(treat=0)
+
+
+def largest_gap(a, b):
+    """两列各自排序后的最大差异。"""
+    return np.abs(np.sort(a.to_numpy()) - np.sort(b.to_numpy())).max()
+
+
+print("1978 年收入的最大差异，单位：美元")
+print(f"  受训者：面板与 nsw_dw          {largest_gap(trained.re78, psid_file.re78[psid_file.treat == 1]):.3f}")
+print(f"  受训者：面板与 nsw_lalonde     {largest_gap(trained.re78, cps3_file.re78[cps3_file.treat == 1]):.3f}")
+print(f"  PSID：  面板与 nsw_dw          {largest_gap(psid.re78, psid_file.re78[psid_file.treat == 0]):.3f}")
+```
+
+各文件之间的差异不超过一美分或几美分，这只是舍入造成的。从这里开始，我们使用从 `people` 中切出的四个组：来自实验的 `trained`（受训者）和 `controls`（对照组），以及来自调查的 `psid` 和 `cps`。
+
+### 初步观察
+
+```{python}
+#| label: first-look
+groups = {"NSW trained": trained, "NSW controls": controls, "PSID": psid, "CPS": cps}
+zh_group = {"NSW trained": "NSW 受训者", "NSW controls": "NSW 对照组",   # 各组的中文显示名称
+            "PSID": "PSID", "CPS": "CPS", "CPS subset": "CPS 子集"}
+first = pd.DataFrame({name: {"people": len(g), "re74": g.re74.mean(), "re75": g.re75.mean(),
+                             "re78": g.re78.mean()} for name, g in groups.items()}).T
+first.round(0).astype(int).rename(index=zh_group)
+```
+
+```{python}
+#| label: fig-zh-earnings-paths
+#| fig-cap: "实验两组以及两个调查样本在 1974 年、1975 年和 1978 年的平均收入。"
+#| fig-alt: "三个年份上的四条折线。NSW 受训者和 NSW 对照组两条线在 1974 年一同从约 2,100 美元出发，1975 年分别降到约 1,500 和 1,300 美元，1978 年分别升到约 6,300 和 4,600 美元。CPS 线几乎持平，在 14,000 美元左右；PSID 线从约 19,400 美元升到 21,600 美元。"
+#| fig-height: 3.4
+palette = {"NSW trained": BLUE, "NSW controls": ORANGE, "PSID": GREEN, "CPS": PURPLE}
+fig, ax = plt.subplots(figsize=(7, 3.4))
+for name, row in first.iterrows():
+    ax.plot([1974, 1975, 1978], row[["re74", "re75", "re78"]], marker="o", ms=4.5,
+            color=palette[name], lw=1.8)
+    ax.text(1978.12, row.re78 + (350 if name == "NSW trained" else -350 if name == "NSW controls" else 0),
+            zh_group[name], color=palette[name], va="center", fontsize=9)
+ax.set_xticks([1974, 1975, 1978])
+ax.set_xlim(1973.8, 1979.3)
+ax.set_ylim(0, 23500)
+ax.set_ylabel("平均收入（美元/年）")
+ax.yaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-earnings-paths 勾勒出了整章的轮廓。实验的两组从同一位置出发，在项目之后分开。调查受访者则处在完全不同的位置：项目之前，他们的收入是 NSW 男性的七到十二倍；项目之后，仍是两到三倍。1978 年蓝线与橙线之间的差距就是实验给出的答案。蓝线与上方任一条线之间的差距，则是没有对照组的分析者不得不面对的材料。
+
+## 实验：NSW 随机评估
+
+### 两组相像吗？
+
+随机分配保证，在分配之前就已确定的任何特征上，两组之间只有偶然差异。与[第 5 章](05-randomized-experiments.qmd)一样，我们用平衡性表格来检查实验的执行情况。
+
+```{python}
+#| label: tbl-zh-balance-experiment
+#| tbl-cap: "Dehejia-Wahba 实验样本中各组的协变量。"
+covs = ["age", "educ", "black", "hisp", "married", "nodegree", "re74", "re75"]
+labels = {"age": "年龄", "educ": "受教育年限", "black": "黑人",
+          "hisp": "西班牙裔", "married": "已婚", "nodegree": "无高中文凭",
+          "re74": "1974 年收入", "re75": "1975 年收入"}
+sp.balance_table(dw, treat="treat", covariates=covs, labels=labels, output="dataframe")
+```
+
+由 @tbl-zh-balance-experiment 可见，这些男性大约 25 岁，受过十年教育。八成以上是黑人，大约六分之一已婚，大多数没有高中文凭。项目前的平均收入在 1974 年约为 2,000 美元，1975 年更低。
+
+`SMD` 列是[第 5 章](05-randomized-experiments.qmd)中的标准化均值差。其中一行可以手工核对。受训者中 70.8% 没有文凭，对照组中这一比例为 83.5%。均值为这两个数的 0/1 变量，标准差分别为 0.456 和 0.372。标准化差异是用两组差距除以两个方差平均值的平方根：
+
+$$
+\frac{0.708 - 0.835}{\sqrt{(0.456^2 + 0.372^2)/2}} = \frac{-0.127}{0.416} = -0.30 .
+$$
+
+在完全随机分配下，无论是哪个协变量，标准化差异的标准误都接近 $\sqrt{1/n_1 + 1/n_0}$。
+
+```{python}
+#| label: smd-function
+def smd(a, b, columns=covs):
+    """组 a 相对于组 b 的标准化均值差。"""
+    pooled = np.sqrt((a[columns].var() + b[columns].var()) / 2)
+    return (a[columns].mean() - b[columns].mean()) / pooled
+
+
+smd_exp = smd(trained, controls)
+smd_se = np.sqrt(1 / len(trained) + 1 / len(controls))
+print(f"标准化差异的标准误：{smd_se:.3f}")
+print(f"绝对值最大者：{smd_exp.abs().idxmax()}，{smd_exp[smd_exp.abs().idxmax()]:.3f}")
+```
+
+```{python}
+#| label: fig-zh-smd-experiment
+#| fig-cap: "受训者与随机对照组之间的标准化均值差。虚线位于零两侧两个标准误处。"
+#| fig-alt: "在从负 0.4 到 0.4 的横轴上有八个点，每个协变量一个。其中七个落在负 0.19 到 0.19 之间，位于正负 0.19 处的两条虚线之内或恰在线上。无高中文凭的点位于负 0.30，在左侧虚线之外。"
+#| fig-height: 3
+fig, ax = plt.subplots(figsize=(7, 3))
+order = covs[::-1]
+ax.axvline(0, color="#bbbbbb", lw=0.9)
+for edge in (-2 * smd_se, 2 * smd_se):
+    ax.axvline(edge, color=MUTED, lw=0.9, ls="--")
+ax.scatter(smd_exp[order], range(len(order)), color=BLUE, s=42, zorder=3)
+ax.set_yticks(range(len(order)), [labels[c] for c in order])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlim(-0.42, 0.42)
+ax.set_xlabel("标准化均值差，受训者减对照组")
+fig.tight_layout()
+plt.show()
+```
+
+在 @fig-zh-smd-experiment 中，八个差异里有七个在零两侧两个标准误之内，项目前 1974 年的收入在两组中几乎完全相同。有一个协变量落在两条线之外：对照组更可能没有文凭，差异为 0.30 个标准差，约合三个标准误。
+
+`sp.balance_vs_randomization` 换了一种方式向数据提出同一个问题。它先对每个协变量做双样本检验，然后把处理标签打乱一千次，就好像这 445 名男性重新按同样的组规模抽签分配一样，并重复这些检验。`share_better` 列给出的是：在这些模拟实验中，该协变量比实际数据平衡得更好的实验所占的比例。
+
+```{python}
+#| label: balance-vs-randomization
+yardstick = sp.balance_vs_randomization(dw, "treat", covs, n_sim=1000, random_state=13)
+yardstick.table.round(3)
+```
+
+对大多数协变量来说，实际的平衡程度处在随机分配所产生的范围的中间。`nodegree` 则不然：几乎每一次模拟实验都把它平衡得更好。最后三行是跨协变量的汇总。八个 p 值中最小的那个，比 100 次模拟实验中大约 99 次的最小 p 值还要小。
+
+这一点值得停下来想一想，因为这个样本是后面一切比较的基准。这 445 名男性并不是一次完全随机分配的结果。他们是一项实验的子集，是事后按 1974 年收入是否可得挑出来的。完整的实验样本也显示出同样的情况，只是差距较小。
+
+```{python}
+#| label: balance-full-sample
+nsw = people[people.source == "NSW"].assign(treat=lambda d: d.treated.astype(int))
+full_yardstick = sp.balance_vs_randomization(nsw, "treat", covs, n_sim=1000, random_state=13)
+pd.DataFrame({
+    "share with no degree, trained": [nsw[nsw.treat == 1].nodegree.mean(), trained.nodegree.mean()],
+    "controls": [nsw[nsw.treat == 0].nodegree.mean(), controls.nodegree.mean()],
+    "share_better": [full_yardstick.table.loc["nodegree", "share_better"],
+                     yardstick.table.loc["nodegree", "share_better"]],
+}, index=["LaLonde 样本，722 人", "Dehejia-Wahba 子样本，445 人"]).round(3)
+```
+
+从这些文件中，我们无法得知两组在学历上为什么不同。我们能做的，是[第 6 章](06-regression-in-experiments.qmd)针对预后协变量上的偶然不平衡所建议的做法：对它进行调整，看答案是否变动。下一节会表明，答案略有变动，我们把两个数字都保留下来。
+
+### 手工计算实验估计值
+
+估计值是两个均值之差，它的标准误就是[第 5 章](05-randomized-experiments.qmd)中的内曼标准误：每组方差除以该组人数，加总后取平方根。
+
+```{python}
+#| label: by-hand
+arms = dw.groupby("treat").re78.agg(["size", "mean", "std"])
+arms["variance / n"] = arms["std"] ** 2 / arms["size"]
+arms.round(1)
+```
+
+```{python}
+#| label: by-hand-estimate
+benchmark = arms.loc[1, "mean"] - arms.loc[0, "mean"]
+benchmark_se = np.sqrt(arms["variance / n"].sum())
+print(f"均值之差：{benchmark:,.1f}")
+print(f"标准误：  {benchmark_se:,.1f}")
+print(f"占对照组均值的比例：{benchmark / arms.loc[0, 'mean']:.2f}")
+```
+
+受训者 1978 年的收入为 6,349 美元，对照组为 4,555 美元，相差 1,794 美元。根号下的两项约为 334,600 和 115,700，其和为 450,200，平方根为 671。项目使收入每年提高了 1,794 美元，误差范围约为 671 美元，相当于对照组收入的 39%。`nsw_dw` 的文档给出了同一个数字 1,794，作为 Dehejia 和 Wahba 的实验基准。
+
+`sp.ttest` 返回同样的数字，并附带一个区间；而正如[第 6 章](06-regression-in-experiments.qmd)所示，以 HC2 标准误对处理虚拟变量做回归，是同一个计算。
+
+```{python}
+#| label: experimental-estimates
+exp_t = sp.ttest(dw, "re78", by="treat", unequal=True, reverse=True)
+formula_all = "re78 ~ treat + " + " + ".join(covs)
+exp_adj = sp.regress(formula_all, dw, robust="hc2")
+
+experimental = pd.DataFrame({
+    "estimate": [exp_t.estimate, exp_adj.params["treat"]],
+    "se": [exp_t.se, exp_adj.std_errors["treat"]],
+    "lower": [exp_t.ci[0], exp_adj.conf_int().loc["treat"].iloc[0]],
+    "upper": [exp_t.ci[1], exp_adj.conf_int().loc["treat"].iloc[1]],
+}, index=["均值之差", "调整八个协变量后"])
+experimental.round(0)
+```
+
+均值之差的 95% 置信区间是从 474 美元到 3,115 美元。对八个协变量（包括那个不平衡的文凭变量）进行调整后，估计值为 1,676，标准误几乎不变。在这些男性中，协变量对 1978 年收入的解释力很弱，所以调整既没有让估计值大幅移动，也没有让它更精确。我们以 1,794 作为基准，因为文献使用的是这个数字，而且它不需要任何模型；同时把 1,676 放在旁边。
+
+### 基准也有标准误
+
+人们很容易把 1,794 当作真值。但它是由 445 人得到的一个估计值。如果抽签结果不同，或者来申请的是另外 445 个人，这个数字就会不同。自助法（bootstrap）可以显示它会有多大的不同：从各组内部有放回地抽取 185 名受训者和 260 名对照，重新计算差异，并反复进行。
+
+```{python}
+#| label: fig-zh-benchmark-sampling
+#| fig-cap: "在对实验两组的 4,000 次自助法重抽样中得到的实验估计值。阴影带是 t 检验给出的 95% 置信区间。"
+#| fig-alt: "一个钟形直方图，中心在 1,800 美元附近，范围大致从负 200 到 4,000。从 474 到 3,115 的阴影带覆盖了它的主体。一条实线标出 1,794，一条点线在直方图最左侧标出零。"
+#| fig-height: 3.2
+rng_boot = np.random.default_rng(1301)
+y1, y0 = trained.re78.to_numpy(), controls.re78.to_numpy()
+boot = np.array([rng_boot.choice(y1, len(y1)).mean() - rng_boot.choice(y0, len(y0)).mean()
+                 for _ in range(4000)])
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.axvspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.hist(boot, bins=60, color=BLUE, alpha=0.75)
+ax.axvline(benchmark, color=INK, lw=1.4)
+ax.axvline(0, color=MUTED, lw=0.9, ls=":")
+top = ax.get_ylim()[1]
+ax.text(benchmark + 60, top * 0.95, f"{benchmark:,.0f}", color=INK, fontsize=9)
+ax.text(40, top * 0.95, "无效应", color=MUTED, fontsize=9)
+ax.set_xlabel("1978 年平均收入之差（美元）")
+ax.set_ylabel("重抽样次数")
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+
+print(f"自助法标准差：{boot.std(ddof=1):,.0f}")
+print(f"重抽样中低于 1,000 的比例：{(boot < 1000).mean():.2f}   高于 2,500 的比例：{(boot > 2500).mean():.2f}")
+```
+
+@fig-zh-benchmark-sampling 中重抽样估计值的标准差，再一次给出了标准误。实验排除了“没有效应”，也排除了 4,000 美元的效应。但它无法区分 1,000 和 2,500：大约九分之一的重抽样低于前者，七分之一高于后者。900 和 2,700 这两个观察性估计值都落在区间之内，而它们会导向关于这个项目的不同决策。每当后面的章节说某个方法“重现了实验估计值”时，都必须对照这个宽度来理解这句话。
+
+::: {.interactive}
+**动手试试：基准，一次一个重抽样。** 每一步都对实验的两组做一次重抽样，并把新的均值之差加入直方图。实线是实际样本给出的估计值，虚线是最近一次重抽样。按下 ▶ 播放，观察单次重抽样离 1,794 有多远。直方图逐渐填满，却不会变窄：它的宽度由这 445 个人决定，而增加重抽样次数并不会增加人数。
+
+```{python}
+#| echo: false
+ojs_define(bm_draws=boot[:400].round(0).tolist(), bm_point=round(float(benchmark), 1),
+           bm_lo=round(float(exp_t.ci[0]), 1), bm_hi=round(float(exp_t.ci[1]), 1))
+```
+
+```{ojs}
+//| echo: false
+viewof bm_k = scrubber(d3.range(1, 401), {label: "重抽样次数", delay: 50, initial: 59, play: "▶ 播放", pause: "❚❚ 暂停"})
+```
+
+```{ojs}
+//| echo: false
+bm_seen = bm_draws.slice(0, bm_k)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 270,
+  marginLeft: 46,
+  x: {domain: [-1000, 4600], label: "1978 年平均收入之差，受训者减对照组（美元）"},
+  y: {domain: [0, 50], label: "重抽样次数"},
+  marks: [
+    Plot.rectY([{lo: bm_lo, hi: bm_hi}], {x1: "lo", x2: "hi", y1: 0, y2: 50, fill: BLUE, fillOpacity: 0.08}),
+    Plot.rectY(bm_seen, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-1000, 4601, 200), fill: BLUE, fillOpacity: 0.8})),
+    Plot.ruleX([bm_point], {strokeWidth: 2}),
+    Plot.ruleX([bm_seen[bm_seen.length - 1]], {stroke: ORANGE, strokeWidth: 2, strokeDasharray: "4 3"}),
+    Plot.ruleX([0], {stroke: MUTED, strokeDasharray: "2 3"}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>样本给出的估计值</small><b>${d3.format(",.0f")(bm_point)}</b></div>
+  <div><small>最近一次重抽样（虚线）</small><b>${d3.format(",.0f")(bm_seen[bm_seen.length - 1])}</b></div>
+  <div><small>${bm_k} 次重抽样的均值</small><b>${d3.format(",.0f")(mean(bm_seen))}</b></div>
+  <div><small>标准差</small><b>${bm_k > 1 ? d3.format(",.0f")(sd(bm_seen)) : "–"}</b></div>
+  <div><small>落在阴影区间内的比例</small><b>${(bm_seen.filter(d => d >= bm_lo && d <= bm_hi).length / bm_k).toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+### 哪一项实验？
+
+对基准的怀疑还有第二个来源，而它不是抽样误差。这个文件包含两个实验样本，它们给出的答案不同。
+
+```{python}
+#| label: two-benchmarks
+full_t = sp.ttest(nsw, "re78", by="treat", unequal=True, reverse=True)
+rest = nsw[nsw.dwincl == 0]
+rest_t = sp.ttest(rest, "re78", by="treat", unequal=True, reverse=True)
+
+pd.DataFrame({
+    "people": [len(nsw), len(dw), len(rest)],
+    "control mean": [nsw[nsw.treat == 0].re78.mean(), controls.re78.mean(),
+                     rest[rest.treat == 0].re78.mean()],
+    "estimate": [full_t.estimate, exp_t.estimate, rest_t.estimate],
+    "se": [full_t.se, exp_t.se, rest_t.se],
+}, index=["LaLonde 样本", "Dehejia-Wahba 子样本", "LaLonde 样本的其余部分"]).round(0)
+```
+
+在 LaLonde 的 722 名男性中，差异为 886 美元。在 Dehejia 和 Wahba 保留的 445 人中，差异为 1,794 美元；而在他们排除的 277 人中，估计值为负，标准误比估计值本身还大。只要界定一个组的规则只用到项目之前的信息（1974 年收入是否可得正是如此），每个数字就都是对它自己那一组的实验估计值。它们估计的是不同男性群体上的不同平均值，彼此之间的差异可能是效应的真实差异，也可能是偶然，或者两者兼有。一个方法“对照 NSW 基准”来检验，实际上是对照其中某一个数字来检验，报告必须说明是哪一个。在本书中，它是 445 人和 1,794 美元，因为随包提供的两个文件中的受训者就是那 185 人。
+
+## 用调查数据替换对照组
+
+### 手工计算六名工人
+
+在看数据之前，先看一个小到可以在纸上算的例子。三名工人受过培训，之后的收入分别为 5、6、7 千美元，均值为 6。另外三名被随机分到对照组，收入分别为 3、4、5，均值为 4。实验估计值为 $6 - 4 = 2$。
+
+现在假设这三名对照从未被记录下来，分析者转而选取三名调查受访者，他们的收入分别为 18、20、22，均值为 20。均值比较给出 $6 - 20 = -14$：项目看起来让参加者每年损失一万四千美元。
+
+两个答案相差 $-14 - 2 = -16$。两次比较中的受训者是同一批人，所以这个差距不可能来自他们，而是来自两个对照组之间的差距：$4 - 20 = -16$。调查受访者的收入，比他们所顶替的那些人多 16。
+
+一般地，记 $\bar Y_T$ 为受训者的平均结果，$\bar Y_C$ 为随机对照组的平均结果，$\bar Y_S$ 为调查组的平均结果。那么
+
+$$
+\underbrace{\bar Y_T - \bar Y_S}_{\text{observational comparison}}
+\;-\;
+\underbrace{(\bar Y_T - \bar Y_C)}_{\text{experimental estimate}}
+\;=\;
+\underbrace{\bar Y_C - \bar Y_S}_{\text{difference between the comparison groups}} .
+$$
+
+用文字来说：观察性比较（observational comparison）的误差，等于调查组的结果与随机对照组的结果之差。等式右边是[第 4 章](04-potential-outcomes.qmd)中选择偏差 $E[Y(0) \mid D = 1] - E[Y(0) \mid D = 0]$ 的样本版本。在那里它无法计算，因为第一项是一个反事实：受训者如果没有受训会挣多少。在这里，随机对照组向我们展示了这个反事实，误差只来自偶然。这就是实验基准的价值所在：选择偏差这个每一种观察性方法都必须假定其不存在的量，变成了一个可以度量的数字。
+
+只要调整对两个对照组一视同仁，这个恒等式在任何调整之后都仍然成立；它还提示了随机对照组的第二种用途：把随机对照组与调查组直接比较。两组中都没有人受过培训，所以“作为 NSW 对照”对收入的真实效应为零，一个方法报告的任何数值都是它的偏差。`lalonde_panel` 文档中的示例正是这类比较，我们会在下面用到它。
+
+### 调查受访者是些什么人
+
+```{python}
+#| label: tbl-zh-groups
+#| tbl-cap: "四个组中各协变量及 1978 年收入的均值。"
+shown = covs + ["re78"]
+means = pd.DataFrame({name: g[shown].mean() for name, g in groups.items()})
+means.loc["zero earnings in 1975"] = [(g.re75 == 0).mean() for g in groups.values()]
+means.loc["people"] = [len(g) for g in groups.values()]
+means.rename(index=labels | {"re78": "1978 年收入", "zero earnings in 1975": "1975 年收入为零",
+                             "people": "人数"}, columns=zh_group).round(2)
+```
+
+由 @tbl-zh-groups 可见，PSID 和 CPS 受访者比 NSW 男性年长七到九岁，受教育年限多出将近两年。他们中分别约有 87% 和 71% 已婚，而受训者中只有 19%。PSID 组中四分之一是黑人，CPS 组中为 7%，而受训者中为 84%。项目之前，他们每年挣 14,000 到 19,000 美元，而受训者大约挣 2,000 美元。受训者中有 60% 在 1975 年完全没有收入，而两个调查组中这一比例都只有十分之一左右。
+
+这些都不是调查的缺陷。调查抽取的是劳动年龄人口，而 NSW 招募的恰恰是被排斥在劳动力市场之外的人。项目的入选条件所筛选的，正是那些预示低收入的特征。
+
+```{python}
+#| label: fig-zh-love
+#| fig-cap: "受训者与三个对照组之间的标准化均值差。随机对照组保持在零附近；在大多数协变量上，调查组偏离一到两个标准差。"
+#| fig-alt: "一幅点图，纵轴是八个协变量，横轴是从负 2.2 到 2.7 的标准化差异。代表随机对照组的橙色点都在零附近 0.3 以内。代表 PSID 的绿色点和代表 CPS 的紫色点离得很远：1974 年和 1975 年收入分别在负 1.7 和负 1.8 附近，已婚在负 1.8 和负 1.2，黑人在正 1.5 和正 2.4。只有西班牙裔一项，三个组的点都在零附近。"
+#| fig-height: 3.6
+comparison = {"NSW controls": controls, "PSID": psid, "CPS": cps}
+smds = pd.DataFrame({name: smd(trained, g) for name, g in comparison.items()})
+
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.axvline(0, color="#bbbbbb", lw=0.9)
+for edge in (-0.1, 0.1):
+    ax.axvline(edge, color=MUTED, lw=0.8, ls="--")
+for name in smds.columns:
+    ax.scatter(smds.loc[order, name], range(len(order)), color=palette[name], s=38,
+               zorder=3, label=zh_group[name])
+ax.set_yticks(range(len(order)), [labels[c] for c in order])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlim(-2.2, 2.7)
+ax.set_xlabel("标准化均值差，受训者减对照组")
+ax.legend(frameon=False, fontsize=8.5, loc="lower right", handletextpad=0.2)
+fig.tight_layout()
+plt.show()
+
+smds.rename(columns=zh_group).round(2)
+```
+
+在 @fig-zh-love 中，两条虚线分别位于正负 0.1 处，这是判断差异是否小到可以忽略的一条常用经验法则。除了前面讨论过的那个例外，随机对照组都在两条线之内或附近。与 PSID 相比，受训者在年龄、婚姻、种族以及此前每一年的收入上，差异都超过一个标准差。1.7 个标准差的标准化差异意味着两个分布几乎没有交集。
+
+随机分配这把尺子给出的结论相同，而且清楚到无须再多说什么。
+
+```{python}
+#| label: balance-psid
+t_psid = pd.concat([trained, psid])
+t_cps = pd.concat([trained, cps])
+psid_yardstick = sp.balance_vs_randomization(t_psid, "treat", covs, n_sim=500, random_state=13)
+psid_yardstick.table[["sim_median", "share_better"]].assign(
+    actual=psid_yardstick.table.actual.map(lambda p: f"{p:.1e}"))
+```
+
+对八个协变量中的七个来说，500 次模拟实验中没有一次产生与数据中一样大的不平衡，而 p 值的小数点后有几十个零。正如[第 5 章](05-randomized-experiments.qmd)所提醒的，这些并不是对任何人所持假设的检验：没有人认为受训者和 PSID 受访者是抽签分配的。这张表衡量的是距离。它说明，这一比较不是一项略有瑕疵的实验，它在任何意义上都不是实验。
+
+### 重叠：到底有没有可比的人？
+
+均值上的不平衡，原则上可以通过调整来处理。更难的问题是，对照组中有一部分人在受训者中找不到对应的人，或者反过来。[第 10 章](10-target-trial.qmd)把相应的要求称为正值性：研究中的每一类人，接受每一种处理的概率都必须大于零。1975 年的收入最清楚地显示了这个问题。
+
+```{python}
+#| label: fig-zh-nsw-overlap
+#| fig-cap: "受训组和两个调查组在 1975 年的收入，以各组内的比例表示。每幅子图的第一根柱子是收入低于 2,000 美元的人，其中大多数人没有收入。"
+#| fig-alt: "上下叠放的三幅直方图，显示 0 到 50,000 美元的 1975 年收入。最上面是受训者：约四分之三落在低于 2,000 美元的第一根柱子里，几乎没有人高于 10,000 美元。PSID 子图中，第一根柱子约占 12%，其余分布很广，众数在 18,000 美元附近。CPS 子图中，第一根柱子约占 18%，其余分布均匀，直到略高于 24,000 美元处出现一个约占 22% 的尖峰，此后就没有了。"
+#| fig-height: 4.6
+bins = np.arange(0, 52000, 2000)
+fig, axes = plt.subplots(3, 1, figsize=(7, 4.6), sharex=True)
+for ax, name in zip(axes, ("NSW trained", "PSID", "CPS")):
+    g = groups[name]
+    ax.hist(g.re75.clip(upper=51999), bins=bins, weights=np.full(len(g), 1 / len(g)),
+            color=palette[name], alpha=0.85)
+    ax.axvline(trained.re75.quantile(0.95), color=INK, lw=0.9, ls=":")
+    ax.set_ylim(0, 0.85)
+    ax.set_yticks([0, 0.4, 0.8])
+    ax.text(0.99, 0.78, zh_group[name], transform=ax.transAxes, ha="right", color=palette[name], fontsize=10)
+axes[0].text(trained.re75.quantile(0.95) + 500, 0.42, "95% 的受训者\n收入低于此值",
+             fontsize=8.5, color=INK)
+axes[1].set_ylabel("占本组的比例")
+axes[2].set_xlabel("1975 年收入（美元；高于 50,000 的值计入最后一根柱子）")
+axes[2].xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: overlap-numbers
+p95, top = trained.re75.quantile(0.95), trained.re75.max()
+pd.DataFrame({zh_group[name]: {
+    "高于受训者第 95 百分位数的比例": (g.re75 > p95).mean(),
+    "高于收入最高的受训者的比例": (g.re75 > top).mean(),
+    "1978 年处于本组最大值的比例": (g.re78 == g.re78.max()).mean(),
+    "1974 年和 1975 年收入均为零的人数": int(((g.re74 == 0) & (g.re75 == 0)).sum()),
+} for name, g in groups.items()}).round(3)
+```
+
+@fig-zh-nsw-overlap 标出了受训者的第 95 百分位数，略低于 7,000 美元。1975 年，八成以上的 PSID 受访者和大约七成的 CPS 受访者收入高于这个值。四分之一的 PSID 受访者，收入高于收入最高的那一名受训者。这些人在项目中找不到对应的人。关于他们的任何结论，都依赖于一个模型：它把协变量与收入之间的关系，从受训者所在的区域延伸到受训者不在的区域，或者反过来。
+
+同一张表还显示出 CPS 文件的一个对回归很重要的特征。四分之一的 CPS 受访者有同一个 1978 年收入值，也就是文件中的最大值。他们的收入是按上限记录的，超出上限的部分丢失了。没有一个受训者接近这个上限。
+
+表中也有一行令人振奋。PSID 中有 162 名受访者、CPS 中有 1,181 名受访者在项目前的两年里都没有收入，大多数受训者也是如此。所以对照组中确实有与 NSW 男性相像的人，只是他们在对照组中只占一小部分。
+
+::: {.interactive}
+**动手试试：只保留收入低的调查受访者。** 滑块设定一个收入上限。1974 年或 1975 年收入超过这个上限的调查受访者被剔除，然后重新计算 185 名受训者与剩余受访者之间 1978 年平均收入的差异。阴影带是实验的 95% 置信区间。从最右端开始：上限为 40,000 美元时，保留了 2,490 名 PSID 受访者中的 2,306 人和全部 CPS 受访者；然后把上限往下拉。
+
+```{python}
+#| echo: false
+ceilings = list(range(0, 40001, 1000))
+
+
+def restricted(g):
+    kept = [g[(g.re74 <= c) & (g.re75 <= c)] for c in ceilings]
+    return ([len(k) for k in kept],
+            [round(float(trained.re78.mean() - k.re78.mean()), 1) for k in kept])
+
+
+n_psid, d_psid = restricted(psid)
+n_cps, d_cps = restricted(cps)
+ojs_define(tr_grid={"ceiling": ceilings, "n_psid": n_psid, "d_psid": d_psid,
+                    "n_cps": n_cps, "d_cps": d_cps})
+```
+
+```{ojs}
+//| echo: false
+viewof tr_c = Inputs.range([0, 40000], {value: 40000, step: 1000, label: "1974 年和 1975 年的收入上限（美元）"})
+```
+
+```{ojs}
+//| echo: false
+tr_rows = tr_grid.ceiling.flatMap((c, i) => [
+  {ceiling: c, group: "PSID", n: tr_grid.n_psid[i], diff: tr_grid.d_psid[i]},
+  {ceiling: c, group: "CPS", n: tr_grid.n_cps[i], diff: tr_grid.d_cps[i]}
+])
+tr_now = tr_rows.filter(d => d.ceiling === tr_c)
+tr_colour = ({PSID: GREEN, CPS: "#8e5bd0"})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 62,
+  marginRight: 44,
+  x: {domain: [0, 40000], label: "收入上限（美元）"},
+  y: {domain: [-16000, 6000], label: "受训者减剩余调查受访者，1978 年收入（美元）", grid: true},
+  marks: [
+    Plot.rectY([{lo: bm_lo, hi: bm_hi}], {x1: 0, x2: 40000, y1: "lo", y2: "hi", fill: BLUE, fillOpacity: 0.12}),
+    Plot.ruleY([bm_point], {stroke: BLUE, strokeWidth: 1.5}),
+    Plot.ruleY([0], {strokeOpacity: 0.4}),
+    Plot.line(tr_rows, {x: "ceiling", y: "diff", z: "group", stroke: d => tr_colour[d.group], strokeWidth: 1.8}),
+    Plot.ruleX([tr_c], {strokeDasharray: "3 3", strokeOpacity: 0.6}),
+    Plot.dot(tr_now, {x: "ceiling", y: "diff", fill: d => tr_colour[d.group], r: 5}),
+    Plot.text(tr_rows.filter(d => d.ceiling === 40000), {x: "ceiling", y: "diff", text: "group", dx: 8, textAnchor: "start", fill: d => tr_colour[d.group]})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>实验估计值</small><b>${d3.format(",.0f")(bm_point)}</b></div>
+  <div><small>保留的 PSID 受访者</small><b>${d3.format(",")(tr_now[0].n)}</b></div>
+  <div><small>受训者减 PSID</small><b>${d3.format(",.0f")(tr_now[0].diff)}</b></div>
+  <div><small>保留的 CPS 受访者</small><b>${d3.format(",")(tr_now[1].n)}</b></div>
+  <div><small>受训者减 CPS</small><b>${d3.format(",.0f")(tr_now[1].diff)}</b></div>
+</div>`
+```
+
+上限为 40,000 美元时，与 PSID 的比较偏离了 15,000 美元，与 CPS 的比较偏离了 10,000 美元。CPS 的线在上限降到约 26,000 美元之前一直是平的，因为这个文件中没有记录高于这个值的收入。随着上限下降，比较逐渐改善，在 10,000 美元附近穿过零，进入实验区间，然后继续上升：上限为零时（只保留两年都没有收入的受访者），两个比较都高于区间的上端。没有哪个上限值是正确的；如果读者挑选那个能重现 1,794 的上限，他就是在用答案来选择方法。而且，只对一个变量做限制，其余七个协变量仍保持原样。
+:::
+
+这个交互图粗略地模仿了 LaLonde 的做法：他把调查样本削减为与 NSW 男性更相像的子集。它也粗略地模仿了[第 15 章](../chapters/15-propensity-score.qmd)同时对全部协变量所做的事。
+
+### 第三个文件是一个经过限制的对照组
+
+这就回到了 `nsw_lalonde`，这个 614 行的文件中有 429 个对照行。它们在项目前的平均收入远低于完整调查样本，所以它就是那种削减过的组之一。它的元数据说明了来自哪一项调查。
+
+```{python}
+#| label: cps3-check
+print(textwrap.fill(cps3_file.attrs["source_origin"], 76))
+
+def row_keys(d, educ="educ"):
+    return set(zip(d.age.astype(int), d[educ].astype(int), d.re74.round(0),
+                   d.re75.round(0), d.re78.round(0)))
+
+small = row_keys(cps3_file[cps3_file.treat == 0])
+print(f"\nnsw_lalonde 中互不相同的对照行：{len(small)}")
+print(f"  在 15,992 个 CPS 行中找到：  {len(small & row_keys(cps))}")
+print(f"  在 2,490 个 PSID 行中找到：  {len(small & row_keys(psid))}")
+```
+
+元数据说是 PSID，而数据行说是 CPS：按年龄、受教育年限和三年的收入进行匹配，`nsw_lalonde` 中几乎每一个对照行都是 CPS 样本中的一行，只有少数几行与 PSID 的行相匹配。我们按数据行所显示的来对待这个文件，把它看作 429 名 CPS 受访者组成的子集，并称之为 CPS 子集。这个教训具有普遍性，而且付诸实践的代价很低：数据集上的标签只是一个声称；只要另一个文件允许核对，在几列上做一次连接就能定论。
+
+```{python}
+#| label: cps-subset
+cps_subset = cps3_file[cps3_file.treat == 0].rename(columns={"hispanic": "hisp"})
+groups["CPS subset"] = cps_subset
+palette["CPS subset"] = MUTED
+pd.DataFrame({zh_group[name]: g[["age", "married", "re74", "re75", "re78"]].mean()
+              for name, g in groups.items()}).round(2)
+```
+
+这个子集比两个完整调查样本都更接近受训者：1975 年的平均收入约为 2,500 美元，而不是 14,000 美元。但它仍然称不上接近。它的成员有一半已婚，1974 年的收入是受训者的两倍多。
+
+## 朴素比较与实验答案的对照
+
+### 均值比较
+
+```{python}
+#| label: naive
+def compare(comp, formula="re78 ~ treat"):
+    """对受训者与某一对照组合并后的数据，把 1978 年收入对处理虚拟变量做回归。"""
+    d = pd.concat([trained, comp.assign(treat=0)])
+    fit = sp.regress(formula, d, robust="hc2")
+    return fit.params["treat"], fit.std_errors["treat"]
+
+
+naive = pd.DataFrame({name: compare(g) for name, g in groups.items() if name != "NSW trained"},
+                     index=["trained minus comparison", "se"]).T
+naive["comparison-group mean"] = [g.re78.mean() for name, g in groups.items() if name != "NSW trained"]
+naive["minus the NSW control mean"] = controls.re78.mean() - naive["comparison-group mean"]
+naive["error of the naive estimate"] = naive["trained minus comparison"] - benchmark
+naive.rename(index=zh_group).round(0)
+```
+
+与 PSID 相比，受训者少挣了 15,205 美元；与 CPS 相比，少挣 8,498 美元；与 CPS 子集相比，少挣 635 美元。第一个数字，正是 `nsw_dw` 的文档针对这个对照组归于 Dehejia 和 Wahba 的那个数字。而实验说的是多挣 1,794 美元。
+
+最后两列就是那六名工人的恒等式：每个朴素估计值的误差，都精确到美元地等于对照组均值与该比较组均值之差。PSID 受访者 1978 年挣了 21,554 美元，随机对照组挣了 4,555 美元，所以与 PSID 的比较错了 16,999 美元。
+
+这些错误答案中的每一个都带着很小的标准误。PSID 估计值负 15,205 的标准误是 657，比实验的标准误还小。它的 95% 置信区间与实验估计值相距二十多个标准误。正如[第 4 章](04-potential-outcomes.qmd)所说，偏差不是噪声：置信区间描述的是，从同样两个总体中反复抽样时这个数字会如何变化，至于这两个总体是不是应当拿来比较的两个总体，它什么也没说。
+
+### 加入协变量
+
+显而易见的补救办法，是控制我们能看到的差异。我们分四步把协变量加入回归：先是年龄和受教育程度，然后是种族和婚姻，然后是 1975 年收入，最后是 1974 年收入。
+
+```{python}
+#| label: adding-covariates
+steps = {
+    "none": "re78 ~ treat",
+    "+ age, schooling": "re78 ~ treat + age + educ + nodegree",
+    "+ race, marriage": "re78 ~ treat + age + educ + nodegree + black + hisp + married",
+    "+ earnings 1975": "re78 ~ treat + age + educ + nodegree + black + hisp + married + re75",
+    "+ earnings 1974": "re78 ~ treat + age + educ + nodegree + black + hisp + married + re75 + re74",
+}
+zh_step = {"none": "无", "+ age, schooling": "+ 年龄、受教育程度",   # 各步骤的中文显示名称
+           "+ race, marriage": "+ 种族、婚姻", "+ earnings 1975": "+ 1975 年收入",
+           "+ earnings 1974": "+ 1974 年收入"}
+fits = {(s, name): compare(g, f) for s, f in steps.items()
+        for name, g in groups.items() if name != "NSW trained"}
+est = pd.Series({k: v[0] for k, v in fits.items()}).unstack().loc[list(steps), list(naive.index)]
+se = pd.Series({k: v[1] for k, v in fits.items()}).unstack().loc[list(steps), list(naive.index)]
+est.rename(index=zh_step, columns=zh_group).round(0)
+```
+
+```{python}
+#| label: fig-zh-adding
+#| fig-cap: "随着协变量逐步加入回归，各对照组下培训效应的估计值。阴影带是实验估计值的 95% 置信区间。"
+#| fig-alt: "五种设定上的四条折线。随机对照组的线是平的，在 1,700 美元附近，位于从 474 到 3,115 的阴影带内。PSID 线从负 15,200 出发，加入人口特征后升到约负 9,800 和负 5,900，加入此前收入后跳到约 400 和 750。CPS 线从负 8,500 出发，最后在 700 附近。CPS 子集线从负 635 出发，最后在 1,550 附近。"
+#| fig-height: 3.8
+fig, ax = plt.subplots(figsize=(7, 3.8))
+ax.axhspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.axhline(benchmark, color=BLUE, lw=1)
+ax.axhline(0, color="#bbbbbb", lw=0.8)
+xs = np.arange(len(steps))
+for name in est.columns:
+    ax.plot(xs, est[name], marker="o", ms=4.5, color=palette[name], lw=1.6)
+    ax.text(-0.08, est[name].iloc[0] + (1100 if name == "NSW controls" else 0), zh_group[name],
+            color=palette[name], ha="right", va="center", fontsize=9)
+ax.text(4.45, exp_t.ci[1] + 350, "实验区间", color=BLUE, ha="right", fontsize=9)
+ax.set_xticks(xs, [zh_step[s].replace("、", "、\n").replace("年收入", "年\n收入") for s in steps], fontsize=8.5)
+ax.set_xlim(-1.15, 4.5)
+ax.set_ylim(-16200, 5200)
+ax.set_ylabel("培训的系数（美元）")
+ax.yaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-adding 中有三点值得注意。第一，随机对照组的线是平的。在实验中，协变量是平衡的，所以加入它们并不会移动系数，这正是[第 6 章](06-regression-in-experiments.qmd)的结论。第二，调查组的线每一步都上升几千美元，因为加入的每一个协变量都是两组之间存在差异的变量。第三，大部分上升发生在一步之内，即加入 1975 年收入的那一步：仅靠人口特征，PSID 估计值仍停留在负 6,000 附近。
+
+加入全部八个协变量后，PSID 回归给出 752 美元，CPS 回归给出 699 美元，CPS 子集给出 1,548 美元。三者现在的符号都对了，也都落在实验区间之内，尽管前两者比实验估计值低了大约 1,000 美元。
+
+### 那 16,000 美元去了哪里
+
+[第 6 章](06-regression-in-experiments.qmd)的遗漏变量公式可以精确地解释这一移动。有多个协变量时，它写作
+
+$$
+\hat\tau_{\text{short}} = \hat\tau_{\text{long}} + \sum_k \hat\beta_k \, \hat\delta_k ,
+$$
+
+其中 $\hat\beta_k$ 是协变量 $k$ 在长回归中的系数，$\hat\delta_k$ 是它在受训者与对照组之间的均值之差。每个协变量的贡献，等于它的不平衡乘以它的斜率。
+
+```{python}
+#| label: ovb-terms
+long_fit = sp.regress(formula_all, t_psid, robust="hc2")
+delta = trained[covs].mean() - psid[covs].mean()
+terms = pd.DataFrame({"slope in the long regression": long_fit.params[covs],
+                      "trained minus PSID": delta})
+terms["contribution"] = terms.iloc[:, 0] * terms.iloc[:, 1]
+print(terms.rename(index=labels).round(2).to_string())
+print(f"\n长回归系数 {long_fit.params['treat']:,.0f} + 各项贡献 {terms.contribution.sum():,.0f}"
+      f" = {long_fit.params['treat'] + terms.contribution.sum():,.0f}，即短回归系数")
+```
+
+看 1975 年收入那一行。那一年，受训者比 PSID 受访者少挣约 17,500 美元；而在长回归中，1975 年每多挣一美元，1978 年就多挣 57 美分。两者的乘积约为负 10,000 美元：朴素差距中有这么多，是回归对“两组起点不同”这一事实的解释。1974 年收入又解释了 4,800 美元。两个收入变量合起来，占短回归系数与长回归系数之间那 16,000 美元的九成以上。六个人口特征变量的贡献部分相互抵消，解释了剩下的 1,200 美元。
+
+所以，调整后的估计值等于朴素估计值加上约 16,000 美元的修正，而这个修正是两样东西的乘积：一个是 17,000 美元的项目前收入差距，这是事实；另一个是斜率，这是模型。
+
+### 回归在假设什么
+
+0.57 这个斜率是用回归中的所有人估计出来的，而其中九成以上是 PSID 受访者，他们的收入从 0 到 50,000 美元甚至更高，分布很广。受训者则挤在一个角落里。
+
+```{python}
+#| label: fig-zh-extrapolation
+#| fig-cap: "PSID 受访者与受训者的 1978 年收入对 1975 年收入的散点图，附有对 PSID 组拟合的最小二乘直线，以及按 1975 年收入分箱的 PSID 均值。30 名 1975 年收入超过 60,000 美元的 PSID 受访者在图框之外。"
+#| fig-alt: "代表 PSID 受访者的绿色点从左下向右上分布，1975 年收入从 0 到 60,000 美元。代表受训者的蓝色点挤在左下角，横轴上几乎都在 10,000 以下，许多点落在纵轴上，即 1975 年收入为零处。对 PSID 点拟合的直线在零处约为 5,600，在 60,000 处约为 56,000。九个代表 PSID 分箱均值的深色方块沿整条直线紧贴着它。"
+#| fig-height: 4
+slope, intercept = np.polyfit(psid.re75, psid.re78, 1)
+edges = np.array([-1, 0, 2500, 5000, 10000, 15000, 20000, 30000, 40000, 60000])
+binned = psid.groupby(pd.cut(psid.re75, edges), observed=True).agg(x=("re75", "mean"), y=("re78", "mean"))
+
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.scatter(psid.re75, psid.re78, s=5, color=GREEN, alpha=0.25, lw=0)
+ax.scatter(trained.re75, trained.re78, s=9, color=BLUE, alpha=0.8, lw=0)
+grid = np.array([0, 60000])
+ax.plot(grid, intercept + slope * grid, color=INK, lw=1.3)
+ax.scatter(binned.x, binned.y, marker="s", s=30, color=INK, zorder=4)
+ax.text(36000, 22000, "对 PSID 组拟合的直线，\n以及各分箱的 PSID 均值", fontsize=8.5, color=INK)
+ax.text(50000, 57000, "PSID", color=GREEN, fontsize=10)
+ax.text(1500, 57000, "NSW 受训者", color=BLUE, fontsize=10)
+ax.set_xlim(-1500, 60000)
+ax.set_ylim(-1500, 62000)
+ax.set_xlabel("1975 年收入（美元）")
+ax.set_ylabel("1978 年收入（美元）")
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+ax.yaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+
+at_zero = pd.DataFrame({zh_group[name]: {"1975 年没有收入的人数": int((g.re75 == 0).sum()),
+                                         "占本组的比例": (g.re75 == 0).mean(),
+                                         "他们 1978 年的平均收入": g.re78[g.re75 == 0].mean(),
+                                         "他们的平均年龄": g.age[g.re75 == 0].mean(),
+                                         "已婚比例": g.married[g.re75 == 0].mean()}
+                        for name, g in (("NSW trained", trained), ("NSW controls", controls), ("PSID", psid))})
+print(f"直线在 1975 年收入为零处的预测值：{intercept:,.0f}")
+at_zero.round(2)
+```
+
+在 @fig-zh-extrapolation 中，直线只对 PSID 受访者拟合，方块是他们按 1975 年收入分箱后的 1978 年平均收入。方块从一端到另一端都紧随直线，所以对 PSID 组而言，直线是一个合理的描述。它在零处预测 5,602 美元，而 1975 年没有收入的 PSID 受访者后来挣了 5,426 美元。
+
+问题出在另一个地方。受训者中有六成处在最左边，而 PSID 受访者中只有十分之一。线性回归回答“受训者如果没有受训会挣多少”这个问题的方式，是在受训者的协变量取值处读取拟合曲面；对大多数受训者来说，这一读数依赖于 2,490 人中的 249 人。PSID 样本的其余部分决定了斜率，却没有提供任何与 NSW 申请者相像的信息。
+
+这 249 人也并不太像 NSW 申请者。图下的表把他们与同样在 1975 年没有收入的随机对照组相比较。没有收入的 PSID 受访者平均 40 岁，86% 已婚；没有收入的 NSW 对照组平均 25 岁，14% 已婚。后者在 1978 年挣了 4,216 美元，比 1975 年收入相同的 PSID 受访者少约 1,200 美元。一个人一年没有收入可以有很多原因，而让一个人走进 NSW 这类项目的原因，并不是一个典型调查受访者的原因。回归试图用更多的直线（年龄、受教育程度等等，每一条都在整个 PSID 样本上拟合）来弥合剩下的差异。这些直线在受训者所在的那个角落是否依然成立，回归输出无法显示，因为那里的数据太少了。
+
+要看清有多少东西取决于这条直线，一个办法是让它弯曲。
+
+```{python}
+#| label: functional-form
+for g in (trained, controls, psid, cps):
+    g["u74"], g["u75"] = (g.re74 == 0).astype(int), (g.re75 == 0).astype(int)
+
+flexible = formula_all + " + I(age**2) + I(re74**2) + I(re75**2) + u74 + u75"
+forms = pd.DataFrame({zh_group[name]: {"对八个协变量线性": compare(g, formula_all)[0],
+                                       "加入平方项与零收入虚拟变量": compare(g, flexible)[0]}
+                      for name, g in (("NSW controls", controls), ("PSID", psid), ("CPS", cps))})
+forms.round(0)
+```
+
+加入年龄和两个收入变量的平方项，以及每一年没有收入的虚拟变量，是一个温和的改动，很多分析者会不假思索地这样做。实验估计值对此毫无反应。PSID 估计值从 752 美元降到 107 美元，CPS 估计值从 699 美元升到 1,151 美元。只有调查数据的分析者，无从知道该相信哪一个设定。
+
+### 基准图
+
+```{python}
+#| label: fig-zh-nsw-benchmark
+#| fig-cap: "NSW 培训对 1978 年收入效应的各种估计值及其 95% 置信区间。阴影带是实验均值之差的置信区间。后面的章节会在这张图中添加新的行。"
+#| fig-alt: "一幅有八行的点图。最上面两行是实验均值之差 1,794 和调整后的实验估计值 1,676，置信区间约为正负 1,300。其下，朴素的 PSID 估计值为负 15,205，朴素的 CPS 估计值为负 8,498，都远在阴影带左侧；朴素的 CPS 子集估计值为负 635，置信区间伸入阴影带。三个经回归调整的估计值 752、699 和 1,548 位于阴影带内，置信区间延伸到零以下。"
+#| fig-height: 3.8
+def interval(est_, se_):
+    return est_ - 1.96 * se_, est_ + 1.96 * se_
+
+
+rows = [("实验：均值之差", exp_t.estimate, exp_t.se, BLUE),
+        ("实验：调整后", exp_adj.params["treat"], exp_adj.std_errors["treat"], BLUE)]
+for name in ("PSID", "CPS", "CPS subset"):
+    rows.append((f"{zh_group[name]}：均值之差", est.loc["none", name], se.loc["none", name], palette[name]))
+for name in ("PSID", "CPS", "CPS subset"):
+    rows.append((f"{zh_group[name]}：回归，八个协变量", est.loc["+ earnings 1974", name],
+                 se.loc["+ earnings 1974", name], palette[name]))
+benchmark_table = pd.DataFrame(rows, columns=["estimator", "estimate", "se", "colour"]).set_index("estimator")
+
+fig, ax = plt.subplots(figsize=(7, 3.8))
+ax.axvspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.axvline(benchmark, color=BLUE, lw=1)
+ax.axvline(0, color="#bbbbbb", lw=0.8)
+for y, (name, row) in enumerate(benchmark_table.iloc[::-1].iterrows()):
+    lo, hi = interval(row.estimate, row.se)
+    ax.plot([lo, hi], [y, y], color=row.colour, lw=1.6)
+    ax.scatter(row.estimate, y, color=row.colour, s=34, zorder=3)
+ax.set_yticks(range(len(benchmark_table)), benchmark_table.index[::-1])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("对 1978 年收入的估计效应（美元）")
+ax.set_xticks(range(-15000, 5001, 5000))
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+
+benchmark_table[["estimate", "se"]].round(0)
+```
+
+@fig-zh-nsw-benchmark 就是第四部分各章要扩展的那张图。它们介绍的每一种方法（标准化、匹配与加权、双重稳健估计、机器学习调整）都会在这些行下面再添一行。阴影带始终不动。
+
+`sp.rwd_rct_concordance` 把每一行浓缩为与试验的一次比较。它接受试验的估计值和标准误以及一个观察性估计值，报告该观察性估计值是否落在试验的 95% 置信区间之内、两者之差占试验估计值的比例，以及以试验标准误为单位的差异。
+
+```{python}
+#| label: concordance
+def concordance(estimate):
+    c = sp.rwd_rct_concordance(rct_estimate=exp_t.estimate, rct_se=exp_t.se, rwd_estimate=estimate)
+    return {"inside the trial's interval": c.rwd_inside_rct_ci,
+            "relative difference": round(c.relative_difference, 2),
+            "difference / trial se": round(c.zscore_difference, 2)}
+
+
+pd.DataFrame({name: concordance(row.estimate) for name, row in benchmark_table.iloc[2:].iterrows()}).T
+```
+
+朴素的 PSID 估计值与试验相距 25 个试验标准误。三个调整后的估计值都在区间之内，分别比试验估计值低 1.6、1.6 和 0.4 个标准误。下一节讨论“在区间之内”这几个字究竟能承载多少分量。
+
+## 基准比较能说明什么，不能说明什么
+
+### 它能说明的：一个具名程序在这个样本中的偏差
+
+基准把一种信念陈述变成了一次测量。“参加项目者与调查受访者之间的均值比较是有偏的”，这是一个论点。“在真实效应不到 2,000 美元的情况下，它偏离了 17,000 美元”，则是关于这份数据的一个事实，而没有那次抽签，这个事实是无法确立的。
+
+这种测量最干净的形式，是把随机对照组当作处理组来用。他们没有受过培训，所以一个方法在他们身上发现的任何“效应”都是偏差。
+
+```{python}
+#| label: placebo
+def placebo(comp, formula):
+    """同样的回归，但用随机对照组代替受训者。"""
+    d = pd.concat([controls.assign(treat=1), comp.assign(treat=0)])
+    fit = sp.regress(formula, d, robust="hc2")
+    return fit.params["treat"], fit.std_errors["treat"]
+
+
+survey = {"PSID": psid, "CPS": cps, "CPS subset": cps_subset}
+bias = pd.DataFrame({
+    "difference in means": {n: placebo(g, "re78 ~ treat")[0] for n, g in survey.items()},
+    "se ": {n: placebo(g, "re78 ~ treat")[1] for n, g in survey.items()},
+    "regression, eight covariates": {n: placebo(g, formula_all)[0] for n, g in survey.items()},
+    "se": {n: placebo(g, formula_all)[1] for n, g in survey.items()},
+})
+bias.rename(index=zh_group).round(0)
+```
+
+第一列重复了朴素估计值的误差。第三列是新的：加入八个协变量后，回归“发现”，与协变量相同的 PSID 或 CPS 受访者相比，作为 NSW 对照组成员使收入降低了约 1,100 美元；与 CPS 子集相比，则降低了 90 美元。真值是零。最后一列中的标准误，才是评判这些偏差时应当使用的标准误。与 CPS 相比，估计出的偏差与零相距 2.6 个标准误；与 PSID 相比，为 1.7 个标准误；与 CPS 子集相比，则无法与零区分。
+
+这就是对这份数据做回归调整的如实总结。它消除了 17,000 美元偏差中的九成以上。相对于完整调查样本，剩下的偏差约为 1,100 美元，方向是低估项目的效应，而这个数值超过了待估效应的一半。相对于 CPS 子集，回归表现良好，而这个对照组本身就是为了与受训者相像而挑出来的。
+
+### 基准是一个估计值，“在区间之内”是一个弱检验
+
+`sp.rwd_rct_concordance` 问的是，观察性估计值是否落在试验的置信区间之内。有三点限制了“是”这个回答的含义。
+
+第一，区间很宽。它从 474 美元延伸到 3,115 美元。500 美元和 3,000 美元的观察性估计值都能通过，然而前者说项目让参加者的收入比原本多出约十分之一，后者说多出三分之二。通过意味着“没有被这项实验证明是错的”，这比“正确”要弱得多。
+
+第二，这种核对忽略了观察性估计值自身的不确定性。它的 z 分数只用试验的标准误去除差距。对来自独立样本的两个估计值而言，两者之差的标准误应当是两个标准误平方和的平方根。这里两个样本并不独立，因为它们用的是同样的 185 名受训者，差距的正确标准误是上面安慰剂表中的那个，它只涉及两个对照组。对朴素的 PSID 估计值来说，它是两个对照组均值的标准误平方和的平方根：
+
+```{python}
+#| label: se-of-gap
+gap = naive.loc["PSID", "trained minus comparison"] - benchmark
+gap_se = np.sqrt(controls.re78.var() / len(controls) + psid.re78.var() / len(psid))
+print(f"差距 {gap:,.0f}，标准误 {gap_se:,.0f}，比值 {gap / gap_se:.1f}")
+print(f"一致性检验的 z 分数（除以的是试验的标准误）："
+      f"{sp.rwd_rct_concordance(rct_estimate=exp_t.estimate, rct_se=exp_t.se, rwd_estimate=naive.loc['PSID', 'trained minus comparison']).zscore_difference:.1f}")
+```
+
+这个差距相当于它自身标准误的 37 倍，而函数报告的是 25 倍。偏差这么大时，这一区别无关紧要。对调整后的估计值，应当看的是安慰剂表，而函数的判断只是第一道筛选。
+
+第三个限制在实践中最为重要。
+
+### 一致可以靠搜索得到
+
+八个协变量进入线性回归的方式有 $2^8 = 256$ 种组合。知道基准的分析者可以把它们全部跑一遍。智能体也可以，大约只需一秒钟。
+
+```{python}
+#| label: fig-zh-specs
+#| fig-cap: "使用八个协变量的任一子集的全部 256 个回归中培训的系数，受训者对比 PSID。包含 1975 年收入的设定用深色表示。阴影带是实验区间。"
+#| fig-alt: "256 个回归估计值的直方图，范围从负 16,000 到 2,000 美元。不含 1975 年收入的设定用浅色柱子表示，稀疏地分布在负 15,200 到负 5,000 之间，然后在负 2,500 到 1,000 之间堆积起来。含 1975 年收入的设定用深色柱子表示，集中在约负 1,500 到 1,700 之间。右侧从 474 到 3,115 的阴影带覆盖了两簇的上部。"
+#| fig-height: 3.4
+y_psid = t_psid.re78.to_numpy()
+specs = []
+for k in range(len(covs) + 1):
+    for subset in itertools.combinations(covs, k):
+        X = np.column_stack([np.ones(len(t_psid)), t_psid.treat] + [t_psid[c] for c in subset])
+        specs.append({"covariates": subset, "estimate": np.linalg.lstsq(X, y_psid, rcond=None)[0][1],
+                      "has re75": "re75" in subset})
+specs = pd.DataFrame(specs)
+specs["inside"] = specs.estimate.between(exp_t.ci[0], exp_t.ci[1])
+
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.axvspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.axvline(benchmark, color=BLUE, lw=1)
+edges = np.arange(-16000, 3001, 500)
+ax.hist([specs.estimate[specs["has re75"]], specs.estimate[~specs["has re75"]]], bins=edges,
+        stacked=True, color=[GREEN, "#bfe3d4"])
+ax.text(-15500, 26, "不含 1975 年收入", color="#5aa88a", fontsize=9)
+ax.text(-5200, 26, "含 1975 年收入", color=GREEN, fontsize=9)
+ax.set_xlabel("培训的系数（美元）")
+ax.set_ylabel("设定个数")
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+
+print(f"范围：{specs.estimate.min():,.0f} 到 {specs.estimate.max():,.0f}")
+print(f"落在实验区间之内：{len(specs)} 个中有 {specs.inside.sum()} 个")
+best = specs.loc[(specs.estimate - benchmark).abs().idxmin()]
+print(f"最接近基准：{best.estimate:,.0f}，使用 {', '.join(best.covariates)}")
+```
+
+@fig-zh-specs 中的 256 个估计值从负 15,205 延伸到 1,691。其中四分之一（65 个）落在实验区间之内，最大的那个离 1,794 只差大约一百美元。它之所以能到那里，是因为省略了年龄和受教育程度这两个变量，而受训者与 PSID 受访者在这两个变量上相差将近一个标准差，没有人会为省略它们辩护。
+
+一个因为能重现基准而被选中的设定，并没有接受基准的检验，而是被拟合到了基准上。在这一领域的文献中，这种危险是真实存在的，因为答案自 1986 年以来就是公开的，每一种新方法都是由知道它“应该”返回什么的人在这份数据上试用的。[第 31 章](../chapters/31-forking-paths.qmd)讨论这个一般性问题。在本书中，规则是：在与实验估计值比较之前就写下设定，并且各章要说明试过多少个设定。
+
+### 一个项目，一个样本，一个估计目标
+
+基准结果在三个方面是局部的。
+
+**它关乎一个估计目标。** 实验估计的是进入 NSW 的那些男性的平均效应。用受训者和 PSID 受访者做的回归，估计的是一个系数；只有当线性模型正确、且效应对每个人都相同时，这个系数才等于前者。如果效应因人而异，处理虚拟变量的系数就是各个效应的加权平均，权重由回归决定，它不一定是受训者上的平均。这时，估计目标随着估计值一起改变了。正因为如此，[第 14 章](../chapters/14-outcome-regression.qmd)和[第 15 章](../chapters/15-propensity-score.qmd)都十分注意以 ATT 为目标。一个方法可能因为错误的理由而与基准吻合，也可能因为正确的理由而与基准不符。
+
+**它关乎实验的一个样本。** 我们看到了两个实验估计值，1,794 和 886，来自相互重叠的样本。针对其中一个调好的方法，用另一个来衡量就会显得更差。
+
+**它关乎一个情境。** 回归调整在这里能做到相差一千美元左右，告诉我们的是：在这份数据中，八个已测量的协变量（尤其是此前的收入）承载了大部分选择。它并没有告诉我们，在下一项研究中八个协变量也足够，因为在那里，选择接受处理的人可能在没有人记录的方面与其他人不同。通过检验，只有在下一个问题在关键方面与这个问题相似时，才能作为关于方法的证据；这个关键方面就是：选择中有多少是基于已测量变量的。未通过检验也同样是局部的。基准只能在这里证明可交换性，不能在别处证明；[第 19 章](../chapters/19-sensitivity.qmd)讨论在没有基准的地方该怎么办。
+
+::: {.callout-note title="直观理解"}
+基准研究就像用一个已知重量的砝码来校验浴室秤。如果 10 公斤的砝码放上去，秤显示 10 公斤，那么这台秤在 10 公斤处没有坏。这值得知道，但它并不能为 100 公斤处、或者换一块地板时的读数作担保。而且，如果那个“已知”重量本身只是在一台误差为几公斤的天平上称过一次，那么一台显示 8 公斤的秤并没有被证明是错的。
+:::
+
+### 请智能体来做，以及智能体会在哪里出错
+
+如果要求智能体“用 StatsPAI 复现 LaLonde”，它在头五行代码里就会碰到本章的每一个陷阱。我们已经见过的有这些：
+
+- **报告模拟复制品。** `sp.load_dataset("nsw_dw")` 返回模拟的数据行和一条警告。如果会话过滤了警告，这条警告就会丢失，而返回的数字看起来又合情合理。
+- **在不包含实验的文件中寻找实验。** 随包提供的两个 NSW 文件包含的是受训者和一个调查组。如果要求智能体用它们算出实验估计值，它有时会返回朴素差异并称之为实验估计值，或者在无法算出 1,794 的代码旁边凭记忆引用这个数字。
+- **轻信标签。** `nsw_lalonde` 的对照行在元数据中被描述为 PSID，却与 CPS 样本逐行吻合。
+- **向答案调参。** 告诉智能体基准之后，它会增删协变量、修剪样本、重新设定，直到估计值接近为止，然后把最后一个设定说成是它的分析。
+- **把“在区间之内”理解为“得到了验证”。**
+
+一个能堵住这些漏洞的请求：
+
+```text
+只使用真实的 NSW 数据。对你载入的每一个数据集都打印 df.attrs["simulated"]，
+只要有一个为 True 就停下来。
+
+用 sp.load_dataset("lalonde_panel") 构建实验样本：取 sample == 1 且
+dwincl == 1 的行，以 treated 作为分组。报告 re78 的均值之差及其标准误和
+95% 置信区间。不要引用任何不是你自己算出来的数字。
+
+在计算任何观察性估计值之前，先把设定（对照组、协变量、函数形式、任何修剪规则）
+写进 spec.md。然后只运行这一个设定。把它与实验估计值并列报告，并用 NSW 对照组
+代替受训者再运行一次，作为安慰剂检验。看到任何一个结果之后都不要更改设定；
+如果你认为应当更改，请说明理由并先征询我的意见。
+```
+
+### 基准比较的检查清单
+
+- [ ] 已打印每个数据集的 `attrs["simulated"]`，并已清点实验行和对照行的数目。
+- [ ] 报告基准时附有其标准误和置信区间，并指明它来自哪个实验样本。
+- [ ] 观察性方法的估计目标就是实验的估计目标，这里是对受训者的效应。
+- [ ] 在给出任何估计值之前，已展示处理组与对照组之间的平衡性和重叠情况。
+- [ ] 设定是在与基准比较之前确定的，并说明了试过多少个设定。
+- [ ] 报告了安慰剂比较（随机对照组对比调查对照组），并附有它自己的标准误。
+- [ ] 一致被描述为“在这个样本量下无法与实验区分”，并说明了实验能够检测出多大的差距。
+- [ ] 没有声称该方法对其他数据也得到了验证。
+
+## 没有实验时：已知真值的模拟
+
+NSW 是一个例外。对大多数问题来说，没有人做过实验，也就没有东西可以拿来与观察性估计值比较。替代办法是制造数据：真实效应是已知的，因为它是我们放进去的；然后应用方法，看它能否把我们放进去的东西还回来。本书从[第 1 章](01-causal-questions.qmd)起就一直这样做。在这里，我们把它搭建成后面各章要用的第二个基准。
+
+### 一个带有选择旋钮的世界
+
+`sp.dgp_observational` 生成这样的数据。阅读它的源代码可知，它先抽取两个协变量，然后对每个人生成
+
+$$
+\Pr(D = 1 \mid x_1, x_2) = \frac{1}{1 + e^{-(c\,x_1 + 0.2\,x_2)}},
+\qquad
+Y = \tau D + 0.5\,x_1 + 0.3\,x_2 + \varepsilon ,
+$$
+
+其中 $x_1$、$x_2$ 和 $\varepsilon$ 服从标准正态分布。用文字来说：$x_1$ 高的人更可能接受处理，而且无论是否接受处理，$x_1$ 高的人结果都更高。参数 `confounding` 就是 $c$，即上述两个关联中第一个的强度。参数 `effect` 就是 $\tau$，它对每个人都相同，所以 ATE 和 ATT 都等于 $\tau$。
+
+```{python}
+#| label: one-world
+world = sp.dgp_observational(n=2000, effect=0.5, confounding=1.0, seed=1313)
+print("真实效应：", world.attrs["true_effect"])
+world.groupby("treatment")[["y", "x1", "x2", "propensity_score"]].mean().round(3)
+```
+
+由于结果方程是已知的，朴素比较可以手工拆解。处理组与未处理组之间 $Y$ 的均值之差，等于 $\tau$，加上 0.5 乘以 $x_1$ 的均值之差，加上 0.3 乘以 $x_2$ 的均值之差，再加上噪声的均值之差：
+
+```{python}
+#| label: one-world-by-hand
+t, u = world[world.treatment == 1], world[world.treatment == 0]
+dx1, dx2 = t.x1.mean() - u.x1.mean(), t.x2.mean() - u.x2.mean()
+noise = world.y - 0.5 * world.treatment - 0.5 * world.x1 - 0.3 * world.x2
+dnoise = noise[world.treatment == 1].mean() - noise[world.treatment == 0].mean()
+naive_sim = t.y.mean() - u.y.mean()
+print(f"x1 的均值之差 {dx1:.3f}，x2 的均值之差 {dx2:.3f}，噪声的均值之差 {dnoise:.3f}")
+print(f"0.5 + 0.5 x {dx1:.3f} + 0.3 x {dx2:.3f} + {dnoise:.3f} = "
+      f"{0.5 + 0.5 * dx1 + 0.3 * dx2 + dnoise:.3f}")
+print(f"均值之差：{naive_sim:.3f}")
+```
+
+处理组的 $x_1$ 比未处理组高约 0.74，这给比较增加了 0.37。$x_2$ 上的差距增加了 0.05，偶然因素减去了 0.07，于是朴素估计值为 0.85，而真值是 0.5。这就是缩微版的 NSW 算术：$x_1$ 扮演项目前收入的角色，只是符号相反，因为在这里，处理组是境况较好的那一组。
+
+### 同样的人，随机分配
+
+模拟让我们能做 NSW 所做的事，甚至更多：在完全相同的一批人身上进行实验。效应是常数，所以一个人在另一种处理下的结果，就是他观测到的结果加上或减去 $\tau$。我们重新抽签分配处理，并重建结果。
+
+```{python}
+#| label: randomized-twin
+def randomize(d, rng_):
+    """对同一批人抽签分配处理，并给出由此产生的结果。"""
+    a, y = d.treatment.to_numpy(), d.y.to_numpy()
+    coin = np.zeros(len(d))
+    coin[rng_.choice(len(d), len(d) // 2, replace=False)] = 1
+    return coin, y + d.attrs["true_effect"] * (coin - a)
+
+
+def estimates(d, rng_):
+    a, y = d.treatment.to_numpy(), d.y.to_numpy()
+    coin, y_lot = randomize(d, rng_)
+    X = np.column_stack([np.ones(len(d)), a, d.x1.to_numpy(), d.x2.to_numpy()])
+    return {"naive": y[a == 1].mean() - y[a == 0].mean(),
+            "adjusted for x1, x2": np.linalg.lstsq(X, y, rcond=None)[0][1],
+            "randomized": y_lot[coin == 1].mean() - y_lot[coin == 0].mean()}
+
+
+zh_est = {"naive": "朴素比较", "adjusted for x1, x2": "对 x1、x2 调整",   # 各估计量的中文显示名称
+          "randomized": "随机分配"}
+pd.Series(estimates(world, np.random.default_rng(1314))).rename(index=zh_est).round(3)
+```
+
+随机化比较给出 0.50，$Y$ 对处理和两个协变量的回归给出 0.44，两者与真值的差距都在抽样噪声之内，下面的重复抽取会证实这一点。回归在这里取得成功的原因值得说清楚：我们用这两个协变量的一个线性方程生成了结果，然后又拟合了这个方程。这是该估计量的最佳情形。
+
+一个世界只是一次抽取。说一个估计量有偏或无偏，指的是它在许多次抽取上的平均，所以我们在几种选择强度下重复这一过程。
+
+```{python}
+#| label: fig-zh-sim-strength
+#| fig-cap: "在每种选择强度下，三个估计量在 300 个各含 1,000 人的模拟数据集上的均值。竖线覆盖 300 个估计值中间的 95%。真实效应为 0.5。"
+#| fig-alt: "三条折线，横轴是从 0 到 3 的选择强度。一条水平点线标出真值 0.5。代表随机化比较的蓝线和代表调整回归的绿线始终停留在 0.5。代表朴素比较的橙线在零处约为 0.56，随后上升，斜率逐渐变平，在 3 处约为 1.2。每个点周围都有约正负 0.14 的竖线。"
+#| fig-height: 3.6
+rng_sim = np.random.default_rng(1315)
+strengths = [0, 0.25, 0.5, 1, 1.5, 2, 3]
+sim = {c: pd.DataFrame([estimates(sp.dgp_observational(n=1000, effect=0.5, confounding=c,
+                                                      seed=13000 + 1000 * i + r), rng_sim)
+                        for r in range(300)])
+       for i, c in enumerate(strengths)}
+sim_mean = pd.DataFrame({c: s.mean() for c, s in sim.items()}).T
+sim_lo = pd.DataFrame({c: s.quantile(0.025) for c, s in sim.items()}).T
+sim_hi = pd.DataFrame({c: s.quantile(0.975) for c, s in sim.items()}).T
+
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.axhline(0.5, color=INK, lw=0.9, ls=":")
+colours = {"naive": ORANGE, "adjusted for x1, x2": GREEN, "randomized": BLUE}
+for (name, colour), shift in zip(colours.items(), (-0.03, 0, 0.03)):
+    xs = np.array(strengths) + shift
+    ax.vlines(xs, sim_lo[name], sim_hi[name], color=colour, lw=1, alpha=0.6)
+    ax.plot(xs, sim_mean[name], marker="o", ms=4, color=colour, lw=1.6)
+ax.text(3.08, sim_mean["naive"].iloc[-1], "朴素比较", color=ORANGE, va="center", fontsize=9)
+ax.text(3.08, 0.58, "随机分配", color=BLUE, va="center", fontsize=9)
+ax.text(3.08, 0.42, "调整后", color=GREEN, va="center", fontsize=9)
+ax.text(0.05, 0.36, "真实效应 0.5", color=INK, fontsize=8.5)
+ax.set_xlim(-0.15, 3.65)
+ax.set_ylim(0.2, 1.6)
+ax.set_xlabel("基于 x1 的选择强度（参数 confounding）")
+ax.set_ylabel("估计值")
+fig.tight_layout()
+plt.show()
+
+print(f"竖线的平均半宽：{((sim_hi - sim_lo) / 2).mean().round(2).rename(index=zh_est).to_dict()}")
+sim_mean.rename(columns=zh_est).round(3)
+```
+
+在 @fig-zh-sim-strength 中，随机化比较在每种强度下都落在真值上，因为抽签不看 $x_1$。朴素比较一旦出现选择就偏离真值，从强度 1.5 开始，偏差就超过了效应本身。即使在零处，朴素估计值的均值也略高于 0.5：无论 `confounding` 取什么值，函数在处理方程中都保留了 $x_2$ 的系数 0.2，所以总有一些选择存在。竖线代表抽样噪声，三个估计量的大致相同。更多的数据会让竖线缩短，而橙线会留在原处。
+
+::: {.interactive}
+**动手试试：调高选择强度。** 这幅图用与 `sp.dgp_observational` 相同的方程生成 5,000 人，真实效应为 0.5。第一个滑块是基于 $x_1$ 的选择强度。第二个滑块加入基于某个不在数据中的因素的选择，下一小节会解释它。上图显示处理组和未处理组中 $x_1$ 的分布。下图把三个估计值与真值相比较。把第一个滑块从 0 移到 3，看哪些估计值随之移动。然后把它调回 1，再调高第二个滑块。
+
+```{ojs}
+//| echo: false
+viewof ks_c = Inputs.range([0, 3], {value: 1, step: 0.1, label: "基于 x1 的选择"})
+viewof ks_h = Inputs.range([0, 1], {value: 0, step: 0.05, label: "隐藏的选择"})
+```
+
+```{ojs}
+//| echo: false
+ks_base = {
+  const r = rng(1313);
+  return d3.range(5000).map(() => ({x1: r.normal(), x2: r.normal(), v: r.uniform(), e: r.normal(), coin: r.bernoulli(0.5)}));
+}
+ks_people = ks_base.map(w => {
+  const p = 1 / (1 + Math.exp(-(ks_c * w.x1 + 0.2 * w.x2)));
+  const d = w.v < p ? 1 : 0;
+  const base = 0.5 * w.x1 + 0.3 * w.x2 + w.e + ks_h * (d - p);
+  return {x1: w.x1, x2: w.x2, d, y: 0.5 * d + base, coin: w.coin, yr: 0.5 * w.coin + base};
+})
+ks_est = {
+  const diff = (key, arm) => mean(ks_people.filter(w => w[arm] === 1).map(w => w[key])) -
+                             mean(ks_people.filter(w => w[arm] === 0).map(w => w[key]));
+  // 通过求解正规方程，得到 y 对 (1, d, x1, x2) 的最小二乘系数
+  const cols = w => [1, w.d, w.x1, w.x2];
+  const A = d3.range(4).map(() => new Array(5).fill(0));
+  for (const w of ks_people) {
+    const z = cols(w);
+    for (let i = 0; i < 4; i++) {
+      for (let j = 0; j < 4; j++) A[i][j] += z[i] * z[j];
+      A[i][4] += z[i] * w.y;
+    }
+  }
+  for (let i = 0; i < 4; i++) {
+    let piv = i;
+    for (let k = i + 1; k < 4; k++) if (Math.abs(A[k][i]) > Math.abs(A[piv][i])) piv = k;
+    [A[i], A[piv]] = [A[piv], A[i]];
+    for (let k = 0; k < 4; k++) {
+      if (k === i) continue;
+      const f = A[k][i] / A[i][i];
+      for (let j = i; j < 5; j++) A[k][j] -= f * A[i][j];
+    }
+  }
+  return {
+    naive: diff("y", "d"),
+    adjusted: A[1][4] / A[1][1],
+    randomized: diff("yr", "coin"),
+    dx1: diff("x1", "d"),
+    share: mean(ks_people.map(w => w.d))
+  };
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190,
+  marginLeft: 46,
+  x: {domain: [-3.5, 3.5], label: "x1"},
+  y: {domain: [0, 520], label: "人数"},
+  color: {domain: ["处理组", "未处理组"], range: [BLUE, ORANGE], legend: true},
+  marks: [
+    Plot.rectY(ks_people.filter(w => w.d === 0), Plot.binX({y2: "count"}, {x: "x1", y1: 0,
+      thresholds: d3.range(-3.5, 3.51, 0.25), fill: () => "未处理组", fillOpacity: 0.5})),
+    Plot.rectY(ks_people.filter(w => w.d === 1), Plot.binX({y2: "count"}, {x: "x1", y1: 0,
+      thresholds: d3.range(-3.5, 3.51, 0.25), fill: () => "处理组", fillOpacity: 0.5})),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 150,
+  marginLeft: 150,
+  x: {domain: [0, 2.6], label: "估计值"},
+  y: {domain: ["随机分配，同一批人", "对 x1 和 x2 调整", "朴素的均值之差"], label: null},
+  marks: [
+    Plot.ruleX([0.5], {strokeWidth: 2}),
+    Plot.text([0.5], {x: d => d, frameAnchor: "top", dy: -2, dx: 6, textAnchor: "start", text: () => "真值 0.5"}),
+    Plot.dot([
+      {name: "随机分配，同一批人", v: ks_est.randomized, c: BLUE},
+      {name: "对 x1 和 x2 调整", v: ks_est.adjusted, c: GREEN},
+      {name: "朴素的均值之差", v: ks_est.naive, c: ORANGE}
+    ], {x: "v", y: "name", fill: "c", r: 7})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>处理组比例</small><b>${ks_est.share.toFixed(2)}</b></div>
+  <div><small>x1 的均值差距</small><b>${ks_est.dx1.toFixed(2)}</b></div>
+  <div><small>朴素比较</small><b>${ks_est.naive.toFixed(2)}</b></div>
+  <div><small>调整后</small><b>${ks_est.adjusted.toFixed(2)}</b></div>
+  <div><small>随机分配</small><b>${ks_est.randomized.toFixed(2)}</b></div>
+</div>`
+```
+
+第一个滑块为 0 时，两个直方图相互重叠，三个估计值彼此接近。随着它调高，两个直方图逐渐分开，就像受训者和 PSID 的收入直方图那样；朴素估计值向右移动，另外两个则留在原地。第二个滑块也会让调整后的估计值移动，移动量等于滑块上的数值。在每一种设置下，随机化估计值与 0.5 的差距都在抽样噪声之内：每一次都是同样的抛硬币结果决定抽签，而硬币既不看 $x_1$，也不看任何其他东西。
+:::
+
+### 基于未测量因素的选择
+
+到目前为止，调整回归一直表现完美，原因是模拟把驱动选择的每一个变量都交给了它。参数 `hidden_confounding` 把这一点拿走了。它在结果中加入一项 $h\,(D - e)$，其中 $e$ 是这个人接受处理的概率。对于那些协变量显示其不太可能接受处理、却接受了处理的人，$D - e$ 为正；对于那些协变量显示其很可能接受处理、却拒绝了的人，$D - e$ 为负。可以把它想成动机：它推动一个人接受处理，无论是否接受处理都会提高他的结果，而它不在数据文件中。按照构造，对 $x_1$ 和 $x_2$ 的任何调整都无法消除它。
+
+```{python}
+#| label: hidden
+rng_hidden = np.random.default_rng(1316)
+hidden = {h: pd.DataFrame([estimates(sp.dgp_observational(n=1000, effect=0.5, confounding=1.0,
+                                                         seed=17000 + 1000 * i + r,
+                                                         hidden_confounding=h), rng_hidden)
+                           for r in range(300)])
+          for i, h in enumerate([0.0, 0.25, 0.5, 1.0])}
+hidden_mean = pd.DataFrame({h: s.mean() for h, s in hidden.items()}).T.rename_axis("hidden_confounding")
+hidden_mean.rename(columns=zh_est).round(3)
+```
+
+```{python}
+#| label: fig-zh-hidden
+#| fig-cap: "在 300 个模拟数据集中的三个估计量，选择既基于一个已测量的协变量（confounding = 1），也基于一个未测量的因素（hidden_confounding = 0.5）。真实效应为 0.5。"
+#| fig-alt: "在从 0.2 到 1.8 的横轴上叠放着三个直方图。蓝色的随机化估计值直方图以 0.5 处的点线为中心。绿色的调整后估计值直方图中心在 1.0 附近。橙色的朴素估计值直方图中心在 1.4 附近。每个直方图宽约 0.4，相邻直方图之间的重叠不超过一两根柱子。"
+#| fig-height: 3.2
+zh_short = {"naive": "朴素比较", "adjusted for x1, x2": "调整后", "randomized": "随机分配"}  # 图中标注用的简称
+fig, ax = plt.subplots(figsize=(7, 3.2))
+edges = np.arange(0.2, 1.81, 0.025)
+for name, colour in colours.items():
+    ax.hist(hidden[0.5][name], bins=edges, color=colour, alpha=0.6)
+    ax.text(hidden[0.5][name].mean(), 54, zh_short[name], color=colour, ha="center", fontsize=9)
+ax.axvline(0.5, color=INK, lw=0.9, ls=":")
+ax.set_ylim(0, 59)
+ax.set_xlabel("估计值")
+ax.set_ylabel("模拟数据集个数")
+fig.tight_layout()
+plt.show()
+```
+
+当 `hidden_confounding` 为 0.5 时，调整回归的中心在 1.0，是真值的两倍，而 @fig-zh-hidden 显示，它的整个抽样分布都离开了 0.5。它的标准误和以前一样小，残差图也和以前一样干净。表中每一行调整后估计值的偏差，都等于该行 `hidden_confounding` 的值，这正是函数文档所说的结果。随机分配那一列则纹丝不动。
+
+这就是两种基准的区别。在模拟中，我们可以随意让调整成功或失败，只要决定选择是否通过已测量的变量起作用即可。在 NSW 中，这是由项目的招募方式决定的，没有人完全知道答案。正是实验告诉我们，在这份数据中，已测量的协变量恰好承载了大部分选择。
+
+### 模拟能说明什么，不能说明什么
+
+已知真值的模拟可以说明：一个估计量的代码写对了；当它的假设成立时它是无偏的；在给定样本量下它的标准误表现如何；以及当某个具名假设以某个具名幅度失效时，它退化得有多快。这些都是方法的性质。
+
+它不能说明这些假设在真实数据集中成立。模拟出的世界是分析者对选择的模型，建立在同一个模型之上的估计量自然会通过检验。上面的回归之所以通过，是因为这个世界对两个协变量是线性的；而它之所以对两个协变量是线性的，是因为我们就是这样写的。
+
+::: {.callout-note title="直观理解"}
+实验基准是一场由现实世界出题的考试：你不知道标准答案，它考的也可能正是你没有复习的内容。模拟则是一场你自己给自己出题的考试。通过它，只说明你会做那些你自己想到的题。
+:::
+
+我们在开头放在一边的模拟复制品，正属于这里。它是一个打扮成 NSW 的已知真值模拟：根据它的文档，其中 185 行按受训者的样子抽取，2,490 行按 PSID 的样子抽取，结果中包含 1,794 美元的处理效应，这一效应作用于潜在收入，之后收入再在零处截断。
+
+```{python}
+#| label: replica
+print(f"是否为模拟数据：{replica.attrs['simulated']}")
+replica_naive = sp.regress("re78 ~ treat", replica, robust="hc2")
+replica_adj = sp.regress("re78 ~ treat + age + education + black + hispanic + married + nodegree"
+                         " + re74 + re75", replica, robust="hc2")
+pd.DataFrame({"replica": [replica_naive.params["treat"], replica_adj.params["treat"]],
+              "real data": [est.loc["none", "PSID"], est.loc["+ earnings 1974", "PSID"]]},
+             index=["均值之差", "回归，八个协变量"]).round(0)
+```
+
+在复制品上，朴素差距约为真实数据的一半，回归返回的值高于内置的 1,794；而在真实数据上，回归返回的值低于实验估计值。这两个文件回答的是不同的问题。复制品说明的是，在一个方程写在函数源代码里的世界中，一个估计量如何应对严重的不平衡和很差的重叠。真实文件说明的是，它如何应对实际发生的选择。只有后者才是关于就业培训的证据。
+
+## 用 StatsPAI 和 Stata
+
+本章需要两个命令，都已在第二部分见过。这里把它们用在基准数据行上，并与 Stata 并列。Stata 使用的数据文件把四个组堆叠在一起，`grp` 为 0 表示随机对照组，1 表示受训者，2 表示 PSID，3 表示 CPS。这个文件在渲染本章之外一次性写出。
+
+```{python}
+#| label: write-dta
+#| eval: false
+stacked = pd.concat([controls.assign(grp=0), trained.assign(grp=1),
+                     psid.assign(grp=2), cps.assign(grp=3)])
+stacked = stacked[["id", "grp", "treat"] + covs + ["re78"]]
+integer = ["id", "grp", "treat", "age", "educ", "black", "hisp", "married", "nodegree"]
+stacked[integer] = stacked[integer].astype(int)
+stacked.to_stata("nsw13.dta", write_index=False)
+```
+
+### 实验估计值
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-ttest
+print(exp_t.summary())
+```
+
+## Stata
+
+```stata
+use nsw13, clear
+ttest re78 if grp <= 1, by(treat) unequal
+```
+
+```text
+Two-sample t test with unequal variances
+------------------------------------------------------------------------------
+   Group |     Obs        Mean    Std. err.   Std. dev.   [95% conf. interval]
+---------+--------------------------------------------------------------------
+       0 |     260    4554.801    340.0931    5483.836    3885.102    5224.501
+       1 |     185    6349.144    578.4229    7867.402    5207.949    7490.338
+---------+--------------------------------------------------------------------
+Combined |     445    5300.764    314.3629    6631.492     4682.94    5918.588
+---------+--------------------------------------------------------------------
+    diff |           -1794.342    670.9965               -3114.674   -474.0105
+------------------------------------------------------------------------------
+    diff = mean(0) - mean(1)                                      t =  -2.6741
+H0: diff = 0                     Satterthwaite's degrees of freedom =  307.132
+
+    Ha: diff < 0                 Ha: diff != 0                 Ha: diff > 0
+ Pr(T < t) = 0.0039         Pr(|T| > |t|) = 0.0079          Pr(T > t) = 0.9961
+```
+
+:::
+
+两者每一位数字都一致：1,794.342，标准误 670.9965，Satterthwaite 自由度 307.132。Stata 报告的是对照组减受训者，所以它的差异和置信区间符号相反；`sp.ttest` 中的 `reverse=True` 给出的是受训者减对照组。在这里，`unequal` 选项比在 Thornton 的数据中更重要。受训者收入的标准差为 7,867，对照组为 5,484，而且两组规模不同，所以合并方差的标准误会是另一个数字。
+
+### 朴素比较
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-ttest-psid
+psid_t = sp.ttest(t_psid, "re78", by="treat", unequal=True, reverse=True)
+print(psid_t.summary())
+```
+
+## Stata
+
+```stata
+ttest re78 if grp == 1 | grp == 2, by(treat) unequal
+```
+
+```text
+Two-sample t test with unequal variances
+------------------------------------------------------------------------------
+   Group |     Obs        Mean    Std. err.   Std. dev.   [95% conf. interval]
+---------+--------------------------------------------------------------------
+       0 |   2,490    21553.92     311.731    15555.35    20942.64     22165.2
+       1 |     185    6349.144    578.4229    7867.402    5207.949    7490.338
+---------+--------------------------------------------------------------------
+Combined |   2,675    20502.38    302.2505    15632.52    19909.71    21095.04
+---------+--------------------------------------------------------------------
+    diff |            15204.78    657.0763                13911.79    16497.76
+------------------------------------------------------------------------------
+    diff = mean(0) - mean(1)                                      t =  23.1400
+H0: diff = 0                     Satterthwaite's degrees of freedom =  304.508
+
+    Ha: diff < 0                 Ha: diff != 0                 Ha: diff > 0
+ Pr(T < t) = 1.0000         Pr(|T| > |t|) = 0.0000          Pr(T > t) = 0.0000
+```
+
+:::
+
+同一个命令用在错误的对照组上，得到的 t 统计量是 23。两张 Stata 表中第 1 组那一行完全相同，这是理所当然的；正确答案与荒谬答案之间的全部差别，都在第 0 组那一行。两个程序都没有任何办法分辨哪张表是哪张。
+
+### 回归
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-regress
+both = pd.DataFrame({
+    "experiment": [exp_adj.params["treat"], exp_adj.std_errors["treat"], int(exp_adj.nobs)],
+    "trained and PSID": [long_fit.params["treat"], long_fit.std_errors["treat"], int(long_fit.nobs)],
+}, index=["treat 的系数", "HC2 标准误", "观测数"])
+cps_fit = sp.regress(formula_all, t_cps, robust="hc2")
+both["trained and CPS"] = [cps_fit.params["treat"], cps_fit.std_errors["treat"], int(cps_fit.nobs)]
+print(both.round(4).to_string())
+```
+
+## Stata
+
+```stata
+local x age educ black hisp married nodegree re74 re75
+quietly regress re78 treat `x' if grp <= 1, vce(hc2)
+display e(N)
+lincom treat
+quietly regress re78 treat `x' if grp == 1 | grp == 2, vce(hc2)
+display e(N)
+lincom treat
+quietly regress re78 treat `x' if grp == 1 | grp == 3, vce(hc2)
+display e(N)
+lincom treat
+```
+
+`lincom treat` 只打印每张回归表中我们需要的那一行。
+
+```text
+. quietly regress re78 treat `x' if grp <= 1, vce(hc2)
+
+. display e(N)
+445
+
+. lincom treat
+
+ ( 1)  treat = 0
+
+------------------------------------------------------------------------------
+        re78 | Coefficient  Std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         (1) |   1676.343   677.0491     2.48   0.014     345.6483    3007.037
+------------------------------------------------------------------------------
+
+. quietly regress re78 treat `x' if grp == 1 | grp == 2, vce(hc2)
+
+. display e(N)
+2675
+
+. lincom treat
+
+ ( 1)  treat = 0
+
+------------------------------------------------------------------------------
+        re78 | Coefficient  Std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         (1) |   751.9465   785.3307     0.96   0.338    -787.9728    2291.866
+------------------------------------------------------------------------------
+
+. quietly regress re78 treat `x' if grp == 1 | grp == 3, vce(hc2)
+
+. display e(N)
+16177
+
+. lincom treat
+
+ ( 1)  treat = 0
+
+------------------------------------------------------------------------------
+        re78 | Coefficient  Std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         (1) |   699.1317   618.1657     1.13   0.258    -512.5415    1910.805
+------------------------------------------------------------------------------
+```
+
+:::
+
+在全部三个样本上，两个程序给出的系数和 HC2 标准误在 Stata 打印出的位数上都一致。PSID 和 CPS 回归给出的培训系数分别为 752 美元和 699 美元，置信区间都包含零：只有这两张表的分析者会报告说，一个经实验证明使收入提高了约 1,800 美元的项目，没有可检测到的效应。
+
+对于后面各章的方法，Stata 的命令是 `teffects`：`teffects ra` 用于回归调整，`teffects psmatch` 和 `teffects ipw` 用于倾向得分，`teffects aipw` 用于双重稳健估计量。我们在这里不运行它们：每一个都属于解释它作用的那一章，而 `nsw13.dta` 就是供它们使用的文件。
+
+## 后面各章如何使用这个基准
+
+第四部分的每一章都以一节“对照实验基准”结束。它们使用的是本章确定下来的内容。
+
+**目标。** NSW 培训对 Dehejia-Wahba 样本中 185 名受训男性 1978 年收入的效应：一个 ATT。实验估计值为 1,794 美元，标准误 671，95% 置信区间为 474 到 3,115。经协变量调整的实验估计值 1,676 与之并列报告。
+
+**数据。** 全部是真实数据，`attrs["simulated"]` 都等于 `False`。
+
+| 数据行 | 来源 | 人数 |
+|---|---|---|
+| 受训者 | `lalonde_panel`，`sample == 1`，`dwincl == 1`，`treated == 1`；即 `nsw_dw(simulated=False)` 和 `nsw_lalonde` 中 `treat == 1` 的行 | 185 |
+| 随机对照组 | `lalonde_panel`，`sample == 1`，`dwincl == 1`，`treated == 0` | 260 |
+| PSID 对照组 | `lalonde_panel`，`sample == 3`；即 `nsw_dw(simulated=False)` 中 `treat == 0` 的行 | 2,490 |
+| CPS 对照组 | `lalonde_panel`，`sample == 2` | 15,992 |
+| CPS 子集 | `nsw_lalonde` 中 `treat == 0` 的行 | 429 |
+
+协变量是本章的八个：年龄、受教育年限、两个种族指示变量、婚姻、无文凭指示变量，以及 1974 年和 1975 年的收入。面板数据是长格式的，本章开头附近的 `people` 代码块就是把它重整为每人一行的过程。
+
+**比较。** 每种方法都以受训者对比一个调查组来运行，其估计值加入 @fig-zh-nsw-benchmark。同一种方法再用随机对照组代替受训者运行一次，此时正确答案是零。设定在比较之前就要说明。
+
+**模拟。** `sp.dgp_observational`，真实效应为 0.5，`confounding` 取 0 到 3 之间的值，分别有和没有 `hidden_confounding`，再加上用上面的 `randomize` 构造的随机化孪生数据。
+
+各章分别用它们做什么：
+
+- [第 14 章](../chapters/14-outcome-regression.qmd)用标准化代替本章的单一线性回归：在对照组上拟合一个收入模型，再在受训者的协变量上求平均。这样做直接以 ATT 为目标，并把 @fig-zh-extrapolation 中的外推明确地表现出来。
+- [第 15 章](../chapters/15-propensity-score.qmd)对谁接受培训建模，而不是对他们挣多少建模，并利用这一结果找出与受训者相像的调查受访者，或者对他们加权。@fig-zh-nsw-overlap 中的重叠问题是这一章的主要议题，而它的检验标准是：能否让 @fig-zh-love 中的平衡看起来像随机对照组那样。
+- [第 16 章](../chapters/16-doubly-robust.qmd)把两个模型结合起来，并在同样的数据行上把四个估计量与实验相比较。
+- [第 17 章](../chapters/17-double-ml.qmd)让灵活的学习器来选择本章手工改变过的函数形式，并利用真值已知的模拟来检查这一程序。
+- [第 18 章](../chapters/18-heterogeneous-effects.qmd)探讨效应在受训者之间是否不同，并以实验样本本身作为子群估计值的基准。
+
+下一章从其中最简单的方法开始。如果回归的任务是预测处理组在没有处理时会得到什么，那么就可以让它明确地完成这项任务：在每种处理下分别预测，然后求平均。

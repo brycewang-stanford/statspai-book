@@ -1,0 +1,151 @@
+---
+lang: zh
+zh-source: "9486c88"
+---
+
+# 第三部分　从实验到观察数据 {.unnumbered}
+
+[English](../chapters/part-bridge.qmd) | **简体中文**
+
+没有随机分配时，实验就必须先写下来，再加以论证。这一部分给出论证所需的三件工具：目标试验方案、因果图和偏差清单。最后一章在同一个项目上开展的实验旁边，度量观察数据的估计值偏离实验结果有多远。
+
+```{ojs}
+//| echo: false
+import { rng, mean, svgArrow, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+::: {.interactive}
+**动手试一试：让人们自行选择是否接受处理。** 三百名模拟工人。培训课程让每个人之后的收入恰好提高 1。上课前的收入也会提高之后的收入。滑块设定上课前的收入在多大程度上决定谁报名。滑块为零时，是否报名由抛硬币决定。
+
+```{ojs}
+//| echo: false
+viewof pb_s = Inputs.range([0, 3], {value: 1.5, step: 0.1, label: "按上课前收入自选择的强度"})
+```
+
+```{ojs}
+//| echo: false
+pb_base = {
+  const r = rng(77);
+  return d3.range(300).map(() => ({x: r.normal(), u: r.uniform(), e: r.normal(0, 0.8)}));
+}
+pb_data = pb_base.map(b => {
+  const d = b.u < 1 / (1 + Math.exp(-pb_s * b.x)) ? 1 : 0;
+  return {x: b.x, d, y: 3 + 1 * d + 1.2 * b.x + b.e, arm: d ? "参加课程" : "未参加"};
+})
+pb_fit = {
+  const t = pb_data.filter(w => w.d), c = pb_data.filter(w => !w.d);
+  const naive = mean(t.map(w => w.y)) - mean(c.map(w => w.y));
+  // y 对 d 和 x 的回归：从两者中剔除 x（Frisch–Waugh）。
+  const xs = pb_data.map(w => w.x), mx = mean(xs);
+  const sxx = d3.sum(xs, x => (x - mx) ** 2);
+  const resid = v => {
+    const mv = mean(v);
+    const b = d3.sum(v, (vi, i) => (vi - mv) * (xs[i] - mx)) / sxx;
+    return {b, mv, r: v.map((vi, i) => vi - mv - b * (xs[i] - mx))};
+  };
+  const ry = resid(pb_data.map(w => w.y)), rd = resid(pb_data.map(w => w.d));
+  const tau = d3.sum(ry.r, (v, i) => v * rd.r[i]) / d3.sum(rd.r, v => v * v);
+  const slope = ry.b - tau * rd.b;
+  const a0 = ry.mv - tau * rd.mv - slope * mx;
+  return {naive, tau, slope, a0, m1: mean(t.map(w => w.y)), m0: mean(c.map(w => w.y))};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 330,
+  marginLeft: 46,
+  x: {domain: [-3, 3], label: "上课前的收入（标准化）"},
+  y: {domain: [-2, 9], label: "上课后的收入"},
+  color: {domain: ["参加课程", "未参加"], range: [BLUE, ORANGE], legend: true},
+  marks: [
+    Plot.dot(pb_data, {x: "x", y: "y", fill: "arm", r: 3, fillOpacity: 0.5}),
+    Plot.line([-3, 3], {x: d => d, y: d => pb_fit.a0 + pb_fit.tau + pb_fit.slope * d, stroke: BLUE, strokeWidth: 2}),
+    Plot.line([-3, 3], {x: d => d, y: d => pb_fit.a0 + pb_fit.slope * d, stroke: ORANGE, strokeWidth: 2}),
+    Plot.ruleY([pb_fit.m1], {stroke: BLUE, strokeDasharray: "5 4"}),
+    Plot.ruleY([pb_fit.m0], {stroke: ORANGE, strokeDasharray: "5 4"}),
+    Plot.text([pb_fit.m1], {y: d => d, frameAnchor: "right", dy: -7, fill: BLUE, text: () => "均值：参加课程"}),
+    Plot.text([pb_fit.m0], {y: d => d, frameAnchor: "right", dy: 9, fill: ORANGE, text: () => "均值：未参加"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>真实效应</small><b>1.00</b></div>
+  <div><small>均值之差（两条虚线的间距）</small><b>${pb_fit.naive.toFixed(2)}</b></div>
+  <div><small>调整上课前收入后（两条实线的间距）</small><b>${pb_fit.tau.toFixed(2)}</b></div>
+  <div><small>参加课程的人数</small><b>${pb_data.filter(w => w.d).length}（共 300 人）</b></div>
+</div>`
+```
+
+滑块为零时，两个间距只差随机误差，就像在实验中一样。自选择越强，报名的工人越集中在右侧，而那里无论上不上课收入都更高，于是均值之差远远超过 1。比较上课前收入相同的工人，也就是两条实线之间的间距，结果始终接近 1。这里之所以可行，是因为驱动报名的唯一变量已被测量。这一部分讨论的正是如何论证哪些变量在驱动处理，以及缺了其中一个会发生什么。
+:::
+
+对一个变量做调整并不总是一种修补。它的作用取决于这个变量在处理和结果之间所处的位置。下一幅图把同一个操作施加于三个不同位置。
+
+::: {.interactive}
+**动手试一试：同一个操作，三种结果。** 每幅图中，D 是培训课程，Y 是之后的收入。第三个变量位于它们上方，分别扮演三种不同的角色。打开调整开关，观察经过第三个变量的路径。
+
+```{ojs}
+//| echo: false
+viewof pb_adj = Inputs.toggle({label: "调整顶部的变量", value: false})
+```
+
+```{ojs}
+//| echo: false
+{
+  const T = [110, 50], D = [40, 142], Y = [180, 142];
+  const panels = [
+    {title: "混杂因素", top: "X", sub: "上课前的收入", a: [T, D], b: [T, Y],
+     off: ["bias", "经过 X 的路径是打开的：比较有偏", false],
+     on: ["closed", "路径被阻断：剩下的就是效应", true]},
+    {title: "中介变量", top: "M", sub: "课上学到的技能", a: [D, T], b: [T, Y],
+     off: ["effect", "经过 M 的路径是效应的一部分", true],
+     on: ["closed", "路径被阻断：丢掉了一部分效应", false]},
+    {title: "对撞因子", top: "S", sub: "留在调查样本中", a: [D, T], b: [Y, T],
+     off: ["closed", "经过 S 的路径是阻断的：不会由此产生偏差", true],
+     on: ["bias", "路径被打开：出现一种并非效应的关联", false]}
+  ];
+  const style = {
+    bias: {color: ORANGE, width: 2.6},
+    effect: {color: BLUE, width: 2.6},
+    closed: {color: MUTED, dash: "3 4", opacity: 0.7}
+  };
+  const draw = p => {
+    const [state, note, good] = pb_adj ? p.on : p.off;
+    const node = ([x, y], label) => `<circle cx="${x}" cy="${y}" r="17" fill="none" stroke="currentColor"/>
+      <text x="${x}" y="${y + 5}" text-anchor="middle" font-weight="600" font-size="14">${label}</text>`;
+    const top = pb_adj
+      ? `<rect x="${T[0] - 17}" y="${T[1] - 17}" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2.5"/>
+         <text x="${T[0]}" y="${T[1] + 5}" text-anchor="middle" font-weight="600" font-size="14">${p.top}</text>`
+      : node(T, p.top);
+    return `<div style="flex:1 1 200px;max-width:260px">
+      <div style="font-weight:600;text-align:center">${p.title}</div>
+      <svg viewBox="0 0 220 185" style="width:100%;font:12px var(--bs-font-sans-serif)" fill="currentColor">
+        <text x="${T[0]}" y="20" text-anchor="middle" opacity=".75">${p.sub}</text>
+        ${svgArrow(...p.a[0], ...p.a[1], style[state])}
+        ${svgArrow(...p.b[0], ...p.b[1], style[state])}
+        ${svgArrow(...D, ...Y)}
+        ${top}${node(D, "D")}${node(Y, "Y")}
+        <text x="${D[0]}" y="178" text-anchor="middle" opacity=".75">培训课程</text>
+        <text x="${Y[0]}" y="178" text-anchor="middle" opacity=".75">收入</text>
+      </svg>
+      <div style="font-size:.85rem;line-height:1.3;text-align:center;color:${good ? GREEN : ORANGE}">${good ? "✓" : "✗"} ${note}</div>
+    </div>`;
+  };
+  return html`<div style="display:flex;flex-wrap:wrap;gap:1rem;justify-content:space-around;margin-bottom:.8rem">${panels.map(draw).join("")}</div>`;
+}
+```
+
+方框表示该变量已被调整。同一个操作，可能阻断一条本该阻断的路径，可能阻断一条本该保持打开的路径，也可能打开一条原本阻断的路径。把所有能用的控制变量都放进回归，就会同时做这三件事。[第 11 章](11-causal-graphs.qmd)给出区分这几种情况的规则，[第 12 章](12-bias.qmd)用数据逐一分析它们。
+:::
+
+**本部分内容**
+
+- [第 10 章](10-target-trial.qmd)：把一项观察研究写成它所代替的那项试验的方案，并说明零时点设定得不仔细时会出什么问题。
+- [第 11 章](11-causal-graphs.qmd)：把假设画成因果图，并从图中读出应当调整哪些变量。
+- [第 12 章](12-bias.qmd)：把一项研究与实验之间的各种差别归为三类：混杂、选择偏差和测量偏差。
+- [第 13 章](13-experimental-benchmark.qmd)：用调查数据替换一项真实实验的对照组，度量每种估计值离实验答案有多远。

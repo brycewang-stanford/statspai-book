@@ -1,0 +1,1341 @@
+---
+lang: zh
+zh-source: "9486c88"
+---
+
+# 第 11 章　因果图与结构因果模型 {#sec-zh-causal-graphs .unnumbered}
+
+[English](../chapters/11-causal-graphs.qmd) | **简体中文**
+
+[第 10 章](10-target-trial.qmd)结尾留下了一个任何表格都无法检验的假设：在测得的协变量相同的吸烟者中，是否戒烟如同随机决定。它留下的问题是，协变量中是否漏掉了某个同时影响戒烟和体重变化的因素，而那一章并没有给出推理这个问题的办法。
+
+因果图就是这个办法。它把分析者认为什么导致什么画成一张图，并把假设变成关于路径的陈述，这些陈述可以按规则从图上直接读出。[第 1 章](01-causal-questions.qmd)画过第一张因果图，只有三个节点。本章给出规则：一支箭头声称了什么，缺少一支箭头又声称了什么；干预如何改变一张图；哪些变量应当调整，哪些应当放着不动；以及一张图对潜在结果能说些什么。本章最后给出两点警告。一般而言，一张图无法从它要解释的数据中学出来；而一张没有人检查过的图给出调整集时，和一张有人为之辩护过的图同样自信。
+
+```{python}
+#| label: setup
+import warnings
+from itertools import combinations
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, FAINT = "#2a9d6f", "#c9ccd3"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+
+# 图中节点的显示名称：上一行为中文，下一行为数据中的变量名（只影响绘图）
+NAMES = {"age": "年龄\nage", "advice": "医生建议\nadvice", "diet": "饮食\ndiet",
+         "quit": "戒烟\nquit", "appetite": "食欲\nappetite", "gain": "体重增加\ngain",
+         "clinic": "减重门诊\nclinic", "coin": "硬币\ncoin",
+         "older": "年长\nolder", "gain5": "增重超 5 kg\ngain5",
+         "sex": "性别\nsex", "smokeyrs": "烟龄\nsmokeyrs",
+         "smokeintensity": "吸烟强度\nsmokeintensity", "wt71": "1971 年体重\nwt71",
+         "qsmk": "戒烟\nqsmk", "wt82_71": "体重变化\nwt82_71"}
+
+
+def text_width(s):
+    """标签最长一行的宽度，一个汉字按两个西文字符计。"""
+    return max(sum(2 if ord(ch) > 0x2E7F else 1 for ch in line) for line in s.split("\n"))
+
+
+def draw_dag(ax, pos, edges, styles=None, boxed=(), latent=(), bend=None,
+             title=None, note=None, labels=None, width=0.30, height=0.17,
+             fontsize=9, pad=0.2):
+    """画一张因果图。`styles` 把一条边映射为（颜色，线宽，线型）。"""
+    styles, bend, labels = styles or {}, bend or {}, {**NAMES, **(labels or {})}
+    xs, ys = zip(*pos.values())
+    ax.set_xlim(min(xs) - pad - width / 2, max(xs) + pad + width / 2)
+    ax.set_ylim(min(ys) - pad - height / 2 - (0.12 if note else 0), max(ys) + pad + height / 2)
+    ax.axis("off")
+    if title:
+        ax.set_title(title, fontsize=10, loc="left", color=INK)
+    patches = {}
+    for name, (x, y) in pos.items():
+        w = max(width, 0.035 * text_width(labels.get(name, name)) + 0.08)
+        square = name in boxed
+        patches[name] = FancyBboxPatch(
+            (x - w / 2, y - height / 2), w, height,
+            boxstyle="square,pad=0.01" if square else "round,pad=0.01,rounding_size=0.07",
+            facecolor="white", edgecolor=INK if square else "#bbbbbb",
+            linewidth=1.6 if square else 1,
+            linestyle=(0, (3, 2)) if name in latent else "-", zorder=2)
+        ax.add_patch(patches[name])
+        ax.text(x, y, labels.get(name, name), ha="center", va="center",
+                fontsize=fontsize, color=MUTED if name in latent else INK, zorder=3,
+                linespacing=1.1)
+    for a, b in edges:
+        colour, lw, dash = styles.get((a, b), (MUTED, 1.2, "-"))
+        ax.add_patch(FancyArrowPatch(
+            pos[a], pos[b], patchA=patches[a], patchB=patches[b],
+            arrowstyle="-|>", mutation_scale=13, color=colour, linewidth=lw,
+            linestyle=dash, shrinkA=2, shrinkB=2, zorder=1,
+            connectionstyle=f"arc3,rad={bend.get((a, b), 0)}"))
+    if note:
+        ax.text(0.5, 0.0, note, transform=ax.transAxes, ha="center", va="bottom",
+                fontsize=9, color=MUTED)
+```
+
+```{ojs}
+//| echo: false
+import { rng, mean, BLUE, ORANGE, MUTED } from "../theme/widgets.js"
+```
+
+## 把假设画成图
+
+**有向无环图**（directed acyclic graph，DAG）为每个变量设一个节点，并从每个变量向它直接影响的每个变量画一支箭头。“有向”是指每条边都是箭头。“无环”是指沿着箭头走永远不会回到出发的节点，因此没有变量是自己的原因。箭头离开的节点是它所进入节点的**父节点**（parent），被进入的节点是**子节点**（child）。从一个节点出发顺着箭头向前能到达的节点是它的**后代**（descendant），逆着箭头向后能到达的节点是它的**祖先**（ancestor）。
+
+一支箭头所做的声称很弱：父节点可能影响子节点，影响可大可小，函数形式不限，对不同的人还可以不同。缺少一支箭头所做的声称则很强：完全没有直接效应。因此，一张图的假设就是它省略掉的那些箭头。如果一张图中每一对节点都相连，它就对数据没有任何约束。
+
+### 一个真相已知的队列
+
+[第 10 章](10-target-trial.qmd)的 NHEFS 数据会在本章后面再次出现。为了看清规则如何起作用，我们首先需要一个正确答案毫无疑问的世界，所以我们围绕同一个问题构造一个。两万名吸烟者被追踪十年，其中一些人戒了烟。结果是体重增加的公斤数。数据记录了七个变量。
+
+```{python}
+#| label: cohort
+def world(n, seed, randomize=False, advice_on_gain=0.0):
+    """一个模拟的吸烟者队列。每一行对应一个接收箭头的变量。"""
+    r = np.random.default_rng(seed)
+    age = r.normal(size=n)                            # 已标准化
+    advice = r.binomial(1, 0.3, size=n)               # 医生建议戒烟
+    diet = r.normal(size=n)                           # 饮食习惯，已标准化
+    p_quit = 1 / (1 + np.exp(-(-1.0 + 0.9 * age + 1.2 * advice)))
+    quit = r.binomial(1, 0.5, size=n) if randomize else r.binomial(1, p_quit)
+    appetite = 1.0 * quit + r.normal(size=n)
+    gain = (2.0 * quit + 1.0 * appetite - 1.5 * age + 1.0 * diet
+            + advice_on_gain * advice + r.normal(size=n))
+    clinic = 1.0 * quit + 0.3 * gain + r.normal(size=n)   # 去减重门诊就诊的次数
+    return pd.DataFrame({"age": age, "advice": advice, "diet": diet, "quit": quit,
+                         "appetite": appetite, "gain": gain, "clinic": clinic})
+
+cohort = world(20_000, seed=11)
+print(f"戒烟者比例：{cohort.quit.mean():.3f}")
+cohort.groupby("quit").gain.mean().round(2)
+```
+
+戒烟使食欲上升一个单位，而每单位食欲使体重增加一公斤。戒烟还通过另一条途径使体重增加两公斤，我们可以把这条途径看作新陈代谢。因此，戒烟对体重增加的效应对每个人都是 $2 + 1 \times 1 = 3$ kg。在数据中，戒烟者比继续吸烟者多增重 1.9 kg。和 NHEFS 中一样，粗略比较低估了效应，原因也相同：年龄较大的吸烟者更常戒烟，而体重增加得更少。
+
+代码是写下这个世界的一种方式，图是另一种方式。`sp.dag` 以一串箭头的形式接收这张图。
+
+```{python}
+#| label: cohort-dag
+G = sp.dag("age -> quit; advice -> quit; "
+           "quit -> appetite; "
+           "age -> gain; diet -> gain; quit -> gain; appetite -> gain; "
+           "quit -> clinic; gain -> clinic")
+print(G.to_ascii())
+```
+
+```{python}
+#| label: fig-zh-cohort-dag
+#| fig-cap: "模拟队列的因果图。每一支箭头都对应模拟代码中的一行：在这一行里，一个变量出现在另一个变量的右侧。每一对没有箭头相连的节点，都是一个“没有直接效应”的声称。"
+#| fig-alt: "一张有七个节点的因果图。年龄（age）和医生建议（advice）指向戒烟（quit）。戒烟指向食欲（appetite）、体重增加（gain）和减重门诊（clinic）。年龄、饮食（diet）和食欲指向体重增加。体重增加指向减重门诊。"
+POS = {"advice": (-0.1, 1.15), "age": (0.5, 1.15), "diet": (1.1, 1.15),
+       "quit": (0.0, 0.5), "appetite": (0.5, 0.75), "gain": (1.0, 0.5),
+       "clinic": (0.5, 0.05)}
+EDGES = sorted(G.edges)
+
+fig, ax = plt.subplots(figsize=(6.2, 3.6))
+draw_dag(ax, POS, EDGES, styles={("quit", "gain"): (BLUE, 2.4, "-"),
+                                 ("quit", "appetite"): (BLUE, 2.4, "-"),
+                                 ("appetite", "gain"): (BLUE, 2.4, "-")})
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-cohort-dag 在七个节点之间有九支箭头。七个节点共有二十一对可以相连，所以缺了十二支箭头，每一处缺失都是一个假设。没有从 `advice` 到 `gain` 的箭头：医生的建议只通过改变患者是否戒烟来改变体重。没有从 `age` 到 `appetite` 的箭头：年龄除了通过戒烟之外不影响食欲。`age` 与 `diet` 之间在两个方向上都没有箭头，也没有同时影响两者的第三个变量。在模拟中这些都是事实，因为代码是我们写的。在一项研究中，它们就是论证的内容；一个怀疑结论的读者，应当能够指出自己怀疑的是哪一支缺失的箭头。
+
+两条蓝色路线就是戒烟的效应。图中其余的一切之所以出现，是因为它们可能妨碍我们测量这个效应。要看清它们如何妨碍，只需要三种结构。
+
+### 连接三个变量的三种方式
+
+在一条路径上任取三个变量：一个居中，两个是它的邻居。箭头与中间变量相接的方式有三种。
+
+- **链**（chain）：$X \rightarrow M \rightarrow Y$。$M$ 把 $X$ 对 $Y$ 的效应传递下去，它是一个**中介变量**（mediator）。
+- **叉**（fork）：$X \leftarrow M \rightarrow Y$。$M$ 是两者的**共同原因**（common cause）。
+- **对撞**（collider）：$X \rightarrow M \leftarrow Y$。$M$ 是两者的**共同结果**（common effect），两个箭头在 $M$ 处相撞，$M$ 称为对撞因子。
+
+三种结构都出现在队列图中：`quit -> appetite -> gain` 是链，`quit <- age -> gain` 是叉，`quit -> clinic <- gain` 是对撞。
+
+三种结构的区别在于 $X$ 与 $Y$ 在什么情况下相关。我们用相同的系数把每种结构各模拟 5,000 个观测，并对相关性测量两次：一次针对所有人，一次针对 $M$ 取值相同的观测。第二次我们用**偏相关**（partial correlation），即把 $X$ 和 $Y$ 各自对 $M$ 做线性回归之后，两者剩余部分之间的相关系数。
+
+```{python}
+#| label: triples
+def partial_corr(data, x, y, given=()):
+    """把 x 和 y 各自对 `given` 中的变量回归之后，二者残差的相关系数。"""
+    Z = np.column_stack([np.ones(len(data))] + [data[g] for g in given])
+    rx = data[x] - Z @ np.linalg.lstsq(Z, data[x], rcond=None)[0]
+    ry = data[y] - Z @ np.linalg.lstsq(Z, data[y], rcond=None)[0]
+    return float(np.corrcoef(rx, ry)[0, 1])
+
+def triple(shape, n=5000, seed=3):
+    r = np.random.default_rng(seed)
+    e1, e2, e3 = r.normal(size=(3, n))
+    if shape == "chain":
+        x = e1; m = 0.8 * x + e2; y = 0.8 * m + e3
+    elif shape == "fork":
+        m = e2; x = 0.8 * m + e1; y = 0.8 * m + e3
+    else:                                   # 对撞
+        x = e1; y = e3; m = 0.8 * x + 0.8 * y + e2
+    return pd.DataFrame({"x": x, "m": m, "y": y})
+
+triples = {s: triple(s) for s in ["chain", "fork", "collider"]}
+pd.DataFrame({s: {"correlation of x and y": d.x.corr(d.y),
+                  "given m": partial_corr(d, "x", "y", ["m"])}
+              for s, d in triples.items()}).round(3)
+```
+
+在链和叉中，$X$ 与 $Y$ 相关，而一旦固定 $M$，相关性就消失了。对撞的情形正好相反。$X$ 与 $Y$ 不相关，而固定 $M$ 却在这两个毫不相干的变量之间制造出约 $-0.4$ 的相关。@fig-zh-three-structures 展示了同一件事。上面一行画出全部 5,000 个点，下面一行只保留 $M$ 接近零的点，这就是“固定 $M$”在数据中的含义。
+
+```{python}
+#| label: fig-zh-three-structures
+#| fig-cap: "链、叉与对撞。上：全部观测。下：只保留中间变量与零相差不超过 0.15 的观测。以中间变量为条件，会消除链和叉中的相关，却会在对撞处制造出相关。"
+#| fig-alt: "三张小因果图，下方是两行三列的散点图。对链和叉，上面的散点图向上倾斜，下面的则是一团没有形状的点云。对对撞，上面的散点图是一团没有形状的点云，下面的则向下倾斜。"
+fig = plt.figure(figsize=(7.6, 6.0))
+grid = fig.add_gridspec(3, 3, height_ratios=[0.55, 1, 1])
+tri_pos = {"x": (0, 0), "m": (0.5, 0.25), "y": (1, 0)}
+tri_edges = {"chain": [("x", "m"), ("m", "y")], "fork": [("m", "x"), ("m", "y")],
+             "collider": [("x", "m"), ("y", "m")]}
+shape_names = {"chain": "链", "fork": "叉", "collider": "对撞"}
+for j, (shape, d) in enumerate(triples.items()):
+    ax = fig.add_subplot(grid[0, j])
+    draw_dag(ax, tri_pos, tri_edges[shape], title=shape_names[shape], width=0.22,
+             height=0.14, pad=0.12)
+    near = d[d.m.abs() < 0.15]
+    for i, (sub, colour, text) in enumerate([(d, MUTED, "全体"),
+                                             (near, BLUE, "m 接近 0")]):
+        ax = fig.add_subplot(grid[i + 1, j])
+        ax.scatter(sub.x, sub.y, s=4 if i == 0 else 9, color=colour,
+                   alpha=0.25 if i == 0 else 0.7, linewidths=0)
+        slope, intercept = np.polyfit(sub.x, sub.y, 1)
+        ax.plot([-3, 3], [intercept - 3 * slope, intercept + 3 * slope], color=INK, lw=1.3)
+        ax.set_xlim(-4, 4); ax.set_ylim(-5, 5)
+        ax.text(-3.7, 4.1, f"{text}：r = {sub.x.corr(sub.y):.2f}", fontsize=8.5, color=INK)
+        ax.set_xlabel("x" if i == 1 else ""); ax.set_ylabel("y" if j == 0 else "")
+fig.tight_layout()
+plt.show()
+```
+
+链和叉表现相同，原因却不同。在链中，$X$ 只能通过改变 $M$ 来改变 $Y$，所以在 $M$ 相同的观测之间，$X$ 已经无事可做。在叉中，$X$ 与 $Y$ 一同变动只是因为 $M$ 同时推动了两者，所以在 $M$ 相同的观测之间，没有什么东西能让它们一同变动。这正是[第 1 章](01-causal-questions.qmd)中的那根管道，在它的中间节点处被关上了。
+
+对撞需要另一幅图景，以及一个小到可以逐一数清的例子。抛两枚均匀的硬币，只要至少一枚正面朝上，铃就会响。两枚硬币相互独立：知道第一枚的结果，对第二枚毫无信息。现在只看铃响了的那些投掷。剩下三种结果：正正、正反、反正，可能性相同。如果第一枚是反面，第二枚一定是正面；如果第一枚是正面，第二枚有一半的时候是正面。在铃响的投掷中，两枚硬币是相关的，尽管谁也不影响谁，也没有什么东西同时影响它们。铃是它们的共同结果，得知铃响了，就使每枚硬币都包含了关于另一枚的信息。统计学家称之为**解释消除**（explaining away）：如果已知一个原因不在场，另一个原因就一定在场。
+
+`sp.dag_simulate` 有一个连续变量的版本，即 Cunningham（2021）中的电影明星例子。外貌与才华是相互独立的标准正态变量，两者之和决定谁成为明星：排在前 15% 的人。
+
+```{python}
+#| label: movie-star
+stars = sp.dag_simulate("movie_star", n=10_000, seed=42)
+pd.Series({
+    "everyone": stars.beauty.corr(stars.talent),
+    "stars": stars[stars.star == 1].beauty.corr(stars[stars.star == 1].talent),
+    "everyone else": stars[stars.star == 0].beauty.corr(stars[stars.star == 0].talent),
+}).round(3).to_frame("correlation of beauty and talent")
+```
+
+在明星中，相关系数是很强的负值。一个外貌平平的明星一定很有才华，否则他就不会成为明星。按照镜像的论证，在其他人中相关系数也是负的。一项只抽样明星、或只抽样电影学院落榜者的研究，即使没写一行调整代码，也已经以对撞因子为条件了。下面的交互图改变成为明星的门槛有多高。
+
+::: {.interactive}
+**动手试试：以共同结果为条件。** 六百个人的外貌与才华相互独立。两者之和排在前若干比例的人成为明星，画成实心点。选择要看哪些人，并移动这个比例。直线是所显示人群的最小二乘拟合线。
+
+```{ojs}
+//| echo: false
+viewof col_share = Inputs.range([0.05, 0.95], {value: 0.15, step: 0.05, label: "成为明星的比例"})
+viewof col_view = Inputs.radio(["所有人", "只看明星", "其他人"], {value: "所有人", label: "查看"})
+```
+
+```{ojs}
+//| echo: false
+col_corr = (pts) => {
+  if (pts.length < 3) return NaN;
+  const mx = mean(pts.map(d => d.beauty)), my = mean(pts.map(d => d.talent));
+  let sxy = 0, sxx = 0, syy = 0;
+  for (const d of pts) { sxy += (d.beauty - mx) * (d.talent - my); sxx += (d.beauty - mx) ** 2; syy += (d.talent - my) ** 2; }
+  return {r: sxy / Math.sqrt(sxx * syy), slope: sxy / sxx, mx, my};
+}
+col_people = {
+  const r = rng(2026);
+  return d3.range(600).map(() => { const beauty = r.normal(), talent = r.normal(); return {beauty, talent, score: beauty + talent}; });
+}
+col_cut = d3.quantile(col_people.map(d => d.score).sort(d3.ascending), 1 - col_share)
+col_marked = col_people.map(d => ({...d, star: d.score >= col_cut}))
+col_shown = col_view === "所有人" ? col_marked : col_marked.filter(d => d.star === (col_view === "只看明星"))
+col_fit = col_corr(col_shown)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 330, width: 520, marginLeft: 46,
+  x: {domain: [-3.5, 3.5], label: "外貌"},
+  y: {domain: [-3.5, 3.5], label: "才华"},
+  marks: [
+    Plot.dot(col_shown, {x: "beauty", y: "talent", r: 3,
+      fill: d => d.star ? BLUE : "none", stroke: d => d.star ? BLUE : MUTED, fillOpacity: 0.75}),
+    Plot.line([[-3.5, col_cut + 3.5], [3.5, col_cut - 3.5]], {stroke: ORANGE, strokeDasharray: "4 3"}),
+    Plot.line([-3.5, 3.5].map(x => [x, col_fit.my + col_fit.slope * (x - col_fit.mx)]), {strokeWidth: 2, clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>相关系数，所有人</small><b>${col_corr(col_marked).r.toFixed(2)}</b></div>
+  <div><small>明星之中</small><b>${col_corr(col_marked.filter(d => d.star)).r.toFixed(2)}</b></div>
+  <div><small>其他人之中</small><b>${col_corr(col_marked.filter(d => !d.star)).r.toFixed(2)}</b></div>
+  <div><small>显示人数</small><b>${col_shown.length}</b></div>
+</div>`
+```
+
+虚线是成为明星的分界线。选取它的某一侧，就是沿对角线把一团圆形点云切开，而每一片都向下倾斜。
+:::
+
+以对撞因子的后代为条件也有同样的作用，只是较弱，因为后代是对撞因子带噪声的副本。即使铃有时不响，听到铃声仍然透露了一些关于硬币的信息。
+
+三种结构给出三条规则，本章其余部分把它们应用到更长的路径上。
+
+| 中间变量 | 不加条件时相关是否流通 | 以它为条件时 |
+|---|---|---|
+| 链中的中介变量 | 是 | 否 |
+| 叉中的共同原因 | 是 | 否 |
+| 对撞因子 | 否 | 是；以它的后代为条件时也是 |
+
+[第 12 章](12-bias.qmd)把对撞因子带进真实的研究，它在那里以选择偏差的面目出现；那一章还讨论控制变量反而有害的情形。这里我们需要的是规则本身。
+
+## 结构因果模型与 do 算子
+
+一张图说明哪些变量影响哪些变量。**结构因果模型**（structural causal model，SCM）进一步说明怎样影响。它为每个变量写一个方程，每个方程把该变量表示为它在图中的父节点和它自己的噪声项的函数：
+
+$$
+V_j := f_j(\text{parents of } V_j,\; U_j).
+$$
+
+符号 $:=$ 表示赋值，和程序中的赋值一样，读作“被设定为”。体重增加的方程说明体重增加如何由戒烟、食欲、年龄和饮食产生。这个方程不能反过来，用来说明戒烟如何由体重增加产生，尽管代数上允许这样变形。噪声项 $U_j$ 代表影响 $V_j$ 的其他一切因素，在基本模型中它们相互独立。上面的函数 `world` 就是一个 SCM：七个赋值语句，每一个都抽取新的噪声。它的图 @fig-zh-cohort-dag，就是忘掉各个函数、只保留每个函数的参数列表之后剩下的东西。
+
+### 观察与干预：手工计算
+
+取一个更小的模型，它有三个取值为是或否的变量：吸烟者是否超过 50 岁（`older`），是否戒烟（`quit`），以及体重增加是否超过五公斤（`gain5`）。一半人属于年长者。年长吸烟者以 0.6 的概率戒烟，年轻吸烟者以 0.2 的概率戒烟。对继续吸烟的年轻人，体重大幅增加的概率是 0.3；年长者比这低 0.2；任何人戒烟都会使它高出 0.2。在一千名吸烟者中，期望人数如下。
+
+```{python}
+#| label: by-hand
+hand = pd.DataFrame({
+    "older": [0, 0, 1, 1], "quit": [1, 0, 1, 0],
+    "people": [100, 400, 300, 200], "gained": [50, 120, 90, 20],
+})
+hand["risk"] = hand.gained / hand.people
+hand
+```
+
+对这张表可以提出两个问题。
+
+**观察**（seeing）。在戒烟的吸烟者中，体重大幅增加的比例是多少？戒烟者有 $100 + 300 = 400$ 人，其中 $50 + 90 = 140$ 人大幅增重，占 35%。在继续吸烟的 600 人中，有 $120 + 20 = 140$ 人大幅增重，占 23.3%。两者相差 11.7 个百分点。这是条件概率 $P(\text{gain5} \mid \text{quit})$，它描述的是碰巧戒了烟的那些人。
+
+**干预**（doing）。如果让这一千人全部戒烟，体重大幅增加的比例会是多少？500 名年轻吸烟者会按他们戒烟时的比率 0.5 增重，500 名年长者按他们的比率 0.3 增重：$250 + 150 = 400$ 人，即 40%。如果让所有人都继续吸烟，会有 $150 + 50 = 200$ 人大幅增重，即 20%。两者相差 20 个百分点，这就是戒烟的效应。Pearl 把这个量写作 $P(\text{gain5} \mid do(\text{quit} = 1))$。**do 算子**（do-operator）标明一个变量是从外部设定的，而不是在它自然取到的值上被观察到的。
+
+```{python}
+#| label: see-do-hand
+seen = hand.groupby("quit")[["gained", "people"]].sum()
+seeing = seen.gained / seen.people
+
+share_older = hand.groupby("older").people.sum() / hand.people.sum()
+risk = hand.set_index(["quit", "older"]).risk.unstack("older")
+doing = (risk * share_older).sum(axis=1)
+
+pd.DataFrame({"seeing: P(gain5 | quit)": seeing,
+              "doing: P(gain5 | do(quit))": doing}).round(3)
+```
+
+这两列使用相同的四个风险，只是加权方式不同。全部区别就在这里：
+
+$$
+P(y \mid x) = \sum_z P(y \mid x, z)\, P(z \mid x),
+\qquad
+P(y \mid do(x)) = \sum_z P(y \mid x, z)\, P(z).
+$$
+
+用话说出来就是：观察，是在*选择了 $x$ 的那些人*的年龄构成上，对各年龄组的风险求平均；干预，是在*所有人*的年龄构成上，对同样的风险求平均。戒烟者中有四分之三是年长者，而在全部吸烟者中这一比例是一半；年长者增重较少，所以戒烟者的平均值低估了戒烟的作用。@fig-zh-see-do 把两种加权方式并排展示。
+
+```{python}
+#| label: fig-zh-see-do
+#| fig-cap: "一千名吸烟者中的观察与干预。左：戒烟者、继续吸烟者和全体中年长者所占的比例。右：分别按各组自身的年龄构成（观察）和按全体的年龄构成（干预）计算的体重大幅增加风险。"
+#| fig-alt: "两幅柱状图。第一幅中，年长者在戒烟者中占 75%，在继续吸烟者中占 33%，在全体中占 50%。第二幅中，戒烟者与继续吸烟者之间的差距，在观察下为 11.7 个百分点，在干预下为 20 个百分点。"
+older_share = pd.Series({
+    "戒烟": 300 / 400, "继续吸烟": 200 / 600, "全体": 0.5})
+
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 2.9), gridspec_kw={"width_ratios": [1, 1.25]})
+ax = axes[0]
+ax.bar(older_share.index, older_share.values, color=[BLUE, ORANGE, MUTED], width=0.6)
+for i, v in enumerate(older_share.values):
+    ax.text(i, v + 0.02, f"{v:.0%}", ha="center", fontsize=9, color=INK)
+ax.set_ylim(0, 0.95); ax.set_ylabel("年长者所占比例")
+
+ax = axes[1]
+for i, (name, col) in enumerate([("seeing", seeing), ("doing", doing)]):
+    ax.bar(i - 0.18, col[1], width=0.34, color=BLUE)
+    ax.bar(i + 0.18, col[0], width=0.34, color=ORANGE)
+    ax.text(i - 0.18, col[1] + 0.012, f"{col[1]:.3f}", ha="center", fontsize=9, color=INK)
+    ax.text(i + 0.18, col[0] + 0.012, f"{col[0]:.3f}", ha="center", fontsize=9, color=INK)
+    ax.text(i, 0.47, f"差值 {col[1] - col[0]:.3f}", ha="center", fontsize=9, color=INK)
+ax.text(-0.18, 0.03, "戒烟", ha="center", color="white", fontsize=8.5)
+ax.text(0.18, 0.03, "继续", ha="center", color="white", fontsize=8.5)
+ax.set_xticks([0, 1]); ax.set_xticklabels(["观察", "干预"])
+ax.set_ylim(0, 0.53); ax.set_ylabel("体重增加超过 5 kg 的风险")
+fig.tight_layout()
+plt.show()
+```
+
+### 把干预看作对模型的修改
+
+上面的算术用的是表格。SCM 让我们可以直接实施干预。要让所有人都戒烟，就删掉说明是否戒烟如何决定的那个方程，换成一个常数。其余每个方程保持原样。
+
+```{python}
+#| label: scm
+def smokers(n, seed, do_quit=None):
+    r = np.random.default_rng(seed)
+    u_older, u_quit, u_gain = r.uniform(size=(3, n))      # 每个方程一个噪声项
+    older = (u_older < 0.5).astype(int)
+    if do_quit is None:
+        quit = (u_quit < np.where(older == 1, 0.6, 0.2)).astype(int)   # 由人们自己选择
+    else:
+        quit = np.full(n, do_quit)                                     # 由我们设定
+    gain5 = (u_gain < 0.3 - 0.2 * older + 0.2 * quit).astype(int)
+    return pd.DataFrame({"older": older, "quit": quit, "gain5": gain5})
+
+observed = smokers(200_000, seed=5)
+all_quit = smokers(200_000, seed=5, do_quit=1)
+none_quit = smokers(200_000, seed=5, do_quit=0)
+
+pd.DataFrame({
+    "seeing": observed.groupby("quit").gain5.mean(),
+    "doing": pd.Series({0: none_quit.gain5.mean(), 1: all_quit.gain5.mean()}),
+}).round(3)
+```
+
+模拟结果与手工计算在小数点后第二位上一致。代码中有两处值得再看一眼。
+
+第一，干预只改了一行。`older` 和 `gain5` 的方程没有被触动。这是一个假设，称为**模块性**（modularity）或自主性（autonomy）：每个方程描述一个独立的机制，替换其中一个不会扰动其他方程。正是这个假设让“戒烟的效应”有了意义。如果强迫人们戒烟也改变了他们的身体对戒烟的反应，就不存在一个稳定的效应可供估计。
+
+第二，三次调用使用同一个种子，因此共享同样的噪声。第 $i$ 行在三个数据集中是同一个人，年龄相同，`u_gain` 也相同，只是经历了三个不同的世界。
+
+```{python}
+#| label: scm-rows
+people = pd.DataFrame({
+    "older": observed.older, "quit": observed.quit, "gain5": observed.gain5,
+    "gain5 if made to quit": all_quit.gain5,
+    "gain5 if made to continue": none_quit.gain5,
+})
+factual = np.where(people.quit == 1, people["gain5 if made to quit"],
+                   people["gain5 if made to continue"])
+print("观察到的结果等于实际所受处理下的结果：",
+      bool((factual == people.gain5).all()))
+people.head(6)
+```
+
+最后两列就是[第 4 章](04-potential-outcomes.qmd)的潜在结果 $Y(1)$ 和 $Y(0)$。SCM 生成了它们：$Y(x)$ 是把 $X$ 的方程换成常数 $x$、其余一切（包括噪声）保持不变时 $Y$ 取的值。上面打印出来的检验就是一致性，即[第 10 章](10-target-trial.qmd)的第三个条件；在 SCM 中，它按构造成立。两种语言描述的是同样的对象，并且
+
+$$
+P(Y(x) = y) = P(y \mid do(x)).
+$$
+
+潜在结果的记号把干预附在结果上，do 记号把干预附在条件竖线上。
+
+### 权重为什么改变：图失去了一支箭头
+
+三个变量的联合分布沿着图分解，每个方程对应一个因子：
+
+$$
+P(z, x, y) = P(z)\; P(x \mid z)\; P(y \mid x, z).
+$$
+
+从外部设定 $X$，就删掉了 $X$ 的方程，也随之删掉了因子 $P(x \mid z)$。由于模块性，另外两个因子不受影响：
+
+$$
+P(z, y \mid do(x)) = P(z)\; P(y \mid x, z).
+$$
+
+对 $z$ 求和，就得到上面的干预公式。在图中，删掉 $X$ 的方程就是删掉所有指向 $X$ 的箭头，因为这些箭头列出的正是被删函数的参数。Pearl 称之为**图手术**（graph surgery）。@fig-zh-graph-surgery 展示了这一操作在三变量模型上的样子。
+
+```{python}
+#| label: fig-zh-graph-surgery
+#| fig-cap: "用两张图表示观察与干预。干预替换了戒烟的方程，从而去掉了指向它的箭头。年龄仍然影响体重增加，戒烟也仍然影响体重增加。"
+#| fig-alt: "两张因果图，节点为年长（older）、戒烟（quit）和增重超 5 kg（gain5）。左图中，年长指向戒烟和增重超 5 kg，戒烟指向增重超 5 kg。右图中，从年长到戒烟的箭头不见了，戒烟节点标注为被设定为某个值。"
+tri = {"older": (0.5, 0.6), "quit": (0, 0), "gain5": (1, 0)}
+fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.5))
+draw_dag(axes[0], tri, [("older", "quit"), ("older", "gain5"), ("quit", "gain5")],
+         styles={("older", "quit"): (ORANGE, 2.2, "-"), ("older", "gain5"): (ORANGE, 2.2, "-"),
+                 ("quit", "gain5"): (BLUE, 2.2, "-")},
+         title="观察：人们自行选择", note="$P(z)\\,P(x \\mid z)\\,P(y \\mid x, z)$")
+draw_dag(axes[1], tri, [("older", "gain5"), ("quit", "gain5")], boxed=["quit"],
+         labels={"quit": "do(戒烟 = x)\ndo(quit = x)"},
+         styles={("older", "gain5"): (MUTED, 1.2, "-"), ("quit", "gain5"): (BLUE, 2.2, "-")},
+         title="干预：戒烟被设定", note="$P(z)\\,P(y \\mid x, z)$")
+fig.tight_layout()
+plt.show()
+```
+
+在左图中，有两条路线连接 `quit` 和 `gain5`：一条是两者之间的箭头，另一条是经过 `older` 的叉。我们看到的相关，是沿两条路线流过的量之和。在右图中，叉在它的第一支箭头处被切断，连接两者的就只剩下效应了。
+
+::: {.callout-note title="直观理解"}
+把 SCM 想象成一张电子表格，其中每一列都是其他列的公式。筛选出 `quit` 为 1 的行，就是观察：产生 `quit` 的公式仍在，通过筛选的行，是那些输入恰好使它等于 1 的行。在每一行都用 1 覆盖掉这个公式，就是干预：这个单元格不再听从它的输入，下游的每一列都随之重新计算。
+:::
+
+下面的交互图对同一批模拟吸烟者分别做这两件事。
+
+::: {.interactive}
+**动手试试：筛选这一列，还是覆盖它。** 四百名吸烟者各有一个年龄；戒烟者的体重增加多 3 kg，并且体重增加随年龄下降。在“观察”下，年长的吸烟者更可能戒烟；在“干预”下，由硬币决定。在两种模式中，每个人的年龄和噪声都保持不变。先把第一个滑块移到零，比较两种模式，再把它调大。
+
+```{ojs}
+//| echo: false
+viewof sd_mode = Inputs.radio(["观察：吸烟者自行选择", "干预：由硬币决定"], {value: "观察：吸烟者自行选择", label: "是否戒烟"})
+viewof sd_a = Inputs.range([0, 3], {value: 0.9, step: 0.1, label: "年龄对戒烟的效应"})
+viewof sd_c = Inputs.range([-2, 2], {value: -1.5, step: 0.1, label: "年龄对体重增加的效应"})
+```
+
+```{ojs}
+//| echo: false
+sd_base = {
+  const r = rng(77);
+  return d3.range(400).map(() => ({age: r.normal(), u: r.uniform(), coin: r.bernoulli(0.5), e: r.normal(0, 1.2)}));
+}
+sd_people = sd_base.map(p => {
+  const quit = sd_mode.startsWith("观察") ? (p.u < 1 / (1 + Math.exp(-(-0.5 + sd_a * p.age))) ? 1 : 0) : p.coin;
+  return {age: p.age, quit, gain: 3 * quit + sd_c * p.age + p.e};
+})
+sd_m1 = mean(sd_people.filter(p => p.quit === 1).map(p => p.gain))
+sd_m0 = mean(sd_people.filter(p => p.quit === 0).map(p => p.gain))
+sd_a1 = mean(sd_people.filter(p => p.quit === 1).map(p => p.age))
+sd_a0 = mean(sd_people.filter(p => p.quit === 0).map(p => p.age))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 330, marginLeft: 46,
+  x: {domain: [-3.2, 3.2], label: "年龄（标准化）"},
+  y: {domain: [-8, 11], label: "体重增加（kg）"},
+  marks: [
+    Plot.dot(sd_people, {x: "age", y: "gain", r: 2.6, fill: d => d.quit ? BLUE : ORANGE, fillOpacity: 0.55}),
+    Plot.line([[-3.2, 3 - 3.2 * sd_c], [3.2, 3 + 3.2 * sd_c]], {stroke: BLUE, strokeWidth: 1.5, clip: true}),
+    Plot.line([[-3.2, -3.2 * sd_c], [3.2, 3.2 * sd_c]], {stroke: ORANGE, strokeWidth: 1.5, clip: true}),
+    Plot.dot([{x: sd_a1, y: sd_m1}], {x: "x", y: "y", r: 8, fill: BLUE, stroke: "currentColor", strokeWidth: 1.5}),
+    Plot.dot([{x: sd_a0, y: sd_m0}], {x: "x", y: "y", r: 8, fill: ORANGE, stroke: "currentColor", strokeWidth: 1.5}),
+    Plot.link([{x1: sd_a1, y1: sd_m1, x2: sd_a0, y2: sd_m0}], {x1: "x1", y1: "y1", x2: "x2", y2: "y2", strokeDasharray: "4 3"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>平均体重增加，戒烟者（蓝）</small><b>${sd_m1.toFixed(2)}</b></div>
+  <div><small>平均体重增加，继续吸烟者（橙）</small><b>${sd_m0.toFixed(2)}</b></div>
+  <div><small>均值之差</small><b>${(sd_m1 - sd_m0).toFixed(2)}</b></div>
+  <div><small>平均年龄：戒烟者，继续吸烟者</small><b>${sd_a1.toFixed(2)}, ${sd_a0.toFixed(2)}</b></div>
+  <div><small>真实效应</small><b>3.00</b></div>
+</div>`
+```
+
+两条细线是每一组的结构方程，在每个年龄上都相差三公斤。两个大圆点是两组的均值。在默认设置的“观察”模式下，蓝点位于橙点右侧，在自己那条线上更靠下，均值之差远低于 3。在“干预”模式下，两个点的年龄几乎相同，无论滑块怎么设，均值之差都接近 3。当第一个滑块为零时，两种模式结果一致，因为年龄不再影响戒烟，干预也就没有箭头可删。
+:::
+
+一个完整的 SCM 通常超出我们能够辩护的范围。它需要具体的函数和噪声分布，有了这些，它可以回答关于单个人的问题。图只问谁听从谁。下一节表明，这已经足以判断哪些平均效应可以从数据中算出。
+
+## 路径、d 分离与后门准则
+
+两个节点之间的一条**路径**（path），是一串互不相同的节点，其中每个节点都由一支箭头与下一个节点相连，箭头方向任意。相关沿路径传播，不管箭头指向哪边；效应则只沿箭头方向向前传播。在队列图中，`quit` 与 `gain` 之间有四条路径，`sp.dag` 把它们列了出来。
+
+```{python}
+#| label: paths
+def show_paths(graph, x, y, given=()):
+    rows = graph.path_status(x, y, conditioned=set(given))
+    return pd.DataFrame({"path": [r["arrows"] for r in rows],
+                         "type": [r["type"] for r in rows],
+                         "open": [r["open"] for r in rows]})
+
+show_paths(G, "quit", "gain")
+```
+
+有两条路径是**因果路径**（causal path）：其上每一支箭头都指离 `quit`。它们共同携带效应：沿直接箭头 2 kg，经过食欲 1 kg。有一条是**后门路径**（backdoor path）：它以一支*指向* `quit` 的箭头开头。第四条沿一支箭头离开 `quit`，然后遇到一个对撞因子。后两条都不是戒烟对任何东西的效应。
+
+### 路径何时开放
+
+一条路径由第一节的三种结构串成，每个内部节点处有一种。相关只有通过路径上的每一个节点，才能通过整条路径。给定我们作为条件的变量集合 $Z$，只要下列情况至少有一种成立，路径就被**阻断**（blocked）：
+
+1. 路径上有一个属于 $Z$ 的中介变量或共同原因；
+2. 路径上有一个对撞因子，它不在 $Z$ 中，它的后代也都不在 $Z$ 中。
+
+否则路径就是**开放的**（open）。不以任何变量为条件时，两条因果路径和后门路径是开放的，经过 `clinic` 的路径被它的对撞因子阻断，如最后一列所示。现在以 `clinic` 为条件。
+
+```{python}
+#| label: paths-clinic
+show_paths(G, "quit", "gain", given=["clinic"])
+```
+
+第四条路径打开了。如果只以 `age` 为条件，被关闭的则会是第三条路径。
+
+如果给定 $Z$ 时两个节点之间的每条路径都被阻断，就说这两个节点被 $Z$ **d 分离**（d-separated），其中的“d”代表“有向”（directional）。只要有一条路径开放，它们就是 d 连通的（d-connected）。关心这一点的理由是 Verma 和 Pearl 的一个定理：无论函数是什么、噪声分布是什么，只要两个变量在一个 SCM 的图中被 $Z$ d 分离，它们在该 SCM 生成的数据中就在给定 $Z$ 时相互独立。一张图是一台机器，用来列出必然成立的独立关系。
+
+```{python}
+#| label: dsep
+print("advice 与 gain，不加条件：          ", G.d_separated("advice", "gain"))
+print("advice 与 gain，给定 quit：         ", G.d_separated("advice", "gain", {"quit"}))
+print("advice 与 gain，给定 quit 和 age：  ", G.d_separated("advice", "gain", {"quit", "age"}))
+```
+
+`advice` 经由 `quit` 到达 `gain`，所以不固定任何变量时两者是连通的。固定 `quit` 阻断了这些路径，却打开了另一条。`quit` 是路径 `advice -> quit <- age -> gain` 上的对撞因子：在全都戒了烟的人中，没有得到医生建议的人年龄更大（这就是解释消除），而年长者增重较少。再固定 `age`，这条路径也被关闭。
+
+### 用数据检验图
+
+既然 d 分离蕴含独立，就可以用数据来对质一张图。`implied_independencies` 对每一对之间没有箭头的节点，列出能把它们分离的最小集合。`test_implications` 对每一条估计偏相关，并检验它是否为零。
+
+```{python}
+#| label: implications
+implied = G.implied_independencies()
+print(len(implied), "条隐含的独立关系；前四条：")
+for x, y, given in implied[:4]:
+    print(f"   {x} 与 {y} 独立" + (f"，给定 {sorted(given)}" if given else ""))
+
+tests = G.test_implications(cohort)
+tests.sort_values("partial_corr", key=abs, ascending=False).head(4).round(4)
+```
+
+十三个偏相关中最大的一个，绝对值也不到 0.02。在 20,000 个观测下，其中一个的 p 值略低于 0.05，这大约正是对十三个真实假设做检验时会出现的情况；而校正了检验次数的 `p_holm` 列，离显著还差得很远。数据与这张图相容。
+
+@fig-zh-dsep 更进一步。对每一对变量，以及由其余变量中至多两个组成的每个条件集，它一方面问图这对变量是否被 d 分离，一方面问数据它们的偏相关是多少。
+
+```{python}
+#| label: fig-zh-dsep
+#| fig-cap: "这张图对模拟队列所做的每一个陈述，条件集至多包含两个变量。当图说 d 分离时，数据中的偏相关在抽样噪声范围内为零。当图说 d 连通时，偏相关通常远离零，但并非总是如此。"
+#| fig-alt: "一幅有两行的条带图。在标为 d 分离的一行中，所有点紧密聚集在零处。在标为 d 连通的一行中，点从约 −0.7 分布到 0.75，其中有少数接近零。"
+names = list(cohort.columns)
+rows = []
+for x, y in combinations(names, 2):
+    rest = [v for v in names if v not in (x, y)]
+    for k in range(3):
+        for given in combinations(rest, k):
+            rows.append({"x": x, "y": y, "given": ", ".join(given),
+                         "separated": G.d_separated(x, y, set(given)),
+                         "r": partial_corr(cohort, x, y, given)})
+statements = pd.DataFrame(rows)
+
+jitter = np.random.default_rng(1).uniform(-0.28, 0.28, len(statements))
+fig, ax = plt.subplots(figsize=(7.2, 2.6))
+for row, (flag, colour) in enumerate([(False, ORANGE), (True, BLUE)]):
+    s = statements[statements.separated == flag]
+    ax.scatter(s.r, row + jitter[s.index], s=11, color=colour, alpha=0.6, linewidths=0)
+ax.axvline(0, color=INK, lw=0.8, ls=":")
+ax.set_yticks([0, 1])
+ax.set_yticklabels(["d 连通", "d 分离"])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.6, 1.6)
+ax.set_xlabel("队列中的偏相关")
+fig.tight_layout()
+plt.show()
+
+print(statements.groupby("separated").r.agg(["size", lambda r: r.abs().max(), lambda r: r.abs().min()])
+      .set_axis(["statements", "largest |r|", "smallest |r|"], axis=1).round(3))
+```
+
+上面一行是定理在起作用：当图说分离时，数据中什么也没有。下面一行需要更仔细地看。这个定理只在一个方向上成立：图中的分离迫使数据中独立，但图中的连通并不迫使数据中相关。有几个橙色点离零很近：
+
+```{python}
+#| label: near-zero
+(statements[~statements.separated].assign(abs_r=lambda s: s.r.abs())
+ .sort_values("abs_r").head(4)[["x", "y", "given", "r"]].round(3))
+```
+
+这些变量对由开放路径相连，只是各条路径的贡献恰好相互抵消。假定这种情况从不发生，即每一个 d 连通都表现为相关，这一假设称为**忠实性**（faithfulness）。调整不需要它，从数据中学习一张图则需要它；讲因果发现的那一节会回到这些点。
+
+这类检验能否定一张图，却不能证实一张图。假设医生的建议附带一张饮食单，于是建议会直接降低体重增加，而我们的图中没有这支箭头。
+
+```{python}
+#| label: implications-fail
+other_world = world(20_000, seed=11, advice_on_gain=-0.8)
+failed = G.test_implications(other_world)
+failed[failed.p_holm < 0.05].round(4)
+```
+
+十三条隐含关系中有两条不成立，都涉及 `advice`，于是这张图被否定。通过检验的意义则要小得多：它只说明数据没有与我们省略掉的箭头相矛盾。一张没有缺失箭头的图能通过所有检验，因为它什么也没有蕴含，而它的每一个箭头方向都可能是错的。
+
+### 后门准则
+
+我们想要的是 `quit` 对 `gain` 的效应，它沿因果路径传播。数据中的相关则沿每一条开放路径传播。办法是选择一个集合 $Z$，阻断非因果路径，同时不触动因果路径。Pearl 的**后门准则**（backdoor criterion）说明一个集合何时能做到这一点。对于 $X$ 对 $Y$ 的效应，$Z$ 满足后门准则，如果
+
+1. $Z$ 中没有变量是 $X$ 的后代，并且
+2. $Z$ 阻断了从 $X$ 到 $Y$ 的每一条后门路径。
+
+每个条件都有它的理由。后门路径是 $X$ 与 $Y$ 通过 $X$ 的原因而产生关联的途径，所以必须全部关闭：这是第二个条件，它就是[第 10 章](10-target-trial.qmd)中的混杂，只不过被表述为一张图的性质。第一个条件保护其他一切。$X$ 的后代要么位于某条因果路径上，以它为条件会阻断一部分效应；要么位于因果路径的下游，可能是一个对撞因子，或者是某个中介变量带噪声的副本。不受处理影响的变量，这两类破坏都造成不了。
+
+当 $Z$ 满足这个准则时，效应由上一节的干预公式给出，只是把年龄换成 $Z$：
+
+$$
+P(y \mid do(x)) = \sum_z P(y \mid x, z)\, P(z).
+$$
+
+用话说出来就是：在 $Z$ 的每个水平内，比较处理组与未处理组；然后按 $Z$ 在整个总体中的分布，对这些比较求平均。这就是**后门调整**（backdoor adjustment）公式，也称为标准化或 g 公式（g-formula）；[第 14 章](../chapters/14-outcome-regression.qmd)讲的就是如何计算它。用潜在结果的语言说，这个准则给出了条件可交换性 $Y(x) \perp X \mid Z$。正值性仍然是需要的，因为公式对每个 $z$ 都要用到 $P(y \mid x, z)$，而正值性在图中看不出来。
+
+在这个队列中，后门准则挑出了一个最小集合。
+
+```{python}
+#| label: adjustment-sets
+def as_lists(sets):
+    return [sorted(s) for s in sets]
+
+print("最小调整集：", as_lists(G.adjustment_sets("quit", "gain")))
+print("全部调整集：", as_lists(G.adjustment_sets("quit", "gain", minimal=False)))
+```
+
+仅 `age` 一个变量就够了。加上 `advice` 或 `diet` 也是允许的，因为两者都不是 `quit` 的后代，也都不会打开任何路径。`appetite` 和 `clinic` 不出现在任何有效集合中，它们违反了第一个条件。
+
+### 正确的集合能找回效应，错误的不能
+
+这个队列是线性的，所以对一个集合进行调整，就是把 `gain` 对 `quit` 和集合中的变量做回归。我们对八个集合各跑一次。真实值是 3。
+
+```{python}
+#| label: adjust
+def adjusted(data, controls):
+    formula = "gain ~ quit" + "".join(f" + {c}" for c in controls)
+    with sp.silence("specification_search"):          # 有意尝试多个集合
+        fit = sp.regress(formula, data, robust="hc1")
+    return fit.params["quit"], fit.std_errors["quit"]
+
+valid_sets = [frozenset(s) for s in G.adjustment_sets("quit", "gain", minimal=False)]
+sets = [(), ("age",), ("age", "advice"), ("age", "diet"), ("age", "appetite"),
+        ("age", "clinic"), ("age", "appetite", "clinic"), ("appetite", "clinic")]
+table = pd.DataFrame([{
+    "adjusting for": ", ".join(s) or "无",
+    "backdoor criterion": frozenset(s) in valid_sets,
+    "estimate": adjusted(cohort, s)[0], "se": adjusted(cohort, s)[1],
+} for s in sets])
+table.round(3)
+```
+
+当同一个结果在一次会话中被要求做很多种设定时，`sp.regress` 会发出警告，理由见[第 31 章](../chapters/31-forking-paths.qmd)。这里的搜索正是要点所在，所以用 `sp.silence` 压下了这个警告。
+
+```{python}
+#| label: fig-zh-adjustment-sets
+#| fig-cap: "八个调整集下戒烟的系数及其 95% 区间。满足后门准则的三个集合标为蓝色，都落在真实效应上。其余的估计得很精确，却是错的。"
+#| fig-alt: "一幅点图，八个估计值与位于 3 的竖线对照。三个蓝色估计值落在竖线上。五个橙色估计值位于约 −0.2 到 2 之间，远离竖线，其区间几乎不比圆点宽。"
+fig, ax = plt.subplots(figsize=(7.2, 3.3))
+for y, row in enumerate(table.iloc[::-1].itertuples()):
+    colour = BLUE if row._2 else ORANGE
+    ax.plot([row.estimate - 1.96 * row.se, row.estimate + 1.96 * row.se], [y, y], color=colour, lw=2)
+    ax.scatter(row.estimate, y, color=colour, s=40, zorder=3)
+    ax.text(row.estimate + 0.09, y, f"{row.estimate:.2f}", va="center", fontsize=8.5, color=INK)
+ax.axvline(3, color=INK, lw=0.9, ls=":")
+ax.text(3.03, len(table) - 0.45, "真实效应", fontsize=8.5, color=INK)
+ax.axvline(2, color=MUTED, lw=0.7, ls=":")
+ax.text(1.97, len(table) - 0.45, "直接效应", fontsize=8.5, color=MUTED, ha="right")
+ax.set_yticks(range(len(table)))
+ax.set_yticklabels(table["adjusting for"].iloc[::-1])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.6, len(table) - 0.1)
+ax.set_xlim(-0.6, 3.6)
+ax.set_xlabel("戒烟对体重增加的效应估计值（kg）")
+fig.tight_layout()
+plt.show()
+```
+
+从上往下读 @fig-zh-adjustment-sets。
+
+- **不调整任何变量。** 经过 `age` 的后门路径是开放的。估计值为 1.9，即粗略差值。
+- **`age`。** 后门路径被关闭，其他一切都没有被扰动。估计值为 3.0。
+- **`age` 和 `advice`。** 仍是 3.0，标准误略大。`advice` 只通过处理影响结果，固定它会去掉 `quit` 中有用的变异，却换不来任何东西。[第 20 章](../chapters/20-instrumental-variables.qmd)会把这类变量派上别的用场。
+- **`age` 和 `diet`。** 仍是 3.0，标准误更小。`diet` 只是结果的原因，吸收掉它的变异能让估计更精确，就像[第 6 章](06-regression-in-experiments.qmd)中协变量所起的作用。
+- **`age` 和 `appetite`。** 估计值为 2.0。固定中介变量阻断了经过它的因果路径，剩下的是直接箭头。这是另一个问题的正确答案，也就是[第 28 章](../chapters/28-mediation.qmd)要讨论的问题；而它在这里之所以正确，只是因为没有未测量的因素同时影响食欲和体重增加。
+- **`age` 和 `clinic`。** 估计值为 1.7。对撞路径是开放的。在去减重门诊次数相同的人中，戒烟者达到这个次数所需的体重增加比继续吸烟者少。
+- **`age`、`appetite` 和 `clinic`。** 估计值为 1.2，两种错误同时犯了。
+- **`appetite` 和 `clinic`，不含 `age`。** 估计值为 $-0.2$。后门路径开放，一条因果路径被阻断，对撞路径开放，于是戒烟看上去反而减轻了体重。
+
+错误的估计值看上去没有一个是错的，每个区间都很窄。`appetite` 和 `clinic` 都能预测 `gain`，而这通常正是一个变量被加进回归的理由。一个变量能否进入调整集，取决于它在图中的位置；它对结果的预测能力如何，不是判断标准。
+
+```{python}
+#| label: picker-data
+#| echo: false
+pick_vars = ["age", "advice", "diet", "appetite", "clinic"]
+picker = {}
+for k in range(len(pick_vars) + 1):
+    for s in combinations(pick_vars, k):
+        est, se = adjusted(cohort, s)
+        picker[",".join(s)] = {
+            "est": float(est), "se": float(se), "valid": frozenset(s) in valid_sets,
+            "paths": [{"arrows": p["arrows"], "type": p["type"], "open": bool(p["open"])}
+                      for p in G.path_status("quit", "gain", conditioned=set(s))]}
+ojs_define(pick_data=picker, pick_vars=pick_vars)
+```
+
+::: {.interactive}
+**动手试试：选择调整集。** 在这个 20,000 人的队列中勾选要调整的变量。表格按 `sp.dag` 的报告，列出 `quit` 与 `gain` 之间的四条路径以及每条是否开放；图中显示回归估计值。找出给出 3 的集合，再找一个关闭了后门路径却仍然偏离真实值的集合。
+
+```{ojs}
+//| echo: false
+viewof pick_set = Inputs.checkbox(pick_vars, {value: [], label: "调整变量"})
+```
+
+```{ojs}
+//| echo: false
+pick_now = pick_data[pick_vars.filter(v => pick_set.includes(v)).join(",")]
+```
+
+```{ojs}
+//| echo: false
+html`<table class="table table-sm" style="max-width: 34em;">
+  <thead><tr><th>路径</th><th>类型</th><th>状态</th></tr></thead>
+  <tbody>${pick_now.paths.map(p => html`<tr>
+    <td><code>${p.arrows}</code></td><td>${({causal: "因果", backdoor: "后门", noncausal: "非因果"})[p.type] ?? p.type}</td>
+    <td style="color: ${p.open === (p.type === "causal") ? BLUE : ORANGE}; font-weight: 600;">${p.open ? "开放" : "阻断"}</td>
+  </tr>`)}</tbody>
+</table>`
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 110, marginLeft: 20, marginBottom: 36,
+  x: {domain: [-1, 3.6], label: "戒烟的效应估计值（kg）"},
+  y: {axis: null, domain: [-1, 1]},
+  marks: [
+    Plot.ruleX([3], {strokeDasharray: "3 3"}),
+    Plot.text([{x: 3, y: 0.8}], {x: "x", y: "y", text: () => "真实效应", dx: 6, textAnchor: "start"}),
+    Plot.link([pick_now], {x1: d => d.est - 1.96 * d.se, x2: d => d.est + 1.96 * d.se, y1: 0, y2: 0,
+      stroke: pick_now.valid ? BLUE : ORANGE, strokeWidth: 3}),
+    Plot.dot([pick_now], {x: "est", y: 0, r: 7, fill: pick_now.valid ? BLUE : ORANGE})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>估计值</small><b>${pick_now.est.toFixed(2)}</b></div>
+  <div><small>标准误</small><b>${pick_now.se.toFixed(3)}</b></div>
+  <div><small>满足后门准则</small><b>${pick_now.valid ? "是" : "否"}</b></div>
+</div>`
+```
+
+状态符合我们的期望（因果路径开放、其余路径阻断）时显示为蓝色，否则显示为橙色。只有四个状态全为蓝色的集合才能给出总效应。
+:::
+
+## 随机分配对图做了什么：删除指向处理的箭头
+
+干预会删除指向它所设定变量的箭头。随机实验就是在真实的人身上实施的干预：一枚硬币设定 `quit`，而这枚硬币在研究的变量中没有父节点。`G.do` 返回手术之后的图。
+
+```{python}
+#| label: do-graph
+G_rct = G.do("quit")
+print("被删除的箭头：", sorted(set(G.edges) - set(G_rct.edges)))
+print("随机分配后的调整集：", as_lists(G_rct.adjustment_sets("quit", "gain")))
+show_paths(G_rct, "quit", "gain")
+```
+
+指向 `quit` 的两支箭头都不见了。后门路径也一条不剩，因为后门路径必须以一支指向处理的箭头开头，而现在这样的箭头一支也没有。空集满足后门准则，所以均值之差就是效应。这一行概括了[第 5 章](05-randomized-experiments.qmd)：硬币使处理组和未处理组可交换，无需以任何变量为条件，无论这些变量测量与否。一个未测量的戒烟原因，也会和 `age`、`advice` 一起失去它的箭头。
+
+@fig-zh-randomized-graph 画出了这两张图，模拟也证实了这种解读。`world(randomize=True)` 把 `quit` 的方程换成一枚硬币，其余每一行保持不变。
+
+```{python}
+#| label: fig-zh-randomized-graph
+#| fig-cap: "随机分配前后的队列图。硬币去掉了指向戒烟的两支箭头，后门路径也随之消失。从戒烟出发的箭头（包括指向对撞因子的那一支）没有受到影响。"
+#| fig-alt: "七节点队列图的两个副本。第一个中，从戒烟（quit）经年龄（age）回到体重增加（gain）的路径以橙色高亮。第二个中，从年龄和医生建议（advice）指向戒烟的箭头不见了，一个硬币（coin）节点指向戒烟。"
+fig, axes = plt.subplots(1, 2, figsize=(8.4, 3.5))
+effect = {e: (BLUE, 2.2, "-") for e in [("quit", "gain"), ("quit", "appetite"), ("appetite", "gain")]}
+draw_dag(axes[0], POS, EDGES, title="吸烟者自行选择", fontsize=8.5,
+         styles={**effect, ("age", "quit"): (ORANGE, 2.2, "-"), ("age", "gain"): (ORANGE, 2.2, "-")})
+pos_rct = {**POS, "coin": (-0.1, 0.05)}
+draw_dag(axes[1], pos_rct, sorted(G_rct.edges) + [("coin", "quit")], title="由硬币决定",
+         fontsize=8.5, styles=effect)
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: randomized
+trial = world(20_000, seed=12, randomize=True)
+pd.Series({
+    "difference in means": adjusted(trial, ())[0],
+    "adjusting for age": adjusted(trial, ("age",))[0],
+    "adjusting for clinic": adjusted(trial, ("clinic",))[0],
+}).round(2).to_frame("estimate in the randomized cohort")
+```
+
+均值之差在抽样误差范围内等于 3，对 `age` 进行调整只改变了精度。第三行是一个警告。随机分配删除的是*指向*处理的箭头，对从处理出发的箭头毫无作用。`clinic` 仍然是 `quit` 和 `gain` 的共同结果，以它为条件会使随机比较产生偏差，就像在观察比较中一样。[第 8 章](08-broken-experiments.qmd)中有害的样本流失正是这种结构。当留在研究中取决于所在的组别以及驱动结果的因素时，“留下”就是一个对撞因子，而只分析留下的人，就是以它为条件。
+
+### 加权在数据上做同样的手术
+
+没有抛硬币时，从 `age` 到 `quit` 的箭头就存在于数据中。调整把这支箭头留在原处，通过在年龄的各个水平内进行比较来绕开它。[第 10 章](10-target-trial.qmd)用过的逆概率加权（inverse probability weighting）则把它去掉。上一节的分解说明了其中的道理。观察有因子 $P(x \mid z)$，干预没有；所以把每个人的贡献除以 $P(x \mid z)$，即在给定其协变量时，他实际接受的那种处理的概率，就把前者变成了后者。加权后的数据表现得就像来自 @fig-zh-randomized-graph 右边那张图。
+
+```{python}
+#| label: weights
+ps = sp.propensity_score(cohort, treatment="quit", covariates=["age", "advice"])
+w = sp.ps_weights(ps, cohort.quit, estimand="ATE", stabilize=True)
+
+def wmean(x, weights):
+    return float(np.average(x, weights=weights))
+
+q, c = cohort.quit == 1, cohort.quit == 0
+pd.DataFrame({
+    "unweighted": {"mean age, quitters": cohort.age[q].mean(),
+                   "mean age, continuing": cohort.age[c].mean(),
+                   "share advised, quitters": cohort.advice[q].mean(),
+                   "share advised, continuing": cohort.advice[c].mean(),
+                   "difference in mean gain": cohort.gain[q].mean() - cohort.gain[c].mean()},
+    "weighted": {"mean age, quitters": wmean(cohort.age[q], w[q]),
+                 "mean age, continuing": wmean(cohort.age[c], w[c]),
+                 "share advised, quitters": wmean(cohort.advice[q], w[q]),
+                 "share advised, continuing": wmean(cohort.advice[c], w[c]),
+                 "difference in mean gain": wmean(cohort.gain[q], w[q]) - wmean(cohort.gain[c], w[c])},
+}).round(3)
+```
+
+```{python}
+#| label: fig-zh-weighting-surgery
+#| fig-cap: "队列中戒烟者与继续吸烟者的年龄分布，分别为按所受处理的逆概率加权之前和之后。在加权后的数据中，年龄不再能预测戒烟：那支箭头已被去掉。"
+#| fig-alt: "两幅叠加的年龄直方图。在未加权的一幅中，戒烟者的直方图相对继续吸烟者的向右移。在加权后的一幅中，两个直方图重合。"
+bins = np.linspace(-3.5, 3.5, 36)
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 2.8), sharey=True)
+for ax, weights, title in [(axes[0], pd.Series(1.0, index=cohort.index), "未加权"),
+                           (axes[1], w, "加权后")]:
+    for mask, colour, name in [(q, BLUE, "quit"), (c, ORANGE, "continued")]:
+        ax.hist(cohort.age[mask], bins=bins, weights=weights[mask] / weights[mask].sum(),
+                histtype="stepfilled", color=colour, alpha=0.35, edgecolor=colour, linewidth=1.4)
+    ax.set_title(title, fontsize=10, loc="left", color=INK)
+    ax.set_xlabel("年龄（标准化）")
+axes[0].set_ylabel("组内占比")
+axes[0].text(1.25, 0.075, "戒烟", color=BLUE, fontsize=9)
+axes[0].text(-3.3, 0.075, "继续吸烟", color=ORANGE, fontsize=9)
+fig.tight_layout()
+plt.show()
+```
+
+加权之前，戒烟者年龄更大，得到医生建议的也更多。加权之后，两组的平均年龄相同，得到建议的比例也相同；@fig-zh-weighting-surgery 显示，整个年龄分布都重合了。加权后的均值之差为 3.0。这里的倾向得分模型包含了 `quit` 的两个父节点，从而删除了两支箭头。只有 `age` 位于后门路径上，所以只含 `age` 的模型也能找回效应。[第 15 章](../chapters/15-propensity-score.qmd)展开讨论这一方法。加权与调整使用同一张图和同一组变量，区别在于它们对分布中的哪一个因子建模。
+
+## 用 sp.dag 寻找调整集
+
+在队列中，我们知道真实的图。对 NHEFS，我们必须提出一张图。为了让图保持清晰可读，我们只保留[第 10 章](10-target-trial.qmd)九个基线协变量中的五个，并写下我们对 1971 年吸烟者的看法。
+
+```{python}
+#| label: nhefs-dag
+nhefs = sp.load_dataset("nhefs")
+nh = nhefs[nhefs.wt82_71.notna()].copy()
+
+covs = ["sex", "age", "smokeyrs", "smokeintensity", "wt71"]
+among_covariates = ["age -> smokeyrs", "smokeyrs -> smokeintensity",
+                    "sex -> smokeintensity", "sex -> wt71", "age -> wt71"]
+spec = "; ".join(among_covariates
+                 + [f"{v} -> qsmk" for v in covs] + [f"{v} -> wt82_71" for v in covs]
+                 + ["qsmk -> wt82_71"])
+N = sp.dag(spec)
+print("调整集：", as_lists(N.adjustment_sets("qsmk", "wt82_71")))
+```
+
+```{python}
+#| label: fig-zh-nhefs-dag
+#| fig-cap: "为 NHEFS 问题提出的一张图。五个基线协变量中的每一个都可能同时影响戒烟和体重变化（灰色）。橙色箭头是我们关于协变量之间如何相互影响的假设。"
+#| fig-alt: "一张因果图。上方一排五个协变量：性别（sex）、年龄（age）、烟龄（smokeyrs）、吸烟强度（smokeintensity）和 1971 年体重（wt71），每一个都指向下方的戒烟（qsmk）和体重变化（wt82_71）。五支橙色箭头把协变量彼此相连。一支蓝色箭头从戒烟指向体重变化。"
+pos_n = {"sex": (0.0, 1.0), "age": (0.55, 1.0), "smokeyrs": (1.1, 1.0),
+         "smokeintensity": (1.75, 1.0), "wt71": (2.4, 1.0),
+         "qsmk": (0.55, 0.0), "wt82_71": (1.85, 0.0)}
+styles_n = {tuple(e.split(" -> ")): (ORANGE, 1.6, "-") for e in among_covariates}
+styles_n[("qsmk", "wt82_71")] = (BLUE, 2.4, "-")
+fig, ax = plt.subplots(figsize=(7.6, 4.0))
+draw_dag(ax, pos_n, sorted(N.edges), styles=styles_n, height=0.2, pad=0.3,
+         bend={("sex", "smokeintensity"): -0.22, ("sex", "wt71"): -0.27, ("age", "wt71"): -0.2})
+ax.set_ylim(top=1.75)                      # 为弯曲的箭头留出空间
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-nhefs-dag 就是这张图。调整集只有一个，即全部五个协变量，因为每一个都有箭头同时指向 `qsmk` 和 `wt82_71`。估计如下。
+
+```{python}
+#| label: nhefs-estimate
+fit = sp.regress("wt82_71 ~ qsmk + " + " + ".join(covs), nh, robust="hc1")
+lo, hi = fit.conf_int().loc["qsmk"]
+print(f"戒烟的效应：{fit.params['qsmk']:.2f} kg，95% 区间 {lo:.2f} 至 {hi:.2f}")
+```
+
+在线性回归中对五个协变量进行调整，得到 3.3 kg。[第 10 章](10-target-trial.qmd)的加权分析使用九个协变量及其平方项，得到 3.4。两者立足于同一类图；只有当那张图正确时，这个估计值才是一个效应。
+
+### 解读摘要
+
+`summary` 打印出每一条路径、各个调整集以及每个变量的角色。这张图有 46 条路径，所以我们只展示输出的末尾部分。
+
+```{python}
+#| label: nhefs-summary
+text = N.summary("qsmk", "wt82_71").splitlines()
+print(text[3])
+print("\n".join(text[text.index("Backdoor adjustment sets: 1 found"):]))
+```
+
+这段输出中有一部分可能误导读者。它把 `smokeintensity` 和 `wt71` 列在“Bad controls (do NOT condition on)”（坏控制变量，不要以之为条件）之下，而唯一有效的调整集却同时包含这两个变量。这两个陈述针对的是不同的路径。`wt71` 是路径 `qsmk <- age -> wt71 <- sex -> wt82_71` 上的对撞因子，以它为条件会打开这条路径。它同时又是路径 `qsmk <- wt71 -> wt82_71` 上的共同原因，而这条路径必须关闭。调整集还包含 `age` 和 `sex`，它们阻断了被 `wt71` 打开的那条路径。这条警告就每个变量单独而言是对的，作为操作指令却是错的。应当照着做的是调整集那一行。`classify_variable` 显示了这两种角色：
+
+```{python}
+#| label: nhefs-roles
+print(sorted(N.classify_variable("wt71", "qsmk", "wt82_71")))
+```
+
+### 这张图经得起数据检验吗？
+
+指向处理和结果的十支箭头不蕴含任何可检验的东西，因为没有省略任何箭头。五支橙色箭头让五对协变量没有相连，这些才是声称。
+
+```{python}
+#| label: nhefs-test
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    nh_tests = N.test_implications(nh)
+nh_tests[["x", "y", "given", "partial_corr", "p_holm"]].round(4)
+```
+
+六条隐含的独立关系中，有三条在校正后被拒绝：`sex` 与 `smokeyrs` 不独立；给定 `smokeyrs` 时，`age` 与 `smokeintensity` 不独立；给定 `age` 时，`smokeyrs` 与 `wt71` 不独立。这张图在协变量之间的关系上是错的。我们加上这三支箭头。
+
+```{python}
+#| label: nhefs-revised
+N2 = sp.dag(spec + "; sex -> smokeyrs; age -> smokeintensity; smokeyrs -> wt71")
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    revised = N2.test_implications(nh)
+print(revised[["x", "y", "given", "partial_corr", "p_holm"]].round(4).to_string(index=False))
+print("调整集：", as_lists(N2.adjustment_sets("qsmk", "wt82_71")))
+```
+
+修订后的图对协变量做出两个声称。一个轻松通过。另一个说 `age` 与 `sex` 独立，处于临界状态：相关系数为 $-0.06$，作为六个检验之一时校正后的 p 值为 0.07，作为两个检验之一时为 0.05。这两个变量谁也不可能导致谁，所以如果这种相关是真实的，它就来自人们如何进入一个吸烟者样本，而这是[第 12 章](12-bias.qmd)的主题。我们不去管它。在任何一张图下，调整集都是同样的五个变量，所以估计值不变。这是此类练习的通常结局，它表明了检验所能触及的范围。在全部都被调整的协变量之间，箭头如何并不影响效应。真正要紧的箭头是检验看不到的那些：从一个我们没有测量的变量出发的箭头。
+
+### 一个没有人测量的原因
+
+假设一些吸烟者在 1970 年代经历过一次健康警报，比如一项诊断，它使他们戒了烟，也改变了他们的体重。NHEFS 没有记录这一点。我们把它作为一个潜在节点加进去。
+
+```{python}
+#| label: nhefs-latent
+N3 = sp.dag(spec + "; scare -> qsmk; scare -> wt82_71", latent=["scare"])
+print("调整集：", as_lists(N3.adjustment_sets("qsmk", "wt82_71")))
+
+result = sp.identify(N3, treatment="qsmk", outcome="wt82_71")
+print("可识别：", result.identifiable)
+print(result.explanation)
+```
+
+不存在调整集。`sp.identify` 比后门准则走得更远。它运行 Shpitser 和 Pearl（2006）的 ID 算法；对任何含潜变量的图，该算法判断效应能否写成观测变量分布的某个函数，无论是通过调整还是通过其他任何公式。这里不能。它报告的结构是：处理与结果共享一个未测量的原因，同时一方影响另一方。这是效应不可识别的最简单的图。任何估计量、任何样本量都无法弥补这一点。剩下的选择是：测量这个变量；寻找一个不需要它的设计，如第五部分所做的那样；或者追问它要多强才会改变结论，如[第 19 章](../chapters/19-sensitivity.qmd)所做的那样。
+
+未测量的混杂并不总是意味着无计可施。`sp.dag_examples` 列出了九张教科书中的图，其中有一张不需要任何后门集合也能识别效应。
+
+```{python}
+#| label: frontdoor
+print(sp.dag_examples())
+F = sp.dag_example("frontdoor")
+print(sorted(F.edges), "| 潜变量：", sorted(F.latent_nodes))
+print("后门调整集：", as_lists(F.adjustment_sets("X", "Y")),
+      "| 前门调整集：", as_lists(F.frontdoor_sets("X", "Y")))
+print("估计目标：", sp.identify(F, "X", "Y").estimand)
+```
+
+在**前门**（frontdoor）图中，一个未测量的变量影响 $X$ 和 $Y$，而 $X$ 只通过一个中介变量 $M$ 影响 $Y$，这个未测量的变量又不触及 $M$。$X$ 对 $M$ 的效应没有混杂。$M$ 对 $Y$ 的效应只通过 $X$ 受到混杂，而 $X$ 是测量了的。估计目标把这两段串联起来。一项真实效应为 $0.8 \times 0.5 = 0.4$ 的模拟检验了这一点。对线性模型，这个公式简化为两个回归系数的乘积。
+
+```{python}
+#| label: frontdoor-sim
+r = np.random.default_rng(21)
+u = r.normal(size=50_000)                          # 从不被观测到
+fd = pd.DataFrame({"X": u + r.normal(size=50_000)})
+fd["M"] = 0.8 * fd.X + r.normal(size=50_000)
+fd["Y"] = 0.5 * fd.M + 1.5 * u + r.normal(size=50_000)
+
+x_to_m = sp.regress("M ~ X", fd).params["X"]
+m_to_y = sp.regress("Y ~ M + X", fd).params["M"]
+print(f"Y 对 X 的回归：     {sp.regress('Y ~ X', fd).params['X']:.3f}")
+print(f"前门公式：{x_to_m:.3f} × {m_to_y:.3f} = {x_to_m * m_to_y:.3f}")
+```
+
+$Y$ 对 $X$ 的回归给出 1.15，接近真实值的三倍。前门乘积给出 0.395，而自始至终没有看到混杂因素。
+
+在应用研究中，前门准则（frontdoor criterion）很少能满足，因为它需要一个承载全部效应、又不受混杂因素影响的中介变量。把它放在这里，是为了说明识别是整张图的性质，而“对混杂因素进行调整”只是多种策略中的一种。`G.recommend_estimator` 和 `G.instrumental_variables` 从一张图中读出其他策略。
+
+Stata 没有处理因果图的命令。Stata 用户在 DAGitty（Textor 等，2016）中绘制和查询因果图，DAGitty 是一个浏览器工具，另有一个 R 包；然后手工把调整集带回 `regress` 或 `teffects`。根据文档，`adjustment_sets` 和 `implied_independencies` 方法返回的列表与 DAGitty 中同名函数返回的相同。
+
+## 单一世界干预图：把因果图和潜在结果放在一起
+
+后门准则是针对 DAG 表述的，而它应当给出的条件 $Y(x) \perp X \mid Z$ 却关乎一个潜在结果。DAG 中没有哪个节点叫 $Y(x)$。DAG 显示的是现实世界中的变量，而 $Y(x)$ 属于 $X$ 被设定之后的那个世界。Richardson 和 Robins（2013）的**单一世界干预图**（single-world intervention graph，SWIG）画出了那个世界，于是可交换性就可以用 d 分离从图上读出来。
+
+由一张 DAG 构造 SWIG 分两步。
+
+1. **拆分处理节点。** 一半保留原来指入的箭头，它是这个人原本会选择的处理 $X$，是一个随机变量。另一半保留原来指出的箭头，它是我们设定的值 $x$，是一个常数。两半之间没有箭头相连。
+2. **为后代重新标注。** 固定的那一半下游的每个变量，现在都是 $x$ 下的潜在结果：$Y$ 变为 $Y(x)$，中介变量 $M$ 变为 $M(x)$。
+
+```{python}
+#| label: swig
+S = sp.swig(G, {"quit": "q"})
+print(S.ascii())
+```
+
+`sp.swig` 把自然的一半写作 `quit`，把固定的一半写作 `quit(q)`。它给其他每个节点都标上干预，包括 `age`、`advice` 和 `diet`，尽管它们并不是 `quit` 的后代。对这些节点而言，这个标注无害：戒烟不影响年龄，所以 `age(quit=q)` 就是 `age`；通常的约定是省略这个标注，@fig-zh-swig 也是这样做的。
+
+```{python}
+#| label: fig-zh-swig
+#| fig-cap: "在把戒烟设定为 q 的干预下，队列的单一世界干预图。处理节点被拆分：自然取值保留指入的箭头，固定取值保留指出的箭头。q 下游的一切都是潜在结果。"
+#| fig-alt: "一张因果图，其中戒烟（quit）节点被两个相邻的节点取代。年龄（age）和医生建议（advice）指向左边那个标为 quit 的节点。右边那个标为 q、画成方框的节点指向 appetite(q)、gain(q) 和 clinic(q)。年龄和饮食（diet）指向 gain(q)。"
+pos_s = {"advice": (-0.3, 1.3), "age": (0.62, 1.3), "diet": (1.3, 1.3),
+         "quit": (-0.14, 0.5), "q": (0.16, 0.5), "appetite": (0.62, 0.82),
+         "gain": (1.25, 0.5), "clinic": (0.62, 0.05)}
+swig_edges = [("advice", "quit"), ("age", "quit"), ("age", "gain"), ("diet", "gain"),
+              ("q", "appetite"), ("q", "gain"), ("q", "clinic"),
+              ("appetite", "gain"), ("gain", "clinic")]
+fig, ax = plt.subplots(figsize=(6.6, 3.6))
+draw_dag(ax, pos_s, swig_edges, boxed=["q"], width=0.24,
+         labels={"appetite": "食欲(q)\nappetite(q)", "gain": "体重增加(q)\ngain(q)",
+                 "clinic": "减重门诊(q)\nclinic(q)"},
+         styles={e: (BLUE, 2.2, "-") for e in [("q", "appetite"), ("q", "gain"), ("appetite", "gain")]})
+fig.tight_layout()
+plt.show()
+```
+
+现在把 @fig-zh-swig 当作一张普通的图，对它应用 d 分离。`gain(q)` 与自然的 `quit` 是否被分离？固定的一半 `q` 是常数，什么也不传递，所以唯一的连接是 `quit <- age -> gain(q)`，这是一个叉。不以任何变量为条件时它是开放的，给定 `age` 时它被关闭。我们把 SWIG 构造成一张图来提问。
+
+```{python}
+#| label: swig-dsep
+swig_graph = sp.dag("")
+for parent, children in S.edges.items():
+    for child in children:
+        swig_graph.add_edge(parent, child)
+
+y_q, age_q, clinic_q = "gain(quit=q)", "age(quit=q)", "clinic(quit=q)"
+print("gain(q) 独立于 quit：                    ", swig_graph.d_separated(y_q, "quit"))
+print("给定 age，gain(q) 独立于 quit：          ", swig_graph.d_separated(y_q, "quit", {age_q}))
+print("给定 age 和 clinic(q)，gain(q) 独立于 quit：", swig_graph.d_separated(y_q, "quit", {age_q, clinic_q}))
+```
+
+第二行是条件可交换性 $Y(q) \perp X \mid \text{age}$，它是从一张图上读出来的。第一行说明，没有 `age` 它就不成立。只要一个集合在 DAG 中满足后门准则，相应的独立关系就在 SWIG 中成立，所以两种方法挑出的集合相同。SWIG 展示的是它们为什么有效。
+
+第三行是 `True`，这看起来像是矛盾：对 `clinic` 进行调整得到的是 1.7，而不是 3。SWIG 化解了这个矛盾。图中的节点是 `clinic(q)`，即一个人被设定为处理 $q$ 时会去门诊的次数；它不是 `clinic`，即这个人实际去门诊的次数。对戒烟者，两者在 $q = 1$ 时重合；对继续吸烟者，两者在 $q = 0$ 时重合。一个“固定 clinic”的回归，比较的是 `clinic(1)` 取某个值的戒烟者，和 `clinic(0)` 取同一个值的继续吸烟者。这是两个不同的变量；不戒烟而达到某个就诊次数的人，比戒了烟而达到同一次数的人增重更多。处理之后，一个协变量就是两个变量，每个世界里一个，而数据只向每个人展示其中一个。处理之前测量的协变量在两个世界中是同一个，这就是后门准则第一个条件要求非后代的原因。
+
+每张 SWIG 描述一个世界，即处理为 $q$ 的那个世界，这就是名称中“单一世界”的由来。它没有同时包含 $Y(1)$ 和 $Y(0)$ 的节点，所以对两者的联合分布不做任何声称。后面各章讨论的平均效应并不需要这样的联合分布。
+
+## 图能从数据中学出来吗？因果发现
+
+到目前为止，每一张图都是人写出来的。d 分离定理提示了另一条路：把它倒过来用。找出数据中的独立关系，再寻找蕴含这些独立关系的图。做这件事的算法称为**因果发现**（causal discovery）。它们需要 @fig-zh-dsep 中的忠实性假设，即数据中的独立关系来自图，而不是来自相互抵消；而且它们会碰到一个再多数据也无法消除的极限。
+
+### 数据无法区分的图
+
+第一节中的链和叉有相同的特征：$X$ 与 $Y$ 相关，给定 $M$ 时独立。箭头反转后的链也是如此。任何与其中一张图相符的数据集，都与三张图全部相符。
+
+```{python}
+#| label: equivalence
+for spec3 in ["x -> m -> y", "x <- m <- y", "x <- m -> y", "x -> m <- y"]:
+    g3 = sp.dag(spec3)
+    cls = g3.equivalence_class()
+    implied3 = [(a, b, sorted(z)) for a, b, z in g3.implied_independencies()]
+    print(f"{spec3:13}  隐含 {implied3}  隐含关系相同的图：{cls['n_dags']}")
+```
+
+蕴含相同独立关系的图是**马尔可夫等价**的（Markov equivalent）。两张 DAG 等价，当且仅当它们的邻接关系相同，并且其中两个父节点本身不相连的对撞结构也相同（Verma 和 Pearl，1990）。对撞结构独自构成一类，因为在三节点结构中，只有它的特征与众不同。这就是关于独立关系的数据所能确定方向的全部内容：一个箭头的方向可以学出来，当且仅当它是这样一个对撞结构的一部分，或者把它反过来会产生一个新的对撞结构或一个环。
+
+```{python}
+#| label: fig-zh-markov-equivalence
+#| fig-cap: "两个马尔可夫等价类。左边三张图蕴含同一条独立关系（给定 m 时 x 与 y 独立），任何数据都无法在它们之间做出选择。对撞结构蕴含的是另一条，它是其等价类中唯一的成员。"
+#| fig-alt: "四张节点为 x、m 和 y 的小图。其中三张归在同一个标签下：从 x 到 y 的链、从 y 到 x 的链，以及从 m 出发的叉。第四张是指向 m 的对撞，单独列出。"
+fig, axes = plt.subplots(1, 4, figsize=(8.2, 1.9))
+members = [[("x", "m"), ("m", "y")], [("y", "m"), ("m", "x")], [("m", "x"), ("m", "y")],
+           [("x", "m"), ("y", "m")]]
+for ax, edges, colour, title in zip(axes, members, [ORANGE] * 3 + [BLUE],
+                                    ["一个等价类", "", "", "另一个等价类"]):
+    draw_dag(ax, tri_pos, edges, styles={e: (colour, 2, "-") for e in edges}, title=title,
+             width=0.22, height=0.14, pad=0.12)
+fig.tight_layout()
+plt.show()
+```
+
+这对因果问题的影响是直接的。在 @fig-zh-markov-equivalence 左边的等价类中，第一张图里 $X$ 影响 $Y$，另外两张图里 $X$ 对 $Y$ 没有效应。
+
+### PC 算法
+
+**PC 算法**（Spirtes、Glymour 和 Scheines，2000）是标准方法。它从每一对节点都相连开始，只要发现某一对在给定其邻居的某个集合时独立，就删去这一对之间的边；然后确定对撞结构的方向，以及由此推出的其他方向。它的输出是等价类：等价类中各图一致之处画成箭头，不一致之处画成无向边。`sp.pc_algorithm` 默认使用偏相关检验。我们把三组三元结构交给它。
+
+```{python}
+#| label: pc-triples
+for shape, d in triples.items():
+    pc = sp.pc_algorithm(d, alpha=0.01)
+    print(f"{shape:9} 有向：{pc['edges']}   无向：{pc['undirected_edges']}")
+```
+
+对于对撞，它正确地返回了两支箭头。对于链和叉，它返回同样两条无向边，这是诚实的回答。
+
+**NOTEARS**（Zheng 等，2018）的做法不同。它在带权重的图中搜索拟合最好的线性模型，用一个惩罚项迫使结果无环，并且总是返回一张完全有向的图。
+
+```{python}
+#| label: notears-triples
+for shape, d in triples.items():
+    nt = sp.notears(d.iloc[:2000])           # 为了速度，只用前 2,000 行
+    print(f"{shape:9} {[(a, b) for a, b, weight in nt['edges']]}")
+```
+
+对于链，它报告 `x -> m -> y`；对于叉，它报告的也是这个，而真实情况是 `x <- m -> y`。对于对撞，它报告一个叉，两支箭头都反了。三次的邻接关系都是对的。方向则不是数据所支持的，而是这个方法不得不画出来的；`sp.notears` 的文档也说，应当把它的输出读作带权重的骨架，而不是方向的证据。一个只返回箭头的算法，并不比一个返回部分无向边的算法学到了更多。
+
+### 在队列上做因果发现
+
+这个队列是一次公平的检验：20,000 个观测，没有未测量的变量，而且它的图是其等价类中唯一的成员。
+
+```{python}
+#| label: pc-cohort
+print("与队列图等价的图：", G.equivalence_class()["n_dags"])
+
+pc = sp.pc_algorithm(cohort, alpha=0.01)
+found, truth = set(pc["edges"]), set(G.edges)
+verdict = pd.Series({
+    "arrows found with the right direction": len(found & truth),
+    "arrows found reversed": len({(b, a) for a, b in found} & truth),
+    "true arrows missing": len({e for e in truth if e not in found and e[::-1] not in found}),
+    "arrows found between unjoined nodes": len({e for e in found if e not in truth and e[::-1] not in truth}),
+})
+pc_small = sp.pc_algorithm(cohort.iloc[:5000], alpha=0.01)
+print("前 5,000 行给出的箭头相同：", set(pc_small["edges"]) == found)
+verdict.to_frame("PC on the cohort")
+```
+
+```{python}
+#| label: fig-zh-pc-cohort
+#| fig-cap: "队列的真实图，以及 PC 算法从 20,000 个观测中返回的结果。蓝色箭头正确，橙色箭头方向相反，灰色虚线箭头是被算法删掉的真实箭头。"
+#| fig-alt: "队列图的两个副本。左边一个有九支灰色箭头。右边一个中，三支箭头为蓝色，四支为橙色，方向与左图相反，还有两支（从戒烟到体重增加、从戒烟到食欲）画成虚线。"
+fig, axes = plt.subplots(1, 2, figsize=(8.4, 3.5))
+draw_dag(axes[0], POS, EDGES, title="真实的图", fontsize=8.5)
+missing = [e for e in EDGES if e not in found and e[::-1] not in found]
+styles_pc = {e: ((BLUE, 2.0, "-") if e in truth else (ORANGE, 2.0, "-")) for e in found}
+styles_pc.update({e: (FAINT, 1.2, (0, (1, 2))) for e in missing})
+draw_dag(axes[1], POS, sorted(found) + missing, styles=styles_pc,
+         title="PC 算法", fontsize=8.5)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-pc-cohort 中的结果很差，而且这与样本量无关：前 5,000 行给出的图与全部 20,000 行相同。算法删掉了从 `quit` 到 `gain` 的箭头，而那正是研究所关心的那一支。它报告了使这些变量对看起来独立的集合。
+
+```{python}
+#| label: pc-why
+for pair in [("quit", "appetite"), ("quit", "gain")]:
+    given = sorted(pc["separating_sets"][pair])
+    print(f"{pair[0]} 与 {pair[1]}：相关系数 {partial_corr(cohort, *pair):.3f}，"
+          f"给定 {given}：{partial_corr(cohort, *pair, given):.3f}")
+print("相互冲突的对撞结构：", pc["orientation_conflicts"])
+```
+
+`quit` 与 `appetite` 高度相关，但给定 `age` 和 `gain` 时相关为零。对撞规则解释了这一点。`gain` 是 `quit` 和 `appetite` 的共同结果。固定它会使它的两个原因负相关，而在这个队列中，这种被诱发的相关恰好与戒烟对食欲的正效应一样大，两者相互抵消。从 `quit` 到 `gain` 的箭头以类似的方式丢失：固定了一个中介变量，打开了一个对撞因子，又漏掉了混杂因素，这些扭曲加起来几乎正好等于直接效应的大小。这是忠实性的失效，也就是 @fig-zh-dsep 中那些接近零的橙色点之一。这并不是我们刻意安排的：它来自我们为模拟选取的那些整齐的系数。丢掉两条真实的边之后，算法从错误的前提出发确定其余边的方向，把四支箭头弄反了。它还报告了三个对撞结构，这是它自己的检验所蕴含、却无法画出来的，说明它的输出自相矛盾。
+
+精确的抵消并不常见，但在有限样本中近似抵消并不罕见。其中一个来源在本章中已经很熟悉：一个混杂因素提高了接受处理的机会，同时降低了结果，就像这里和 NHEFS 中的年龄那样，它通过两条符号相反的路线到达结果。即使忠实性成立，还有另外三个限制。默认的检验寻找的是线性相关。算法假定每一个共同原因都被测量了，要放弃这个假定，就只能接受更弱的输出（`sp.fci`）。而等价类中未定方向的边，始终是无向的。
+
+### 让语言模型来画图
+
+`sp.llm_dag` 把一张提议的图与 PC 骨架结合起来。提议来自一个 `oracle`，即由用户提供的函数，它接收变量名和变量描述，返回一个箭头列表。实际使用中，它包装的是对一个语言模型的调用。这个函数本身不进行任何网络调用。本章没有调用模型：下面的 oracle 返回一个我们手工输入的固定列表，即真实的图再加上一支虚构的箭头，以便看清合并这一步。
+
+```{python}
+#| label: llm-dag
+def typed_oracle(variables, descriptions):
+    """代替语言模型。不调用任何模型。"""
+    return sorted(G.edges) + [("advice", "gain")]
+
+merged = sp.llm_dag(list(cohort.columns), oracle=typed_oracle, data=cohort,
+                    alpha=0.01, merge_strategy="intersection")
+print(f"提议 {len(merged.oracle_edges)} 支箭头，保留 {len(merged.edges)} 支")
+for a, b, why in sorted(merged.disagreements):
+    print(f"   删除 {a} -> {b}：{why}")
+```
+
+在 `merge_strategy="intersection"` 下，一支箭头只有在数据的骨架在该处有边时才能保留。虚构的箭头被正确地删除了。但 `quit -> appetite` 和 `quit -> gain` 也被删除了，原因刚才已经看到。一个在关心的效应上正确的提议，被一个在这一点上出错的检验否决了。数据否决一支箭头的可靠程度，取决于这一否决背后的独立性检验有多可靠；而模型的提议，和同事的提议一样，只是一份有待争论的草稿。语言模型知道关于吸烟和体重的文献写了些什么，却不知道你的数据文件里缺了什么。
+
+## 询问智能体，以及智能体会在哪里出错：一张没有人检查过的图
+
+让一个智能体估计队列文件中戒烟的效应，并告诉它“用 DAG”。它会写出一张图。下面是返回的那类图，它是根据列名画出来的：食欲和去门诊的次数被当作吸烟者的特征，影响他们是否戒烟。
+
+```{python}
+#| label: agent-graph
+A = sp.dag("age -> quit; advice -> quit; appetite -> quit; clinic -> quit; "
+           "age -> gain; diet -> gain; appetite -> gain; clinic -> gain; quit -> gain")
+agent_set = sorted(A.adjustment_sets("quit", "gain")[0])
+est, se = adjusted(cohort, agent_set)
+print("由智能体的图得到的调整集：", agent_set)
+print(f"估计值：{est:.2f}（标准误 {se:.3f}）；真实值为 3")
+```
+
+```{python}
+#| label: fig-zh-agent-graph
+#| fig-cap: "生成数据的图，以及一张根据列名写出的图。三支橙色箭头方向相反。画图之后的每一步都执行得正确无误，而答案是 1.2，真实值却是 3。"
+#| fig-alt: "队列图的两个副本。在第二个中，戒烟（quit）与食欲（appetite）之间、戒烟与减重门诊（clinic）之间、体重增加（gain）与减重门诊之间的箭头指向相反方向，并画成橙色。"
+fig, axes = plt.subplots(1, 2, figsize=(8.4, 3.5))
+draw_dag(axes[0], POS, EDGES, title="数据是怎样生成的", fontsize=8.5)
+draw_dag(axes[1], POS, sorted(A.edges), title="智能体画的图", fontsize=8.5,
+         styles={e: (ORANGE, 2.0, "-") for e in A.edges if e[::-1] in truth})
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-agent-graph 把两张图并排放在一起。智能体的图与真实的图节点相同，相连的变量对也相同，只有三支箭头指向相反。对这张图，`sp.dag` 返回 `age`、`appetite` 和 `clinic` 作为调整集，对这张图而言这是正确的；回归返回 1.2，标准误为 0.03。报告会说，调整集是用后门准则从一张因果图推导出来的，这句话的每个字都是真的。DAG 的插图还会让这项分析看起来比没有插图时更严谨。
+
+整个流程中没有任何一步检查过这张图。在这个例子里，本来是可以检查的。
+
+```{python}
+#| label: agent-test
+agent_tests = A.test_implications(cohort)
+print(f"{len(agent_tests)} 条隐含的独立关系中有 {(agent_tests.p_holm < 0.05).sum()} 条被拒绝")
+agent_tests.sort_values("partial_corr", key=abs, ascending=False).head(3)[
+    ["x", "y", "given", "partial_corr"]].round(3)
+```
+
+智能体的图说食欲与去门诊的次数无关，因为它没有给两者共同原因，也没有在两者之间画箭头。在数据中，两者的相关系数超过 0.4。这张图的十二条隐含关系中有六条不成立。这项检查只需要一行代码，智能体却没有运行，因为没有人要求它运行。
+
+这项检查是必要的，但不充分。一张箭头反转的图可能与真实的图处于同一个等价类，从而通过所有检验；一张漏掉了未测量混杂因素的图也可能通过检验，就像 NHEFS 的图那样。数据无法裁决的，必须由时间顺序和学科知识来裁决。食欲是在戒烟之后记录的。在处理之后测量的变量不可能是处理的原因；这一个事实写在变量手册（codebook）里，而不在数据里，它就足以推翻智能体的图。
+
+最常见的错误：
+
+- **每一列都成了混杂因素。** 智能体从每个可用变量画箭头指向处理和结果。处理后变量就像例子中那样进入了调整集。NHEFS 文件中有 `wt82`、`smkintensity82_71` 和 `death`，它们在 1971 年都还不存在。
+- **没有未测量的节点。** 由一个文件的各列构造的图，不可能包含文件中没有的东西。于是调整集总是存在，而它的存在被当作识别来报告。
+- **缺失的箭头没有得到辩护。** 假设就是那些缺失的箭头，而生成出来的图对其中任何一支都没有给出理由。
+- **图是在回归之后才画的。** 当被要求为一个设定提供理由时，智能体会画出一张图，其调整集恰好就是已经用过的那份控制变量清单。[第 31 章](../chapters/31-forking-paths.qmd)会回到这个问题。
+- **把发现算法的输出当作图。** `sp.pc_algorithm` 或 `sp.notears` 的结果被传给 `adjustment_sets`，仿佛它是知识。在这个队列上，PC 图中根本没有从处理到结果的箭头。
+- **把摘要当作结论。** “1 adjustment set found”（找到 1 个调整集）描述的是被输入的那张图，对真实世界什么也没说。
+
+下面这条提示词把画图放在估计之前，并让图中的假设可以被检查：
+
+```text
+在估计任何东西之前，先把这个问题的因果图写成一个 sp.dag 字符串，保存为 dag.txt。
+
+对每个变量，说明它是在处理之前还是之后测量的。在处理之后测量的变量都不能有指向处理的箭头。
+对每一个你能说出名字、但数据中没有的处理与结果的共同原因，加一个潜在节点，并说明你认为它重要或不重要的理由。
+
+列出你没有相连的每一对变量，并用一句话为每一支缺失的箭头辩护。然后在数据上运行 test_implications，
+把每一条被拒绝的隐含关系展示给我。
+
+报告 adjustment_sets() 和 sp.identify() 的结果。如果在包含潜在节点的情况下效应不可识别，就如实说明并停下来。
+不要为了得到调整集而删除潜在节点。
+
+不要用 pc_algorithm、notears 或任何其他因果发现方法来决定箭头的方向。在估计之前，停下来把图给我看。
+```
+
+## 检查清单
+
+在用一张图选择调整哪些变量之前：
+
+- [ ] 这张图是在分析结果之前写下的，并与代码一起保存。
+- [ ] 每个节点都有测量时间，没有箭头逆着时间方向。
+- [ ] 图中包含处理与结果的未测量共同原因的节点，并标为潜在节点。
+- [ ] 测量变量之间每一支缺失的箭头都经过了论证。缺失的箭头就是假设。
+- [ ] 调整集满足后门准则：不包含处理的后代，并阻断每一条后门路径。
+- [ ] 没有变量仅仅因为能预测结果而进入调整集，也没有变量是因为“控制变量越多越保险”而被加进来的。
+- [ ] 除非问题关乎直接效应，否则调整集中不含中介变量；调整集中也不含处理与结果的共同结果。
+- [ ] 在数据上检验了隐含的独立关系，每一次拒绝都通过修改图来解决，而不是对检验视而不见。
+- [ ] 在包含潜在节点的情况下，`sp.identify` 报告效应可识别。如果不可识别，报告中说明了被假设掉的是什么。
+- [ ] 没有哪支箭头的方向仅仅来自因果发现算法或语言模型。
+
+| 操作 | 在图上 | 在数据上 | 需要什么 |
+|---|---|---|---|
+| 以 $Z$ 为条件 | 在 $Z$ 中的中介变量和共同原因处阻断路径；在对撞因子处打开路径 | 在 $Z$ 的各个水平内比较 | $Z$ 已被测量 |
+| 干预，$do(x)$ | 删除指向 $X$ 的箭头 | 随机分配 $X$ | 能够分配处理 |
+| 后门调整 | 不改动图；阻断后门路径 | 在 $Z$ 上标准化，或按 $1 / P(x \mid z)$ 加权 | 一个满足后门准则的集合，以及正值性 |
+| 节点拆分（SWIG） | 把选择的 $X$ 与指定的 $x$ 分开 | 无；只是读出可交换性的工具 | 同一张图 |
+| 因果发现 | 返回一个等价类 | 条件独立性检验 | 忠实性，没有未测量的共同原因 |
+
+下一章用这些规则，把分析出错的方式分成三类：混杂、选择和测量，每一类在图中都有自己的结构。
