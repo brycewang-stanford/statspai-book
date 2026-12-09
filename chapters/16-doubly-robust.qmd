@@ -1,30 +1,1695 @@
----
-stub: true
----
-
 # Doubly Robust Estimation: AIPW and TMLE {#sec-doubly-robust}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+The last two chapters each put their trust in one model.
+@sec-outcome-regression modelled the outcome and averaged its predictions.
+@sec-propensity-score modelled the treatment and reweighted the data. Each
+is right when its model is right, and neither says what happens when it is
+not.
 
-- **Data:** nhefs, nsw_lalonde
-- **Functions:** `sp.aipw`, `sp.tmle`, `sp.super_learner`
-- **Stata counterpart:** teffects aipw, teffects ipwra, eltmle (community)
-- **Starting material:** Ding ch. 12, Targeted Learning in R, What If ch. 13
-:::
+This chapter uses both models at once. The estimate starts from the
+outcome regression and adds a weighted average of that regression's own
+mistakes, with weights that come from the treatment model. The result is
+called **doubly robust**: it is consistent if either of the two models is
+correct, and the analyst does not have to know which. The chapter builds
+the estimator by hand on ten people, shows in a simulation where the
+second chance comes from and where it runs out, and then does the same job
+a second way, by repairing the outcome model until no correction is left
+to add.
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import patsy
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+
+def expit(v):
+    return 1 / (1 + np.exp(-v))
+
+def log_odds(p):
+    return np.log(p / (1 - p))
+
+def logit_fit(Z, a, w=None, offset=0.0):
+    """Coefficients of a logistic regression of a on the columns of Z, by Newton's method."""
+    w = np.ones(len(a)) if w is None else w
+    b = np.zeros(Z.shape[1])
+    for _ in range(30):
+        p = expit(Z @ b + offset)
+        b += np.linalg.solve((Z * (w * p * (1 - p))[:, None]).T @ Z, Z.T @ (w * (a - p)))
+    return b
+```
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## The question: what if both of our models are a little wrong?
 
+For the NHEFS smokers the two approaches agree. @sec-outcome-regression
+standardized an outcome model and found that quitting adds 3.44 or 3.52 kg
+of weight gain, depending on the model. @sec-target-trial weighted by the
+inverse of the probability of quitting and found 3.44 kg. The agreement is
+reassuring and it is not a proof. Two estimators can agree because both
+are right, or because their models share a fault.
+
+To see them disagree we need a world where the truth is known. Ours has
+one covariate $x$. Treatment adds exactly 1 to everyone's outcome. Both
+the outcome and the chance of treatment depend on $x$ in two ways: through
+$x$ itself, and through $s = |x| - 0.8$, the distance of $x$ from the
+middle of its distribution. People far from the middle, on either side,
+are treated more often and have higher outcomes.
+
+```{python}
+#| label: world
+def world(n=1000, seed=0, steep=1.0, hidden=0.0, effect=1.0):
+    """One covariate x; treatment and outcome both depend on x and on s = |x| - 0.8."""
+    r = np.random.default_rng(seed)
+    x = r.normal(0, 1, n)
+    s = np.abs(x) - 0.8
+    u = r.normal(0, 1, n)                                  # enters only if hidden > 0
+    e = expit(steep * (0.5 * x + 1.0 * s) + hidden * u)    # true probability of treatment
+    a = r.binomial(1, e)
+    y = effect * a + x + 1.5 * s + hidden * u + r.normal(0, 1, n)
+    return pd.DataFrame({"y": y, "a": a, "x": x, "s": s, "e": e})
+
+def three(d, outcome_right=True, treatment_right=True):
+    """Regression, weighting and AIPW estimates of the average effect in one dataset."""
+    a, y, one = d.a.to_numpy(), d.y.to_numpy(), np.ones(len(d))
+    Zm = np.column_stack([one, d.x, d.s] if outcome_right else [one, d.x])
+    Ze = np.column_stack([one, d.x, d.s] if treatment_right else [one, d.x])
+    m1 = Zm @ np.linalg.lstsq(Zm[a == 1], y[a == 1], rcond=None)[0]   # outcome model, treated
+    m0 = Zm @ np.linalg.lstsq(Zm[a == 0], y[a == 0], rcond=None)[0]   # outcome model, untreated
+    e = expit(Ze @ logit_fit(Ze, a))                                  # treatment model
+    w1, w0 = a / e, (1 - a) / (1 - e)
+    return {"regression": (m1 - m0).mean(),
+            "weighting": (w1 * y).sum() / w1.sum() - (w0 * y).sum() / w0.sum(),
+            "AIPW": (m1 - m0 + w1 * (y - m1) - w0 * (y - m0)).mean()}
+
+one_world = world(seed=16)
+print(f"{len(one_world):,} people, {one_world.a.mean():.0%} treated; "
+      f"difference in means {one_world.y[one_world.a == 1].mean() - one_world.y[one_world.a == 0].mean():.2f}")
+```
+
+The function `three` holds the three estimators of this chapter. Its first
+two lines of output are the methods of the last two chapters: the
+standardized difference from a regression in each arm, and the difference
+of weighted means with inverse probability weights. Each can be given the
+right model, with both $x$ and $s$, or a wrong one that has $x$ alone. The
+wrong model is the one an analyst would write first: a straight line in
+the covariate.
+
+```{python}
+#| label: fig-dr-world
+#| fig-cap: "One sample of 1,000 from the simulated world. Left: the share treated in bins of x, the true probability, and the logistic curve fitted with x alone. Right: outcomes of the untreated, their true mean, and the straight line fitted to them."
+#| fig-alt: "Two panels against x from minus 3 to 3. Left: blue points follow a V-shaped dark curve that is lowest, near 0.3, just left of zero and rises towards 1 at the right edge and towards 0.6 at the left edge; a dashed S-shaped curve rises steadily from about 0.25 to 0.8 and misses the V. Right: a cloud of orange points, a dark V-shaped line through its middle with its corner at zero, and a dashed straight line that lies above the V near zero and below it at both ends."
+#| fig-height: 3.3
+xs = np.linspace(-3, 3, 200)
+Zx = np.column_stack([np.ones(len(one_world)), one_world.x])
+b_ps = logit_fit(Zx, one_world.a.to_numpy())
+untreated = one_world[one_world.a == 0]
+b_out = np.polyfit(untreated.x, untreated.y, 1)
+
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.3))
+bins = pd.cut(one_world.x, np.linspace(-2.5, 2.5, 16))
+share = one_world.groupby(bins, observed=True).agg(x=("x", "mean"), a=("a", "mean"))
+axes[0].scatter(share.x, share.a, color=BLUE, s=22, zorder=3)
+axes[0].plot(xs, expit(0.5 * xs + np.abs(xs) - 0.8), color=INK, lw=1.4)
+axes[0].plot(xs, expit(b_ps[0] + b_ps[1] * xs), color=INK, lw=1.2, ls="--")
+axes[0].text(-2.9, 0.93, "true probability", color=INK, fontsize=8.5)
+axes[0].text(0.3, 0.2, "logit with x alone", color=INK, fontsize=8.5)
+axes[0].set_ylim(0, 1)
+axes[0].set_ylabel("share treated")
+axes[1].scatter(untreated.x, untreated.y, s=7, color=ORANGE, alpha=0.4, linewidth=0)
+axes[1].plot(xs, xs + 1.5 * (np.abs(xs) - 0.8), color=INK, lw=1.4)
+axes[1].plot(xs, b_out[1] + b_out[0] * xs, color=INK, lw=1.2, ls="--")
+axes[1].text(-2.9, 5.6, "true mean", color=INK, fontsize=8.5)
+axes[1].text(0.7, -3.4, "straight line", color=INK, fontsize=8.5)
+axes[1].set_ylim(-5, 7)
+axes[1].set_ylabel("outcome of the untreated")
+for ax in axes:
+    ax.set_xlabel("covariate x")
+fig.tight_layout()
+plt.show()
+
+wrong = three(one_world, outcome_right=False, treatment_right=False)
+print(f"truth 1.00; regression with a straight line {wrong['regression']:.2f}; "
+      f"weighting with a logit in x alone {wrong['weighting']:.2f}")
+```
+
+Look at the dashed lines in @fig-dr-world. Neither is absurd. Each follows
+the broad direction of its points and misses the bend. With those two
+models, regression and weighting both put the effect at 1.48, when it is 1. They
+are wrong by the same amount in the same direction, so comparing them
+would have told the analyst nothing.
+
+That is the question of this chapter. Each model is a guess about a shape
+nobody knows. If one of the two guesses is right, can an estimator be
+built that is right without being told which? And when both are somewhat
+wrong, as is the realistic case, what happens?
+
 ## The target trial: the same trial as the last two chapters
+
+Nothing about the trial changes. It is the conditionally randomized
+experiment of @sec-outcome-regression: people are sorted by their
+covariates, and within each kind a coin decides who is treated, with a
+probability that may differ from kind to kind. For NHEFS the protocol is
+the one written in @sec-target-trial, and only its analysis plan is new:
+a model for the outcome and a model for quitting, combined.
+
+The two earlier chapters each looked at this trial from one side.
+Standardization estimates the block means, the function
+$m_a(x) = \mathrm{E}[Y \mid A = a, X = x]$, which is the outcome model.
+Weighting estimates the coin, $e(x) = \Pr(A = 1 \mid X = x)$, which is the
+**propensity score** of @sec-propensity-score. An experimenter knows the
+coin and can estimate the block means. An emulation has to estimate both.
+
+The trial also shows what a correct treatment model buys. In the NSW
+experiment of @sec-experimental-benchmark, every man had the same chance
+of being assigned to training, 185 in 445. Tell the estimator of this
+chapter that probability, give it a straight-line outcome model that is
+surely not exactly right, and compare with the plain difference in means.
+
+```{python}
+#| label: nsw-data
+panel = sp.load_dataset("lalonde_panel")
+earnings = (panel.pivot(index="id", columns="year", values="re")
+            .rename(columns={1975: "re75", 1978: "re78"}))
+people = panel[panel.year == 1975].drop(columns=["year", "re"]).merge(earnings, on="id")
+
+nsw = people[(people["sample"] == 1) & (people.dwincl == 1)]
+trained = nsw[nsw.treated == 1].assign(treat=1)
+controls = nsw[nsw.treated == 0].assign(treat=0)
+psid = people[people["sample"] == 3].assign(treat=0)
+cps = people[people["sample"] == 2].assign(treat=0)
+x_nsw = ["age", "educ", "black", "hisp", "married", "nodegree", "re74", "re75"]
+
+trial = pd.concat([trained, controls]).reset_index(drop=True)
+experiment = sp.regress("re78 ~ treat", trial, robust="hc2")
+benchmark, benchmark_se = experiment.params["treat"], experiment.std_errors["treat"]
+in_trial = sp.aipw(trial, y="re78", treat="treat", covariates=x_nsw,
+                   propensity=len(trained) / len(trial), cross_fit=False)
+print(f"simulated data: {panel.attrs['simulated']}")
+print(f"difference in means            : {benchmark:,.0f} (SE {benchmark_se:,.0f})")
+print(f"AIPW with the known probability: {in_trial.estimate:,.0f} (SE {in_trial.se:,.0f})")
+```
+
+The two estimates are 1,794 and 1,622 dollars, with nearly the same
+standard error. They differ by a quarter of a standard error, which is the
+chance imbalance in covariates that the regression removes, as in
+@sec-regression-in-experiments. With the true probabilities in hand, no
+choice of outcome model can make the estimator inconsistent. The outcome
+model is there to reduce noise. In an observational study the
+probabilities are estimated, and the outcome model takes on a second job:
+it is the fallback if they are estimated badly.
 
 ## What replaces randomization: unconfoundedness, with either the outcome model or the treatment model correct
 
+Three assumptions carry over unchanged from @sec-target-trial.
+**Unconfoundedness**, there called exchangeability: among people with the
+same covariates, treatment is unrelated to the potential outcomes.
+**Overlap**, there called positivity: every kind of person has some chance
+of each treatment. And consistency of the treatment definition. These are
+about the world, and no estimator in this chapter relaxes any of them.
+
+The fourth assumption is about our description of the world, and here the
+chapter does relax something. @sec-outcome-regression needed the outcome
+model to be correct. @sec-propensity-score needed the treatment model to
+be correct. The estimator of this chapter needs one of the two, and uses
+both.
+
+### Four worlds
+
+The claim can be checked. The function `three` takes a right or a wrong
+version of each model, which gives four combinations. We draw 500 samples
+of 1,000 and compute all three estimators in each combination.
+
+```{python}
+#| label: four-worlds
+combos = {"both models right": (True, True),
+          "outcome model wrong": (False, True),
+          "treatment model wrong": (True, False),
+          "both models wrong": (False, False)}
+samples = [world(seed=s) for s in range(500)]
+draws = {name: pd.DataFrame([three(d, *c) for d in samples]) for name, c in combos.items()}
+
+worlds = pd.concat({name: pd.DataFrame({"mean": d.mean(), "sd": d.std()}) for name, d in draws.items()})
+worlds.unstack().round(3)
+```
+
+```{python}
+#| label: fig-dr-worlds
+#| fig-cap: "Sampling distributions of three estimators over 500 simulated samples, in four worlds that differ in which model has the right shape. The true effect is 1. AIPW is centred on the truth in three of the four panels."
+#| fig-alt: "Four panels of three overlaid histograms each, with a vertical line at 1. Top left, both models right: all three are centred at 1 and the weighting histogram is about twice as wide as the others. Top right, outcome model wrong: regression is centred near 1.5, weighting and AIPW at 1. Bottom left, treatment model wrong: weighting is centred near 1.5, regression and AIPW at 1. Bottom right, both wrong: all three are centred near 1.5."
+#| fig-height: 4.6
+colours = {"regression": ORANGE, "weighting": GREEN, "AIPW": BLUE}
+fig, axes = plt.subplots(2, 2, figsize=(7.4, 4.6), sharex=True, sharey=True)
+bins = np.linspace(0.5, 2.0, 61)
+for ax, (name, d) in zip(axes.ravel(), draws.items()):
+    for est, colour in colours.items():
+        ax.hist(d[est], bins=bins, color=colour, alpha=0.5, linewidth=0)
+    ax.axvline(1, color=INK, lw=1)
+    ax.set_title(name, fontsize=9.5, color=INK, loc="left")
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+for est, colour, xpos in [("regression", ORANGE, 0.03), ("weighting", GREEN, 0.3), ("AIPW", BLUE, 0.56)]:
+    axes[0, 0].text(xpos + 0.42, 0.86, est, color=colour, fontsize=8.5, transform=axes[0, 0].transAxes)
+for ax in axes[1]:
+    ax.set_xlabel("estimate")
+fig.tight_layout()
+plt.show()
+```
+
+Read @fig-dr-worlds one panel at a time. With both models right, all
+three estimators centre on 1, and weighting is the noisiest by a factor of
+two. With the outcome model wrong, regression moves to 1.49 and AIPW stays
+on 1. With the treatment model wrong, weighting moves to 1.48 and AIPW
+stays on 1. The blue histogram is on the truth in three panels out of
+four. In each of the two middle panels it has kept the good model's answer
+and ignored the bad one's, without being told which was which.
+
+There is a cost, visible in the table. When the outcome model is wrong
+AIPW's standard deviation is 0.119, against 0.071 when both models are
+right. It is leaning on the weights there, and weights are noisy. When the
+outcome model is right its spread is that of regression, 0.07, half that
+of weighting.
+
+In the fourth panel nothing is on the truth. We return to it below.
+
+### Why: the bias is a product of two errors
+
+Take the mean outcome if everyone were treated, $\mathrm{E}[Y(1)]$. The
+doubly robust estimate of it averages, over all people,
+
+$$
+\hat m_1(X) + \frac{A\,\big(Y - \hat m_1(X)\big)}{\hat e(X)} .
+$$
+
+In words: the regression's prediction for this person under treatment,
+plus, if the person was in fact treated, the regression's error for them
+divided by the estimated probability that they would be. The first term is
+standardization. The second is an inverse probability weighted average of
+residuals. The division by $\hat e$ does what a weight did in
+@sec-target-trial: a treated person with a small probability of treatment
+stands in for the many like them who went untreated.
+
+Now ask what this averages to among people with one value $x$ of the
+covariates, when the fitted models $\hat m_1$ and $\hat e$ may be wrong and
+the truths are $m_1$ and $e$. A share $e(x)$ of those people are treated,
+and their outcomes average $m_1(x)$. So the expression averages to
+
+$$
+\hat m_1 + \frac{e\,(m_1 - \hat m_1)}{\hat e}
+\quad\text{and its distance from the truth } m_1 \text{ is}\quad
+\frac{(m_1 - \hat m_1)\,(e - \hat e)}{\hat e} .
+$$
+
+Read the right-hand side aloud: the bias at $x$ is the outcome model's
+error there times the treatment model's error there, divided by the
+estimated probability. A product is zero when either factor is zero. If the
+outcome model is right, $m_1 - \hat m_1 = 0$ everywhere and it does not
+matter what the weights are, because they multiply residuals that average
+to nothing. If the treatment model is right, $e - \hat e = 0$ and the
+weighted residuals remove exactly the error the regression made. The same
+holds for the untreated arm, with $1 - \hat e$ under the line, and the bias
+of the effect is the sum of the two:
+
+$$
+\text{bias} = \mathrm{E}\!\left[\frac{(m_1 - \hat m_1)(e - \hat e)}{\hat e}\right]
+ + \mathrm{E}\!\left[\frac{(m_0 - \hat m_0)(e - \hat e)}{1 - \hat e}\right].
+$$
+
+The product has a second consequence, which is the one that matters when
+neither model is exactly right. If each model is off by a tenth of what it
+could be, regression and weighting are each off by about a tenth, and the
+doubly robust estimator by about a hundredth. Small errors in both models
+do it much less harm than they do the other two.
+
+We can compute these biases without simulation, by integrating over the
+distribution of $x$. For the wrong models we use what they converge to in a
+very large sample, and we move from the right model to the wrong one in
+steps: a model that is a share $\delta$ of the way has predictions
+$(1 - \delta) \times \text{right} + \delta \times \text{wrong}$.
+
+```{python}
+#| label: limits
+gx = np.linspace(-8, 8, 4001)
+dens = np.exp(-gx ** 2 / 2)
+dens /= dens.sum()                                   # the distribution of x, on a fine grid
+gs = np.abs(gx) - 0.8
+e_true = expit(0.5 * gx + gs)
+m_true = {1: 1 + gx + 1.5 * gs, 0: gx + 1.5 * gs}
+Zg = np.column_stack([np.ones_like(gx), gx])         # the wrong models see x alone
+
+def line_limit(target, w):
+    """Coefficients of the weighted least-squares line through `target`."""
+    return np.linalg.solve((Zg * w[:, None]).T @ Zg, (Zg * w[:, None]).T @ target)
+
+coef = {"m1": line_limit(m_true[1], dens * e_true),        # straight line fitted to the treated
+        "m0": line_limit(m_true[0], dens * (1 - e_true)),  # and to the untreated
+        "e": logit_fit(Zg, e_true, w=dens)}                # logit in x alone
+
+def limits(d_out, d_treat):
+    """Large-sample bias of the three estimators when the models are partly wrong."""
+    m1 = (1 - d_out) * m_true[1] + d_out * (Zg @ coef["m1"])
+    m0 = (1 - d_out) * m_true[0] + d_out * (Zg @ coef["m0"])
+    e = (1 - d_treat) * e_true + d_treat * expit(Zg @ coef["e"])
+    E = lambda f: float((dens * f).sum())
+    return {"regression": E(m1 - m0) - 1,
+            "weighting": (E(e_true * m_true[1] / e) / E(e_true / e)
+                          - E((1 - e_true) * m_true[0] / (1 - e)) / E((1 - e_true) / (1 - e)) - 1),
+            "AIPW": E((m_true[1] - m1) * (e_true - e) / e) + E((m_true[0] - m0) * (e_true - e) / (1 - e))}
+
+shares = [0, 0.1, 0.5, 1]
+bias_grid = pd.DataFrame([{"outcome model": a, "treatment model": b, **limits(a, b)}
+                          for a in shares for b in shares])
+print(bias_grid[bias_grid["outcome model"].isin([0.1, 1]) & (bias_grid["treatment model"] > 0)]
+      .round(3).to_string(index=False))
+```
+
+The rows with both shares at 1 are the fourth world of the simulation,
+and the limits agree with what the 500 samples gave. The row to read is
+the first: with each model a tenth of the way to wrong, regression is off
+by 0.049, weighting by 0.084 and AIPW by 0.008. With the treatment model
+right the AIPW bias is zero at every setting of the outcome model, and
+the other way round; those rows are left out of the table because they
+are all zeros.
+
+```{python}
+#| label: ojs-product
+#| echo: false
+ojs_define(pe_coef={k: [round(float(v), 6) for v in c] for k, c in coef.items()})
+```
+
+::: {.interactive}
+**Try it: make each model wrong by degrees.** The two sliders set how far
+each model is from the right one: 0 is the true shape and 1 is the
+straight-line model of @fig-dr-world. The lines show the large-sample bias
+of the three estimators as the outcome model goes from right to wrong, at
+the current setting of the treatment model, and the dots mark the current
+setting of both. The blue line is straight because the outcome model's
+error enters the product once.
+
+Put the treatment slider at 0 and the blue line lies flat on zero however
+wrong the outcome model is. Put the outcome slider at 0 and the dot sits on
+zero however wrong the treatment model is. Then set both to 0.2: regression
+is off by 0.10, weighting by 0.15 and AIPW by 0.03, about twice the
+product of the other two, which is the last cell of the readout. The
+factor of two belongs to this world. The product does not.
+
+```{ojs}
+//| echo: false
+viewof pe_dm = Inputs.range([0, 1], {value: 1, step: 0.05, label: "Outcome error"})
+viewof pe_de = Inputs.range([0, 1], {value: 0.5, step: 0.05, label: "Treatment error"})
+```
+
+```{ojs}
+//| echo: false
+pe_grid = {
+  const xs = d3.range(-8, 8.0001, 0.02), ex = v => 1 / (1 + Math.exp(-v));
+  const w = xs.map(x => Math.exp(-x * x / 2)), tot = d3.sum(w);
+  return xs.map((x, i) => {
+    const s = Math.abs(x) - 0.8;
+    return {p: w[i] / tot, e: ex(0.5 * x + s), m1: 1 + x + 1.5 * s, m0: x + 1.5 * s,
+            w1: pe_coef.m1[0] + pe_coef.m1[1] * x, w0: pe_coef.m0[0] + pe_coef.m0[1] * x,
+            we: ex(pe_coef.e[0] + pe_coef.e[1] * x)};
+  });
+}
+pe_bias = (dm, de) => {
+  const E = f => d3.sum(pe_grid, g => g.p * f(g));
+  const m1 = g => (1 - dm) * g.m1 + dm * g.w1, m0 = g => (1 - dm) * g.m0 + dm * g.w0;
+  const e = g => (1 - de) * g.e + de * g.we;
+  return {
+    reg: E(g => m1(g) - m0(g)) - 1,
+    ipw: E(g => g.e * g.m1 / e(g)) / E(g => g.e / e(g))
+       - E(g => (1 - g.e) * g.m0 / (1 - e(g))) / E(g => (1 - g.e) / (1 - e(g))) - 1,
+    aipw: E(g => (g.m1 - m1(g)) * (g.e - e(g)) / e(g)) + E(g => (g.m0 - m0(g)) * (g.e - e(g)) / (1 - e(g)))
+  };
+}
+pe_curve = d3.range(0, 1.0001, 0.05).map(dm => ({dm, ...pe_bias(dm, pe_de)}))
+pe_now = pe_bias(pe_dm, pe_de)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  x: {domain: [0, 1], label: "outcome model: share of the way from right to wrong"},
+  y: {domain: [-0.05, 0.6], label: "large-sample bias (truth is 1)"},
+  marks: [
+    Plot.ruleY([0], {strokeOpacity: 0.3}),
+    Plot.ruleX([pe_dm], {stroke: MUTED, strokeOpacity: 0.5}),
+    Plot.line(pe_curve, {x: "dm", y: "reg", stroke: ORANGE, strokeWidth: 2}),
+    Plot.line(pe_curve, {x: "dm", y: "ipw", stroke: GREEN, strokeWidth: 2}),
+    Plot.line(pe_curve, {x: "dm", y: "aipw", stroke: BLUE, strokeWidth: 3}),
+    Plot.dot([pe_now], {x: pe_dm, y: "reg", fill: ORANGE, r: 4.5, stroke: "white"}),
+    Plot.dot([pe_now], {x: pe_dm, y: "ipw", fill: GREEN, r: 4.5, stroke: "white"}),
+    Plot.dot([pe_now], {x: pe_dm, y: "aipw", fill: BLUE, r: 5.5, stroke: "white"}),
+    Plot.text([{y: 0.57, t: "regression", c: ORANGE}, {y: 0.53, t: "weighting", c: GREEN}, {y: 0.49, t: "AIPW", c: BLUE}],
+      {x: 0.02, y: "y", text: "t", fill: "c", textAnchor: "start", fontSize: 12, fontWeight: 600})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>bias of regression</small><b style="color:${ORANGE}">${pe_now.reg.toFixed(3)}</b></div>
+<div><small>bias of weighting</small><b style="color:${GREEN}">${pe_now.ipw.toFixed(3)}</b></div>
+<div><small>bias of AIPW</small><b style="color:${BLUE}">${pe_now.aipw.toFixed(3)}</b></div>
+<div><small>regression bias × weighting bias</small><b>${(pe_now.reg * pe_now.ipw).toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+### What double robustness does not give
+
+**It does not help when both models are wrong.** In the fourth panel of
+@fig-dr-worlds the three estimators average 1.488, 1.482 and 1.532. AIPW
+is the worst of the three, by a little. That is a feature of this example
+and not a law, but it is not rare either: Kang and Schafer (2007) built a
+simulation in which two mildly wrong models gave a doubly robust estimate
+far worse than regression alone. The product of two errors is small when
+both are small. When both are large the product is large, and the division
+by $\hat e$ can make it larger than either. "Doubly robust" promises two
+chances to be right. It does not promise a better answer when both are
+missed.
+
+**It does not repair poor overlap.** The correction term divides residuals
+by estimated probabilities. Where a probability is near zero, one person's
+residual is multiplied by a large number. We keep both models correct and
+turn up how strongly $x$ drives treatment, with the `steep` argument, so
+that the probabilities spread towards 0 and 1.
+
+```{python}
+#| label: overlap-sim
+overlap = []
+for steep in [0.5, 1, 1.5, 2, 2.5, 3]:
+    est = pd.DataFrame([three(world(seed=s, steep=steep)) for s in range(300)])
+    e_one = world(seed=1, steep=steep).e
+    overlap.append({"steep": steep, "largest weight": (1 / np.minimum(e_one, 1 - e_one)).max(),
+                    **{f"sd, {k}": est[k].std() for k in est}, **{f"mean, {k}": est[k].mean() for k in est}})
+overlap = pd.DataFrame(overlap).set_index("steep")
+overlap.round(3)
+```
+
+```{python}
+#| label: fig-dr-overlap
+#| fig-cap: "Standard deviation of the three estimators over 300 samples as overlap gets worse, with both models correct. AIPW tracks regression while overlap is good and follows weighting upwards when it is not."
+#| fig-alt: "Three rising lines against the strength of selection from 0.5 to 3. An orange line for regression rises gently from 0.06 to 0.09. A green line for weighting rises steeply from 0.07 to nearly 0.5. A blue line for AIPW stays close to the orange line up to about 1.5 and then bends upwards to about 0.22 at 3."
+#| fig-height: 3.1
+fig, ax = plt.subplots(figsize=(7, 3.1))
+for est, colour in colours.items():
+    ax.plot(overlap.index, overlap[f"sd, {est}"], color=colour, lw=2, marker="o", ms=4)
+    ax.text(3.06, overlap[f"sd, {est}"].iloc[-1], est, color=colour, fontsize=8.5, va="center")
+ax.set_xlim(0.4, 3.55)
+ax.set_ylim(0, 0.52)
+ax.set_xlabel("how strongly the covariate drives treatment (1 is the world above)")
+ax.set_ylabel("standard deviation of the estimate")
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-dr-overlap the blue line starts on the orange one. With good
+overlap and a correct outcome model, AIPW is as precise as regression. As
+the probabilities spread out, it peels away: at the right edge its
+standard deviation is 0.22, two and a half times that of regression, with
+both models still exactly right. Its mean stays on 1 throughout, as the
+table shows, so this is noise and not bias, but an interval more than three times as
+wide as with good overlap is a real loss. Regression is steadier here only because we gave it
+the correct model to extrapolate with. @sec-outcome-regression showed
+what it does in the same regions with a wrong one.
+
+**It is still unconfoundedness.** Both models can only use covariates that
+were measured. Add a cause of treatment and outcome that is not in the
+data, with `hidden=0.5`, and give all three estimators correct models in
+the covariates they can see.
+
+```{python}
+#| label: hidden
+hidden = pd.DataFrame([three(world(seed=s, hidden=0.5)) for s in range(300)])
+print(hidden.mean().round(3).to_string())
+```
+
+All three land on the same wrong number. Two models of the measured
+covariates are two descriptions of the same incomplete picture, and
+agreement between them says nothing about what was left out.
+@sec-sensitivity asks how strong an unmeasured cause would have to be to
+change a conclusion.
+
 ## Doing it by hand: the augmented inverse probability weighted estimator
+
+### Ten people
+
+Ten people, of three kinds. For each person the table gives the treatment
+they got, their outcome, the outcome model's prediction for a person of
+their kind under each treatment, and the treatment model's probability
+that a person of their kind is treated. The two models have already been
+fitted. Where they came from does not matter for the arithmetic.
+
+```{python}
+#| label: ten
+ten = pd.DataFrame({
+    "person": range(1, 11),
+    "a":  [1, 1, 0, 0, 1, 1, 0, 1, 0, 0],
+    "y":  [8, 5, 2, 4, 9, 6, 6, 7, 1, 3],
+    "m1": [6, 6, 6, 6, 7, 7, 7, 4, 4, 4],
+    "m0": [3, 3, 3, 3, 5, 5, 5, 2, 2, 2],
+    "e":  [0.5, 0.5, 0.5, 0.5, 0.8, 0.8, 0.8, 0.25, 0.25, 0.25],
+}).set_index("person")
+
+ten["regression"] = ten.m1 - ten.m0
+ten["residual"] = ten.y - np.where(ten.a == 1, ten.m1, ten.m0)
+ten["weight"] = np.where(ten.a == 1, 1 / ten.e, -1 / (1 - ten.e))
+ten["correction"] = ten.weight * ten.residual
+ten["score"] = ten.regression + ten.correction
+print(ten.round(2).to_string())
+print(f"\nmean of regression column: {ten.regression.mean():.3f}")
+print(f"mean of correction column: {ten.correction.mean():.3f}")
+print(f"mean of score column     : {ten.score.mean():.3f}")
+```
+
+Go along the row of person 1. The outcome model says a person of this kind
+gains 6 if treated and 3 if not, so the regression's effect for them is 3.
+They were treated and their outcome was 8, which is 2 more than the model
+predicted. Their probability of treatment was 0.5, so the weight is 2 and
+the correction is $2 \times 2 = 4$. Their score is $3 + 4 = 7$.
+
+Person 7 is untreated, so the residual is measured against $m_0$ and the
+weight carries a minus sign: an untreated person who did better than
+predicted is evidence that the model's $m_0$ is too low, which means its
+effect is too high. With a probability of treatment of 0.8, the chance of
+being untreated was 0.2 and the weight is $-5$. The residual is 1 and the
+correction is $-5$.
+
+The average of the regression column is 2.4, which is the standardized
+estimate of @sec-outcome-regression. The average of the correction column
+is 1.025. Their sum, 3.425, is the **augmented inverse probability
+weighted** estimate, AIPW for short. The name describes the second way of
+arriving at it, below. The formula is
+
+$$
+\hat\tau_{\text{AIPW}} = \frac{1}{n}\sum_{i=1}^{n}
+\left[\hat m_1(X_i) - \hat m_0(X_i)
+ + \frac{A_i\,(Y_i - \hat m_1(X_i))}{\hat e(X_i)}
+ - \frac{(1 - A_i)\,(Y_i - \hat m_0(X_i))}{1 - \hat e(X_i)}\right],
+$$
+
+which reads: for each person, the regression's effect, plus their residual
+weighted up by how unlikely their own treatment was, with a plus sign for
+the treated and a minus sign for the untreated; then average.
+
+Why should the weighted residuals be the right repair? If the outcome
+model is correct, residuals within any kind of person average zero in each
+arm, and no weighting of zeros changes the answer. If the outcome model is
+wrong for some kind of person, the residuals of that kind have a non-zero
+average, and that average is the model's error for them. The weights turn
+the treated of each kind into a stand-in for everyone of that kind, as in
+@sec-target-trial, so the weighted average of residuals estimates the
+average error over the whole population. Adding it back cancels the error.
+That step relies on the weights, which is why the treatment model has to
+be right when the outcome model is not.
+
+```{python}
+#| label: ojs-ten
+#| echo: false
+ojs_define(tp_ten={c: ten[c].tolist() for c in ["a", "y", "m1", "m0", "e"]})
+```
+
+::: {.interactive}
+**Try it: make one person's treatment unlikely.** The bars are the ten
+scores from the table. Person 8 was treated, did 3 better than the model
+predicted, and belongs to a kind that is treated a quarter of the time.
+The slider changes that one probability, for person 8 alone.
+
+At 0.25 the score is 14 and the estimate is 3.425. Slide to the left. At
+0.05 the one score is 62, the estimate has more than doubled, and the
+standard error, which is the spread of the bars divided by $\sqrt{10}$,
+has grown faster than the estimate. One person now decides the answer.
+Slide to the right and the same person barely matters.
+
+```{ojs}
+//| echo: false
+viewof tp_e8 = Inputs.range([0.05, 0.9], {value: 0.25, step: 0.05, label: "Probability, person 8"})
+```
+
+```{ojs}
+//| echo: false
+tp_rows = tp_ten.a.map((a, i) => {
+  const e = i === 7 ? tp_e8 : tp_ten.e[i];
+  const corr = a ? (tp_ten.y[i] - tp_ten.m1[i]) / e : -(tp_ten.y[i] - tp_ten.m0[i]) / (1 - e);
+  return {person: i + 1, a, score: tp_ten.m1[i] - tp_ten.m0[i] + corr};
+})
+tp_est = d3.mean(tp_rows, d => d.score)
+tp_se = d3.deviation(tp_rows, d => d.score) / Math.sqrt(10)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280,
+  marginLeft: 50,
+  x: {label: "person", domain: d3.range(1, 11)},
+  y: {domain: [-6, 66], label: "score"},
+  marks: [
+    Plot.barY(tp_rows, {x: "person", y: "score", fill: d => d.a ? BLUE : ORANGE}),
+    Plot.ruleY([0], {strokeOpacity: 0.4}),
+    Plot.ruleY([tp_est], {stroke: GREEN, strokeWidth: 2, strokeDasharray: "5,4"}),
+    Plot.text([{t: `mean ${tp_est.toFixed(3)}`}], {x: 10, y: tp_est, text: "t", dy: -9, fill: GREEN})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>person 8: weight / score</small><b>${(1 / tp_e8).toFixed(1)} / ${tp_rows[7].score.toFixed(1)}</b></div>
+<div><small>regression estimate</small><b>2.40</b></div>
+<div><small>AIPW estimate</small><b>${tp_est.toFixed(3)}</b></div>
+<div><small>standard error</small><b>${tp_se.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+### The same number, starting from the weights
+
+The estimate was built as regression plus a weighted correction. It can
+be built from the other end. Start with the inverse probability weighted
+contrast of @sec-propensity-score, $A Y / \hat e - (1 - A) Y / (1 - \hat
+e)$ averaged over people, and add a term made from the outcome model.
+
+```{python}
+#| label: ten-other-way
+ipw_term = ten.a * ten.y / ten.e - (1 - ten.a) * ten.y / (1 - ten.e)
+augmentation = -(ten.a - ten.e) / ten.e * ten.m1 - (ten.a - ten.e) / (1 - ten.e) * ten.m0
+print(f"weighting alone              : {ipw_term.mean():.3f}")
+print(f"augmentation from the model  : {augmentation.mean():.3f}")
+print(f"sum                          : {(ipw_term + augmentation).mean():.3f}")
+print(f"largest difference from the score column: {np.abs(ipw_term + augmentation - ten.score).max():.1e}")
+```
+
+The sum is 3.425 again, and it is the same person by person. The added
+term multiplies the model's predictions by $A - \hat e$, the difference
+between the treatment a person got and the probability of it. If the
+treatment model is right that difference averages zero for every kind of
+person, so the term changes nothing on average, whatever the outcome model
+predicts. It is there to cancel noise: this is weighting, *augmented* with
+a regression. The two constructions are one formula rearranged, and each
+shows one half of double robustness.
+
+### The standard error from the scores
+
+The estimate is an average of ten scores. If the scores were ten
+independent observations, its standard error would be their standard
+deviation divided by $\sqrt{n}$.
+
+For the ten people that is 1.48, the last cell of the widget's readout at
+its starting position.
+
+That is the standard error used in practice, and it deserves a
+justification, because the scores are built from fitted models and so are
+not quite independent. The score, minus the true effect, is the
+**influence function** of the estimator: the amount by which each person
+moves the estimate away from the truth. For this estimator it has a
+property the last section already showed. An error in either model
+changes the average score only through a product with the other model's
+error. So when both models are estimated well, the fact that they were
+estimated changes the average by an amount that is small compared with
+sampling noise, and the scores can be treated as data. @sec-double-ml
+calls the same property Neyman orthogonality and relies on it for
+machine-learning fits. The weighted mean of @sec-propensity-score has no
+such protection, and its standard error has to account for the estimated
+weights.
+
+When both models are correct, no estimator that uses only the
+unconfoundedness assumption has a smaller large-sample variance than
+this one. The variance of the score is called the efficiency bound, and
+the score the **efficient influence function**.
+
+### NHEFS by hand
+
+The same arithmetic on the 1,566 smokers, with the covariates of
+@sec-outcome-regression: nine baseline variables and squares of the four
+continuous ones. The outcome model is a separate regression among
+quitters and among the others. The treatment model is a logistic
+regression of quitting on the same terms.
+
+```{python}
+#| label: nhefs-by-hand
+nhefs = sp.load_dataset("nhefs")
+nh = nhefs[nhefs.wt82_71.notna()].copy()
+nh["qsmk"] = nh.qsmk.astype(int)
+
+covariates = ["sex", "race", "age", "I(age**2)", "C(education)",
+              "smokeintensity", "I(smokeintensity**2)", "smokeyrs", "I(smokeyrs**2)",
+              "C(exercise)", "C(active)", "wt71", "I(wt71**2)"]
+X = np.asarray(patsy.dmatrix(" + ".join(covariates), nh))
+y, a = nh.wt82_71.to_numpy(), nh.qsmk.to_numpy()
+n = len(y)
+
+m1 = X @ np.linalg.lstsq(X[a == 1], y[a == 1], rcond=None)[0]     # predicted change if quit
+m0 = X @ np.linalg.lstsq(X[a == 0], y[a == 0], rcond=None)[0]     # predicted change if not
+e = expit(X @ logit_fit(X, a))                                     # probability of quitting
+
+score = m1 - m0 + a * (y - m1) / e - (1 - a) * (y - m0) / (1 - e)
+w1, w0 = a / e, (1 - a) / (1 - e)
+by_hand = {"regression": (m1 - m0).mean(),
+           "weighting": (w1 * y).sum() / w1.sum() - (w0 * y).sum() / w0.sum(),
+           "AIPW": score.mean()}
+se_hand = score.std(ddof=1) / np.sqrt(n)
+print(f"simulated data: {nhefs.attrs['simulated']}; {n:,} people, {X.shape[1]} columns in each model")
+for name, value in by_hand.items():
+    print(f"{name:<10}: {value:.4f}")
+print(f"correction : {by_hand['AIPW'] - by_hand['regression']:+.4f}")
+print(f"AIPW standard error from the scores: {se_hand:.4f}")
+```
+
+Regression gives 3.44 kg, the figure of @sec-outcome-regression, and
+weighting 3.44 kg, the figure of @sec-target-trial. The weighted residuals
+of the regression average $-0.06$ kg, and AIPW is 3.37 kg with a standard
+error of 0.47. The correction is an eighth of a standard error. The
+outcome model's residuals, reweighted to the whole population, find
+almost nothing to fix.
+
+```{python}
+#| label: fig-dr-scores
+#| fig-cap: "Each person's AIPW score against the estimated probability of the treatment they received. The estimate is the mean of the 1,566 scores, and its standard error is their spread divided by the square root of 1,566."
+#| fig-alt: "A scatter of 1,566 points. The horizontal axis is the estimated probability of the treatment received, from 0 to 1. Blue points, the quitters, lie mostly between 0.1 and 0.6 and fan out vertically, from minus 190 to plus 165, as the probability falls towards 0.1. Orange points, the continuing smokers, lie between 0.3 and 0.95 in a narrow horizontal band within about 40 of zero. A horizontal line marks the mean at 3.4."
+#| fig-height: 3.4
+p_received = np.where(a == 1, e, 1 - e)
+fig, ax = plt.subplots(figsize=(7, 3.4))
+for q, colour in [(0, ORANGE), (1, BLUE)]:
+    ax.scatter(p_received[a == q], score[a == q], s=7, color=colour, alpha=0.4, linewidth=0)
+ax.axhline(score.mean(), color=INK, lw=1)
+ax.text(0.01, score.mean() + 7, f"mean {score.mean():.2f}", color=INK, fontsize=8.5)
+ax.text(0.07, -150, "quit", color=BLUE, fontsize=9)
+ax.text(0.8, -55, "kept smoking", color=ORANGE, fontsize=9)
+ax.set_xlim(0, 1)
+ax.set_xlabel("estimated probability of the treatment the person received")
+ax.set_ylabel("score, kg")
+fig.tight_layout()
+plt.show()
+top = np.argsort(-np.abs(score - score.mean()))[:16]
+print(f"largest |score| {np.abs(score).max():.0f}; the 16 most extreme scores (1%) carry "
+      f"{((score[top] - score.mean()) ** 2).sum() / ((score - score.mean()) ** 2).sum():.0%} of the variance")
+```
+
+@fig-dr-scores is the ten-person bar chart with 1,566 bars turned into
+points. The continuing smokers, in orange, mostly had a high probability
+of doing what they did, and their scores sit in a narrow band. The
+quitters, in blue, did something that was unlikely for people like them,
+so their residuals are multiplied by 2, 5 or 10, and their scores fan out
+to the left. A standard error of 0.47 kg comes from scores that reach
+187 kg. Sixteen people, one per cent of the sample, account for a third
+of the variance. In NHEFS no estimated probability of quitting is below
+0.04, and a third from one per cent is tolerable. The figure is the one to draw before trusting any doubly
+robust estimate.
+
+### The same idea done inside the model: targeted maximum likelihood
+
+AIPW computes a correction and adds it on. **Targeted maximum likelihood
+estimation**, TMLE, changes the outcome model so that the correction
+computed from the changed model is exactly zero, and then reports plain
+standardization from that model. Nothing is added afterwards, so the
+estimate is an average of predictions and inherits their range. For a
+binary outcome that matters, because a risk has to lie between 0 and 1.
+
+A small simulation has a binary outcome: a rare event, with risk raised by
+treatment and by a covariate $x$ that also drives treatment strongly.
+
+```{python}
+#| label: binary-world
+def binary_world(n=300, seed=0):
+    r = np.random.default_rng(seed)
+    x = r.normal(0, 1, n)
+    a = r.binomial(1, expit(2 * x))
+    y = r.binomial(1, expit(-3 + 0.8 * a + 0.9 * x))
+    return pd.DataFrame({"y": y, "a": a, "x": x})
+
+big_x = np.random.default_rng(99).normal(0, 1, 400_000)
+risk_true = {1: expit(-3 + 0.8 + 0.9 * big_x).mean(), 0: expit(-3 + 0.9 * big_x).mean()}
+bw = binary_world(n=2000, seed=16)
+print(f"true risks: treated {risk_true[1]:.4f}, untreated {risk_true[0]:.4f}, "
+      f"difference {risk_true[1] - risk_true[0]:.4f}")
+print(f"one sample of {len(bw):,}: {bw.y.sum()} events, {bw.a.sum()} treated; "
+      f"crude risks {bw.y[bw.a == 1].mean():.3f} and {bw.y[bw.a == 0].mean():.3f}")
+```
+
+To make the outcome model's error plain, we start from the worst one
+available: no covariate at all. Its prediction for everyone is the crude
+risk in their arm. The treatment model is a correct logistic regression
+on $x$, with probabilities kept inside 0.025 and 0.975.
+
+```{python}
+#| label: tmle-by-hand
+def tmle_by_hand(d, outcome_covariates=(), bound=0.025):
+    a, y, one = d.a.to_numpy(), d.y.to_numpy(), np.ones(len(d))
+    extra = [d[c].to_numpy() for c in outcome_covariates]
+    b = logit_fit(np.column_stack([one, a] + extra), y)             # 1. initial outcome model
+    Q1 = expit(np.column_stack([one, one] + extra) @ b)
+    Q0 = expit(np.column_stack([one, 0 * one] + extra) @ b)
+    Zg = np.column_stack([one, d.x])
+    g = np.clip(expit(Zg @ logit_fit(Zg, a)), bound, 1 - bound)     # 2. treatment model
+    H = a / g - (1 - a) / (1 - g)                                   # 3. the clever covariate
+    QA = np.where(a == 1, Q1, Q0)
+    eps = logit_fit(H[:, None], y, offset=log_odds(QA))[0]          # 4. one-parameter fluctuation
+    Q1s = expit(log_odds(Q1) + eps / g)                             # 5. updated predictions
+    Q0s = expit(log_odds(Q0) - eps / (1 - g))
+    QAs = np.where(a == 1, Q1s, Q0s)
+    return {"eps": eps, "H": H, "g": g, "Q1": Q1, "Q0": Q0, "Q1s": Q1s, "Q0s": Q0s,
+            "correction before": (H * (y - QA)).mean(), "correction after": (H * (y - QAs)).mean(),
+            "plug-in before": (Q1 - Q0).mean(), "TMLE": (Q1s - Q0s).mean(),
+            "risk1 AIPW": (Q1 + a * (y - Q1) / g).mean(), "risk0 AIPW": (Q0 + (1 - a) * (y - Q0) / (1 - g)).mean(),
+            "risk1 TMLE": Q1s.mean(), "risk0 TMLE": Q0s.mean()}
+
+t = tmle_by_hand(bw)
+for key in ["plug-in before", "correction before", "eps", "correction after", "TMLE"]:
+    print(f"{key:<18}: {t[key]: .4f}")
+print(f"AIPW from the initial model: {t['plug-in before'] + t['correction before']:.4f}")
+```
+
+The five steps are numbered in the code.
+
+1. Fit the **initial outcome model** and predict each person's risk under
+   treatment, $Q_1$, and without it, $Q_0$. Here those are the two crude
+   risks, and their difference, the plug-in estimate, is 0.135. The
+   truth is 0.063.
+2. Fit the treatment model $g$.
+3. Compute the **clever covariate** $H = A/g - (1 - A)/(1 - g)$. It is the
+   weight column of the ten-person table: $1/g$ for the treated and
+   $-1/(1 - g)$ for the untreated.
+4. Run a logistic regression of the outcome on $H$ alone, with no
+   intercept, holding the initial model's log-odds fixed as an offset. Its
+   one coefficient is $\varepsilon$. This is the **fluctuation**: the
+   initial model is allowed to move in a single direction, the direction of
+   the weights, and the data choose how far.
+5. Update the predictions, $\operatorname{logit} Q^*_1 = \operatorname{logit}
+   Q_1 + \varepsilon / g$ and $\operatorname{logit} Q^*_0 =
+   \operatorname{logit} Q_0 - \varepsilon/(1 - g)$, and average $Q^*_1 -
+   Q^*_0$ over everyone.
+
+Why that regression? A logistic regression chooses its coefficient so that
+the residuals are uncorrelated with the regressor: at the fitted
+$\varepsilon$, the sum of $H \times (Y - Q^*)$ is zero. That sum, divided
+by $n$, is the AIPW correction term computed from the updated model. So
+step 4 is a search for the member of a one-parameter family of outcome
+models whose AIPW correction vanishes. Before the update the correction
+was $-0.065$. After it, it is zero to rounding error, and the estimate is
+0.050. AIPW from the same two models, the plug-in plus the correction,
+is 0.070. They sit on either side of the truth, 0.063. The crude
+model knew nothing of $x$. The update put the confounding back in through
+$g$, which does.
+
+```{python}
+#| label: ojs-tmle
+#| echo: false
+ojs_define(tm={"H": t["H"].round(3).tolist(), "y": bw.y.tolist(), "g": t["g"].round(4).tolist(),
+               "a": bw.a.tolist(), "l1": float(log_odds(t["Q1"][0])), "l0": float(log_odds(t["Q0"][0])),
+               "eps": float(t["eps"])})
+```
+
+::: {.interactive}
+**Try it: turn epsilon until the correction is zero.** The slider is the
+fluctuation parameter. At zero the outcome model is the initial one. The
+curve is the AIPW correction term computed from the model at each value of
+$\varepsilon$, and the dot is where the slider stands.
+
+Move the slider until the dot reaches the horizontal line. That is the
+value the logistic regression of step 4 finds, and there the plug-in
+estimate and the AIPW estimate from the same model are equal, because
+nothing is left to add. Away from it the two differ by the height of the
+dot.
+
+```{ojs}
+//| echo: false
+viewof tm_eps = Inputs.range([-0.2, 0.1], {value: 0, step: 0.002, label: "Epsilon"})
+```
+
+```{ojs}
+//| echo: false
+tm_at = eps => {
+  const ex = v => 1 / (1 + Math.exp(-v));
+  let corr = 0, plug = 0;
+  tm.y.forEach((y, i) => {
+    const q1 = ex(tm.l1 + eps / tm.g[i]), q0 = ex(tm.l0 - eps / (1 - tm.g[i]));
+    corr += tm.H[i] * (y - (tm.a[i] ? q1 : q0));
+    plug += q1 - q0;
+  });
+  return {eps, corr: corr / tm.y.length, plug: plug / tm.y.length};
+}
+tm_curve = d3.range(-0.2, 0.1001, 0.004).map(tm_at)
+tm_now = tm_at(tm_eps)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280,
+  marginLeft: 55,
+  x: {domain: [-0.2, 0.1], label: "epsilon"},
+  y: {domain: [-0.2, 0.2], label: "correction term: mean of H × (Y − Q)"},
+  marks: [
+    Plot.ruleY([0], {strokeOpacity: 0.5}),
+    Plot.ruleX([tm.eps], {stroke: GREEN, strokeDasharray: "4,4"}),
+    Plot.line(tm_curve, {x: "eps", y: "corr", stroke: BLUE, strokeWidth: 2.5, clip: true}),
+    Plot.dot([tm_now], {x: "eps", y: "corr", fill: ORANGE, r: 6, stroke: "white"}),
+    Plot.text([{t: "the fitted value"}], {x: tm.eps, y: 0.18, text: "t", fill: GREEN, dx: 6, textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>epsilon (fitted: ${tm.eps.toFixed(3)})</small><b>${tm_eps.toFixed(3)}</b></div>
+<div><small>correction term</small><b>${tm_now.corr.toFixed(4)}</b></div>
+<div><small>plug-in estimate from this model</small><b>${tm_now.plug.toFixed(4)}</b></div>
+<div><small>plug-in + correction (AIPW)</small><b>${(tm_now.plug + tm_now.corr).toFixed(4)}</b></div>
+</div>`
+```
+:::
+
+### Why the bounds matter
+
+AIPW's estimate of the risk without treatment is the average of $Q_0$
+plus a weighted average of residuals. When the event is rare, $Q_0$ is
+near zero, and one untreated person with no event and a large weight
+contributes a large negative number. Nothing keeps the total above zero.
+TMLE's estimate is an average of $Q^*_0$, each of which came out of the
+logistic function. We give both estimators the correct outcome model, with
+$x$ in it, and the same clipped probabilities, and draw 1,000 samples of
+300.
+
+```{python}
+#| label: bounds
+runs = pd.DataFrame([{k: v for k, v in tmle_by_hand(binary_world(seed=s), ["x"], bound=0.01).items()
+                      if k.startswith("risk")} for s in range(1000)])
+print(pd.DataFrame({"mean": runs.mean(), "sd": runs.std(), "min": runs.min(),
+                    "share below 0": (runs < 0).mean()}).round(4).to_string())
+```
+
+```{python}
+#| label: fig-dr-bounds
+#| fig-cap: "Estimated risk of the event without treatment in 1,000 simulated samples of 300, from AIPW and from TMLE with the same two models. The true risk is 0.065. A risk cannot be negative."
+#| fig-alt: "Two histograms on a common axis from minus 0.1 to 0.3. The top one, for AIPW, is centred near 0.065 with a left tail that crosses a dotted vertical line at zero; the bars left of zero are shaded darker. The bottom one, for TMLE, is centred near 0.07, is narrower, and stops at zero."
+#| fig-height: 3.2
+fig, axes = plt.subplots(2, 1, figsize=(7, 3.2), sharex=True)
+bins = np.linspace(-0.1, 0.3, 81)
+for ax, col, colour, name in [(axes[0], "risk0 AIPW", BLUE, "AIPW"), (axes[1], "risk0 TMLE", PURPLE, "TMLE")]:
+    ax.hist(runs[col], bins=bins, color=colour, alpha=0.55, linewidth=0)
+    ax.hist(runs[col][runs[col] < 0], bins=bins, color=colour, linewidth=0)
+    ax.axvline(0, color=INK, lw=1, ls=":")
+    ax.axvline(risk_true[0], color=INK, lw=1)
+    ax.text(0.99, 0.75, name, color=colour, fontsize=9, ha="right", transform=ax.transAxes)
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+axes[0].text(risk_true[0] + 0.004, 0.8, "truth", color=INK, fontsize=8.5, transform=axes[0].get_xaxis_transform())
+axes[1].set_xlabel("estimated risk without treatment")
+fig.tight_layout()
+plt.show()
+```
+
+The dark bars of @fig-dr-bounds are the 32 samples in 1,000 in which AIPW
+reports a negative risk, as low as $-0.08$. TMLE never does, and its estimates are less
+spread out, with a standard deviation of 0.040 against 0.054. It is not
+free of cost: its average is 0.070 against a truth of 0.065, a small
+upward pull that comes from pressing estimates against the floor. With a
+continuous outcome, good overlap and well-fitting models, the two
+estimators are nearly the same number, as the next section shows on NHEFS.
+They separate where weights are large, and there TMLE is the steadier of
+the two.
 
 ## In StatsPAI and in Stata: sp.aipw and sp.tmle; teffects aipw and eltmle
 
+### sp.aipw and teffects aipw
+
+`sp.aipw` takes one covariate list and uses it for both models: a
+logistic regression for treatment and a regression in each arm for the
+outcome. Its defaults are not the classical estimator. It cross-fits the
+two models over five folds and clips estimated probabilities to the range
+0.01 to 0.99. Three arguments turn it into the calculation we did by hand,
+and into Stata's `teffects aipw`.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-aipw
+kw = dict(y="wt82_71", treat="qsmk", covariates=covariates)
+classical = sp.aipw(nh, cross_fit=False, trim=0, **kw)                           # SE from the scores
+stacked = sp.aipw(nh, cross_fit=False, trim=0, se_method="sandwich", **kw)       # SE as teffects
+crossfit = sp.aipw(nh, **kw)                                                     # the defaults
+
+print(f"by hand               : {by_hand['AIPW']:.6f}   SE {se_hand:.6f}")
+print(f"sp.aipw, influence SE : {classical.estimate:.6f}   SE {classical.se:.6f}")
+print(f"sp.aipw, sandwich SE  : {stacked.estimate:.6f}   SE {stacked.se:.6f}   "
+      f"95% interval {stacked.ci[0]:.4f} to {stacked.ci[1]:.4f}")
+print(f"sp.aipw, defaults     : {crossfit.estimate:.6f}   SE {crossfit.se:.6f}")
+
+seeds = np.array([sp.aipw(nh, seed=s, **kw).estimate for s in range(20)])
+print(f"defaults over 20 fold assignments: {seeds.min():.3f} to {seeds.max():.3f}, mean {seeds.mean():.3f}")
+```
+
+## Stata
+
+The file `nhefs16.dta` holds the 1,566 rows. The first parenthesis is the
+outcome model and the second the treatment model.
+
+```stata
+use nhefs16, clear
+teffects aipw (wt82_71 i.sex i.race c.age##c.age i.education ///
+        c.smokeintensity##c.smokeintensity c.smokeyrs##c.smokeyrs ///
+        i.exercise i.active c.wt71##c.wt71) ///
+    (qsmk i.sex i.race c.age##c.age i.education ///
+        c.smokeintensity##c.smokeintensity c.smokeyrs##c.smokeyrs ///
+        i.exercise i.active c.wt71##c.wt71)
+```
+
+```text
+Treatment-effects estimation                    Number of obs     =      1,566
+Estimator      : augmented IPW
+Outcome model  : linear by ML
+Treatment model: logit
+------------------------------------------------------------------------------
+             |               Robust
+     wt82_71 | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+ATE          |
+        qsmk |
+   (1 vs 0)  |   3.373265   .4801573     7.03   0.000     2.432174    4.314356
+-------------+----------------------------------------------------------------
+POmean       |
+        qsmk |
+          0  |   1.772231   .2190258     8.09   0.000     1.342949    2.201514
+------------------------------------------------------------------------------
+```
+
+:::
+
+The point estimate is 3.373265 by hand, in `sp.aipw` and in Stata. The
+standard errors need a sentence each.
+
+- The **influence** standard error, 0.4728, is the spread of the scores
+  over $\sqrt{n}$, as computed by hand. It treats the two fitted models as
+  known.
+- The **sandwich** standard error, 0.4802, is what `teffects aipw`
+  reports, and `se_method="sandwich"` reproduces it to every digit shown.
+  It stacks the equations that define the logistic coefficients, the two
+  sets of regression coefficients and the effect, and solves for the
+  variance of all of them together, so it charges for having estimated
+  the models. The two differ here by under 2 per cent. In large samples
+  with both models right they agree.
+
+The default call gives 3.55, not 3.37. Nothing is wrong with either
+number. With cross-fitting, each person's predictions come from models
+fitted on the other four fifths of the sample, and the split into fifths
+is random. Over twenty different splits the estimate runs from 3.14 to
+3.56. For two parametric models with 19 coefficients each and 1,566 people,
+cross-fitting buys nothing and adds that noise, so in this chapter we
+turn it off. It becomes necessary when the models are flexible enough to
+fit their own training data too well, which is the subject of
+@sec-double-ml. Whichever is used, the report has to say which, and with
+cross-fitting it has to give the seed.
+
+### teffects ipwra: the other doubly robust estimator
+
+Stata has a second doubly robust command. **Inverse probability weighted
+regression adjustment** fits the outcome regressions by weighted least
+squares, with the inverse probability weights, and then standardizes as
+usual. There is no correction term. The weights are inside the fit.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+StatsPAI 1.49 has no function under this name, and the estimator is three
+lines by hand.
+
+```{python}
+#| label: ipwra
+def wls(Z, target, w):
+    root = np.sqrt(w)
+    return np.linalg.lstsq(Z * root[:, None], target * root, rcond=None)[0]
+
+g1 = wls(X[a == 1], y[a == 1], 1 / e[a == 1])                # weighted fit among quitters
+g0 = wls(X[a == 0], y[a == 0], 1 / (1 - e[a == 0]))          # and among the others
+ipwra = (X @ g1 - X @ g0).mean()
+print(f"IPWRA by hand: {ipwra:.6f}")
+```
+
+## Stata
+
+```stata
+teffects ipwra (wt82_71 i.sex i.race c.age##c.age i.education ///
+        c.smokeintensity##c.smokeintensity c.smokeyrs##c.smokeyrs ///
+        i.exercise i.active c.wt71##c.wt71) ///
+    (qsmk i.sex i.race c.age##c.age i.education ///
+        c.smokeintensity##c.smokeintensity c.smokeyrs##c.smokeyrs ///
+        i.exercise i.active c.wt71##c.wt71)
+```
+
+```text
+Treatment-effects estimation                    Number of obs     =      1,566
+Estimator      : IPW regression adjustment
+Outcome model  : linear
+Treatment model: logit
+------------------------------------------------------------------------------
+             |               Robust
+     wt82_71 | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+ATE          |
+        qsmk |
+   (1 vs 0)  |   3.357834   .4743142     7.08   0.000     2.428195    4.287473
+-------------+----------------------------------------------------------------
+POmean       |
+        qsmk |
+          0  |    1.77118   .2190385     8.09   0.000     1.341872    2.200487
+------------------------------------------------------------------------------
+```
+
+:::
+
+The hand calculation and Stata agree on 3.357834. It is a different
+number from AIPW's 3.373265 because it is a different estimator with the
+same guarantee. The reason it works is the one behind TMLE: a least-squares
+fit with an intercept makes its weighted residuals sum to zero in each
+arm, and with inverse probability weights those sums are the AIPW
+correction. A regression fitted with these weights has no correction left
+to add. Being an average of predictions, it shares TMLE's steadier
+behaviour when weights are large.
+
+### sp.tmle and eltmle
+
+`sp.tmle` is built for the case where both models are fitted by an
+ensemble of learners, which is its default. To compare it with the hand
+calculation we first hand it our two fitted models through `Q=` and
+`g1W=`, so that the only thing it does is the targeting step.
+
+For a continuous outcome the fluctuation is still logistic. The outcome
+and the predictions are rescaled to lie between 0 and 1 using the
+smallest and largest observed outcome, the five steps run as before, and
+the result is scaled back.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-tmle
+lo, hi = y.min(), y.max()
+unit = lambda v: np.clip((v - lo) / (hi - lo), 1e-5, 1 - 1e-5)      # onto the 0-1 scale
+H = a / e - (1 - a) / (1 - e)
+eps = logit_fit(H[:, None], unit(y), offset=log_odds(unit(np.where(a == 1, m1, m0))))[0]
+tmle_hand = (hi - lo) * (expit(log_odds(unit(m1)) + eps / e) - expit(log_odds(unit(m0)) - eps / (1 - e))).mean()
+
+same_models = sp.tmle(nh, y="wt82_71", treat="qsmk", covariates=["age"],
+                      Q=np.column_stack([m0, m1]), g1W=e)
+print(f"TMLE by hand                 : {tmle_hand:.6f}   epsilon {eps:.6f}")
+print(f"sp.tmle, the same two models : {same_models.estimate:.6f}   SE {same_models.se:.6f}   "
+      f"epsilon {same_models.model_info['epsilon']:.6f}")
+
+raw = ["sex", "race", "age", "education", "smokeintensity", "smokeyrs", "exercise", "active", "wt71"]
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    learned = sp.tmle(nh, y="wt82_71", treat="qsmk", covariates=raw)
+print(f"sp.tmle, default super learner: {learned.estimate:.6f}   SE {learned.se:.6f}   "
+      f"95% interval {learned.ci[0]:.3f} to {learned.ci[1]:.3f}")
+print("estimated probabilities of quitting:",
+      {k: round(v, 3) for k, v in learned.model_info["propensity_diagnostics"].items()
+       if k in ("pscore_min", "pscore_max")})
+```
+
+## Stata
+
+`eltmle` is a community command (Luque-Fernandez and others); `which
+eltmle` reports version 4.0.3 on this machine. It takes the outcome, the
+treatment and the covariates as one list, with no factor-variable
+notation, so the squares are generated first. It fits both models with
+its own super learner, which it runs by calling R.
+
+```stata
+use nhefs16, clear
+generate age2 = age^2
+generate wt71_2 = wt71^2
+generate si2 = smokeintensity^2
+generate sy2 = smokeyrs^2
+eltmle wt82_71 qsmk sex race age age2 education smokeintensity si2 ///
+    smokeyrs sy2 exercise active wt71 wt71_2, tmle
+```
+
+```text
+    Variable |        Obs        Mean    Std. dev.       Min        Max
+-------------+---------------------------------------------------------
+        POM1 |      1,566    5.164174    2.697248  -7.828662   9.184927
+        POM0 |      1,566    1.767105    2.678142  -10.94114   5.797697
+          ps |      1,566    .2573436     .114708   .0442762   .7775664
+
+-----------------------------------------------------------------------
+         |      ATE         SE     P-value             95% CI
+-----------------------------------------------------------------------
+TMLE:    | 3.397069   .4890708    0.0000     (  2.43849, 4.355648)
+-----------------------------------------------------------------------
+```
+
+:::
+
+Given the same two models, `sp.tmle` and the hand calculation agree to
+every digit, at 3.3726. That is 0.0006 kg from AIPW with those models:
+$\varepsilon$ is tiny, because the regression's weighted residuals were
+already almost zero. The targeting step had nothing to do.
+
+With its default library, `sp.tmle` gives 3.41 kg, and `eltmle` gives
+3.40. These two are not expected to match each other or the parametric
+figure. Each fits the outcome and the treatment with a different
+collection of learners, and `eltmle` enters education, exercise and
+activity as numbers where we used categories. `eltmle` also prints a risk
+ratio and an odds ratio below this table. For a continuous outcome they
+are computed on the rescaled 0 to 1 outcome and mean nothing in
+kilograms, and we have left that block out. The difference among all of
+these, 3.37 to 3.41, is a tenth of one standard error.
+
+### sp.super_learner
+
+The **super learner** behind `sp.tmle` and `eltmle` answers a practical
+question: which of several candidate models should predict the outcome?
+It fits every candidate on four fifths of the data, predicts the held-out
+fifth, repeats for each fifth, and then finds the weighted average of the
+candidates that would have predicted the held-out values best. The
+weights are non-negative and sum to one.
+
+```{python}
+#| label: super-learner
+from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+from sklearn.linear_model import LinearRegression
+
+features = np.column_stack([a, X[:, 1:]])                # treatment and the 18 covariate columns
+library = {"linear regression": LinearRegression(),
+           "random forest": RandomForestRegressor(n_estimators=100, min_samples_leaf=5, random_state=0),
+           "boosted trees": GradientBoostingRegressor(random_state=0)}
+sl = sp.super_learner(features, y, library=list(library.values()), n_folds=5, random_state=16)
+print(pd.DataFrame({"cross-validated squared error": sl.cv_risks_, "weight": sl.weights_},
+                   index=list(library)).round(3).to_string())
+```
+
+On these data the ensemble puts 88 per cent of its weight on the linear
+regression, the rest on the forest and none on the boosted trees. Both
+tree learners predict held-out weight change worse than the model
+*What If* wrote down by hand. That is a common result with
+1,566 rows and a noisy outcome, and it is worth knowing before reaching
+for machine learning: the flexible learners had nothing to find. When
+they do find something, the fitted models are too adaptive to be evaluated
+on their own training rows, and the cross-fitting of @sec-double-ml takes
+over.
+
+@fig-dr-nhefs collects the estimates for NHEFS.
+
+```{python}
+#| label: fig-dr-nhefs
+#| fig-cap: "Six estimates of the effect of quitting smoking on weight change from the same 1,566 people, with 95 per cent intervals. The first two use one model each. The other four use both."
+#| fig-alt: "A dot plot with six rows and intervals of about plus or minus 0.9 kg. Regression and weighting are both at 3.44. AIPW with parametric models is at 3.37, cross-fitted AIPW at 3.55, TMLE with the same parametric models at 3.37 and TMLE with a super learner at 3.41. All six intervals overlap almost completely."
+#| fig-height: 3
+ra = sp.g_computation(nh, estimand="ATE", by_arm=True, se_method="analytic", **kw)
+ipw = sp.ipw(nh, se_method="sandwich", **kw)
+nhefs_rows = pd.DataFrame([
+    ("regression (standardization)", ra.estimate, ra.se, MUTED),
+    ("inverse probability weighting", ipw.estimate, ipw.se, MUTED),
+    ("AIPW, parametric models", stacked.estimate, stacked.se, BLUE),
+    ("AIPW, cross-fitted (default)", crossfit.estimate, crossfit.se, BLUE),
+    ("TMLE, the same parametric models", same_models.estimate, same_models.se, PURPLE),
+    ("TMLE, super learner (default)", learned.estimate, learned.se, PURPLE),
+], columns=["estimator", "estimate", "se", "colour"]).set_index("estimator")
+
+fig, ax = plt.subplots(figsize=(7, 3))
+for i, (name, r) in enumerate(nhefs_rows.iloc[::-1].iterrows()):
+    ax.plot([r.estimate - 1.96 * r.se, r.estimate + 1.96 * r.se], [i, i], color=r.colour, lw=2)
+    ax.scatter(r.estimate, i, color=r.colour, s=42, zorder=3)
+    ax.text(r.estimate, i + 0.26, f"{r.estimate:.2f}", ha="center", fontsize=8.5, color=r.colour)
+ax.set_yticks(range(len(nhefs_rows)), nhefs_rows.index[::-1])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.5, len(nhefs_rows) - 0.3)
+ax.set_xlabel("effect of quitting on weight change, kg")
+fig.tight_layout()
+plt.show()
+print(nhefs_rows[["estimate", "se"]].round(4).to_string())
+```
+
+Six estimators put the effect between 3.37 and 3.55 kg, with intervals
+that overlap almost entirely. Regression and weighting, each with one
+model, give 3.44. The doubly robust estimates, which would have moved if
+either model had been badly wrong while the other was right, did not move.
+That is evidence about the two models and about nothing else. It does
+not touch the assumption that the nine covariates are enough.
+
+Both functions take `estimand="ATT"`. For a binary outcome `sp.aipw` has
+`outcome_model="logit"`, and `sp.tmle` has `estimand="RR"` and `"OR"`.
+
 ## Asking the agent, and where agents go wrong: choosing the estimator after seeing the estimates
+
+This part of the book has now supplied a menu. For one question there is
+regression, weighting, matching, AIPW and TMLE. Each comes with a
+covariate specification, an estimand, a rule for extreme weights and,
+for some, a random seed. An agent asked for "the effect, with appropriate
+adjustment" will run several, and something decides which one reaches the
+report.
+
+To see what there is to choose from, take one sample of 800 from the
+simulated world with the effect set to zero and selection somewhat
+stronger than before. The analyst sees `y`, `a` and `x`, and not the
+variable $s$ that both models need. Three specifications are the natural
+ones to try: $x$ alone, $x$ with its square, and a cubic.
+
+```{python}
+#| label: search
+null = world(n=800, seed=2016, effect=0.0, steep=1.5)[["y", "a", "x"]]
+null = null.assign(x2=null.x ** 2, x3=null.x ** 3)
+specs = {"x": ["x"], "x, x²": ["x", "x2"], "x, x², x³": ["x", "x2", "x3"]}
+found = []
+
+def record(family, spec, detail, r):
+    found.append({"family": family, "spec": spec, "detail": detail, "estimate": r.estimate, "se": r.se})
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    for spec, cv in specs.items():
+        base = dict(y="y", treat="a", covariates=cv)
+        for estimand in ["ATE", "ATT"]:
+            record("regression", spec, estimand,
+                   sp.g_computation(null, estimand=estimand, by_arm=True, se_method="analytic", **base))
+            for trim in [0, 0.05, 0.1]:
+                record("weighting", spec, f"{estimand}, clip {trim}",
+                       sp.ipw(null, estimand=estimand, trim=trim, se_method="sandwich", **base))
+                record("AIPW", spec, f"{estimand}, clip {trim}",
+                       sp.aipw(null, estimand=estimand, trim=trim, cross_fit=False, **base))
+            record("AIPW", spec, f"{estimand}, cross-fitted",
+                   sp.aipw(null, estimand=estimand, **base))
+            for k in [1, 3, 5]:
+                record("matching", spec, f"{estimand}, {k} neighbours",
+                       sp.match(null, method="nnmatch", estimand=estimand, n_matches=k, **base))
+        record("TMLE", spec, "ATE, super learner", sp.tmle(null, **base))
+
+found = pd.DataFrame(found)
+found["z"] = found.estimate / found.se
+print(f"{len(found)} estimates of an effect that is zero: from {found.estimate.min():.2f} to "
+      f"{found.estimate.max():.2f}; {(found.z.abs() > 1.96).sum()} have p < 0.05")
+print(found.groupby("family").agg(n=("estimate", "size"), lowest=("estimate", "min"),
+                                  highest=("estimate", "max"),
+                                  significant=("z", lambda z: (z.abs() > 1.96).sum())).round(2).to_string())
+```
+
+```{python}
+#| label: fig-dr-search
+#| fig-cap: "Every estimate from the search, sorted, with 95 per cent intervals, on one simulated dataset in which the true effect is zero. Colour marks the family of estimator. The estimator named in advance is ringed."
+#| fig-alt: "Sixty-nine vertical interval bars sorted from lowest to highest estimate, from about minus 0.07 on the left to 0.94 on the right, with a horizontal line at zero. Roughly the leftmost third of the bars cross zero or touch it. The rest lie wholly above it. Blue AIPW bars appear in two groups, one near zero at the left and one near 0.85 at the right. Purple matching bars fill the middle between 0.2 and 0.4. Green weighting bars run from 0.2 up to the highest values. Orange regression bars are scattered from the lowest to nearly the highest. One blue bar near the left end is ringed."
+#| fig-height: 3.3
+family_colour = {"regression": ORANGE, "weighting": GREEN, "matching": PURPLE, "AIPW": BLUE, "TMLE": INK}
+ordered = found.sort_values("estimate").reset_index(drop=True)
+named = ordered[(ordered.family == "AIPW") & (ordered.spec == "x, x², x³")
+                & (ordered.detail == "ATE, clip 0")].iloc[0]
+
+fig, ax = plt.subplots(figsize=(7.4, 3.3))
+for i, r in ordered.iterrows():
+    c = family_colour[r.family]
+    ax.plot([i, i], [r.estimate - 1.96 * r.se, r.estimate + 1.96 * r.se], color=c, lw=1.3, alpha=0.75)
+    ax.scatter(i, r.estimate, color=c, s=10, zorder=3)
+ax.scatter(named.name, named.estimate, s=110, facecolor="none", edgecolor=INK, linewidth=1.4, zorder=4)
+ax.axhline(0, color=INK, lw=1)
+ax.set_ylim(-0.45, 1.3)
+for j, (fam, c) in enumerate(family_colour.items()):
+    ax.text(0.02 + 0.16 * j, 0.93, fam, color=c, fontsize=8.5, transform=ax.transAxes)
+ax.set_xticks([])
+ax.spines["bottom"].set_visible(False)
+ax.set_xlabel(f"{len(ordered)} estimates, sorted")
+ax.set_ylabel("estimate (truth is 0)")
+fig.tight_layout()
+plt.show()
+print(f"named in advance: {named.estimate:.3f} (SE {named.se:.3f})")
+```
+
+Every bar in @fig-dr-search is the output of a real estimator, correctly
+coded, with a correct standard error for what it computes. On an effect of
+exactly zero they range from $-0.07$ to 0.94, and 48 of the 69 exclude
+zero. An
+agent that wanted to report an effect of 0.9 could, and so could one that
+wanted to report none. Each could describe its choice in a sentence that
+sounds principled: "AIPW, which is doubly robust", for one end, and
+"AIPW with a flexible specification", for the other.
+
+The colours carry the main message. No family is safe. Doubly robust
+estimates sit at both ends of the figure. With $x$ alone in both models,
+both are wrong, and AIPW reports 0.82. With the cubic in both, it reports
+about 0.07 with an interval that covers zero. The property the chapter is
+about did not choose between those two for us. It says the estimate is
+right if one of the models is, and with a straight line for each, neither
+is.
+
+Agents add a failure of their own to this. Asked to "check robustness",
+an agent runs the menu and then summarizes it, and the summary is where
+the choice hides: "results are robust across doubly robust
+specifications" may describe the three bars that agreed. The remedy is
+the one of @sec-target-trial, moved one step down the pipeline. There the
+protocol was written before the data were analysed. Here the estimator
+and both of its models are.
+
+```text
+Before estimating anything, write to estimator.md:
+1. The estimand (ATE or ATT) and the population.
+2. One primary estimator: AIPW with sp.aipw(cross_fit=False, trim=0).
+3. The outcome model and the treatment model, term by term. Use the same
+   covariates in both, with squares of every continuous covariate, and
+   say why each covariate is there.
+4. The overlap rule: the range of estimated probabilities beyond which
+   you will stop and report to me instead of estimating.
+Stop and show me the file.
+
+After I approve it, report the primary estimate first. Then report
+regression alone, weighting alone and TMLE with the same two models, in
+one table, all of them, labelled as secondary. Do not drop or reorder
+rows. If the four disagree by more than one standard error, say so in the
+first sentence.
+```
+
+The primary estimator named here is the ringed bar in the figure: 0.07,
+with a standard error of 0.09. Naming it in advance did not make it
+right. It made it one number, chosen for reasons that could be stated
+before the answer was known, and it turned the other bars from a menu
+into a diagnostic. The comparison of regression alone and weighting alone
+is the useful part of that diagnostic. When they disagree, at least one
+model is wrong, and the doubly robust estimate is only as good as the
+other. @sec-forking-paths takes up the general problem.
+
+Other errors agents make with these estimators are narrower.
+
+- **"Doubly robust" used as a reason to skip diagnostics.** The overlap
+  plot and the covariate balance of @sec-propensity-score matter as much
+  here, because the correction term divides by the same probabilities.
+- **Silence about clipped probabilities.** Clipping changes the
+  estimator. StatsPAI records the count in
+  `model_info["n_propensity_clipped"]`, and the report should give it.
+- **An ATE where the question is about the treated.** With a comparison
+  group that looks nothing like the treated, the ATE asks about people
+  for whom the data have no treated counterpart.
 
 ## Against the experimental benchmark: four estimators against the NSW experiment
 
+The last test is the one with a known answer from an experiment.
+@sec-experimental-benchmark found that the NSW programme raised 1978
+earnings by 1,794 dollars, with a standard error of 671, and
+@sec-outcome-regression replaced the randomized controls with survey
+respondents from the PSID and the CPS and tried to recover that number by
+regression. We do the same with four estimators and one specification,
+fixed in advance: the eight covariates, entered linearly, in both models.
+
+The estimand is the effect on the trained, the ATT. All four functions
+support it. For AIPW the ATT form needs only the outcome model for the
+untreated, $\hat m_0$:
+
+$$
+\hat\tau_{\text{ATT}} = \frac{1}{n_1}\sum_{i=1}^{n}
+\left[A_i\,(Y_i - \hat m_0(X_i)) - (1 - A_i)\,\frac{\hat e(X_i)}{1 - \hat e(X_i)}\,(Y_i - \hat m_0(X_i))\right].
+$$
+
+In words: what the trained earned beyond the model's prediction for them
+without training, minus the model's average error among the comparison
+group, with each comparison person weighted by their odds of being a
+trainee. Those odds are the ATT weights of @sec-propensity-score.
+
+```{python}
+#| label: nsw-four
+def four_estimators(treated_rows, comparison_rows):
+    d = pd.concat([treated_rows.assign(treat=1), comparison_rows.assign(treat=0)]).reset_index(drop=True)
+    base = dict(y="re78", treat="treat", covariates=x_nsw, estimand="ATT")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        reg = sp.g_computation(d, by_arm=True, se_method="analytic", **base)
+        wgt = sp.ipw(d, se_method="sandwich", **base)
+        dr = sp.aipw(d, cross_fit=False, trim=0, **base)
+        e_hat = dr.model_info["_pscore"]
+        Z = np.column_stack([np.ones(len(d)), d[x_nsw].to_numpy(float)])
+        t, earn = d.treat.to_numpy(), d.re78.to_numpy()
+        fit = [Z @ np.linalg.lstsq(Z[t == k], earn[t == k], rcond=None)[0] for k in (0, 1)]
+        tm = sp.tmle(d, Q=np.column_stack(fit), g1W=e_hat, **base)
+    odds = e_hat / (1 - e_hat)
+    att_hand = ((t * (earn - fit[0])).sum() - ((1 - t) * odds * (earn - fit[0])).sum()) / t.sum()
+    w = odds[t == 0]
+    info = {"AIPW by hand": att_hand, "effective comparison group": w.sum() ** 2 / (w ** 2).sum(),
+            "weight on the top ten": np.sort(w)[-10:].sum() / w.sum(),
+            "comparison rows with p < 0.001": (e_hat[t == 0] < 0.001).mean()}
+    rows = [("regression", reg), ("weighting", wgt), ("AIPW", dr), ("TMLE", tm)]
+    return pd.DataFrame([(k, r.estimate, r.se) for k, r in rows], columns=["estimator", "estimate", "se"]), info
+
+nsw_rows, nsw_info = [], {}
+for comparison_name, comparison in [("PSID", psid), ("CPS", cps)]:
+    for who, treated_rows in [("trained", trained), ("randomized controls", controls)]:
+        table, info = four_estimators(treated_rows, comparison)
+        nsw_rows.append(table.assign(comparison=comparison_name, treated=who))
+        nsw_info[(comparison_name, who)] = info
+nsw_table = pd.concat(nsw_rows, ignore_index=True)
+print(nsw_table.pivot(index=["comparison", "estimator"], columns="treated", values=["estimate", "se"])
+      .round(0).to_string())
+print()
+print(pd.DataFrame(nsw_info).T.loc[[("PSID", "trained"), ("CPS", "trained")]].round(3).to_string())
+```
+
+```{python}
+#| label: fig-dr-benchmark
+#| fig-cap: "Four estimators of the effect of NSW training on the trained, with survey respondents as the comparison group and 95 per cent intervals. Left: the trained men, with the experimental estimate of 1,794 dollars and its interval as the band. Right: the randomized controls in their place, where the answer is zero."
+#| fig-alt: "Two dot plots side by side with eight rows each, four estimators for the PSID and four for the CPS. Left panel: against the PSID, regression is at about 800 and weighting, AIPW and TMLE between about 1,750 and 2,050, with intervals of plus or minus 1,800; against the CPS, regression is at about 700 and the other three near 1,200 to 1,300. All eight points on the left lie inside a shaded band from about 480 to 3,110. Right panel: against the PSID the points run from about minus 950 for regression to plus 500 for AIPW and TMLE; against the CPS all four are below zero, between about minus 1,070 and minus 500."
+#| fig-height: 3.9
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.9), sharey=True)
+est_colour = {"regression": ORANGE, "weighting": GREEN, "AIPW": BLUE, "TMLE": PURPLE}
+for ax, who, target in [(axes[0], "trained", benchmark), (axes[1], "randomized controls", 0.0)]:
+    part = nsw_table[nsw_table.treated == who].reset_index(drop=True)
+    if who == "trained":
+        ax.axvspan(benchmark - 1.96 * benchmark_se, benchmark + 1.96 * benchmark_se, color=BLUE, alpha=0.10, lw=0)
+    ax.axvline(target, color=INK, lw=1)
+    for i, r in part.iterrows():
+        yy = len(part) - 1 - i + (0.5 if r.comparison == "PSID" else 0)
+        ax.plot([r.estimate - 1.96 * r.se, r.estimate + 1.96 * r.se], [yy, yy], color=est_colour[r.estimator], lw=1.8)
+        ax.scatter(r.estimate, yy, color=est_colour[r.estimator], s=36, zorder=3)
+    ax.set_yticks([len(part) - 1 - i + (0.5 if c == "PSID" else 0) for i, c in enumerate(part.comparison)],
+                  part.comparison + ": " + part.estimator)
+    ax.tick_params(axis="y", length=0, labelcolor=INK)
+    ax.spines["left"].set_visible(False)
+    ax.set_xlim(-3000, 4200)
+    ax.set_xlabel("dollars of 1978 earnings")
+    ax.set_title("the trained men" if who == "trained" else "placebo: the randomized controls",
+                 fontsize=9.5, color=INK, loc="left")
+axes[0].text(benchmark + 100, 8.05, "experiment", color=INK, fontsize=8.5)
+axes[1].text(100, 8.05, "zero", color=INK, fontsize=8.5)
+axes[0].set_ylim(-0.6, 8.5)
+fig.tight_layout()
+plt.show()
+```
+
+Start with the left panel of @fig-dr-benchmark. Against the PSID,
+regression gives 791 dollars, weighting 1,759, AIPW 2,047 and TMLE 1,945.
+Against the CPS the four are 690, 1,180, 1,271 and 1,190. Every one is
+inside the experiment's interval, and the doubly robust estimates are
+closer to 1,794 than regression is. It would be easy to stop there and
+call it a success.
+
+The right panel is the reason not to. The 260 randomized controls were
+not trained, so in their place every estimator should return zero. Against
+the CPS, all four return a negative number, between about $-1,070$ and
+$-500$, and for regression the interval excludes zero. Against the PSID
+the answers run from $-953$ to $+520$, with standard errors of 675 to
+868 dollars: these placebos cannot distinguish a bias of 1,000 dollars
+from none. Since the trained and the controls differ by the experimental
+effect, the two panels are one piece of evidence, as
+@sec-outcome-regression noted. What the right panel adds is the scale of
+what cannot be seen. An estimate within 250 dollars of the experiment,
+from a method whose placebo is uncertain by 1,700, is agreement by an
+amount the method cannot resolve.
+
+The lines printed under the table say why. Of the 2,490 PSID
+respondents, 64 per cent have an estimated probability of being a trainee
+below one in a thousand. After weighting by the odds, the comparison
+group has the statistical weight of 43 people, and ten of them carry 42
+per cent of it. The CPS, with 15,992 respondents, comes down to 417. Every
+row of the figure that uses weights is an average over those few people.
+Regression avoids relying on them only by extending a line fitted to
+survey households out to where the trainees are.
+
+Stata declines the PSID comparison. `nsw16.dta` holds the 185 trained men
+and the 2,490 PSID respondents.
+
+```stata
+use nsw16, clear
+teffects ipwra (re78 age educ black hisp married nodegree re74 re75) ///
+    (treat age educ black hisp married nodegree re74 re75), atet
+```
+
+```text
+treatment model has 153 observations completely determined; the model, as
+specified, is not identified
+```
+
+`teffects aipw`, which has no `atet` option and estimates the ATE, stops
+with the same message, as does `teffects ipw`. For 153 respondents the logit predicts a probability indistinguishable from
+zero, and Stata treats that as a violation of overlap and stops.
+StatsPAI computes the estimate and issues warnings, which the code above
+silenced; printed, the one from `sp.ipw` reports quasi-complete
+separation and an effective comparison sample of 43 out of 2,490. Stata's
+refusal is the more honest output. Both are saying that for most of the
+comparison group there is no trainee to compare with, and for the
+trainees there are few respondents.
+
+This is the limit of the chapter's idea. Double robustness is protection
+against a wrong shape in one of two models. The NSW problem is not a
+wrong shape. It is that the comparison group contains few people like the
+treated, and a second model cannot create them. Restricting the analysis
+to the region where the two groups overlap is a decision about the sample
+and the estimand, made before either model is fitted, and it belongs with
+the overlap diagnostics of @sec-propensity-score.
+
 ## Checklist
+
+Before reporting a doubly robust estimate:
+
+- [ ] The estimand and population are stated, and the estimator's version
+  of it is the one reported (ATE or ATT).
+- [ ] The estimator, the outcome model and the treatment model were
+  written down, term by term, before any estimate was computed.
+- [ ] Both models use covariates measured before treatment, chosen from
+  an argument about confounding (@sec-causal-graphs), and the same list
+  in both.
+- [ ] The estimated probabilities of treatment have been plotted by
+  group, and their range and any clipping are reported with counts.
+- [ ] The per-person scores have been examined: their range, and how much
+  of the variance the largest one per cent carry.
+- [ ] Regression alone and weighting alone are reported beside the doubly
+  robust estimate, and a disagreement between them is explained.
+- [ ] The report says whether the models were cross-fitted, with the seed
+  if so, and names the standard error: from the scores, or the sandwich.
+- [ ] For a binary or bounded outcome, the estimated means under each
+  treatment lie inside the range, or TMLE is used.
+- [ ] A placebo group or outcome has been run where one exists.
+- [ ] The report does not use "doubly robust" as a claim about
+  unmeasured confounding (@sec-sensitivity).
+
+| | In a conditionally randomized experiment | In doubly robust estimation |
+|---|---|---|
+| Probability of treatment | Known, set by the experimenter | Estimated by a model that may be wrong |
+| Outcome model | Optional; reduces noise | The fallback if the treatment model is wrong |
+| What a wrong outcome model costs | Precision only | Nothing if the treatment model is right; bias if not |
+| Overlap | Fixed by design | Examined in the data; poor overlap inflates the scores |
+| Unmeasured causes of treatment | Balanced by the coin | Not addressed by either model |
+
+Both models in this chapter were written by hand, with a few dozen
+coefficients between them. The next chapter hands both to machine
+learning, where the product of two small errors is what makes the
+estimate usable and cross-fitting is what keeps it honest.
