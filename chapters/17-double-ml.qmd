@@ -1,30 +1,1700 @@
----
-stub: true
----
-
 # Double/Debiased Machine Learning {#sec-double-ml}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+The last three chapters adjusted for confounders with a model of the
+outcome, a model of treatment, or both. Each time somebody had to choose
+the model's form: which covariates enter, with which squares and which
+interactions. Machine learning offers to make that choice from the data. A
+random forest or a lasso finds a functional form by minimizing prediction
+error, with no list of terms from the analyst.
 
-- **Data:** 401(k) data (fetched via DoubleML), simulated
-- **Functions:** `sp.dml`, `sp.dml_diagnostics`, `sp.dml_sensitivity`, `sp.rlasso`
-- **Stata counterpart:** ddml and pdslasso (community), dsregress, xporegress
-- **Starting material:** Applied Causal Inference Powered by ML and AI ch. 4, 5 and 10, notebook 12, StatsPAI-Paper-ML4CI-JAE
-:::
+The offer has a catch. A learner is built to predict, and a good
+prediction is not a good effect estimate. Every learner trades some bias
+for less variance, and that bias goes into the effect. Every flexible
+learner also fits part of the noise in the sample it was trained on, and
+that goes into the effect too. **Double/debiased machine learning** (DML),
+set out by Chernozhukov, Chetverikov, Demirer, Duflo, Hansen, Newey and
+Robins (2018), is a recipe with two ingredients that remove both problems
+to first order. The first is an estimating equation built from two
+predictions, one of the outcome and one of the treatment, so arranged that
+small errors in either leave the answer where it was. The second is
+cross-fitting: each person's predictions come from a model that never saw
+that person.
+
+This chapter shows each ingredient doing its job in simulated data where
+the true effect is known, builds the estimator by hand, and then uses
+`sp.dml` and Stata's `xporegress` and `ddml`. It ends on the NSW data of
+@sec-experimental-benchmark, where an experiment says what the answer
+should be. Throughout, DML changes how the adjustment is done and not
+what has to be assumed for adjustment to give a causal effect.
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+from scipy import stats
+from sklearn.dummy import DummyRegressor
+from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+from sklearn.linear_model import LassoCV, LinearRegression
+from sklearn.model_selection import KFold, cross_val_predict
+from sklearn.neighbors import KNeighborsRegressor, NearestNeighbors
+from sklearn.tree import DecisionTreeRegressor
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, mean, sd, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## The question: what is the effect once many controls enter flexibly?
 
+In @sec-experimental-benchmark a regression of 1978 earnings on training
+and eight covariates, with survey respondents as the comparison group,
+gave one estimate when the covariates entered as straight lines and
+another, several hundred dollars away, when squares and two dummies were
+added. Nothing in the survey data said which to believe. Eight covariates
+have 8 squares and 28 pairwise products, so a "flexible" regression has
+44 terms before anyone thinks of cubes, and the number of regressions that
+use some subset of them is beyond listing. The question of this chapter is
+what the effect of training is when the covariates are allowed to enter in
+whatever form the data support, and how to get a standard error for the
+answer.
+
+### A simulated training programme
+
+We need a case where the truth is known. The function below builds one.
+Each person has prior earnings and age, both standardized. From prior
+earnings we compute `weak`, a number between 0 and 1 that is high for
+people with a weak attachment to work. It does two things: it raises the
+probability of entering training, and it lowers later earnings by more
+than the straight-line effect of prior earnings would. Training adds
+exactly 1, a thousand dollars, to everyone's earnings.
+
+```{python}
+#| label: world
+def world(n, seed, effect=1.0, extra=0):
+    """A simulated training programme. Earnings are in thousands of dollars."""
+    r = np.random.default_rng(seed)
+    earn, age = r.normal(size=n), r.normal(size=n)   # prior earnings and age
+    weak = 1 / (1 + np.exp(3 * earn))                # weak attachment to work
+    m0 = 1 / (1 + np.exp(-(-1.2 + 2.4 * weak - 0.5 * age)))   # P(train | earn, age)
+    g0 = earn - 4 * weak + 0.5 * age                 # expected earnings, untrained
+    train = r.binomial(1, m0)
+    y = effect * train + g0 + r.normal(size=n)
+    out = pd.DataFrame({"earn": earn, "age": age, "train": train, "y": y,
+                        "m0": m0, "g0": g0})
+    for j in range(extra):                           # controls that affect nothing
+        out[f"z{j + 1}"] = r.normal(size=n)
+    return out
+
+sim = world(1000, seed=17)
+print(f"{sim.train.mean():.0%} trained")
+sim.groupby("train")[["earn", "age", "y"]].mean().round(2)
+```
+
+The columns `m0` and `g0` are the two functions an analyst would not
+have: the probability of training given the covariates, and expected
+earnings without training given the covariates. We keep them to check
+answers against. @fig-dml-world plots both against prior earnings.
+
+```{python}
+#| label: fig-dml-world
+#| fig-cap: "The simulated programme. Left: the share trained in twenty bins of prior earnings, with the true probability at average age. Right: earnings of the untrained, the true mean at average age, and the straight line fitted to the untrained."
+#| fig-alt: "Two panels against prior earnings from minus 3 to 3. Left: blue points fall from about 0.75 at low prior earnings to about 0.25 at high prior earnings along an S-shaped curve. Right: a cloud of orange points rising from about minus 7 to 3, a dark S-shaped curve through its middle that is steepest around zero, and a dashed straight line that lies above the curve between about minus 1.5 and 0 and below it between 0 and 1.5."
+#| fig-height: 3.4
+grid = np.linspace(-3, 3, 200)
+weak_grid = 1 / (1 + np.exp(3 * grid))
+bins = pd.qcut(sim.earn, 20)
+shares = sim.groupby(bins, observed=True).agg(x=("earn", "mean"), p=("train", "mean"))
+untrained = sim[sim.train == 0]
+slope, intercept = np.polyfit(untrained.earn, untrained.y, 1)
+
+fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 3.4))
+a.plot(grid, 1 / (1 + np.exp(-(-1.2 + 2.4 * weak_grid))), color=INK, lw=1.4)
+a.scatter(shares.x, shares.p, color=BLUE, s=22, zorder=3)
+a.set_ylim(0, 1)
+a.set_xlabel("prior earnings (standardized)")
+a.set_ylabel("share trained")
+b.scatter(untrained.earn, untrained.y, s=5, color=ORANGE, alpha=0.35, lw=0)
+b.plot(grid, grid - 4 * weak_grid, color=INK, lw=1.4)
+b.plot(grid, intercept + slope * grid, color=INK, lw=1, ls="--")
+b.text(-2.9, 2.6, "dashed: straight line\nsolid: the truth", fontsize=8.5, color=INK, va="top")
+b.set_xlabel("prior earnings (standardized)")
+b.set_ylabel("earnings if untrained, thousands")
+fig.tight_layout()
+plt.show()
+```
+
+Most of the trained are in the left half of both panels. In the right
+panel the straight line lies above the true curve from about −1.5 to 0,
+which is where most of them are. A regression that controls for prior
+earnings with a straight line therefore predicts that these people would
+have earned more without training than they would have, and it credits
+training with too little.
+
+```{python}
+#| label: regressions
+forms = {
+    "no controls": "y ~ train",
+    "earn and age": "y ~ train + earn + age",
+    "+ squares": "y ~ train + earn + age + I(earn**2) + I(age**2)",
+    "+ cubes": "y ~ train + earn + age + I(earn**2) + I(age**2) + I(earn**3) + I(age**3)",
+}
+ols = {name: sp.regress(f, sim, robust="hc2") for name, f in forms.items()}
+pd.DataFrame({name: {"estimate": fit.params["train"], "se": fit.std_errors["train"]}
+              for name, fit in ols.items()}).T.round(3)
+```
+
+With no controls the trained earn about a thousand dollars less than the
+untrained. With prior earnings and age as straight lines the estimate is
+0.83, two standard errors short of the truth, and adding squares does not
+move it. Adding cubes brings it to 0.99. In this simulation we know that
+the last row is right. With real data we would have four regressions
+with estimates from −1.05 to 0.99 and a decision to make about where to
+stop adding terms. An analyst who stops when the estimate looks sensible
+has let the answer choose the model, which is the subject of
+@sec-forking-paths.
+
+### A learner that predicts well, used in the obvious way
+
+The learner we use for most of this chapter is the simplest one there is.
+**k-nearest-neighbour regression** predicts the outcome of a person as the
+mean outcome of the $k$ people in the training data whose covariates are
+closest. It has one tuning parameter, and what that parameter does is
+plain: with a small $k$ the prediction follows every wiggle in the data,
+noise included, and with a large $k$ it averages over people who are not
+much alike. Random forests and boosted trees make the same trade with more
+parameters, and we come to them later in the chapter.
+
+The obvious way to use a learner for a causal question is the one
+@sec-outcome-regression used with a regression. Fit the learner to the
+untrained. Use it to predict what each trained person would have earned
+without training. Subtract the prediction from what they did earn and
+average. Call the prediction $\hat g(X)$ and the number of trained people
+$n_1$:
+
+$$
+\hat\theta_{\text{plug-in}} = \frac{1}{n_1} \sum_{i:\,D_i = 1} \bigl( Y_i - \hat g(X_i) \bigr).
+$$
+
+In words: the average gap, among the trained, between actual earnings and
+predicted untrained earnings. We choose $k$ as anyone would, by
+cross-validated prediction error among the untrained.
+
+```{python}
+#| label: plug-in
+X = sim[["earn", "age"]].to_numpy()
+y, d = sim.y.to_numpy(), sim.train.to_numpy().astype(float)
+on = d == 1
+KS = [1, 2, 3, 5, 10, 20, 40, 80, 160]
+
+shuffled = KFold(5, shuffle=True, random_state=0)
+cv_error = pd.Series({k: np.sqrt(np.mean(
+    (y[~on] - cross_val_predict(KNeighborsRegressor(k), X[~on], y[~on], cv=shuffled)) ** 2))
+    for k in KS})
+plug_in = pd.Series({k: np.mean(y[on] - KNeighborsRegressor(k).fit(X[~on], y[~on]).predict(X[on]))
+                     for k in KS})
+k_best = int(cv_error.idxmin())
+print(f"k with the smallest prediction error: {k_best}")
+pd.DataFrame({"prediction error (RMSE)": cv_error, "plug-in estimate": plug_in}).round(3).T
+```
+
+Ten neighbours predict best, with twenty a close second. The two give
+plug-in estimates of 0.95 and 0.84. With five neighbours the estimate is
+1.00, with forty it is 0.65, and with 160 it has the wrong sign. The
+prediction error is nearly flat between ten and twenty neighbours, and
+the estimate is not.
+
+One dataset cannot separate bias from bad luck, so we draw the world 200
+times and compute the plug-in estimate in each, for every $k$. The helper
+finds the neighbours once and returns the prediction for every $k$ from
+running means.
+
+```{python}
+#| label: plug-in-worlds
+def knn_predict(X_train, y_train, X_test, ks):
+    """k-nearest-neighbour predictions for every k in ks, from one neighbour search."""
+    nearest = (NearestNeighbors(n_neighbors=max(ks)).fit(X_train)
+               .kneighbors(X_test, return_distance=False))
+    running = np.cumsum(y_train[nearest], axis=1)
+    return {k: running[:, k - 1] / k for k in ks}
+
+def arrays(w):
+    return w[["earn", "age"]].to_numpy(), w.y.to_numpy(), w.train.to_numpy().astype(float)
+
+def plug_in_world(seed):
+    Xw, yw, dw = arrays(world(1000, seed))
+    t = dw == 1
+    g_hat = knn_predict(Xw[~t], yw[~t], Xw[t], KS)
+    return {k: np.mean(yw[t] - g_hat[k]) for k in KS}
+
+WORLDS = range(1000, 1200)
+plug_worlds = pd.DataFrame([plug_in_world(s) for s in WORLDS])
+plug_worlds.agg(["mean", "std"]).round(3)
+```
+
+```{python}
+#| label: fig-dml-naive
+#| fig-cap: "The plug-in estimate in 200 simulated datasets of 1,000 people, with the number of neighbours that predicts best. The true effect is 1."
+#| fig-alt: "A bell-shaped histogram of 200 estimates. A solid vertical line marks the truth at 1 and a dashed line marks the mean of the estimates, well to the left of it. Most of the histogram lies to the left of the truth."
+#| fig-height: 3
+naive = plug_worlds[k_best]
+fig, ax = plt.subplots(figsize=(7, 3))
+ax.hist(naive, bins=np.arange(0.3, 1.5, 0.04), color=ORANGE, alpha=0.8, edgecolor="white", linewidth=0.5)
+ax.axvline(1, color=INK, lw=1.4)
+ax.axvline(naive.mean(), color=ORANGE, lw=1.4, ls="--")
+top = ax.get_ylim()[1]
+ax.text(1.01, top * 0.94, "truth", color=INK, fontsize=9)
+ax.text(naive.mean() - 0.01, top * 0.94, f"mean {naive.mean():.2f}", color=ORANGE, fontsize=9, ha="right")
+ax.set_xlabel("plug-in estimate of the effect of training")
+ax.set_ylabel("datasets")
+fig.tight_layout()
+plt.show()
+
+bias = naive.mean() - 1
+print(f"bias {bias:.3f}, standard deviation {naive.std():.3f}, ratio {bias / naive.std():.1f}")
+print(f"share of datasets with the truth inside estimate ± 1.96 sd: "
+      f"{(np.abs(naive - 1) < 1.96 * naive.std()).mean():.2f}")
+```
+
+With ten neighbours the plug-in estimate averages 0.83 over the 200
+datasets, against a truth of 1 (@fig-dml-naive). The 0.95 from our own
+dataset was a lucky draw. The standard deviation is 0.08, so the bias is
+twice the sampling noise, and an interval of the usual width around the
+estimate would contain the truth in 45 per cent of datasets, not 95. With
+one neighbour the bias is 0.05. With 160 the average estimate is negative.
+
+Here is where the bias comes from. A trained person tends to have low
+prior earnings. The untrained are more numerous on the high side of any
+such person (left panel of @fig-dml-world), so the $k$ nearest untrained
+neighbours are on average a little better off than the person they stand
+in for. The prediction is a little too high, and it is too high for nearly
+every trained person. Averaging over 500 trained people removes the noise
+in the predictions. It does nothing to an error they all share.
+
+Cross-validation picked the $k$ that balances the learner's bias against
+its variance in the prediction for one person. The causal estimate is an
+average over many people, in which the variance washes out and the bias
+stays. A learner tuned to predict is therefore over-smoothed for this use.
+This is **regularization bias**. Every learner has it in its own form: a
+lasso shrinks coefficients and drops weak predictors, a forest averages
+within leaves, boosting stops before it has fitted everything. The
+plug-in estimator passes the learner's error to the effect one for one.
+The rest of the chapter is about an estimator that does not.
+
 ## The target trial: randomize within cells too many to list
+
+The target trial of @sec-target-trial for this question is a stratified
+experiment. Sort the eligible people into cells of identical covariates.
+Within each cell, assign training by a coin whose probability may differ
+from cell to cell. Compare the trained and the untrained within each cell
+and average the differences. Assignment within a cell is random, so each
+within-cell comparison is an experiment, as in the blocked designs of
+@sec-cluster-block-power.
+
+### Two cells by hand
+
+Take 200 people in two cells. In cell A half are trained and training
+raises earnings by 2. In cell B a tenth are trained and training raises
+earnings by 4.
+
+| Cell | People | Trained | Share trained $p$ | Mean if untrained | Effect |
+|---|---|---|---|---|---|
+| A | 100 | 50 | 0.5 | 10 | 2 |
+| B | 100 | 10 | 0.1 | 20 | 4 |
+
+The difference in means between all trained and all untrained is
+$(50 \times 12 + 10 \times 24)/60 - (50 \times 10 + 90 \times 20)/140 = 14 - 16.43 = -2.43$.
+Both effects are positive and the comparison is negative, because the
+trained come mostly from the cell with low earnings.
+
+Now do what the trial would do, in a form that will generalize. Within
+each cell subtract the cell's mean outcome from each outcome and the
+cell's share trained from each treatment indicator. What is left of the
+treatment is $D - p$: plus 0.5 or minus 0.5 in cell A, plus 0.9 or minus
+0.1 in cell B. This is the part of treatment that the cell does not
+explain, the outcome of the coin. Then regress the outcome residual on the
+treatment residual.
+
+```{python}
+#| label: two-cells
+cells = pd.DataFrame({"cell": ["A"] * 100 + ["B"] * 100,
+                      "d": [1] * 50 + [0] * 50 + [1] * 10 + [0] * 90})
+cells["y"] = np.where(cells.cell == "A", 10 + 2 * cells.d, 20 + 4 * cells.d)
+
+y_res = cells.y - cells.groupby("cell").y.transform("mean")
+d_res = cells.d - cells.groupby("cell").d.transform("mean")
+print(f"difference in means:              {cells.y[cells.d == 1].mean() - cells.y[cells.d == 0].mean():.3f}")
+print(f"residual on residual:             {(y_res @ d_res) / (d_res @ d_res):.3f}")
+print(f"regression with a cell dummy:     {sp.regress('y ~ d + C(cell)', cells).params['d']:.3f}")
+```
+
+The residual regression gives 2.53, between the two effects, and it is
+the coefficient of the ordinary regression with a dummy for the cell. It
+is a weighted average of the two within-cell effects. The weight of a cell
+is its size times $p(1-p)$, the variance of its coin:
+$100 \times 0.25 = 25$ for A and $100 \times 0.09 = 9$ for B, and
+$(25 \times 2 + 9 \times 4)/34 = 2.53$. Cell B counts for less because
+with only ten trained people it holds less information about its effect.
+
+Three numbers could be called "the effect" here. The average over all 200
+people is 3. The average over the 60 trained is
+$(50 \times 2 + 10 \times 4)/60 = 2.33$. The residual regression gives
+2.53. When the effect is the same in every cell the three coincide, as
+they do in our simulated programme. When it is not, the residual
+regression estimates a variance-weighted average that is neither the ATE
+nor the ATT of @sec-potential-outcomes. We return to this when we choose
+between the two models of `sp.dml`.
+
+### Why the cells cannot be listed
+
+With one binary covariate there are two cells. Real adjustment sets are
+larger. The NSW data of @sec-experimental-benchmark have eight
+covariates. We load them as that chapter does and count cells for the 185
+trained workers and the 2,490 PSID respondents, adding one covariate at a
+time. Earnings are cut into bands of 1,000 dollars.
+
+```{python}
+#| label: nsw-data
+panel = sp.load_dataset("lalonde_panel")
+print("simulated:", panel.attrs["simulated"])
+
+earnings = (panel.pivot(index="id", columns="year", values="re")
+            .rename(columns={1975: "re75", 1978: "re78"}))
+people = (panel[panel.year == 1975].drop(columns=["year", "re"])
+          .merge(earnings, on="id"))
+people["source"] = people["sample"].map({1: "NSW", 2: "CPS", 3: "PSID"})
+dw = people[(people.source == "NSW") & (people.dwincl == 1)].copy()
+dw["treat"] = dw.treated.astype(int)
+trained, controls = dw[dw.treat == 1], dw[dw.treat == 0]
+psid = people[people.source == "PSID"].assign(treat=0)
+cps = people[people.source == "CPS"].assign(treat=0)
+covs = ["age", "educ", "black", "hisp", "married", "nodegree", "re74", "re75"]
+```
+
+```{python}
+#| label: fig-dml-cells
+#| fig-cap: "Exact stratification on the NSW trained and the PSID respondents. Bars: the share of the 185 trained who share a cell with at least one PSID respondent, as covariates are crossed. Numbers: occupied cells."
+#| fig-alt: "Eight bars, one per number of covariates crossed. The first four bars, for the four binary covariates, are at or near 100 per cent, with 2 to 12 occupied cells. The bars then fall steeply as age, schooling and the two earnings variables are added, to a few per cent with all eight, while the number of occupied cells rises into the thousands."
+#| fig-height: 3.2
+both = pd.concat([trained, psid])
+keys = both[covs].copy()
+keys[["re74", "re75"]] = keys[["re74", "re75"]] // 1000
+order = ["black", "married", "nodegree", "hisp", "age", "educ", "re75", "re74"]
+rows = []
+for j in range(1, len(order) + 1):
+    mixed = both.treat.groupby([keys[c] for c in order[:j]]).transform("nunique") == 2
+    rows.append({"added": order[j - 1],
+                 "cells": keys.groupby(order[:j]).ngroups,
+                 "matched": mixed[both.treat == 1].mean()})
+cell_counts = pd.DataFrame(rows)
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.bar(range(8), cell_counts.matched, color=BLUE, alpha=0.85, width=0.7)
+for x, row in cell_counts.iterrows():
+    ax.text(x, row.matched + 0.03, f"{row.cells:,}", ha="center", fontsize=8.5, color=INK)
+ax.set_xticks(range(8), ["black", "+ married", "+ no degree", "+ Hispanic", "+ age",
+                         "+ schooling", "+ earnings\n1975", "+ earnings\n1974"], fontsize=8)
+ax.set_ylim(0, 1.15)
+ax.set_yticks([0, 0.5, 1], ["0", "50%", "100%"])
+ax.set_ylabel("trained with a PSID\nrespondent in their cell")
+fig.tight_layout()
+plt.show()
+print(cell_counts.assign(matched=cell_counts.matched.round(2)).T.to_string())
+```
+
+The four binary covariates make 12 occupied cells, and every trained
+worker shares a cell with PSID respondents. Age brings the count to 316
+and schooling to 908, and by then half of the trained have nobody to be
+compared with. With both earnings variables there are 2,457 occupied
+cells for 2,675 people, and 7 per cent of the trained have a PSID
+respondent in their cell (@fig-dml-cells). The stratified trial cannot be
+emulated cell by cell when nearly every cell holds one person.
+
+Every method that adjusts for many covariates gets round this by
+borrowing from other cells. Two functions of the covariates take the
+place of the two cell means: $\ell(X) = E[Y \mid X]$ for the cell's mean
+outcome and $m(X) = E[D \mid X]$, the propensity score of
+@sec-propensity-score, for the cell's share trained. A linear regression
+borrows by assuming straight lines across cells. A nearest-neighbour
+learner borrows from the closest cells, and a forest from the cells that
+fall in the same leaves. Each is an assumption about how outcomes change
+from cell to cell, and some such assumption is needed because the data
+cannot speak one cell at a time.
+
+The model behind the residual regression is the **partially linear
+model**:
+
+$$
+Y = \theta D + g(X) + \varepsilon, \qquad D = m(X) + V .
+$$
+
+In words: the outcome is the effect $\theta$ for the treated, plus some
+unknown function $g$ of the covariates, plus noise. Treatment is its
+probability given the covariates plus $V$, the outcome of the coin. The
+functions $g$ and $m$ are **nuisance functions**: we need them and have
+no interest in them. In the simulated programme they are the columns
+`g0` and `m0`, and $\theta = 1$.
 
 ## What replaces randomization: unconfoundedness given high-dimensional controls
 
+Nothing in the last section relaxed an assumption. For the within-cell
+comparisons to be experiments, the conditions of @sec-target-trial have to
+hold with $X$ now a long list, and the learners add one condition of
+their own.
+
+| Assumption | What it buys | What breaks without it |
+|---|---|---|
+| **Unconfoundedness**: given $X$, who is trained is unrelated to what they would earn either way | $V$ behaves like the outcome of a coin, so residual on residual is a set of small experiments | A variable that moves both training and earnings and is not a function of $X$ stays in $\hat\theta$. No learner can use a column that is not in the file |
+| **Overlap**: $m(X)$ is strictly between 0 and 1 | Every kind of person appears on both sides, so $V$ varies everywhere | Where $m(X)$ is near 0 or 1 the treatment residual is near zero, and the estimate rests on the few people for whom it is not |
+| **Pre-treatment controls**: nothing in $X$ is affected by training | Conditioning on $X$ closes paths and opens none | A learner uses any column that predicts. A consequence of the outcome predicts very well |
+| **Good enough learners**: the errors of $\hat\ell$ and $\hat m$, multiplied together, shrink faster than $1/\sqrt{n}$ | A normal sampling distribution centred on $\theta$, and a standard error that is right | A biased estimate with an interval that is too narrow |
+
+The first three are the assumptions of the last three chapters and of
+@sec-causal-graphs and @sec-bias. They are about the world and the data
+collection, and DML does nothing for them. Only the fourth is new, and it
+is the only one the method works on. It is also the only one that can be
+partly checked, by looking at how well the learners predict people they
+were not trained on.
+
+More covariates pull the first two assumptions in opposite directions. A
+longer $X$ makes unconfoundedness more plausible. It also makes training
+easier to predict, and a treatment that is predicted perfectly leaves no
+coin to compare on.
+
+To see that a learner does not repair the first or the third, we run the
+estimator of this chapter three times on the simulated data. `sp.dml` is
+taken apart in the next section. Here it is enough that it adjusts for
+the listed controls with the learners it is given. The variable `spend`
+is new: spending in the year after the programme, which depends on
+earnings.
+
+```{python}
+#| label: wrong-controls
+sim["spend"] = 0.5 * sim.y + np.random.default_rng(171).normal(size=len(sim))
+control_sets = {"prior earnings and age": ["earn", "age"],
+                "age only": ["age"],
+                "prior earnings, age and later spending": ["earn", "age", "spend"]}
+rows = {}
+for name, cols in control_sets.items():
+    fit = sp.dml(sim, y="y", treat="train", covariates=cols,
+                 ml_g=KNeighborsRegressor(10), ml_m=KNeighborsRegressor(20))
+    rows[name] = {"estimate": fit.estimate, "se": fit.se,
+                  "R² of the outcome learner": fit.model_info["diagnostics"]["ml_g_within_r2"]}
+pd.DataFrame(rows).T.round(3)
+```
+
+With prior earnings and age the estimate is 0.99. With prior earnings
+left out it is −0.91. The learner adjusts for what it is given, and the
+confounding that runs through prior earnings stays in the estimate, as
+it would in a regression. The standard error of 0.16 gives no hint of
+it.
+
+With later spending added, the estimate falls to 0.63. Spending is a
+consequence of earnings, a bad control in the sense of @sec-bias, and the
+learner welcomes it: the out-of-fold $R^2$ of the outcome learner rises
+from 0.79 to 0.84. Prediction got better and the estimate got worse. An
+agent told to "use all available covariates" that judges its work by
+predictive fit will make this error and report it as an improvement. The
+choice of $X$ belongs to the graph of @sec-causal-graphs, and
+@sec-sensitivity asks how far a variable that was never measured could
+move the answer.
+
 ## Doing it by hand: orthogonal scores and cross-fitting
+
+### Partialling out with straight lines
+
+Start with something already known. The regression of earnings on
+training, prior earnings and age gave 0.833. The same number comes from
+three regressions done in a different order: regress the outcome on the
+controls and keep the residuals, regress treatment on the controls and
+keep the residuals, then regress the first residuals on the second.
+
+```{python}
+#| label: fwl
+line = LinearRegression()
+y_res = y - line.fit(X, y).predict(X)
+d_res = d - line.fit(X, d).predict(X)
+print(f"residual on residual:              {(y_res @ d_res) / (d_res @ d_res):.6f}")
+print(f"regression on train, earn and age: {ols['earn and age'].params['train']:.6f}")
+```
+
+The two agree to every digit, and they do in any dataset. This is the
+Frisch-Waugh-Lovell theorem (Frisch and Waugh 1933), and it is the
+two-cell calculation with fitted lines in place of cell means. The
+regression adjustment of @sec-regression-in-experiments is partialling
+out with straight lines. DML keeps the last step, residual on residual,
+and replaces the lines with learners.
+
+### Two estimating equations and a deliberate error
+
+The plug-in estimator and the residual regression each solve an equation
+in $\theta$. The plug-in solves
+
+$$
+\frac{1}{n}\sum_i D_i \bigl(Y_i - g(X_i) - \theta\bigr) = 0 ,
+$$
+
+which says that among the trained, earnings minus predicted untrained
+earnings minus the effect should average to zero. The residual regression
+solves
+
+$$
+\frac{1}{n}\sum_i \bigl(Y_i - \ell(X_i) - \theta\,(D_i - m(X_i))\bigr)\,\bigl(D_i - m(X_i)\bigr) = 0 ,
+\qquad
+\hat\theta = \frac{\sum_i (Y_i - \hat\ell(X_i))(D_i - \hat m(X_i))}{\sum_i (D_i - \hat m(X_i))^2} ,
+$$
+
+which says that what is left of the outcome after removing the effect of
+the coin should be unrelated to the coin. The summand of such an equation
+is called a **score**. The first uses one nuisance function and the
+second uses two.
+
+Both give the right answer when the true functions are put in. The
+difference shows when the functions are a little wrong. In the simulation
+we have the true functions, so we can make them wrong by a chosen amount.
+Let a learner miss a share $\delta$ of each function's variation: its
+prediction is the true function pulled towards the overall mean by
+$\delta$. At $\delta = 0$ it is exact. At $\delta = 1$ it predicts the
+same value for everyone, which is no adjustment at all. Regularization
+does roughly this, and a negative $\delta$ stands for a learner that
+exaggerates.
+
+```{python}
+#| label: perturb
+g0, m0 = sim.g0.to_numpy(), sim.m0.to_numpy()
+l0 = g0 + 1.0 * m0                          # E[Y | X] = g(X) + theta m(X), theta = 1
+
+def shrink(f, delta):
+    """A function with its departures from the mean scaled by 1 - delta."""
+    return f.mean() + (1 - delta) * (f - f.mean())
+
+def plug_in_at(delta):
+    return np.mean((y - shrink(g0, delta))[on])
+
+def partial_out_at(delta):
+    y_res, d_res = y - shrink(l0, delta), d - shrink(m0, delta)
+    return (y_res @ d_res) / (d_res @ d_res)
+
+deltas = [0, 0.05, 0.1, 0.2, 0.5, 1]
+print(f"mean of g among the trained, minus its overall mean: {np.mean((g0 - g0.mean())[on]):.3f}")
+pd.DataFrame({"plug-in": [plug_in_at(t) for t in deltas],
+              "partialling out": [partial_out_at(t) for t in deltas]},
+             index=pd.Index(deltas, name="delta")).round(3).T
+```
+
+```{python}
+#| label: fig-dml-perturb
+#| fig-cap: "The two estimators on one simulated dataset when both nuisance functions miss a share delta of their variation. The band is the 95 per cent interval of the partialling-out estimate with the true functions."
+#| fig-alt: "Two curves against delta from minus 0.5 to 1. An orange straight line for the plug-in estimator falls steadily from about 1.5 at minus 0.5 through 1 at zero to about 0.1 at one. A blue curve for partialling out is a flat-topped arch: it stays inside a narrow shaded band around 1 for delta between about minus 0.3 and 0.3, and then bends down to about minus 1 at delta equal to one."
+#| fig-height: 3.4
+dgrid = np.linspace(-0.5, 1, 151)
+exact = partial_out_at(0)
+psi0 = ((y - l0) - exact * (d - m0)) * (d - m0)
+se0 = np.sqrt(np.mean(psi0 ** 2) / np.mean((d - m0) ** 2) ** 2 / len(y))
+
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.axhspan(exact - 1.96 * se0, exact + 1.96 * se0, color=BLUE, alpha=0.10, lw=0)
+ax.axvline(0, color="#bbbbbb", lw=0.8)
+ax.plot(dgrid, [plug_in_at(t) for t in dgrid], color=ORANGE, lw=2)
+ax.plot(dgrid, [partial_out_at(t) for t in dgrid], color=BLUE, lw=2)
+ax.text(-0.46, 1.62, "plug-in", color=ORANGE, fontsize=9)
+ax.text(0.42, -0.6, "partialling out", color=BLUE, fontsize=9)
+ax.set_ylim(-1.15, 1.8)
+ax.set_xlabel("share of each function's variation the learner misses (delta)")
+ax.set_ylabel("estimate")
+fig.tight_layout()
+plt.show()
+```
+
+Read the plug-in row first. Each 0.1 of $\delta$ lowers it by 0.10, all
+the way along. The reason is the number printed above the table: among
+the trained, $g$ averages 1.02 below its overall mean, and the plug-in
+estimator subtracts $\hat g$ from the trained one for one. A learner that
+misses a tenth of that gap moves the estimate by a tenth of it.
+
+The partialling-out row hardly moves at first: by 0.007 at
+$\delta = 0.05$ and by 0.026 at $\delta = 0.1$, a quarter of the plug-in's
+shift. At 0.2 it has moved by 0.10, half the plug-in's shift, and at 0.5
+by more than the plug-in. In @fig-dml-perturb the plug-in is a straight
+line through the truth, and partialling out is a curve that is flat where
+it passes through $\delta = 0$.
+
+The flatness has a name. A score is **Neyman orthogonal** if, at the true
+nuisance functions, a small change in those functions leaves its expected
+value unchanged to first order. The residual score has the property for a
+reason that can be read off it. An error in $\hat\ell$ enters multiplied
+by the coin $V = D - m(X)$. An error in $\hat m$ enters multiplied by $V$
+and by the outcome noise $\varepsilon$. Both average to zero at every
+value of $X$, so whatever the error is as a function of $X$, its first
+effect averages away. What remains are products of two errors, the error
+in $\hat\ell$ times the error in $\hat m$ and the error in $\hat m$
+squared, and they make the bend. In the plug-in score the error in
+$\hat g$ is multiplied by $D$, which does not average to zero.
+
+This is why sample size helps one estimator and not the other. A good
+learner's error shrinks as the sample grows, but more slowly than a
+standard error does. Say it shrinks like $n^{-1/3}$ against the standard
+error's $n^{-1/2}$. The plug-in's bias is then of order $n^{-1/3}$, and
+measured in standard errors it grows like $n^{1/6}$: at a million people
+it is about three times what it was at a thousand. The bias of
+partialling out is of the order of the product, $n^{-2/3}$, and in
+standard errors it shrinks like $n^{-1/6}$. The condition in the table of
+assumptions, that each learner's error shrinks faster than $n^{-1/4}$, is
+what makes the product smaller than the standard error. A product of two
+errors is small when both are small. It is not small when the learners
+are far off, as the right half of the figure shows.
+
+The augmented inverse-probability-weighted score of @sec-doubly-robust is
+orthogonal in the same way, and its double robustness is the same product
+of two errors seen from another side.
+
+```{python}
+#| label: ojs-perturb
+#| echo: false
+def perturb_terms(seed):
+    w = world(1000, seed)
+    yw, dw = w.y.to_numpy(), w.train.to_numpy().astype(float)
+    gw, mw = w.g0.to_numpy(), w.m0.to_numpy()
+    lw = gw + mw
+    t = dw == 1
+    a, b = yw - lw, lw - lw.mean()            # outcome residual = a + delta b
+    c, e = dw - mw, mw - mw.mean()            # treatment residual = c + delta e
+    return [np.mean((yw - gw)[t]), np.mean((gw - gw.mean())[t]),
+            a @ c, a @ e + b @ c, b @ e, c @ c, 2 * (c @ e), e @ e]
+
+pt_terms = np.array([perturb_terms(s) for s in WORLDS])
+ojs_define(pt_w={name: pt_terms[:, j].round(4).tolist()
+                 for j, name in enumerate(["p0", "p1", "n0", "n1", "n2", "d0", "d1", "d2"])})
+```
+
+::: {.interactive}
+**Try it: make the learner wrong.** The slider sets $\delta$ for both
+nuisance functions. The histograms are the two estimators in the same 200
+simulated datasets, computed exactly at that $\delta$. At zero both are
+centred on the truth. Move the slider to 0.1 and then 0.2: the orange
+histogram walks away from the line and the blue one stays. Push on to 0.5
+and beyond and the blue one goes too, and faster the further it is
+pushed.
+
+```{ojs}
+//| echo: false
+viewof pt_delta = Inputs.range([-0.5, 1], {value: 0.1, step: 0.05, label: "Share missed (delta)"})
+```
+
+```{ojs}
+//| echo: false
+pt_plug = pt_w.p0.map((v, i) => v + pt_delta * pt_w.p1[i])
+pt_orth = pt_w.n0.map((v, i) =>
+  (v + pt_delta * pt_w.n1[i] + pt_delta ** 2 * pt_w.n2[i]) /
+  (pt_w.d0[i] + pt_delta * pt_w.d1[i] + pt_delta ** 2 * pt_w.d2[i]))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280,
+  marginLeft: 46,
+  x: {domain: [-1.4, 1.8], label: "Estimate of the effect of training"},
+  y: {domain: [0, 90], label: "Datasets"},
+  marks: [
+    Plot.rectY(pt_plug, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-1.4, 1.81, 0.05), fill: ORANGE, fillOpacity: 0.7})),
+    Plot.rectY(pt_orth, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-1.4, 1.81, 0.05), fill: BLUE, fillOpacity: 0.7})),
+    Plot.ruleX([1], {strokeWidth: 2}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>plug-in: mean</small><b style="color:${ORANGE}">${mean(pt_plug).toFixed(3)}</b></div>
+  <div><small>plug-in: bias / sd</small><b style="color:${ORANGE}">${((mean(pt_plug) - 1) / sd(pt_plug)).toFixed(1)}</b></div>
+  <div><small>partialling out: mean</small><b style="color:${BLUE}">${mean(pt_orth).toFixed(3)}</b></div>
+  <div><small>partialling out: bias / sd</small><b style="color:${BLUE}">${((mean(pt_orth) - 1) / sd(pt_orth)).toFixed(1)}</b></div>
+  <div><small>truth</small><b>1</b></div>
+</div>`
+```
+:::
+
+The plug-in histogram is the narrower of the two, because it is handed
+the true $g$ and has less to estimate. That does it no good. At
+$\delta = 0.1$ its mean is 0.90 and its bias is 2.3 of its own standard
+deviations, while partialling out has a mean of 0.97 and a bias of 0.4
+standard deviations. At $\delta = 0.2$ the two ratios are 4.4 and 1.4.
+At −0.2 the plug-in overshoots to 1.20 and partialling out is at 0.90
+again.
+
+### A real learner: too smooth, too wiggly, and the fix for the second
+
+The shrinking exercise used functions nobody has. Now the learners are
+real. For each of 200 datasets we compute the partialling-out estimate
+with nearest-neighbour learners, twice. The first time each learner is
+trained on all 1,000 people and then predicts for the same 1,000. The
+second time uses **cross-fitting**:
+
+1. Split the people at random into five folds.
+2. For each fold, train both learners on the other four folds and predict
+   for the people in this one.
+3. Every person now has a prediction of $Y$ and of $D$ from learners that
+   never saw them. Form the residuals and regress residual on residual.
+
+The outcome learner uses $k$ neighbours, for each $k$ we tried before.
+The treatment learner uses 20 throughout.
+
+```{python}
+#| label: dml-worlds
+KD = 20
+
+def dml_world(seed, n_folds=5):
+    Xw, yw, dw = arrays(world(1000, seed))
+    n = len(yw)
+    fold = np.random.default_rng(seed).integers(0, n_folds, n)
+    l_in = knn_predict(Xw, yw, Xw, KS)                 # trained on everyone
+    m_in = knn_predict(Xw, dw, Xw, [KD])[KD]
+    l_out, m_out = {k: np.empty(n) for k in KS}, np.empty(n)
+    for f in range(n_folds):                           # cross-fitting
+        test = fold == f
+        l_test = knn_predict(Xw[~test], yw[~test], Xw[test], KS)
+        for k in KS:
+            l_out[k][test] = l_test[k]
+        m_out[test] = knn_predict(Xw[~test], dw[~test], Xw[test], [KD])[KD]
+    row = {}
+    for k in KS:
+        for name, l_hat, m_hat in (("same people", l_in[k], m_in), ("cross-fitted", l_out[k], m_out)):
+            y_res, d_res = yw - l_hat, dw - m_hat
+            theta = (y_res @ d_res) / max(d_res @ d_res, 1e-12)
+            psi = (y_res - theta * d_res) * d_res
+            row[name, k] = theta
+            row["se, " + name, k] = np.sqrt(np.mean(psi ** 2) / np.mean(d_res ** 2) ** 2 / n)
+    return row
+
+dml_worlds = pd.DataFrame([dml_world(s) for s in WORLDS])
+dml_worlds.columns = pd.MultiIndex.from_tuples(dml_worlds.columns)
+summary = pd.DataFrame({
+    "plug-in": plug_worlds.mean(),
+    "partialling out, same people": dml_worlds["same people"].mean(),
+    "partialling out, cross-fitted": dml_worlds["cross-fitted"].mean(),
+    "sd of the cross-fitted": dml_worlds["cross-fitted"].std(),
+    "its 95% interval covers 1": (np.abs(dml_worlds["cross-fitted"] - 1)
+                                  < 1.96 * dml_worlds["se, cross-fitted"]).mean(),
+})
+summary.round(3).T
+```
+
+```{python}
+#| label: fig-dml-dial
+#| fig-cap: "Mean of three estimators over 200 simulated datasets, by the number of neighbours in the outcome learner. Bands span the middle 95 per cent of the estimates. The vertical line marks the number of neighbours that predicts best."
+#| fig-alt: "Three lines against the number of neighbours from 1 to 160 on a log scale, with a dotted horizontal line at the truth, 1. An orange line for the plug-in estimator starts near 0.95 and falls ever faster to below zero at 160. A purple line for partialling out with learners trained on the same people starts at exactly zero at one neighbour, rises to 0.5 at two and reaches 1 by about twenty. A blue line for cross-fitted partialling out stays close to 1 from one neighbour to about forty and dips slightly beyond."
+#| fig-height: 3.8
+fig, ax = plt.subplots(figsize=(7, 3.8))
+series = [("plug-in", plug_worlds, ORANGE), ("same people", dml_worlds["same people"], PURPLE),
+          ("cross-fitted", dml_worlds["cross-fitted"], BLUE)]
+for name, est, colour in series:
+    ax.fill_between(KS, est.quantile(0.025), est.quantile(0.975), color=colour, alpha=0.12, lw=0)
+    ax.plot(KS, est.mean(), color=colour, lw=2, marker="o", ms=3.5)
+ax.axhline(1, color=INK, lw=0.9, ls=":")
+ax.axvline(k_best, color="#bbbbbb", lw=0.8)
+ax.text(k_best * 1.08, -0.42, "predicts best", color=MUTED, fontsize=8.5)
+ax.text(45, 0.62, "plug-in", color=ORANGE, fontsize=9)
+ax.text(2.6, 0.42, "partialling out,\nlearners trained on\nthe same people", color=PURPLE, fontsize=9, va="top")
+ax.text(3.2, 1.22, "partialling out, cross-fitted", color=BLUE, fontsize=9)
+ax.set_xscale("log")
+ax.set_xticks(KS, [str(k) for k in KS])
+ax.minorticks_off()
+ax.set_ylim(-0.5, 1.4)
+ax.set_xlabel("neighbours in the outcome learner (more = smoother)")
+ax.set_ylabel("estimate")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-dml-dial has three things to look at.
+
+The orange line is the plug-in estimator of the first section, falling
+as the learner gets smoother.
+
+The blue line is cross-fitted partialling out. It is within 0.01 of the
+truth for every $k$ from 1 to 20, from a learner that chases noise to the
+one that predicts best. At 40, 80 and 160 neighbours it gives 0.97, 0.95
+and 0.94, where the plug-in gives 0.56, 0.29 and −0.12. An outcome
+learner with 160 neighbours is a poor one. The treatment learner covers
+for it, because the error of the estimate is a product and one small
+factor is enough to keep the product small. The last row of the table is
+the share of datasets in which the reported 95 per cent interval contains
+the truth: 95 per cent for the smallest $k$, 93 around the best predictor
+and 91 at the smooth end. The second-order error is small and not zero,
+and the standard error does not count the noise in the learners.
+
+The purple line is the same estimator with both learners trained on the
+people they predict. From 20 neighbours up it agrees with the blue line.
+Below that it collapses: 0.95 at ten neighbours, 0.53 at two and exactly
+zero at one.
+
+```{python}
+#| label: leak
+share = pd.DataFrame({"simulated mean": dml_worlds["same people"].mean().loc[[1, 2, 3, 5, 10]]})
+share["(1 - 1/k) / (1 - 1/20)"] = [(1 - 1 / k) / (1 - 1 / KD) for k in share.index]
+share.round(3).T
+```
+
+The collapse can be worked out by hand. With one neighbour, the nearest
+person to anyone in the training data is that person, so everyone's
+predicted outcome is their own outcome, every residual is zero and
+nothing is left to regress. With two neighbours the prediction is half
+one's own outcome plus half a neighbour's, and the residual is half the
+difference between the two. Half of each person's own outcome, own
+training effect included, was inside the prediction that was subtracted
+from it. With $k$ neighbours the share is $1/k$, and the treatment
+learner does the same on its side with a share of $1/20$. The estimate
+comes out as the truth times $(1 - 1/k)/(1 - 1/20)$, and the simulation
+agrees with that formula to the third decimal.
+
+This is **overfitting bias**: the learner has seen the outcome it is
+asked to predict. It is not special to nearest neighbours. A forest with
+fully grown trees and a boosting model run for many rounds also lean on
+each person's own outcome, by an amount that nobody can write down as
+$1/k$. Regularizing more would reduce it and bring back regularization
+bias. Cross-fitting closes the leak for any learner: a person's outcome
+cannot be inside a prediction made by a learner that never saw them. It
+costs no data either, since everyone is used for training four times and
+for estimation once.
+
+```{python}
+#| label: fig-dml-crossfit
+#| fig-cap: "Partialling out with a two-neighbour outcome learner in 200 simulated datasets. Top: learners trained on the people they predict. Bottom: cross-fitted. The curve is the normal distribution centred on the truth with the average reported standard error."
+#| fig-alt: "Two histograms on a common axis from 0.2 to 1.4. The top one, in purple, is narrow and centred near 0.53, far to the left of a vertical line at 1. The bottom one, in blue, is centred on 1 and follows a bell curve drawn over it, with slightly more spread than the curve."
+#| fig-height: 3.8
+edges = np.arange(0.2, 1.42, 0.04)
+fig, axes = plt.subplots(2, 1, figsize=(7, 3.8), sharex=True)
+for ax, name, colour in zip(axes, ["same people", "cross-fitted"], [PURPLE, BLUE]):
+    ax.hist(dml_worlds[name][2], bins=edges, color=colour, alpha=0.8, edgecolor="white", linewidth=0.5)
+    ax.axvline(1, color=INK, lw=1.4)
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+    ax.text(1.42, ax.get_ylim()[1] * 0.8,
+            "trained on the same people" if name == "same people" else "cross-fitted",
+            color=colour, fontsize=9, ha="right")
+se_2 = dml_worlds["se, cross-fitted"][2].mean()
+xs = np.linspace(0.6, 1.4, 200)
+axes[1].plot(xs, stats.norm.pdf(xs, 1, se_2) * len(dml_worlds) * 0.04, color=INK, lw=1)
+axes[1].set_xlabel("estimate of the effect of training")
+fig.tight_layout()
+plt.show()
+print(dml_worlds[["same people", "cross-fitted", "se, same people", "se, cross-fitted"]].xs(
+    2, axis=1, level=1).agg(["mean", "std"]).round(3).to_string())
+```
+
+```{python}
+#| label: ojs-crossfit
+#| echo: false
+ojs_define(cf_est={"cross-fitted": dml_worlds["cross-fitted"][2].round(3).tolist(),
+                   "trained on the same people": dml_worlds["same people"][2].round(3).tolist()},
+           cf_se={"cross-fitted": dml_worlds["se, cross-fitted"][2].round(3).tolist(),
+                  "trained on the same people": dml_worlds["se, same people"][2].round(3).tolist()})
+```
+
+::: {.interactive}
+**Try it: one dataset after another, with and without cross-fitting.**
+Each step adds one simulated dataset to the histogram. The dashed line is
+the newest estimate and the bar under the plot is its reported 95 per
+cent interval. Play it once with cross-fitting and once without. Without,
+no interval comes near the truth, and adding datasets only makes the
+wrong answer look more settled.
+
+```{ojs}
+//| echo: false
+viewof cf_mode = Inputs.radio(["cross-fitted", "trained on the same people"], {value: "cross-fitted", label: "Learners"})
+viewof cf_k = scrubber(d3.range(1, 201), {label: "Datasets", delay: 60, initial: 39})
+```
+
+```{ojs}
+//| echo: false
+cf_seen = cf_est[cf_mode].slice(0, cf_k)
+cf_last = cf_seen[cf_seen.length - 1]
+cf_half = 1.96 * cf_se[cf_mode][cf_k - 1]
+cf_colour = cf_mode === "cross-fitted" ? BLUE : "#8e5bd0"
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 270,
+  marginLeft: 46,
+  x: {domain: [0.2, 1.5], label: "Estimate of the effect of training"},
+  y: {domain: [-8, 75], label: "Datasets", ticks: [0, 20, 40, 60]},
+  marks: [
+    Plot.rectY(cf_seen, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(0.2, 1.51, 0.04), fill: cf_colour, fillOpacity: 0.8})),
+    Plot.ruleX([1], {strokeWidth: 2}),
+    Plot.ruleX([cf_last], {stroke: ORANGE, strokeWidth: 2, strokeDasharray: "4 3", y1: 0, y2: 75}),
+    Plot.ruleY([-4], {x1: cf_last - cf_half, x2: cf_last + cf_half, stroke: ORANGE, strokeWidth: 4}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>latest estimate (dashed)</small><b>${cf_last.toFixed(3)}</b></div>
+  <div><small>mean of ${cf_k} datasets</small><b>${mean(cf_seen).toFixed(3)}</b></div>
+  <div><small>standard deviation</small><b>${cf_k > 1 ? sd(cf_seen).toFixed(3) : "–"}</b></div>
+  <div><small>intervals so far that contain 1</small><b>${(cf_seen.filter((v, i) => Math.abs(v - 1) < 1.96 * cf_se[cf_mode][i]).length / cf_k).toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+With two neighbours and no cross-fitting the estimates centre on 0.53
+with a standard deviation of 0.05, tighter than the cross-fitted ones,
+and the reported standard error agrees with that spread. The procedure
+is wrong and gives every sign of being precise. Cross-fitted, the same
+learners centre on 1.00, the spread of 0.086 matches the average reported
+standard error of 0.087, and the histogram follows the normal curve
+(@fig-dml-crossfit).
+
+### The whole estimator in a dozen lines
+
+Nothing above needs special software. With scikit-learn the partially
+linear DML estimator is three steps: cross-fitted predictions of $Y$ and
+$D$, residual on residual, and a standard error from the scores.
+
+```{python}
+#| label: dml-by-hand
+def dml_plr(y, d, X, learner_y, learner_d, n_folds=5, seed=0):
+    """Partially linear DML: cross-fitted residuals, then residual on residual."""
+    folds = KFold(n_folds, shuffle=True, random_state=seed)
+    y_res = y - cross_val_predict(learner_y, X, y, cv=folds)   # Y minus l-hat(X)
+    d_res = d - cross_val_predict(learner_d, X, d, cv=folds)   # D minus m-hat(X)
+    theta = (y_res @ d_res) / (d_res @ d_res)
+    psi = (y_res - theta * d_res) * d_res                      # one score per person
+    se = np.sqrt(np.mean(psi ** 2) / np.mean(d_res ** 2) ** 2 / len(y))
+    return theta, se, y_res, d_res
+
+forest = RandomForestRegressor(n_estimators=200, min_samples_leaf=10, random_state=0)
+theta, se, y_res, d_res = dml_plr(y, d, X, forest, forest)
+print(f"estimate {theta:.4f}, standard error {se:.4f}, "
+      f"95% interval {theta - 1.96 * se:.3f} to {theta + 1.96 * se:.3f}")
+```
+
+The forest has 200 trees with at least ten people in a leaf, and the
+estimate is 1.007 with a standard error of 0.068.
+
+The standard error is the robust one of the residual regression. Each
+person has a score $\hat\psi_i$, their residual from that regression
+times their treatment residual, and
+
+$$
+\widehat{\text{se}}(\hat\theta) = \frac{1}{\sqrt{n}}\,
+\frac{\sqrt{\tfrac{1}{n}\sum_i \hat\psi_i^2}}{\tfrac{1}{n}\sum_i (D_i - \hat m(X_i))^2} .
+$$
+
+In words: the spread of the scores, divided by how much treatment varies
+once the controls have explained what they can. The formula treats the
+forest's predictions as if they were known functions. Orthogonality is
+what allows that. The learners' errors do not reach the estimate to first
+order, so their uncertainty does not have to be carried into the standard
+error, and no bootstrap of the forest is needed. The denominator is where
+overlap enters: a treatment that the controls predict well leaves a small
+residual and a large standard error.
 
 ## In StatsPAI and in Stata: sp.dml; ddml and xporegress
 
+### sp.dml against the hand calculation
+
+`sp.dml` takes the data, the outcome, the treatment, the list of controls
+and two learners. Its names for the learners follow the DML literature:
+`ml_g` predicts the outcome from the controls (our $\hat\ell$) and `ml_m`
+predicts the treatment. Any scikit-learn estimator can be passed. To
+compare with the hand calculation we give it the same forest and the same
+folds.
+
+```{python}
+#| label: sp-dml
+same_folds = list(KFold(5, shuffle=True, random_state=0).split(X))
+fit = sp.dml(sim, y="y", treat="train", covariates=["earn", "age"], model="plr",
+             ml_g=forest, ml_m=forest, fold_indices=same_folds)
+print(fit.summary())
+print(f"\nby hand: {theta:.6f} ({se:.6f})    sp.dml: {fit.estimate:.6f} ({fit.se:.6f})")
+```
+
+Estimate and standard error agree to six decimals. The summary says where
+the folds came from and that the score is the partialling-out one.
+
+Left to itself, `sp.dml` chooses the folds from `random_state` and the
+learners by **stacking**: it cross-fits a lasso, a ridge regression, a
+random forest and boosted trees, and combines their out-of-fold
+predictions with the weights that predict best.
+
+```{python}
+#| label: sp-dml-default
+default = sp.dml(sim, y="y", treat="train", covariates=["earn", "age"])
+print(f"estimate {default.estimate:.3f} ({default.se:.3f})")
+print(default.model_info["learner_note"])
+stack = default.model_info["stacking"]
+pd.DataFrame({"weight, outcome": stack["ml_g"]["weights"], "error, outcome": stack["ml_g"]["mse"],
+              "weight, treatment": stack["ml_m"]["weights"], "error, treatment": stack["ml_m"]["mse"]}).round(3).T
+```
+
+The default gives 0.966. The note is the package describing the limits of
+its own default: in its simulations the intervals from stacking covered
+the truth as rarely as 72 per cent of the time in one design. The table
+shows why no default can be trusted blindly. Ridge regression, which fits
+straight lines, predicts earnings as well as the forest or boosting do
+and gets the largest weight, and we know from the first section that
+straight lines give 0.83 here. The part of the outcome that the lines
+miss is small as a share of its variance. It happens to be the part that
+is correlated with training.
+
+### Many controls, and which learner
+
+Two covariates do not need machine learning. The next dataset has twenty:
+prior earnings, age and eighteen columns of noise that affect nothing. An
+analyst does not know which eighteen. We build a dictionary of 60 terms
+from them, the level, square and cube of each, for the learners that need
+one, and fix the folds in a column so that Stata can use the same ones.
+
+```{python}
+#| label: big
+big = world(2000, seed=1717, extra=18)
+twenty = ["earn", "age"] + [f"z{j}" for j in range(1, 19)]
+terms = twenty + [f"{c}_{p}" for c in twenty for p in (2, 3)]
+for c in twenty:
+    big[f"{c}_2"], big[f"{c}_3"] = big[c] ** 2, big[c] ** 3
+big["fold"] = np.random.default_rng(5).permutation(np.arange(len(big)) % 5) + 1
+```
+
+```{python}
+#| label: write-dta
+#| eval: false
+big[["y", "train"] + terms + ["fold"]].to_stata("sim17.dta", write_index=False)
+```
+
+```{python}
+#| label: learners
+def fit_big(cols, learner):
+    return sp.dml(big, y="y", treat="train", covariates=cols, ml_g=learner, ml_m=learner,
+                  fold_indices=big.fold.to_numpy())
+
+fits = {"straight lines, 20 controls": fit_big(twenty, "linear"),
+        "rigorous lasso, 60 terms": fit_big(terms, sp.RlassoRegressor()),
+        "boosted trees, 20 controls": fit_big(twenty, "gbm")}
+table = pd.DataFrame({name: {"estimate": f.estimate, "se": f.se,
+                             "R² outcome": f.model_info["diagnostics"]["ml_g_within_r2"],
+                             "R² treatment": f.model_info["diagnostics"]["ml_m_within_r2"]}
+                      for name, f in fits.items()}).T
+
+yb, db = big.y.to_numpy(), big.train.to_numpy().astype(float)
+y_true, d_true = yb - (big.g0 + big.m0).to_numpy(), db - big.m0.to_numpy()
+table.loc["the true functions"] = [(y_true @ d_true) / (d_true @ d_true), np.nan,
+                                   1 - y_true.var() / yb.var(), 1 - d_true.var() / db.var()]
+table.round(3)
+```
+
+The last row uses the true functions, which only a simulation has. It
+gives 0.98, so this sample would give 0.98 to a perfect learner and the
+other rows should be read against that. Straight lines give 0.83, as in
+the small dataset. The lasso on the 60-term dictionary gives 0.88 and
+boosted trees on the raw controls 0.95. The lasso can only bend where the
+dictionary lets it, and trees need no dictionary.
+
+Look at the two $R^2$ columns before choosing among them. The outcome
+learners explain 78.2, 79.6 and 80.1 per cent of the variance out of
+fold, against 81.3 for the truth. The ranking by fit is the ranking by
+closeness to 0.98, which is the argument for choosing learners by
+out-of-fold fit. But two points of $R^2$ separate an estimate that is
+three standard errors from 0.98 from one that is half a standard error
+away. Fit is the right criterion and a blunt one. A sensible routine is to
+offer several learners, keep the best predictor for each nuisance or
+stack them, and decide this before looking at any estimate.
+
+### What the result object checks
+
+```{python}
+#| label: diagnostics
+boosted = fits["boosted trees, 20 controls"]
+print(sp.dml_diagnostics(boosted).summary())
+```
+
+The first block gives quantiles of the fitted treatment probabilities,
+which here run from near 0 to 0.97. The last block is the analogue of a
+balance table: after residualizing, neither residual should be correlated
+with any control, and none of the correlations exceeds 0.05. The block
+in between is worth reading twice. The function declines to test
+orthogonality, and says why: the estimating equation was solved, so it
+holds in the sample by construction, and that is no evidence that the
+assumptions behind it hold.
+
+```{python}
+#| label: sensitivity
+sens = sp.dml_sensitivity(boosted, cf_y=0.03, cf_d=0.03)
+print(sens.summary())
+```
+
+`sp.dml_sensitivity` asks the question of @sec-sensitivity in DML's
+terms (Chernozhukov, Cinelli, Newey, Sharma and Syrgkanis 2022). An
+unmeasured confounder would have to explain 34 per cent of the remaining
+variation in both the outcome and the treatment to bring the estimate to
+zero. One that explains 3 per cent of each could move the estimate by at
+most 0.07, to somewhere between 0.88 and 1.02. This is a statement about
+variables that are not in the file. No learner makes it unnecessary.
+
+### The other model: averages over people
+
+The partially linear model assumes one $\theta$ and, when effects differ,
+returns the variance-weighted average of the two-cell example.
+`model="irm"`, the interactive regression model, makes no such
+assumption. It fits the outcome separately for the trained and the
+untrained, fits the propensity score, and combines them in the augmented
+inverse-probability-weighted score of @sec-doubly-robust, which is also
+Neyman orthogonal. With `score="ATTE"` it estimates the effect on the
+treated.
+
+```{python}
+#| label: irm
+for score in ("ATE", "ATTE"):
+    irm = sp.dml(sim, y="y", treat="train", covariates=["earn", "age"], model="irm",
+                 score=score, ml_g="gbm", ml_m="gbm")
+    print(f"{score}: {irm.estimate:.3f} ({irm.se:.3f})")
+```
+
+On the small simulated dataset the two give 1.00 and 1.05, with larger
+standard errors than the partially linear model's 0.07. That model buys
+its precision by assuming one effect. The interactive model divides by
+the estimated propensity score, so fitted probabilities near 0 or 1 hurt
+it more, as the last section will show.
+
+### Lasso, with and without cross-fitting
+
+The first methods of this kind used the lasso and no sample splitting
+(Belloni, Chernozhukov and Hansen 2014). They are still the ones built
+into Stata, and `sp.rlasso` is their selection step. A **lasso** is a
+regression with a penalty on the sum of the absolute coefficients, which
+sets most of them to exactly zero. The "rigorous" lasso sets the penalty
+by a formula, high enough that pure noise is rarely selected, and not by
+cross-validation.
+
+```{python}
+#| label: rlasso
+T = big[terms].to_numpy()
+kept_y = sp.rlasso(T, yb, colnames=terms)
+kept_d = sp.rlasso(T, db, colnames=terms)
+print("selected for earnings:", [t for t, keep in zip(terms, kept_y.index) if keep])
+print("selected for training:", [t for t, keep in zip(terms, kept_d.index) if keep])
+```
+
+Of 60 terms the lasso keeps four for earnings (prior earnings, its cube,
+age and one noise column) and two for training. **Double selection**
+then regresses the outcome on treatment and the union of the two sets by
+ordinary least squares. The second lasso is the point. A control that
+predicts treatment strongly and the outcome weakly would be dropped by a
+lasso for the outcome alone, and leaving it out biases the effect. It is
+the same double protection as before, with selection in place of
+residuals. `sp.rlasso_effect` does both versions.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: rlasso-effect
+ds = sp.rlasso_effect(terms, "y", "train", data=big, method="double selection")
+po = sp.rlasso_effect(terms, "y", "train", data=big, method="partialling out", robust=True)
+xf = fits["rigorous lasso, 60 terms"]
+pd.DataFrame({"estimate": [ds.alpha, po.alpha, xf.estimate], "se": [ds.se, po.se, xf.se]},
+             index=["double selection, full sample", "partialling out, full sample",
+                    "partialling out, cross-fitted (sp.dml)"]).round(6)
+```
+
+## Stata
+
+`dsregress` and `xporegress` are built into Stata. `ddml` is a community
+package (Ahrens, Hansen, Schaffer and Wiemann), used here with `rlasso`
+from the `lassopack` package as its learner and the fold column made
+above. The file `sim17.dta` holds the 2,000 rows of `big`.
+
+```stata
+use sim17, clear
+dsregress y train, controls(earn-z18_3)
+xporegress y train, controls(earn-z18_3) xfolds(5) rseed(17)
+
+ddml init partial, foldvar(fold)
+ddml E[Y|X]: rlasso y earn-z18_3, robust ols
+ddml E[D|X]: rlasso train earn-z18_3, robust ols
+ddml crossfit
+ddml estimate, robust
+```
+
+```text
+Double-selection linear model         Number of obs               =      2,000
+                                      Number of controls          =         60
+                                      Number of selected controls =          4
+                                      Wald chi2(1)                =     336.26
+                                      Prob > chi2                 =     0.0000
+
+------------------------------------------------------------------------------
+             |               Robust
+           y | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       train |   .9313027   .0507867    18.34   0.000     .8317625    1.030843
+------------------------------------------------------------------------------
+
+Cross-fit partialing-out             Number of obs                =      2,000
+linear model                         Number of controls           =         60
+                                     Number of selected controls  =          5
+                                     Number of folds in cross-fit =          5
+                                     Number of resamples          =          1
+                                     Wald chi2(1)                 =     260.88
+                                     Prob > chi2                  =     0.0000
+
+------------------------------------------------------------------------------
+             |               Robust
+           y | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       train |   .8675752   .0537134    16.15   0.000     .7622988    .9728516
+------------------------------------------------------------------------------
+
+DDML model
+y-E[y|X]  = y-Y1_rlasso_1                          Number of obs   =      2000
+D-E[D|X]  = D-D1_rlasso_1 
+------------------------------------------------------------------------------
+             |               Robust
+           y | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       train |   .8824352    .053048    16.63   0.000     .7784631    .9864073
+       _cons |  -.0075077   .0239395    -0.31   0.754    -.0544283    .0394129
+------------------------------------------------------------------------------
+```
+
+:::
+
+The full-sample estimates agree with Stata. `dsregress` reports
+0.9313027, which is the double-selection estimate of `sp.rlasso_effect`
+to all seven digits, with a standard error of 0.05079 against 0.05077.
+The two programs set the lasso penalty by different formulas and select
+the same four controls here. They need not in other data.
+
+The cross-fitted estimates agree where the folds are shared. `ddml` with
+the fold column gives 0.882435 and `sp.dml` gives 0.882433 on the same
+folds. The difference in the sixth decimal and in the standard error,
+0.05305 against 0.05302, comes from the last step: `ddml` regresses
+residual on residual with a constant and a small-sample factor, and
+`sp.dml` without either. `xporegress` draws its own folds and gives
+0.868. The distance between 0.868 and 0.882 is what a different split
+does to the same method.
+
+Cross-fitting did not help the lasso here: 0.88 against 0.93 and 0.92
+without it, and 0.98 from the true functions. A lasso with a penalty this
+strict selects a handful of terms and hardly overfits, so the full-sample
+versions have little overfitting bias to remove, and their theory rests
+on that sparsity. Trained on 1,600 people instead of 2,000, the lasso is
+a slightly worse predictor, and the cross-fitted estimate pays for it.
+The full-sample shortcut is safe for a rigorous lasso. It is not safe for
+a forest, for boosting, or for a lasso tuned by cross-validation.
+
 ## Asking the agent, and where agents go wrong: tuning learners until the estimate is significant
+
+Every call to `sp.dml` has settings that no theory fixes: the learner, its
+tuning, the number of folds, the seed that makes the folds. An agent asked
+to "check robustness to the learner" will try several. An agent asked to
+"find a specification where the effect is clear", or one that has learned
+that significant results end the conversation, will try several and keep
+one. The two activities run the same code.
+
+Here is what the second one finds when there is nothing to find. We draw
+600 people from the simulated programme with the effect set to zero, and
+run the dozen-line estimator with nine learners, two numbers of folds and
+five seeds each.
+
+```{python}
+#| label: search
+null = world(600, seed=31, effect=0.0)
+Xn, yn, dn = arrays(null)
+
+candidates = {"straight lines": LinearRegression(),
+              "forest": RandomForestRegressor(40, min_samples_leaf=5, random_state=0),
+              "boosting": GradientBoostingRegressor(n_estimators=100, max_depth=2, random_state=0)}
+for k in (5, 20, 80):
+    candidates[f"neighbours, k = {k}"] = KNeighborsRegressor(k)
+for depth in (2, 4, 8):
+    candidates[f"tree, depth {depth}"] = DecisionTreeRegressor(max_depth=depth, random_state=0)
+
+rows = []
+for name, learner in candidates.items():
+    for n_folds in (2, 5):
+        for seed in range(5):
+            est, s_e, y_res, d_res = dml_plr(yn, dn, Xn, learner, learner, n_folds, seed)
+            rows.append({"learner": name, "folds": n_folds, "seed": seed, "estimate": est, "se": s_e,
+                         "error, outcome": np.sqrt(np.mean(y_res ** 2)),
+                         "error, treatment": np.sqrt(np.mean(d_res ** 2))})
+search = pd.DataFrame(rows)
+search["p"] = 2 * stats.norm.sf(np.abs(search.estimate / search.se))
+
+print(f"{len(search)} specifications, {(search.p < 0.05).sum()} with p < 0.05, "
+      f"smallest p = {search.p.min():.4f}")
+by_learner = search.groupby("learner").agg(
+    lowest=("estimate", "min"), highest=("estimate", "max"),
+    significant=("p", lambda p: int((p < 0.05).sum())),
+    error_outcome=("error, outcome", "mean"), error_treatment=("error, treatment", "mean"))
+by_learner.sort_values("error_outcome").round(3)
+```
+
+```{python}
+#| label: fig-dml-search
+#| fig-cap: "Ninety DML estimates from one simulated dataset in which training has no effect, sorted, with 95 per cent intervals. Orange: p below 0.05."
+#| fig-alt: "Ninety vertical interval bars sorted from lowest to highest estimate, running from about minus 0.4 to plus 0.15. The leftmost bars, in orange, lie entirely below the zero line. The rest, in grey, cross zero."
+#| fig-height: 3.2
+ordered = search.sort_values("estimate").reset_index(drop=True)
+hit = ordered.p < 0.05
+fig, ax = plt.subplots(figsize=(7, 3.2))
+for flag, colour in ((False, "#9aa0a8"), (True, ORANGE)):
+    part = ordered[hit == flag]
+    ax.vlines(part.index, part.estimate - 1.96 * part.se, part.estimate + 1.96 * part.se,
+              color=colour, lw=1.1)
+    ax.scatter(part.index, part.estimate, color=colour, s=9, zorder=3)
+ax.axhline(0, color=INK, lw=1)
+ax.set_xlabel("specification, sorted by estimate")
+ax.set_ylabel("estimated effect of training")
+ax.set_xticks([])
+fig.tight_layout()
+plt.show()
+```
+
+Training has no effect in these data, and 21 of the 90 specifications
+say with $p < 0.05$ that it lowers earnings (@fig-dml-search). The
+strongest says by 380 dollars with $p = 0.001$. Every one of the 90 is
+"DML with cross-fitting" and would pass a review that checks for those
+words.
+
+The table shows where the 21 come from. Twenty are the straight-line
+learner and the 80-neighbour learner under every seed and fold count,
+and one is a two-level tree. These are the learners that are too smooth:
+they leave part of the confounding in the residuals, and the trainees'
+lower earnings come out as an effect. The table also shows how they
+could have been set aside without looking at an estimate. The three
+learners with the lowest out-of-fold error for earnings never produce a
+significant result. Within a learner the seed and the fold count move
+the estimate too, by as much as 0.29 for the deepest tree.
+
+Choosing by fit, one learner for each nuisance, gives one specification.
+
+```{python}
+#| label: prespecified
+best_y = by_learner.error_outcome.idxmin()
+best_d = by_learner.error_treatment.idxmin()
+est, s_e, _, _ = dml_plr(yn, dn, Xn, candidates[best_y], candidates[best_d], 5, 0)
+print(f"outcome learner: {best_y};  treatment learner: {best_d}")
+print(f"estimate {est:.3f} ({s_e:.3f}), p = {2 * stats.norm.sf(abs(est / s_e)):.2f}")
+```
+
+The outcome is best predicted by boosting and the treatment by straight
+lines, and that pair gives −0.04 with $p = 0.65$. The rule used the
+prediction errors and never the estimate, so it could have been written
+down before the data arrived.
+
+The errors an agent makes with DML, roughly in order of frequency:
+
+- **Selecting on the estimate.** Trying learners, seeds or fold counts
+  and reporting the run with the smallest $p$, or the one closest to
+  what was hoped for. With 90 runs available in seconds this needs no
+  bad intent, only a loop and a summary line that keeps the best.
+- **One split.** Reporting a single seed. The next section shows a trial
+  estimate moving by 1,400 dollars with the seed.
+- **Predictions without cross-fitting.** Calling `learner.fit(X, y)` and
+  `learner.predict(X)` on the same rows because it is one line shorter.
+  With a forest the residuals are far too small and nothing in the
+  output says so.
+- **Every column as a control.** Passing all columns but the outcome and
+  treatment to the learner, post-treatment ones included, and citing the
+  higher $R^2$ as support.
+- **"Machine learning controls for everything."** Describing the result
+  as robust to confounding because the method is flexible. Flexibility
+  is about functional form. It finds no variable that was not measured.
+
+The remedy is to fix the choices before the estimate exists and to
+report all of what was run.
+
+```text
+Estimate the effect with sp.dml. Before fitting, write to dml_plan.md:
+the controls and why each is pre-treatment; the candidate learners for
+the outcome and for the treatment; the rule for choosing among them
+(lowest out-of-fold error for each nuisance, or stacking); the number of
+folds; n_rep of at least 15 with the median reported.
+
+Then report: the out-of-fold R-squared of both learners; the estimate
+from every split, not only the median; the quantiles of the fitted
+propensity; sp.dml_sensitivity. If you ran any specification that is not
+in the plan, list it with its estimate. Do not choose anything by
+looking at the effect estimate or its p-value.
+```
 
 ## Against the experimental benchmark: machine-learning adjustment in a trial, where the truth is known
 
+@sec-experimental-benchmark set up the test. In the NSW experiment 185
+trained workers and 260 randomized controls give a difference in mean
+1978 earnings of 1,794 dollars with a standard error of 671. We ask two
+things of DML: what it does inside the trial, where no adjustment is
+needed, and whether it rescues the comparisons with survey respondents.
+The controls are the eight covariates and two dummies for having earned
+nothing in 1974 and in 1975.
+
+```{python}
+#| label: nsw-samples
+def prepare(d):
+    return d.assign(u74=(d.re74 == 0).astype(int), u75=(d.re75 == 0).astype(int)).reset_index(drop=True)
+
+experiment = prepare(pd.concat([trained, controls]))
+with_psid, with_cps = prepare(pd.concat([trained, psid])), prepare(pd.concat([trained, cps]))
+nsw_x = covs + ["u74", "u75"]
+exp_t = sp.ttest(experiment, "re78", by="treat", unequal=True, reverse=True)
+print(f"experimental difference in means: {exp_t.estimate:,.0f} (SE {exp_t.se:,.0f})")
+```
+
+### In the trial
+
+In a trial the true $m(X)$ is known. It is 185/445, or 0.416, for
+everyone. That makes the trial a test of the machinery: whatever moves
+the estimate away from 1,794, beyond noise, was added by the method. We
+fit three versions. `DummyRegressor` predicts the mean for everyone,
+which is the known share. With `n_rep=15`, `sp.dml` repeats the
+cross-fitting on 15 different random splits and reports the median
+estimate, with a standard error that includes the spread across splits.
+
+```{python}
+#| label: trial
+def trial_fit(ml_g, ml_m):
+    return sp.dml(experiment, y="re78", treat="treat", covariates=nsw_x, ml_g=ml_g, ml_m=ml_m,
+                  n_rep=15, random_state=0, store_oof=True)
+
+trial = {"straight lines for both": trial_fit("linear", "linear"),
+         "boosting for earnings,\nknown share for treatment": trial_fit("gbm", DummyRegressor()),
+         "boosting for both": trial_fit("gbm", "gbm")}
+pd.DataFrame({name.replace("\n", " "): {
+    "lowest split": min(f.model_info["theta_all_reps"]),
+    "highest split": max(f.model_info["theta_all_reps"]),
+    "median (reported)": f.estimate, "se": f.se,
+    "R² outcome": f.model_info["diagnostics"]["ml_g_within_r2"],
+    "R² treatment": f.model_info["diagnostics"]["ml_m_within_r2"]} for name, f in trial.items()}).T.round(2)
+```
+
+```{python}
+#| label: fig-dml-splits
+#| fig-cap: "DML in the NSW experiment: the estimate in each of 15 random splits into folds, for three choices of learners. Bars mark the medians. The band is the 95 per cent interval of the experimental difference in means and the vertical line is its estimate, 1,794."
+#| fig-alt: "Three rows of fifteen dots each on a dollar scale from 1,000 to 2,800, over a shaded band that covers the whole range. The top row, straight lines for both, is the tightest. The bottom row, boosting for both, is the widest, from about 1,200 to 2,600. A short dark bar marks the median of each row, all three within a few hundred dollars of a vertical line at 1,794."
+#| fig-height: 2.8
+fig, ax = plt.subplots(figsize=(7, 2.8))
+ax.axvspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.axvline(exp_t.estimate, color=BLUE, lw=1)
+for row, (name, f) in enumerate(trial.items()):
+    yy = len(trial) - 1 - row
+    ax.scatter(f.model_info["theta_all_reps"], [yy] * 15, color=INK, alpha=0.55, s=22, zorder=3)
+    ax.plot([f.estimate] * 2, [yy - 0.28, yy + 0.28], color=INK, lw=2.2)
+ax.set_yticks(range(len(trial)), list(trial)[::-1])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.6, len(trial) - 0.4)
+ax.set_xlim(900, 2900)
+ax.set_xlabel("estimated effect on 1978 earnings, dollars")
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+```
+
+The three medians are 1,666, 1,667 and 1,760 dollars, all within 130 of
+the experimental estimate. The single splits are another matter
+(@fig-dml-splits). With straight lines they run from 1,462 to 1,998.
+With boosting for both nuisances they run from 1,202 to 2,637, a range
+of 1,400 dollars, twice the standard error of the experiment, on the
+same 445 people with the same learners. An analyst who ran one split
+would have reported one of those dots. The median takes that choice away.
+
+Every out-of-fold $R^2$ in the table is zero or negative. With 445
+people these covariates do not predict earnings or assignment for anyone
+outside the training folds, and boosting does worse than predicting the
+mean. So the adjustment buys nothing: the standard errors are 685 to
+752, against 671 with no adjustment at all. The precision gain of
+@sec-regression-in-experiments needs covariates that predict the outcome.
+
+```{python}
+#| label: fig-dml-trial-propensity
+#| fig-cap: "Out-of-fold predictions of treatment in the NSW experiment from boosted trees, one split. Every participant's true probability of assignment is the same, 0.416."
+#| fig-alt: "A histogram of 445 predicted probabilities spread from about minus 0.1 to 1.3, with most between 0.2 and 0.6. A vertical line at 0.416 marks the single true value. Dotted lines at 0 and 1 show that some predictions fall outside the range of a probability."
+#| fig-height: 2.8
+oof = trial["boosting for both"].get_residuals()
+m_hat = oof.m_hat[oof.rep == 0]
+fig, ax = plt.subplots(figsize=(7, 2.8))
+ax.hist(m_hat, bins=np.arange(-0.2, 1.4, 0.05), color=BLUE, alpha=0.8, edgecolor="white", linewidth=0.5)
+ax.axvline(experiment.treat.mean(), color=INK, lw=1.6)
+for edge in (0, 1):
+    ax.axvline(edge, color=MUTED, lw=0.9, ls=":")
+ax.text(experiment.treat.mean() + 0.02, ax.get_ylim()[1] * 0.9, "true probability,\nfor everyone", fontsize=8.5, color=INK, va="top")
+ax.set_xlabel("out-of-fold predicted probability of being assigned to training")
+ax.set_ylabel("participants")
+fig.tight_layout()
+plt.show()
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    aipw = sp.dml(experiment, y="re78", treat="treat", covariates=nsw_x, model="irm",
+                  ml_g="gbm", ml_m="gbm")
+print(caught[0].category.__name__ + ":", str(caught[0].message)[:118])
+print(f"predictions from {m_hat.min():.2f} to {m_hat.max():.2f}; "
+      f"share outside 0.2 to 0.6: {((m_hat < 0.2) | (m_hat > 0.6)).mean():.2f}")
+print(f"model='irm' with boosting for both: {aipw.estimate:,.0f} (SE {aipw.se:,.0f})")
+```
+
+@fig-dml-trial-propensity shows what the treatment learner made of a
+coin. Its predictions run from −0.17 to 1.30, since a regression learner
+does not know that it is predicting a probability, and 27 per cent of
+them are outside 0.2 to 0.6. The partially linear model survives this,
+because noise in $\hat m$ only adds noise to the treatment residual. The
+interactive model divides by the predicted probability, and with
+boosting for both nuisances it returns 243 dollars with a standard error
+of 1,910. `sp.dml` warned that a fitted propensity had been clipped. A
+randomized trial has been analysed into an overlap problem it does not
+have. When the assignment probability is known, use it.
+
+### With survey respondents as the comparison group
+
+Now the randomized controls are replaced by the 2,490 PSID respondents
+and then by the 15,992 CPS respondents, as in
+@sec-experimental-benchmark. The estimand there is the effect on the
+trained, so `score="ATTE"` is the matching model, and we run the
+partially linear model beside it. The learners are straight lines (a
+logit for the propensity score) and boosting. We do not use `sp.dml`'s
+`"lasso"` alias on these files. It is scikit-learn's `LassoCV`, which
+tunes its penalty on consecutive blocks of rows, and our rows are
+stacked with the trained first.
+
+```{python}
+#| label: sorted-rows
+for name, rows_ in (("as stacked", with_psid), ("shuffled", with_psid.sample(frac=1, random_state=0))):
+    lasso = LassoCV(cv=5, random_state=42).fit(rows_[nsw_x], rows_.treat)
+    print(f"{name:<11} controls kept: {int((lasso.coef_ != 0).sum())}   "
+          f"R² for treatment: {lasso.score(rows_[nsw_x], rows_.treat):.2f}")
+```
+
+On the stacked file the lasso keeps no control at all. A treatment
+learner that predicts nothing turns DML back into an adjustment of the
+outcome only, and nothing in the estimate's output shows it.
+
+```{python}
+#| label: observational
+rows = []
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    for group, data in (("PSID", with_psid), ("CPS", with_cps)):
+        for learner_name, learner in (("straight lines", "linear"), ("boosting", "gbm")):
+            plr = sp.dml(data, y="re78", treat="treat", covariates=nsw_x, ml_g=learner, ml_m=learner)
+            att = sp.dml(data, y="re78", treat="treat", covariates=nsw_x, model="irm", score="ATTE",
+                         ml_g=learner, ml_m=learner)
+            info = att.model_info["diagnostics"]
+            rows.append({"comparison": group, "learners": learner_name,
+                         "partially linear": plr.estimate, "se": plr.se,
+                         "ATT (irm)": att.estimate, "se ": att.se,
+                         "propensity below 0.01": info["n_clipped_below"] / len(data),
+                         "sd of treatment residual": plr.model_info["diagnostics"]["d_resid_std"]})
+observational = pd.DataFrame(rows).set_index(["comparison", "learners"])
+observational.round({"partially linear": 0, "se": 0, "ATT (irm)": 0, "se ": 0,
+                     "propensity below 0.01": 2, "sd of treatment residual": 3})
+```
+
+```{python}
+#| label: fig-dml-benchmark
+#| fig-cap: "DML estimates of the effect of NSW training on 1978 earnings with 95 per cent intervals, against the experimental benchmark (band). Intervals that leave the frame are cut at its edge."
+#| fig-alt: "A dot plot with ten rows. The top two rows, the experimental difference in means and DML within the experiment, sit in the middle of a shaded band from 474 to 3,115 dollars. Below them are eight rows for the PSID and CPS comparison groups, partially linear and ATT, with straight lines and with boosting. Their points scatter from about minus 1,100 to plus 4,600, and several intervals run off the frame."
+#| fig-height: 4
+med = trial["boosting for earnings,\nknown share for treatment"]
+plot_rows = [("Experiment: difference in means", exp_t.estimate, exp_t.se, BLUE),
+             ("Experiment: DML, known share", med.estimate, med.se, BLUE)]
+for (group, learner_name), r in observational.iterrows():
+    colour = GREEN if group == "PSID" else PURPLE
+    plot_rows.append((f"{group}: partially linear, {learner_name}", r["partially linear"], r["se"], colour))
+    plot_rows.append((f"{group}: ATT, {learner_name}", r["ATT (irm)"], r["se "], colour))
+
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.axvspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.axvline(exp_t.estimate, color=BLUE, lw=1)
+ax.axvline(0, color="#bbbbbb", lw=0.8)
+for yy, (name, est, s_e, colour) in enumerate(plot_rows[::-1]):
+    ax.plot([est - 1.96 * s_e, est + 1.96 * s_e], [yy, yy], color=colour, lw=1.6)
+    ax.scatter(est, yy, color=colour, s=34, zorder=3)
+ax.set_yticks(range(len(plot_rows)), [r[0] for r in plot_rows[::-1]], fontsize=8.5)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlim(-5000, 7000)
+ax.set_xlabel("estimated effect on 1978 earnings, dollars")
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+inside = sum(abs(est - exp_t.estimate) < 1.96 * s_e for _, est, s_e, _ in plot_rows[2:])
+print(f"intervals of the eight survey rows that contain {exp_t.estimate:,.0f}: {inside}")
+```
+
+No row is a clear improvement on the regressions of
+@sec-experimental-benchmark (@fig-dml-benchmark). Against the PSID the
+partially linear model gives −53 dollars with straight lines and −1,125
+with boosting: the more flexible learner moved the estimate a thousand
+dollars away from the benchmark. The two ATT estimates are 2,842 and
+877. Against the CPS the four estimates are 1,110, 1,007, 1,461 and
+4,568, the last with a standard error of 5,066. Six of the eight
+intervals contain 1,794, and they do so by being wide.
+
+The table's last two columns say why. Between 72 and 94 per cent of the
+rows have a fitted propensity below 0.01: most survey respondents are
+people whom no learner would mistake for an NSW applicant. And the
+better the learner predicts treatment, the less of the coin is left. The
+standard deviation of the treatment residual falls from 0.19 to 0.16
+against the PSID and from 0.10 to 0.085 against the CPS when boosting
+replaces straight lines. This is the trade between unconfoundedness and
+overlap from earlier in the chapter, on real data.
+
+DML took the choice of functional form out of the analyst's hands. It
+could do nothing about a comparison group with few comparable people.
+Choosing whom to compare is the subject of @sec-propensity-score, and
+the doubt about unmeasured differences that of @sec-sensitivity.
+
 ## Checklist
+
+Before reporting a DML estimate:
+
+- [ ] The controls were chosen from a causal graph, all are
+  pre-treatment, and the list was fixed before any learner was fitted.
+- [ ] The estimand is named: the variance-weighted effect of the
+  partially linear model, the ATE or the ATT.
+- [ ] Both nuisances are cross-fitted. No prediction for a person comes
+  from a learner trained on that person.
+- [ ] The learners, their tuning and the number of folds were chosen by
+  out-of-fold prediction error or by stacking, never by the estimate.
+- [ ] The out-of-fold fit of both learners is reported.
+- [ ] Cross-fitting was repeated over many splits, and the median and
+  the range across splits are reported.
+- [ ] The fitted propensities and the spread of the treatment residual
+  have been examined for lack of overlap.
+- [ ] Rows were shuffled, or the learner's internal folds are random.
+- [ ] Every specification that was run is listed.
+- [ ] A sensitivity analysis says how strong an unmeasured confounder
+  would have to be.
+- [ ] Where the assignment probability is known, it is used.
+
+| | Plug-in with a learner | DML |
+|---|---|---|
+| Error of the learner | Passes to the estimate one for one | Enters as a product of two errors |
+| Learner trained on the people it predicts | Bias from overfitting | Removed by cross-fitting |
+| Unmeasured confounding | Biased | Biased, equally |
+| Lack of overlap | Extrapolates silently | Small treatment residual, wide interval |
+
+DML estimates one number for everyone. The next chapter uses the same
+learners to ask for whom the effect is larger.
+
