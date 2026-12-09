@@ -562,7 +562,7 @@ specification, and `sc.summary()` tabulates the estimates by each choice.
 
 There is no built-in command. The loop below is how the search is usually
 written, with `reghdfe` and `postfile`; the community command `speccurve`
-draws the figure from stored estimates.
+draws the figure from stored estimates, as shown after it.
 
 ```stata
 * the same file, written from Python with panel.to_stata("null_panel.dta", write_index=False)
@@ -619,6 +619,36 @@ list in 1/6, noobs sep(0)
   |       y   region year         robust     late   -.1891023   .0767636 |
   +----------------------------------------------------------------------+
 ```
+
+For the figure, store each estimate with scalars that describe its
+specification and hand them to `speccurve`:
+
+```stata
+use null_panel.dta, clear
+estimates clear
+local i = 0
+foreach y in y y_alt y_rate {
+    foreach fe in "unit year" "region year" "unit" {
+        foreach v in "robust" "cluster unit" {
+            foreach s in "all" "late" {
+                local cond = cond("`s'" == "late", "if year >= 2010", "")
+                quietly reghdfe `y' treat x1 x2 `cond', absorb(`fe') vce(`v')
+                estadd scalar clustered = ("`v'" == "cluster unit")
+                estadd scalar unit_fe = strpos("`fe'", "unit") > 0
+                estadd scalar late = ("`s'" == "late")
+                local ++i
+                estimates store spec`i'
+            }
+        }
+    }
+}
+speccurve, param(treat) panel(clustered unit_fe late)
+```
+
+The command prints nothing and draws the 36 estimates in order of size with
+90 and 95 per cent intervals, above a panel of dots that marks which
+specifications are clustered, have unit effects and use the late sample:
+the same two-part picture as @fig-fork-curve.
 
 The first table is the planned specification, identical to the Python
 figure. Thirty-six specifications are enough for Stata to find four
@@ -844,16 +874,42 @@ there is less multiplicity than three independent tests would carry. An
 adjusted value well below the unadjusted one is a sign that something is
 wrong, which is a check worth making on any implementation.
 `sp.romano_wolf` fails it for clustered data in StatsPAI 1.49.0, the
-version used here: when the
+version used here (version 1.50.0 corrects it): when the
 bootstrap draws a unit twice, the two copies are counted as one cluster,
 and the adjusted p-values come out too small (0.07 in place of 0.21). The
 procedure is therefore written out above, with new cluster labels in each
 draw.
 
-In Stata the community command `rwolf` [@clarke2020romano] does the same
-with `rwolf y y_alt y_rate, indepvar(treat) controls(x1 x2) vce(cluster
-unit) cluster(unit) reps(1000)`; it was not installed on the machine that
-produced this chapter, so no output is shown.
+In Stata the community command `rwolf` [@clarke2020romano] does the same.
+Its `cluster()` option sets the resampling and `vce()` the standard errors,
+and both are needed.
+
+```stata
+use null_panel.dta, clear
+rwolf y y_alt y_rate, indepvar(treat) controls(x1 x2) vce(cluster unit) cluster(unit) reps(1000) seed(31)
+```
+
+```text
+Romano-Wolf step-down adjusted p-values
+
+
+Independent variable:  treat
+Outcome variables:   y y_alt y_rate
+Number of resamples: 1000
+
+
+------------------------------------------------------------------------------
+   Outcome Variable | Model p-value    Resample p-value    Romano-Wolf p-value
+--------------------+---------------------------------------------------------
+                  y |    0.3552             0.3656              0.4026
+              y_alt |    0.1014             0.1029              0.1968
+             y_rate |    0.2564             0.2777              0.4026
+------------------------------------------------------------------------------
+```
+
+The model p-values are those of the table above, and the adjusted ones,
+0.40, 0.20 and 0.40, agree with our 0.41, 0.21 and 0.41 as closely as two
+sets of 1,000 bootstrap draws can.
 
 These corrections handle a family that has been written down. They do not
 help with a family that exists only as the paths the analyst might have
