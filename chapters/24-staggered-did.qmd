@@ -1,30 +1,1609 @@
----
-stub: true
----
-
 # Staggered Adoption and Event Studies {#sec-staggered-did}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+A law rarely arrives everywhere on the same day. One state passes it in
+2005, thirteen in 2006, four more in 2007, and twenty-nine never do. This
+is **staggered adoption**: units take up a treatment at different dates
+and keep it. The data look like the panel of @sec-panel-data, and the
+regression everyone reaches for is the two-way fixed-effects regression
+of that chapter with a 0/1 treatment.
 
-- **Data:** mpdta, castle_doctrine, bacon_divorce (fetched)
-- **Functions:** `sp.callaway_santanna`, `sp.sun_abraham`, `sp.bacon_decomposition`, `sp.honest_did`, `sp.cluster_staggered_rollout`
-- **Stata counterpart:** csdid, eventstudyinteract, bacondecomp, did_multiplegt_dyn, honestdid (all community)
-- **Starting material:** de Chaisemartin and D'Haultfoeuille ch. 4-6, notebook 08, StatsPAI-Paper-DiD-JAE
-:::
+That regression turned out to be wrong for this design in a way nobody
+noticed for thirty years. With staggered timing it compares late adopters
+with early adopters who are already treated, and when effects change with
+time since adoption those comparisons enter with the wrong sign. The
+coefficient can be far from every effect in the data and can be negative
+when every effect is positive. This chapter takes the regression apart to
+show which comparisons it makes, then builds the estimators that make
+only the clean ones, and reads the plot they produce, the event study,
+with a tool that says how much of a violation of parallel trends the
+conclusion survives.
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+warnings.filterwarnings("ignore")      # sp counts the specifications fitted in a session
+```
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## The question: did castle doctrine laws change homicides?
 
+Between 2005 and 2009, 21 American states passed **castle doctrine** laws,
+which widen the circumstances in which a person may lawfully use lethal
+force in self-defence. Supporters expected the laws to deter burglars and
+robbers. Critics expected more killings. Cheng and Hoekstra (2013) put the
+question to a panel of states from 2000 to 2010. They report no deterrence
+of burglary, robbery or aggravated assault, and a rise in homicides of
+about 8 per cent.
+
+@sec-panel-data used this panel to show what state and year effects do to
+a regression and left the causal question for here.
+`sp.load_dataset("castle_doctrine")` returns the real data, 50 states by
+11 years. Three columns carry the timing. `effyear` is the year a state's
+law took effect, missing for the 29 states with no law by 2010. `cdl` is
+the share of the year in which the law was in force. `post` is 1 from the
+year after `effyear`. The outcome `l_homicide` is the log of homicides per
+100,000 residents.
+
+```{python}
+#| label: castle
+castle = sp.load_dataset("castle_doctrine")
+print(f"simulated: {castle.attrs['simulated']};  {castle.sid.nunique()} states, "
+      f"{castle.year.min()} to {castle.year.max()}")
+
+castle["g"] = castle.effyear.fillna(0).astype(int)      # first year with a law in force; 0 = never
+castle["treated"] = ((castle.g > 0) & (castle.year >= castle.g)).astype(int)
+states = castle.drop_duplicates("sid")
+adoption = castle[castle.year == castle.g].set_index("g").cdl
+pd.DataFrame({"states": states.groupby("g").size(),
+              "share of adoption year in force": adoption.groupby(level=0).mean().round(2)}
+             ).rename_axis("first year in force (0 = never)").T
+```
+
+We call the states that share an adoption year a **cohort**. There are
+five, and two of them are a single state: Florida in 2005 and Montana in
+2009. The second row is a warning about timing. A law that takes effect
+in October is in force for a quarter of its first year. The data's own
+`post` treats that first year as untreated. Our `treated` treats it as
+treated, and the choice turns out to matter more than any other in the
+chapter.
+
+```{python}
+#| label: fig-stag-rollout
+#| fig-cap: "When each state's castle doctrine law was in force. Each row is a state and each cell a year. The shade of an adoption-year cell is the share of that year the law was in force. The 29 states with no law by 2010 are the bottom row."
+#| fig-alt: "A grid with 22 rows and 11 columns for the years 2000 to 2010. Florida's row turns blue from 2005, thirteen rows from 2006, four from 2007, two from 2008 and Montana's from 2009, each starting with a paler cell. The bottom row, labelled 29 states with no law, is grey throughout."
+#| fig-height: 4.6
+order = states[states.g > 0].sort_values(["g", "state"])
+fig, ax = plt.subplots(figsize=(7, 4.6))
+for row, (_, s) in enumerate(order.iterrows()):
+    cells = castle[castle.sid == s.sid]
+    for year, share in zip(cells.year, cells.cdl):
+        ax.add_patch(plt.Rectangle((year - 0.46, row - 0.42), 0.92, 0.84, color="#e6e8ec"))
+        if share > 0:
+            ax.add_patch(plt.Rectangle((year - 0.46, row - 0.42), 0.92, 0.84, color=BLUE,
+                                       alpha=0.25 + 0.75 * share, lw=0))
+for year in range(2000, 2011):
+    ax.add_patch(plt.Rectangle((year - 0.46, len(order) + 0.2), 0.92, 0.84, color="#e6e8ec"))
+ax.set_yticks(list(range(len(order))) + [len(order) + 0.62])
+ax.set_yticklabels(list(order.state) + ["29 states with no law"], fontsize=7.5)
+ax.set_xticks(range(2000, 2011))
+ax.set_xlim(1999.5, 2010.5)
+ax.set_ylim(len(order) + 1.2, -0.6)
+ax.tick_params(length=0, labelcolor=INK)
+for side in ("left", "bottom"):
+    ax.spines[side].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-stag-rollout is the whole design. Read it by columns: in 2004 nobody
+is treated, in 2006 fourteen states are, and by 2009 all 21. Read it by
+rows and each state is its own before-and-after. The staircase on the
+left edge of the blue is what the design is named for.
+
+Give an agent this file and ask for the effect of the laws on homicide.
+It will run the regression of @sec-panel-data: the outcome on the
+treatment column in the file, with state and year effects, clustered by
+state.
+
+```{python}
+#| label: agent-default
+default = sp.feols("l_homicide ~ post | sid + year", castle, vcov={"CRV1": "sid"})
+lo, hi = default.conf_int().loc["post"]
+print(f"coefficient on post: {default.params['post']:.4f}   se {default.std_errors['post']:.4f}   "
+      f"95% interval {lo:.3f} to {hi:.3f}")
+```
+
+The coefficient is 0.069 log points, about 7 per cent, with an interval
+that runs from 4 per cent fewer homicides to 18 per cent more. The agent
+reports that the laws had no detectable effect. By the end of the chapter
+the same 550 rows give 0.110 with an interval that excludes zero, and we
+will know where each part of the gap comes from and how far to trust
+either number.
+
+Two other data sets appear. `bacon_divorce` is the real state panel of
+divorce-law reforms and female suicide that Goodman-Bacon (2021) used to
+introduce his decomposition. StatsPAI fetches it on first use. `mpdta` is
+the county panel of teen employment and minimum wages from Callaway and
+Sant'Anna (2021). The copy that `sp.load_dataset("mpdta")` returns is a
+simulated replica with the same shape, and we use it only to check
+arithmetic.
+
 ## The target trial: a stepped-wedge trial: randomize when each state adopts
+
+The experiment this design imitates exists and has a name. In a
+**stepped-wedge trial** every cluster starts untreated. At each step a
+group of clusters drawn at random crosses over to the treatment, and
+nobody crosses back. Hospitals introducing a hand-washing protocol ward by
+ward are the standard case: the roll-out was going to be gradual anyway,
+and randomizing the order turns it into an experiment. The picture of
+such a trial is @fig-stag-rollout with the rows shuffled by a coin.
+
+| Component | Stepped-wedge trial | The castle panel | Gap |
+|---|---|---|---|
+| Units | Clusters enrolled before the first step | 50 states, 2000 to 2010 | 29 never cross in the window; in a trial that would be a wave scheduled after the study ends |
+| Strategies | Cross over at step $g$ and stay; for each $g$ | A law in force from year $g$ onwards | The law takes effect part-way through a year |
+| Assignment | The step is drawn at random | Legislatures chose whether and when | Timing may follow crime trends or politics that also move homicide |
+| Follow-up | From the first period to the last, the same for all | 2000 to 2010 | Late cohorts are seen for one or two treated years only |
+| Outcome | Measured the same way in every period | Log homicide rate | |
+| Contrast | For each wave and period, treated against not yet treated | The same | Which of the many wave-by-period effects is "the" effect has to be chosen |
+| Analysis | Compare within a period, across waves | A regression with state and year effects, or the estimators below | The regression makes comparisons the trial would not |
+
+The table follows the protocol of @sec-target-trial. Its sixth row says
+what there is to estimate. Write $G_i$ for the period in which unit $i$
+first becomes treated, with $G_i = \infty$ for a unit that never is.
+$Y_{it}(g)$ is the outcome unit $i$ would have in period $t$ if first
+treated in period $g$, and $Y_{it}(\infty)$ the outcome if not treated at
+all. The building block is the **group-time average treatment effect**
+
+$$
+ATT(g, t) \;=\; E\big[\,Y_{it}(g) - Y_{it}(\infty) \;\big|\; G_i = g\,\big],
+\qquad t \ge g .
+$$
+
+In words: for the cohort that adopted in $g$, the average difference in
+period $t$ between what happened and what would have happened without the
+law. The castle panel has five cohorts and between two and six treated
+years for each, 20 such effects in all. There is no reason for them to be
+equal. A law may matter more where it was passed first, and its effect
+may build up or fade.
+
+Randomizing the step buys one thing: every wave is a random sample of the
+clusters, so in any period the waves that have not yet crossed show what
+the treated waves would have looked like untreated. Each $ATT(g,t)$ is
+then a difference in means within period $t$. A stepped-wedge trial has a
+problem of its own, which the observational design inherits. Later
+periods have more treated clusters, so anything that changes over
+calendar time is tangled with treatment, and every comparison has to be
+made within a period.
 
 ## What replaces randomization: parallel trends and no anticipation, cohort by cohort
 
+@sec-difference-in-differences treats the case of two groups and two
+periods. Its argument is that the change in the untreated group stands in
+for the change the treated group would have had without treatment, which
+is the parallel trends assumption, and that the treatment does not
+move outcomes before it starts, which is no anticipation. With
+staggered adoption both are needed once for every cohort.
+
+**Parallel trends, cohort by cohort.** For each cohort $g$ and each
+period $t \ge g$,
+
+$$
+E\big[\,Y_{it}(\infty) - Y_{i,g-1}(\infty) \mid G_i = g\,\big]
+\;=\;
+E\big[\,Y_{it}(\infty) - Y_{i,g-1}(\infty) \mid G_i \in \mathcal{C}\,\big].
+$$
+
+In words: without the law, cohort $g$'s outcome would have changed
+between the year before adoption and year $t$ by as much, on average, as
+the comparison group's did. The comparison group $\mathcal{C}$ is a
+choice. It can be the never-treated units, or every unit **not yet
+treated** by period $t$. The first asks 29 states that never passed a law
+to stand in for 21 that did. The second adds later adopters as controls,
+which gives more data and requires that all cohorts share a trend.
+Nothing here says the cohorts have the same level of homicide. Like the
+unit effects of @sec-panel-data, the assumption lets levels differ and
+restricts changes.
+
+**No anticipation.** For $t < g$, $Y_{it}(g) = Y_{it}(\infty)$. In words:
+before the law is in force, outcomes are what they would have been
+without it. This is what makes period $g - 1$ a clean baseline. It is an
+assumption about behaviour and also about coding. If the "year before"
+is in fact a year in which the law was in force for three months, the
+baseline already contains part of the effect and every estimate built on
+it is too small.
+
+Together the two give each effect as a combination of four means:
+
+$$
+ATT(g,t) \;=\; \big(\bar Y_{g,t} - \bar Y_{g,g-1}\big) - \big(\bar Y_{\mathcal{C},t} - \bar Y_{\mathcal{C},g-1}\big).
+$$ {#eq-stag-attgt}
+
+In words: the cohort's change since the year before adoption, minus the
+comparison group's change over the same years. This is the
+difference-in-differences of @sec-difference-in-differences, once per
+cohort and period, and neither assumption says anything about the
+effects being equal across cohorts or over time. The two-way
+fixed-effects regression needs that as well, and nothing in the design
+supplies it.
+
+### A regression with the wrong sign
+
+A simulation shows what happens without it. Two hundred districts are
+followed for ten years. Ninety adopt a programme in year 2, ninety in
+year 6, and twenty never do. Every district has its own level and all
+share a trend, so parallel trends holds exactly. The programme raises the
+outcome by 0.5 in the year of adoption and by a further 1 in each year
+after that, for both cohorts.
+
+```{python}
+#| label: sim
+def make_panel(n=(90, 90, 20), starts=(2, 6, 0), T=10, jump=0.5, growth=(1.0, 1.0),
+               noise=0.5, seed=24):
+    """Staggered panel with parallel trends; effect = jump + growth x years since adoption."""
+    g = np.random.default_rng(seed)
+    first = np.repeat(starts, n)
+    slope = np.repeat(list(growth) + [0.0], n)
+    N, t = len(first), np.arange(1, T + 1)
+    e = t[None, :] - first[:, None]                          # years since adoption
+    d = ((first[:, None] > 0) & (e >= 0)).astype(int)
+    tau = d * (jump + slope[:, None] * e)
+    y = g.normal(0, 1, (N, 1)) + 0.3 * t + tau + g.normal(0, noise, (N, T))
+    return pd.DataFrame({"unit": np.repeat(np.arange(N), T), "t": np.tile(t, N),
+                         "first": np.repeat(first, T), "e": e.ravel(), "d": d.ravel(),
+                         "tau": tau.ravel(), "y": y.ravel()})
+
+panel = make_panel()
+truth = panel.tau[panel.d == 1].mean()
+twfe = sp.feols("y ~ d | unit + t", panel, vcov={"CRV1": "unit"})
+cs_sim = sp.callaway_santanna(panel, y="y", g="first", t="t", i="unit")
+print(f"average effect over all treated district-years: {truth:.2f}")
+print(f"two-way fixed effects:                          {twfe.params['d']:.2f}  "
+      f"(se {twfe.std_errors['d']:.2f})")
+print(f"sp.callaway_santanna:                           {cs_sim.estimate:.2f}  (se {cs_sim.se:.2f})")
+```
+
+Every treated district-year has a positive effect, between 0.5 and 8.5,
+and they average 3.79. The regression reports $-0.32$: the wrong sign,
+and four units from the truth, in data where the identifying assumptions
+hold exactly. The estimator of Callaway and Sant'Anna, which this chapter
+builds below, returns 3.63.
+
+```{python}
+#| label: fig-stag-sim
+#| fig-cap: "Mean outcome by cohort in the simulation. Dashed lines are what each treated cohort would have done without the programme. From year 6 on, the early cohort is still rising because of the programme, and a regression that uses it as a control for the late cohort subtracts that rise."
+#| fig-alt: "Line chart over ten years. The orange never-treated line rises gently. The blue early-cohort line leaves its dashed counterfactual in year 2 and climbs steeply to about 12. The purple late-cohort line follows its dashed counterfactual until year 6 and then climbs at the same steep rate. Vertical dotted lines mark years 2 and 6."
+#| fig-height: 3.4
+means = panel.groupby(["first", "t"]).agg(y=("y", "mean"), tau=("tau", "mean")).reset_index()
+fig, ax = plt.subplots(figsize=(7, 3.4))
+for first, colour, name in [(2, BLUE, "early: adopts in year 2"), (6, PURPLE, "late: adopts in year 6"),
+                            (0, ORANGE, "never adopts")]:
+    m = means[means["first"] == first]
+    ax.plot(m.t, m.y, color=colour, lw=2.2)
+    if first:
+        ax.plot(m.t, m.y - m.tau, color=colour, lw=1.3, ls="--")
+        ax.axvline(first, color=MUTED, lw=0.8, ls=":")
+    ax.text(10.15, m.y.iloc[-1], name, color=colour, fontsize=8.5, va="center")
+ax.set_xlim(1, 12.9)
+ax.set_xticks(range(1, 11))
+ax.set_xlabel("year")
+ax.set_ylabel("mean outcome")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-stag-sim shows why. In years 6 to 10 the late cohort has just
+adopted, and the regression needs a group that did not change status over
+those years to supply the trend. It has two: the never-treated districts
+and the early cohort, which was treated throughout. The early cohort's
+outcome is climbing by 1.3 a year, 0.3 of trend and 1 of growing effect.
+Used as a control, it says the late cohort "would have" risen by 1.3 a
+year, and the late cohort's actual rise looks small beside it. With 90
+early districts and 20 never-treated ones, the bad control dominates. The
+next section computes how much.
+
+The same arithmetic without noise needs only the three cohort means,
+because a balanced panel is demeaned twice as in @sec-panel-data. The
+function below takes the size of the yearly growth and the share of
+districts never treated, and returns the regression coefficient and the
+true average.
+
+```{python}
+#| label: noise-free
+def noise_free(growth, never_share, jump=0.5, starts=(2, 6), T=10):
+    """TWFE coefficient and true average effect from cohort means, no noise."""
+    w = np.array([(1 - never_share) / 2, (1 - never_share) / 2, never_share])[:, None]
+    t = np.arange(1, T + 1)
+    D = np.array([(t >= s).astype(float) for s in starts] + [np.zeros(T)])
+    tau = np.array([D[k] * (jump + growth * (t - s)) for k, s in enumerate(starts)] + [np.zeros(T)])
+    demean = lambda z: z - z.mean(1, keepdims=True) - (w * z).sum(0) + (w * z).sum(0).mean()
+    d = demean(D)
+    return (w * d * demean(tau)).sum() / (w * d * d).sum(), (w * D * tau).sum() / (w * D).sum()
+
+pd.DataFrame({f"growth {gr}, {int(100 * nv)}% never treated": noise_free(gr, nv)
+              for gr, nv in [(0, 0.1), (0.5, 0.1), (1, 0.1), (1, 0.5)]},
+             index=["two-way fixed effects", "true average effect"]).round(2)
+```
+
+With no growth the effect is 0.5 for everyone and the regression returns
+0.5. That is the case it was built for. At a growth of 1 it returns
+$-0.29$ against a truth of 3.79, which is the simulation without its
+noise. With half the districts never treated the sign is right and the
+size is still only half the truth.
+
+::: {.interactive}
+**Try it: let the effect grow.** The top panel draws the three cohort
+means, with dashed lines for the treated cohorts' paths without the
+programme. The bottom panel shows the true average effect and the two-way
+fixed-effects coefficient at every growth rate, with a dot at the current
+one. It starts at the simulation above: growth of 1 a year, 10 per cent
+never treated.
+
+Drag the growth to 0 and the two lines meet at 0.5. Raise it and they
+part: the truth rises and the regression falls, through zero at a growth
+of about 0.63. Then raise the never-treated share. The regression line
+tilts back towards the truth as clean controls outnumber the early
+cohort, and never reaches it. A clean-comparison estimator sits on the
+green line at every setting, because in these noise-free means each
+$ATT(g,t)$ from @eq-stag-attgt is exact.
+
+```{ojs}
+//| echo: false
+viewof stg_growth = Inputs.range([0, 1.5], {value: 1, step: 0.05, label: "Growth of the effect per year"})
+viewof stg_never = Inputs.range([0.02, 0.6], {value: 0.1, step: 0.02, label: "Share never treated"})
+```
+
+```{ojs}
+//| echo: false
+stg_T = 10
+stg_starts = [2, 6]
+stg_calc = (growth, never) => {
+  const w = [(1 - never) / 2, (1 - never) / 2, never];
+  const t = d3.range(1, stg_T + 1);
+  const D = [...stg_starts.map(s => t.map(x => +(x >= s))), t.map(() => 0)];
+  const tau = [...stg_starts.map((s, k) => t.map((x, j) => D[k][j] * (0.5 + growth * (x - s)))), t.map(() => 0)];
+  const demean = z => {
+    const row = z.map(r => d3.mean(r));
+    const col = t.map((_, j) => d3.sum(z, (r, k) => w[k] * r[j]));
+    const all = d3.mean(col);
+    return z.map((r, k) => r.map((v, j) => v - row[k] - col[j] + all));
+  };
+  const d = demean(D), y = demean(tau);
+  let num = 0, den = 0, tn = 0, td = 0;
+  d.forEach((r, k) => r.forEach((v, j) => {
+    num += w[k] * v * y[k][j]; den += w[k] * v * v;
+    tn += w[k] * D[k][j] * tau[k][j]; td += w[k] * D[k][j];
+  }));
+  return {twfe: num / den, truth: tn / td, tau};
+}
+stg_now = stg_calc(stg_growth, stg_never)
+stg_paths = ["early", "late", "never"].flatMap((name, k) => d3.range(1, stg_T + 1).map((t, j) => ({
+  name, t, y: [1.5, 1, 0][k] + 0.3 * t + stg_now.tau[k][j], y0: [1.5, 1, 0][k] + 0.3 * t
+})))
+stg_curve = d3.range(0, 1.501, 0.05).map(g => ({g, ...stg_calc(g, stg_never)}))
+stg_colour = ({early: BLUE, late: "#8e5bd0", never: ORANGE})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 230, marginLeft: 50, marginRight: 60,
+  x: {domain: [1, 10], ticks: 10, label: "year"},
+  y: {domain: [0, 17], label: "mean outcome"},
+  marks: [
+    Plot.ruleX(stg_starts, {stroke: MUTED, strokeDasharray: "2,3"}),
+    Plot.line(stg_paths.filter(d => d.name !== "never"), {x: "t", y: "y0", z: "name", stroke: d => stg_colour[d.name], strokeDasharray: "5,4", strokeWidth: 1.2}),
+    Plot.line(stg_paths, {x: "t", y: "y", z: "name", stroke: d => stg_colour[d.name], strokeWidth: 2.4, clip: true}),
+    Plot.text(stg_paths.filter(d => d.t === 10), {x: "t", y: d => Math.min(d.y, 16.5), text: "name", fill: d => stg_colour[d.name], dx: 8, textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 220, marginLeft: 50, marginRight: 60,
+  x: {domain: [0, 1.5], label: "growth of the effect per year"},
+  y: {domain: [-3, 6], label: "estimate"},
+  marks: [
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.line(stg_curve, {x: "g", y: "truth", stroke: GREEN, strokeWidth: 2.4}),
+    Plot.line(stg_curve, {x: "g", y: "twfe", stroke: ORANGE, strokeWidth: 2.4}),
+    Plot.dot([stg_now], {x: stg_growth, y: "truth", r: 6, fill: GREEN, stroke: "white"}),
+    Plot.dot([stg_now], {x: stg_growth, y: "twfe", r: 6, fill: ORANGE, stroke: "white"}),
+    Plot.text([{y: stg_curve[30].truth, text: "truth", c: GREEN}, {y: stg_curve[30].twfe, text: "TWFE", c: ORANGE}],
+      {x: 1.5, y: "y", text: "text", fill: "c", dx: 8, textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>true average effect</small><b style="color:${GREEN}">${stg_now.truth.toFixed(2)}</b></div>
+<div><small>two-way fixed effects</small><b style="color:${ORANGE}">${stg_now.twfe.toFixed(2)}</b></div>
+<div><small>regression minus truth</small><b>${(stg_now.twfe - stg_now.truth).toFixed(2)}</b></div>
+<div><small>sign of the regression</small><b>${stg_now.twfe * stg_now.truth >= 0 ? "right" : "wrong"}</b></div>
+</div>`
+```
+:::
+
 ## Doing it by hand: the Goodman-Bacon decomposition of two-way fixed effects
+
+Goodman-Bacon (2021) showed exactly which comparisons the regression
+makes. The coefficient on a staggered treatment is a weighted average of
+every two-group, two-period difference-in-differences that can be formed
+from the timing groups in the panel. There are four kinds, and a panel
+small enough to work by hand shows all of them.
+
+### Three states, six years
+
+State A adopts in year 3, state B in year 5, state C never. All three
+would rise by 1 a year without the law. The law raises A's outcome by 2,
+4, 6 and 8 in its four treated years and B's by 2 in each of its two.
+
+```{python}
+#| label: tiny
+tiny = pd.DataFrame({"C": [10, 11, 12, 13, 14, 15], "A": [20, 21, 24, 27, 30, 33],
+                     "B": [15, 16, 17, 18, 21, 22]}, index=pd.RangeIndex(1, 7, name="year"))
+start = {"A": 3, "B": 5}
+
+def dd(treated, control, pre, post):
+    """Difference-in-differences of two states between two sets of years."""
+    change = tiny.loc[post].mean() - tiny.loc[pre].mean()
+    return change[treated] - change[control]
+
+two_by_twos = pd.DataFrame([
+    ("A against C, never treated", dd("A", "C", [1, 2], [3, 4, 5, 6]), 5.0),
+    ("B against C, never treated", dd("B", "C", [1, 2, 3, 4], [5, 6]), 2.0),
+    ("A against B, not yet treated", dd("A", "B", [1, 2], [3, 4]), 3.0),
+    ("B against A, already treated", dd("B", "A", [3, 4], [5, 6]), 2.0),
+], columns=["comparison", "2x2 estimate", "true average effect in its window"]).set_index("comparison")
+tiny.T
+```
+
+```{python}
+#| label: fig-stag-four
+#| fig-cap: "The four two-by-two comparisons in a panel with an early adopter (A), a late adopter (B) and a never-treated state (C). Shaded years are the post-period of each comparison. In the last panel the control, A, is already treated, and its growing effect is counted as trend."
+#| fig-alt: "Four small line charts of the same three series over six years. Each highlights two of the series and shades the post-period: A against C with years 3 to 6 shaded and estimate 5; B against C with years 5 and 6 shaded and estimate 2; A against B over years 1 to 4 with estimate 3; B against A over years 3 to 6 with estimate minus 2."
+#| fig-height: 4.6
+panels = [("A", "C", (1, 6), 3, "A against C: never treated"), ("B", "C", (1, 6), 5, "B against C: never treated"),
+          ("A", "B", (1, 4), 3, "A against B: not yet treated"), ("B", "A", (3, 6), 5, "B against A: already treated")]
+fig, axes = plt.subplots(2, 2, figsize=(7, 4.6), sharex=True, sharey=True)
+for ax, (treated, control, (lo, hi), cut, title), est in zip(axes.ravel(), panels, two_by_twos["2x2 estimate"]):
+    for s in tiny.columns:
+        ax.plot(tiny.index, tiny[s], color="#d5d8dd", lw=1.2)
+    window = tiny.loc[lo:hi]
+    ax.plot(window.index, window[treated], color=BLUE, lw=2.4, marker="o", ms=3.5)
+    ax.plot(window.index, window[control], color=ORANGE, lw=2.4, marker="o", ms=3.5)
+    ax.axvspan(cut - 0.5, hi + 0.5, color=BLUE, alpha=0.07, lw=0)
+    ax.text(window.index[0], window[treated].iloc[0] + 1.6, treated, color=BLUE, fontsize=9)
+    ax.text(window.index[0], window[control].iloc[0] + 1.6, control, color=ORANGE, fontsize=9)
+    ax.set_title(f"{title}\nestimate {est:+.0f}", fontsize=9, color=INK, loc="left")
+    ax.set_xticks(range(1, 7))
+    ax.set_ylim(8, 36)
+for ax in axes[1]:
+    ax.set_xlabel("year")
+fig.tight_layout()
+plt.show()
+```
+
+The first three comparisons in @fig-stag-four recover the average effect
+in their window: 5 for A's four treated years, 2 for B, and 3 for A's
+first two treated years, when B is a valid not-yet-treated control. The
+fourth compares B, newly treated in years 5 and 6, with A over years 3 to
+6. B's true effect is 2. A's outcome rose by 6 between the two halves of
+that window, 2 of trend and 4 of growing effect, and B's rose by 4. The
+comparison returns $4 - 6 = -2$. Goodman-Bacon's term for it is a
+comparison with an already-treated control, and it is now often called a
+**forbidden comparison**.
+
+### The weights
+
+The regression averages the four with weights that depend only on the
+group sizes and on when each group is treated. Write $n_k$ for group
+$k$'s share of the units and $\bar D_k$ for the share of periods in which
+it is treated: $4/6$ for A, $2/6$ for B. For an earlier group $k$, a
+later group $\ell$ and the never-treated group $U$, the weights are
+proportional to
+
+$$
+\underbrace{n_k n_U\,\bar D_k(1-\bar D_k)}_{k \text{ against never treated}},\qquad
+\underbrace{n_k n_\ell\,(\bar D_k-\bar D_\ell)(1-\bar D_k)}_{k \text{ against } \ell \text{, not yet treated}},\qquad
+\underbrace{n_k n_\ell\,\bar D_\ell(\bar D_k-\bar D_\ell)}_{\ell \text{ against } k \text{, already treated}} .
+$$
+
+In words: a comparison counts for more the larger its two groups and the
+more evenly its window is split between treated and untreated years. A
+group treated near the middle of the panel gets the most weight and one
+treated near either end the least. None of this involves the outcome,
+and none of it was chosen by the analyst.
+
+```{python}
+#| label: tiny-weights
+n = {s: 1 / 3 for s in "ABC"}
+Dbar = {"A": 4 / 6, "B": 2 / 6}
+raw = np.array([n["A"] * n["C"] * Dbar["A"] * (1 - Dbar["A"]),
+                n["B"] * n["C"] * Dbar["B"] * (1 - Dbar["B"]),
+                n["A"] * n["B"] * (Dbar["A"] - Dbar["B"]) * (1 - Dbar["A"]),
+                n["A"] * n["B"] * Dbar["B"] * (Dbar["A"] - Dbar["B"])])
+two_by_twos["weight"] = raw / raw.sum()
+two_by_twos["weight x estimate"] = two_by_twos.weight * two_by_twos["2x2 estimate"]
+print(two_by_twos.round(4).to_string())
+
+long = tiny.reset_index().melt("year", var_name="state", value_name="y")
+long["d"] = (long.year >= long.state.map(start).fillna(99)).astype(int)
+print(f"\nsum of weight x estimate:  {two_by_twos['weight x estimate'].sum():.6f}")
+print(f"sp.feols, state and year effects: {sp.feols('y ~ d | state + year', long).params['d']:.6f}")
+print(f"true average over the six treated state-years: {(2 + 4 + 6 + 8 + 2 + 2) / 6:.2f}")
+```
+
+The weights are $\tfrac13, \tfrac13, \tfrac16, \tfrac16$, and
+$\tfrac13(5) + \tfrac13(2) + \tfrac16(3) + \tfrac16(-2) = 2.5$, which is
+the regression coefficient to the last digit. The true average is 4. One
+sixth of the weight sits on a comparison that reports $-2$ for an effect
+of $+2$, and the rest is averaged with weights that favour neither state
+for any reason connected to the question.
+
+`sp.bacon_decomposition` does this for any balanced panel. On the
+simulated districts:
+
+```{python}
+#| label: bacon-sim
+bacon_sim = sp.bacon_decomposition(panel, y="y", treat="d", time="t", id="unit")
+print(bacon_sim["decomposition"].drop(columns="is_forbidden").round(3).to_string(index=False))
+print(f"\nweighted sum {bacon_sim['weighted_sum']:.4f};  TWFE coefficient {bacon_sim['beta_twfe']:.4f}")
+```
+
+Sixty-three per cent of the weight is on the late cohort against the
+already-treated early cohort, and that comparison returns $-2.0$. The
+three clean comparisons are all positive and all too small to rescue the
+average. The column `comparison_class` marks the forbidden rows, and the
+result's `already_treated_control_weight_share` is their total weight.
+
+### Two real panels
+
+The decomposition was introduced on a panel of 49 states from 1964 to
+1996. The treatment is a reform allowing unilateral divorce, and the
+outcome `asmrs` is the age-adjusted suicide rate among women, per million.
+Twelve cohorts of states reformed between 1969 and 1985, five never did,
+and eight had reformed before the panel starts.
+
+```{python}
+#| label: bacon-real
+divorce = sp.load_dataset("bacon_divorce")
+bacon_div = sp.bacon_decomposition(divorce, y="asmrs", treat="post", time="year", id="stfips")
+bacon_castle = sp.bacon_decomposition(castle, y="l_homicide", treat="treated", time="year", id="sid")
+print(f"divorce data simulated: {divorce.attrs['simulated']}")
+for name, b in [("divorce reform and suicide", bacon_div), ("castle doctrine and homicide", bacon_castle)]:
+    print(f"\n{name}: TWFE {b['beta_twfe']:.4f} from {b['n_comparisons']} comparisons, "
+          f"{100 * b['already_treated_control_weight_share']:.0f}% of weight on forbidden ones")
+    print(b["by_type"].round(3).to_string(index=False))
+```
+
+```{python}
+#| label: fig-stag-bacon
+#| fig-cap: "Goodman-Bacon decomposition of the two-way fixed-effects estimate of the effect of unilateral divorce on female suicide. Each point is one two-by-two comparison. Hollow points use an already-treated group as the control. The horizontal line is the regression coefficient, the weighted average of all 156 points."
+#| fig-alt: "Scatter plot of 156 points with weight on the horizontal axis, from 0 to 0.11, and the two-by-two estimate on the vertical axis, from about minus 30 to plus 30. Most points have weight below 0.02 and are spread widely. A few filled blue points, treated against never treated, and hollow purple points, later against states treated before 1964, have weights between 0.03 and 0.11 and estimates between minus 10 and zero. A horizontal line marks minus 3.08."
+#| fig-height: 3.6
+dec = bacon_div["decomposition"]
+fig, ax = plt.subplots(figsize=(7, 3.6))
+styles = {"Treated vs Untreated": (BLUE, True, "treated against never treated"),
+          "Earlier vs Later Treated": (GREEN, True, "earlier against not yet treated"),
+          "Later vs Earlier Treated": (ORANGE, False, "later against already treated"),
+          "Later vs Always Treated": (PURPLE, False, "later against treated before 1964")}
+for k, (kind, (colour, filled, label)) in enumerate(styles.items()):
+    rows = dec[dec.type == kind]
+    ax.scatter(rows.weight, rows.estimate, s=26, facecolors=colour if filled else "none",
+               edgecolors=colour, linewidths=1.2)
+    ax.text(0.062, 29 - 5.2 * k, label, color=colour, fontsize=8.5, va="center")
+ax.axhline(bacon_div["beta_twfe"], color=INK, lw=1)
+ax.text(0.112, bacon_div["beta_twfe"] + 1.3, "TWFE", color=INK, fontsize=8.5, ha="right")
+ax.set_xlabel("weight")
+ax.set_ylabel("2x2 estimate")
+fig.tight_layout()
+plt.show()
+```
+
+On the divorce panel the regression coefficient is $-3.08$, and 65 per
+cent of its weight is on comparisons that use an already-treated group
+as the control (@fig-stag-bacon). The largest single block is "later
+against always treated": the eight states that reformed before 1964 are
+treated in every year, so the regression uses them as controls for
+everybody. Whether $-3.08$ means anything depends on whether the effect
+of a divorce reform on suicide is constant for decades after it, which
+is a strong thing to need.
+
+The castle panel is the opposite case. Ninety-one per cent of the weight
+is on treated-against-never-treated comparisons and 3 per cent on
+forbidden ones. Twenty-nine states never adopt and the adopters have at
+most six treated years, so there is little room for an early adopter to
+serve as a control. On this panel the regression's problem is not
+forbidden comparisons, and the decomposition is how we know. Note also
+the coefficient: 0.082 with our `treated`, against 0.069 with the file's
+`post`. The year of adoption is doing something.
+
+### Negative weights
+
+A second way to read the same coefficient is cell by cell. De Chaisemartin
+and D'Haultfoeuille (2020) showed that the regression is a weighted sum of
+the effects in the treated cells,
+$\hat\beta \to \sum_{(g,t):\,D=1} w_{gt}\,ATT(g,t)$, where $w_{gt}$ is
+proportional to the cell's treatment after unit and period means are
+removed. In words: the regression counts a treated cell by how much more
+treated it is than its unit's average and its period's average would
+predict. The weights sum to one. A cell in a unit that is treated most of
+the time, in a period when most units are treated, is *less* treated than
+predicted, and its weight is negative.
+
+```{python}
+#| label: fig-stag-weights
+#| fig-cap: "The weight the two-way fixed-effects regression puts on each treated cohort-year in the simulation. The early cohort's effects in years 6 to 10, the largest in the data, enter with negative weights."
+#| fig-alt: "Bar chart with years 2 to 10 on the horizontal axis. Blue bars for the early cohort are about plus 0.2 in years 2 to 5 and about minus 0.12 in years 6 to 10. Purple bars for the late cohort are about plus 0.16 in years 6 to 10."
+#| fig-height: 2.8
+decomp = sp.twfe_decomposition(panel, y="y", group="unit", time="t", first_treat="first")
+cells = decomp.model_info["dcdh_weights"].merge(
+    panel[panel.d == 1].groupby(["first", "t"]).tau.mean().rename("effect"),
+    left_on=["cohort", "period"], right_index=True)
+print(f"weights sum to {cells.dcdh_weight.sum():.3f};  negative weights sum to "
+      f"{cells.dcdh_weight[cells.dcdh_weight < 0].sum():.3f};  "
+      f"sum of weight x true effect = {(cells.dcdh_weight * cells.effect).sum():.3f}")
+
+fig, ax = plt.subplots(figsize=(7, 2.8))
+for cohort, colour, shift in [(2, BLUE, -0.2), (6, PURPLE, 0.2)]:
+    c = cells[cells.cohort == cohort]
+    ax.bar(c.period + shift * (c.period >= 6), c.dcdh_weight, width=0.38, color=colour)
+ax.axhline(0, color=INK, lw=0.8)
+ax.text(3.5, 0.215, "early cohort", color=BLUE, fontsize=8.5, ha="center")
+ax.text(8.6, 0.18, "late cohort", color=PURPLE, fontsize=8.5, ha="center")
+ax.text(7.4, -0.15, "early cohort, years 6 to 10", color=BLUE, fontsize=8.5, ha="center")
+ax.set_xticks(range(2, 11))
+ax.set_ylim(-0.19, 0.25)
+ax.set_xlabel("year")
+ax.set_ylabel("weight on the cell")
+fig.tight_layout()
+plt.show()
+```
+
+The weights times the true effects sum to $-0.29$, the noise-free
+coefficient. In @fig-stag-weights the early cohort's late years carry a
+total weight of $-0.60$, and those are the years in which its effect is
+5.5 to 8.5. Multiply the largest effects by negative numbers and a
+positive programme becomes a negative coefficient. On the castle panel
+`sp.twfe_decomposition` finds no negative weights, in line with the
+Goodman-Bacon table.
+
+Both decompositions describe the regression. Neither is an estimate of
+anything. They say whether the regression can be trusted on a given
+panel, and when it cannot, the repair is to stop asking one coefficient
+to do everything.
 
 ## In StatsPAI and in Stata: sp.callaway_santanna and sp.sun_abraham; csdid and eventstudyinteract
 
+Callaway and Sant'Anna (2021) estimate every $ATT(g,t)$ separately, each
+from a clean comparison, and only then average them with weights the
+analyst states. Sun and Abraham (2021) reach the same effects through one
+regression. Both come down to @eq-stag-attgt.
+
+### One group-time effect from four means
+
+The `mpdta` replica has 500 counties, five years and three cohorts of 125
+counties whose minimum wage first rose in 2004, 2006 or 2007. The outcome
+`lemp` is log teen employment. The rows are simulated, so the numbers
+below check the arithmetic and say nothing about minimum wages.
+
+```{python}
+#| label: attgt-by-hand
+mp = sp.load_dataset("mpdta")
+cell = mp.groupby(["first_treat", "year"]).lemp.mean().unstack()
+print(f"simulated: {mp.attrs['simulated']}")
+print(cell.round(4).to_string())
+
+never = (cell.loc[2006, 2007] - cell.loc[2006, 2005]) - (cell.loc[0, 2007] - cell.loc[0, 2005])
+waiting = mp[(mp.first_treat == 0) | (mp.first_treat > 2005)].groupby("year").lemp.mean()
+not_yet = (cell.loc[2004, 2005] - cell.loc[2004, 2003]) - (waiting[2005] - waiting[2003])
+
+args = dict(y="lemp", g="first_treat", t="year", i="countyreal")
+cs_mp = sp.callaway_santanna(mp, **args)
+cs_mp_nyt = sp.callaway_santanna(mp, control_group="notyettreated", **args)
+cell_of = lambda r, g, t: r.detail.query("group == @g and time == @t").att.iloc[0]
+print(f"\nATT(2006, 2007), never-treated controls:   by hand {never:.4f}   "
+      f"sp.callaway_santanna {cell_of(cs_mp, 2006, 2007):.4f}")
+print(f"ATT(2004, 2005), not-yet-treated controls: by hand {not_yet:.4f}   "
+      f"sp.callaway_santanna {cell_of(cs_mp_nyt, 2004, 2005):.4f}")
+```
+
+For the cohort of 2006 in 2007, the base year is 2005. The cohort's mean
+fell by 0.0090 from 2005 to 2007 and the never-treated mean by 0.0001, so
+$ATT(2006, 2007) = -0.0089$. For the cohort of 2004 in 2005, the
+not-yet-treated comparison pools the never-treated counties with the
+cohorts of 2006 and 2007, none of them treated by 2005. Both match the
+function. With no covariates the estimator is four means, and its
+doubly robust machinery (@sec-doubly-robust) only matters once covariates
+are added through `x=`.
+
+`cs_mp.detail` has one row for each cohort and year, including the years
+before adoption. Those are computed in the same way against the same base
+year $g - 1$, and under the assumptions they estimate zero. StatsPAI's
+default is this fixed base, `base_period="universal"`. R's `did` and
+Stata's `csdid` default to a base that moves, comparing each pre-period
+with the one before it. The post-period estimates are the same either
+way.
+
+### The castle laws, cohort by cohort
+
+```{python}
+#| label: cs-castle
+castle_args = dict(y="l_homicide", g="g", t="year", i="sid")
+cs = sp.callaway_santanna(castle, **castle_args)
+cs_nyt = sp.callaway_santanna(castle, control_group="notyettreated", **castle_args)
+print(f"never-treated controls:   {cs.estimate:.4f}  (se {cs.se:.4f})")
+print(f"not-yet-treated controls: {cs_nyt.estimate:.4f}  (se {cs_nyt.se:.4f})\n")
+
+size = states[states.g > 0].groupby("g").size()
+by_cohort = sp.aggte(cs, type="group").detail.set_index("group")[["att", "se"]]
+print(by_cohort.assign(states=size).round(3).T.to_string())
+montana = cs.detail.query("group == 2009 and time == 2002").iloc[0]
+print(f"\nATT(2009, 2002), seven years before Montana's law: {montana.att:.3f}  (se {montana.se:.3f})")
+```
+
+The overall estimate is 0.110 with a standard error of 0.039: homicide
+rates about 11 per cent higher than they would have been, against the
+regression's 0.069 with the file's `post` and 0.082 with our `treated`.
+Four of the five cohort averages lie between 0.09 and 0.13.
+
+The last line is a warning about the two cohorts of one state. Seven
+years before Montana had a law, the function reports an "effect" of
+$-0.64$ with a standard error of 0.055, eleven standard errors from
+zero. Montana's homicide rate jumps about from year to year, as a small
+state's does. The standard error is computed from variation across the
+states of a cohort and across the controls, and a cohort of one has no
+variation across its states. What is left is the noise in the mean of 29
+controls. A standard error for a single treated unit needs a different
+argument, which is the subject of @sec-synthetic-control. Here the two
+single-state cohorts carry 2 of 21 states' worth of weight in the
+average, and we do not read their own rows.
+
+### From twenty effects to one
+
+The cohort-by-year effects are averaged in whichever way answers the
+question. Write $n_g$ for the number of units in cohort $g$. The effect
+$e$ years after adoption, and the overall effect, are
+
+$$
+\theta(e) = \frac{\sum_{g} n_g\, ATT(g,\, g+e)}{\sum_{g} n_g},
+\qquad
+\theta = \frac{\sum_{g}\sum_{t \ge g} n_g\, ATT(g,t)}{\sum_{g}\sum_{t \ge g} n_g},
+$$
+
+where each sum runs over the cohorts observed at that point. In words:
+line the cohorts up by years since adoption and average across them,
+counting each cohort by its number of states; or average over every
+treated state-year. Unlike the regression's weights, these are
+non-negative and written down in advance.
+
+```{python}
+#| label: aggregate
+at_zero = cs.detail[cs.detail.relative_time == 0].set_index("group").att
+treated_cells = cs.detail[cs.detail.relative_time >= 0]
+weight = treated_cells.group.map(size)
+es = sp.aggte(cs, type="dynamic")
+event = es.detail.set_index("relative_time")
+print(f"effect in the adoption year, by hand: {(size * at_zero).sum() / size.sum():.4f}   "
+      f"sp.aggte: {event.att[0]:.4f}")
+print(f"overall, by hand: {(weight * treated_cells.att).sum() / weight.sum():.4f}   "
+      f"sp.aggte: {sp.aggte(cs, type='simple').estimate:.4f}")
+```
+
+`sp.aggte(cs, type="dynamic")` returns $\theta(e)$ for every $e$,
+negative ones included, with standard errors that account for the same
+states appearing at several event times. Plotted against $e$ it is the
+**event study**.
+
+```{python}
+#| label: fig-stag-event
+#| fig-cap: "Event study for castle doctrine laws and log homicide rates, from sp.callaway_santanna with never-treated controls. Points are averages across the cohorts observed at each event time, bars are 95 per cent intervals, and the number above the axis is how many states each point rests on. The year before adoption is the reference and is zero by construction."
+#| fig-alt: "Point-and-interval plot with event time from minus 6 to 5. Points before adoption lie between minus 0.01 and 0.06 with intervals that include zero. An open point at minus 1 sits at zero. Points from 0 to 5 lie between 0.09 and 0.14, with intervals whose lower ends are near zero. Numbers along the bottom read 20, 21, 21, 21, 21, 21, 21, 21, 20, 18, 14, 1."
+#| fig-height: 3.4
+n_states = pd.Series({e: int(size[[g for g in size.index if 2000 <= g + e <= 2010]].sum())
+                      for e in range(-9, 6)})
+show = event.loc[-6:5]
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.axhline(0, color=INK, lw=0.8)
+ax.axvline(-0.5, color=MUTED, lw=0.8, ls=":")
+ax.errorbar(show.index, show.att, yerr=1.96 * show.se, fmt="o", color=BLUE, ms=5, lw=1.4, capsize=0)
+ax.plot(-1, 0, "o", mfc="white", mec=BLUE, ms=6)
+for e in range(-6, 6):
+    ax.text(e, -0.185, str(n_states[e]), ha="center", fontsize=8, color=MUTED)
+ax.text(-6.4, -0.155, "states:", fontsize=8, color=MUTED, ha="left")
+ax.text(-0.6, 0.26, "law not yet in force", ha="right", fontsize=8.5, color=MUTED)
+ax.text(-0.4, 0.26, "law in force", ha="left", fontsize=8.5, color=BLUE)
+ax.set_xticks(range(-6, 6))
+ax.set_ylim(-0.2, 0.29)
+ax.set_xlabel("years since the law took effect")
+ax.set_ylabel("effect on log homicide rate")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-stag-event is read in three passes.
+
+*The reference period.* Every point is a change relative to the year
+before adoption, which is why that year is exactly zero and has no
+interval. A different base year would move every point up or down
+together. The two leads nearest adoption are both about 0.06, which says
+the year before adoption was a low one for the adopting states relative
+to the two years before it.
+
+*Who is in each point.* The count changes along the axis. The effect five
+years out is Florida alone, and the leads beyond $-6$, not drawn, rest on
+7, 3 and 1 states. A rising or falling profile can be a change in the mix
+of cohorts and not a change in the effect.
+
+*The pre-period.* The leads estimate what the assumptions say is zero,
+and their intervals include zero. That is weaker evidence than it looks.
+The intervals also include 0.1, which is the size of the effect.
+@sec-difference-in-differences makes the point for one treated group: a
+pre-trend test that does not reject has often simply not been able to.
+The last part of this section puts a number on it.
+
+### The adoption year
+
+The file's `post` starts the year after the law took effect. Use that as
+the adoption date and the estimate collapses.
+
+```{python}
+#| label: adoption-year
+castle["g_next"] = np.where(castle.g > 0, castle.g + 1, 0)
+next_args = dict(castle_args, g="g_next")
+timing = {"law year is the first treated year (ours)": cs,
+          "year after is the first treated year (post)": sp.callaway_santanna(castle, **next_args),
+          "year after, allowing one year of anticipation": sp.callaway_santanna(
+              castle, anticipation=1, **next_args)}
+print(pd.DataFrame({k: {"estimate": r.estimate, "se": r.se} for k, r in timing.items()}).T.round(4))
+```
+
+With the later date the estimate is 0.019. Nothing about the states
+changed. What changed is the base year: for the thirteen states whose
+laws took effect during 2006, the "year before treatment" is now 2006
+itself, when the law was in force for about half the year
+(@fig-stag-rollout) and, by the event study, homicide was already 0.10
+higher. Each later year is compared with a baseline that contains the
+effect, and the difference is near zero. This is a violation of no
+anticipation created by a coding decision. The third row repairs it
+inside the function: `anticipation=1` moves the base one more year back,
+and the estimate returns to 0.11.
+
+The regression moved much less, from 0.069 to 0.082, because it compares
+the treated years with the average of all the earlier ones and one
+contaminated year in seven is diluted. The clean estimators stake
+everything on year $g-1$. That is the price of using only comparisons
+that are valid under the assumptions: the one year that anchors them has
+to be right.
+
+### Sun and Abraham: the same effects from one regression
+
+The usual way to draw an event study is a regression of the outcome on
+unit and period effects and a dummy for each event time, leaving out
+$e = -1$. It has one coefficient per event time, shared by all cohorts.
+Sun and Abraham (2021) showed that this is the static regression's
+problem again: when cohorts differ in their effects, the coefficient on
+one event time picks up effects from other event times, and the leads
+can be non-zero when there is no pre-trend at all.
+
+Take the simulated districts again, with cohorts adopting in years 4 and
+7, 200 districts in each, and 100 never treated. The early cohort's effect grows by 1 a year and
+the late cohort's stays at 0.5. Parallel trends holds exactly.
+
+```{python}
+#| label: fig-stag-contam
+#| fig-cap: "A plain event-study regression and the Sun-Abraham estimator on simulated data with no pre-trend, where the effect grows in one cohort and is flat in the other. The plain regression shows leads of 0.6 to 0.9 that do not exist. The green line is the true average effect at each event time."
+#| fig-alt: "Point plot over event times minus 6 to 6. A green step line is at zero before adoption and rises after it. Orange points from the plain regression sit between 0.6 and 0.9 at event times minus 6 to minus 4, fall towards zero at minus 3 and minus 2, and lie below the green line at 0. Blue points from Sun-Abraham follow the green line throughout."
+#| fig-height: 3.2
+hetero = make_panel(n=(200, 200, 100), starts=(4, 7, 0), growth=(1.0, 0.0), seed=25)
+hetero["first_nan"] = hetero["first"].replace(0, np.nan)
+plain = sp.event_study(hetero, y="y", treat_time="first_nan", time="t", unit="unit",
+                       window=(-6, 6)).detail.set_index("relative_time")
+sa_sim = sp.sun_abraham(hetero, y="y", g="first", t="t", i="unit").detail.set_index("relative_time")
+true_e = hetero[hetero.d == 1].groupby("e").tau.mean().reindex(range(-6, 7), fill_value=0.0)
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.step(true_e.index, true_e, where="mid", color=GREEN, lw=1.8)
+ax.errorbar(plain.index - 0.12, plain.att, yerr=1.96 * plain.se, fmt="o", color=ORANGE, ms=4.5, lw=1.2)
+ax.errorbar(sa_sim.index + 0.12, sa_sim.att, yerr=1.96 * sa_sim.se, fmt="o", color=BLUE, ms=4.5, lw=1.2)
+ax.axvline(-0.5, color=MUTED, lw=0.8, ls=":")
+ax.text(-6.2, 1.9, "plain event-study regression", color=ORANGE, fontsize=8.5)
+ax.text(-6.2, 2.7, "Sun-Abraham", color=BLUE, fontsize=8.5)
+ax.text(-6.2, 3.5, "truth", color=GREEN, fontsize=8.5)
+ax.set_xticks(range(-6, 7))
+ax.set_xlabel("years since adoption")
+ax.set_ylabel("estimate")
+fig.tight_layout()
+plt.show()
+print(pd.DataFrame({"truth": true_e, "plain": plain.att, "Sun-Abraham": sa_sim.att}
+                   ).loc[[-6, -5, -4, -3, -2, 0, 1]].round(2).T.to_string())
+```
+
+In @fig-stag-contam the plain regression finds leads of 0.6 to 0.9 four
+to six years before adoption, each many standard errors from zero, and an
+effect at adoption of 0.17 when the truth is 0.5. A reader of that
+plot would conclude that the adopters were already on a different path.
+They were not. Event times $-6$ to $-4$ exist only for the late cohort,
+and the regression's single set of coefficients has to reconcile a late
+cohort whose effect is flat with an early cohort whose effect grows. It
+does so by bending the leads.
+
+The repair is to give each cohort its own coefficients. The
+**interaction-weighted** estimator has three steps: regress the outcome
+on unit and period effects and a dummy for every cohort-by-event-time
+cell, with the never-treated as the reference group and $e=-1$ left out;
+read off one coefficient per cell; average the cells at each event time
+with the cohorts' shares as weights.
+
+```{python}
+#| label: sa-by-hand
+cell_names = {}
+for (g_, e_), _ in hetero[(hetero["first"] > 0) & (hetero.e != -1)].groupby(["first", "e"]):
+    name = f"c{g_}e{e_}".replace("-", "m")
+    hetero[name] = ((hetero["first"] == g_) & (hetero.e == e_)).astype(int)
+    cell_names[name] = (g_, e_)
+saturated = sp.feols("y ~ " + " + ".join(cell_names) + " | unit + t", hetero)
+by_cell = pd.Series({ge: saturated.params[nm] for nm, ge in cell_names.items()}).unstack(0)
+check = by_cell.loc[[-2, 0, 1, 2, 3]].rename(columns=lambda g_: f"cohort {g_}")
+check["average"] = check.mean(axis=1)                    # the two cohorts are the same size
+check["sp.sun_abraham"] = sa_sim.att
+check.round(3).T
+```
+
+The saturated regression returns the two cohorts' effects separately,
+near 0.5 for the late cohort at every event time and growing for the
+early one, and their average is what `sp.sun_abraham` reports. A
+regression that is saturated in cohort and event time fits cell means, so
+each coefficient is the four-means expression of @eq-stag-attgt with the
+never-treated as controls. On a balanced panel without covariates the two
+estimators are the same numbers, and differ in their standard errors.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-main
+sa = sp.sun_abraham(castle, **castle_args)
+both = pd.DataFrame({"Callaway-Sant'Anna": event.att, "se": event.se,
+                     "Sun-Abraham": sa.detail.set_index("relative_time").att,
+                     "se ": sa.detail.set_index("relative_time").se}).loc[-4:5]
+print(both.round(4).to_string())
+print(f"\noverall: Callaway-Sant'Anna {cs.estimate:.4f} (se {cs.se:.4f});  "
+      f"Sun-Abraham {sa.estimate:.4f} (se {sa.se:.4f})")
+```
+
+## Stata
+
+All five commands are community-contributed. `castle24.dta` holds the
+panel with `g` and `treated` as built above, saved with `to_stata()`.
+`long2` asks `csdid` for the fixed base year that StatsPAI uses by
+default, and `quietly` hides its 50-row table of group-time effects.
+
+```stata
+use castle24, clear
+xtset sid year
+bacondecomp l_homicide treated, nograph
+quietly csdid l_homicide, ivar(sid) time(year) gvar(g) long2
+estat simple
+estat event, window(0 5)
+```
+
+```text
+. bacondecomp l_homicide treated, nograph
+Computing decomposition across 6 timing groups
+including a never-treated group
+------------------------------------------------------------------------------
+  l_homicide | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+     treated |   .0818116    .031738     2.58   0.010     .0196063    .1440169
+------------------------------------------------------------------------------
+
+Bacon Decomposition
+
++---------------------------------------------------+
+|                      |         Beta   TotalWeight |
+|----------------------+----------------------------|
+|        Timing_groups |  .0208581965   .0916614313 |
+|       Never_v_timing |  .0879624911   .9083385687 |
++---------------------------------------------------+
+
+. estat simple
+Average Treatment Effect on Treated
+------------------------------------------------------------------------------
+             | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         ATT |    .110383   .0387242     2.85   0.004     .0344849    .1862811
+------------------------------------------------------------------------------
+
+. estat event, window(0 5)
+ATT by Periods Before and After treatment
+Event Study:Dynamic effects
+------------------------------------------------------------------------------
+             | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+     Pre_avg |          0  (omitted)
+    Post_avg |   .1102807     .03667     3.01   0.003     .0384088    .1821527
+         Tp0 |   .0972154   .0396431     2.45   0.014     .0195162    .1749145
+         Tp1 |   .1115491   .0493212     2.26   0.024     .0148814    .2082168
+         Tp2 |   .1115662   .0593121     1.88   0.060    -.0046834    .2278157
+         Tp3 |   .1368254   .0572429     2.39   0.017     .0246313    .2490195
+         Tp4 |   .0925866   .0537054     1.72   0.085    -.0126741    .1978473
+         Tp5 |   .1119419    .050854     2.20   0.028     .0122698     .211614
+------------------------------------------------------------------------------
+```
+
+`eventstudyinteract` wants the event-time dummies built by hand and a
+never-treated indicator. `did_multiplegt_dyn` is the estimator of de
+Chaisemartin and D'Haultfoeuille, which compares switchers with units
+not yet treated.
+
+```stata
+generate byte never = g == 0
+generate rel = year - g if g > 0
+forvalues k = 9(-1)2 {
+    generate byte lead`k' = rel == -`k'
+}
+forvalues k = 0/5 {
+    generate byte lag`k' = rel == `k'
+}
+quietly eventstudyinteract l_homicide lead* lag*, cohort(effyear) control_cohort(never) ///
+    absorb(i.sid i.year) vce(cluster sid)
+matrix list e(b_iw)
+did_multiplegt_dyn l_homicide sid year treated, effects(5) placebo(4) cluster(sid) graph_off
+```
+
+```text
+e(b_iw)[1,14]
+         lead9       lead8       lead7       lead6       lead5       lead4
+r1  -.40396745  -.12381125    -.233131    .0453398   .03162591  -.00768526
+
+         lead3       lead2        lag0        lag1        lag2        lag3
+r1   .05681362     .057916   .09721535   .11154911   .11156615   .13682539
+
+          lag4        lag5
+r1   .09258658   .11194189
+
+             Estimation of treatment effects: Event-study effects
+
+             |  Estimate         SE      LB CI      UB CI          N 
+-------------+-------------------------------------------------------
+    Effect_1 |  .1025761   .0438949   .0165437   .1886086        197 
+    Effect_2 |  .1132696   .0474836   .0202034   .2063358        177 
+    Effect_3 |   .099318   .0599355  -.0181535   .2167895        140 
+    Effect_4 |  .1367471   .0603029   .0185556   .2549385        106 
+    Effect_5 |  .0925866   .0559553  -.0170839    .202257         72 
+
+               Average cumulative (total) effect per treatment unit
+
+             |  Estimate         SE      LB CI      UB CI          N 
+-------------+-------------------------------------------------------
+  Av_tot_eff |  .1093274   .0406454    .029664   .1889909        299 
+```
+
+:::
+
+`csdid` gives 0.110383 with a standard error of 0.0387242, and
+`sp.callaway_santanna` agrees to every digit shown, as do the effects at
+each event time. `bacondecomp` returns the weights of the table above:
+0.908 on never-treated comparisons. The interaction-weighted estimates
+from `eventstudyinteract` are those of `sp.sun_abraham`. `did_multiplegt_dyn`
+numbers its effects from 1, so its `Effect_1` is the adoption year; its
+average, 0.109, is a third route to the same answer. Three estimators
+built on clean comparisons agree with each other and differ from the
+regression.
+
+### How wrong could parallel trends be? sp.honest_did
+
+The event study estimates, at each post-period $e$, the effect plus
+whatever differential trend the adopting states would have had anyway.
+Call that trend $\delta_e$. Parallel trends says $\delta_e = 0$ after
+adoption. The leads estimate $\delta_e$ before adoption, where the effect
+is zero. Rambachan and Roth (2023) replace the assumption "$\delta$ is
+zero afterwards" by a bound on $\delta$ afterwards in terms of what it
+did before, and report the interval for the effect that the bound
+allows. @sec-difference-in-differences ran the method once, on an
+estimate whose usual interval already included zero. Here there is a
+finding to test, two bounds to choose between and more than one effect
+to ask about.
+
+One such bound is on **relative magnitudes**: from one year to the next
+after adoption, $\delta$ may change by at most $\bar M$ times the largest
+year-to-year change it showed before adoption. In the castle event study
+the coefficients for $e = -5, \dots, -1$ are 0.032, $-0.008$, 0.057,
+0.058 and 0. The largest step between neighbours is 0.064, from $-4$ to
+$-3$. With $\bar M = 1$ the violation in the adoption year could be as
+large as 0.064 in either direction, against an estimate of 0.097. With
+$\bar M = 0$ parallel trends holds exactly after adoption. The other
+bound is the **smoothness** bound of @sec-difference-in-differences: the
+slope of $\delta$ may change by at most $M$ per year, so that $M = 0$
+extends a straight line through the leads.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: honest
+honest_rm = sp.honest_did(es, e=0, method="relative_magnitude", window=(-5, 4),
+                          m_grid=[0, 0.25, 0.5, 0.75, 1])
+honest_sd = sp.honest_did(es, e=0, method="smoothness", window=(-5, 4),
+                          m_grid=[0, 0.01, 0.02, 0.03, 0.04])
+print("relative magnitudes\n" + honest_rm.round(3).to_string(index=False))
+print("\nsmoothness\n" + honest_sd.round(3).to_string(index=False))
+breakdown = {(m, tgt): sp.breakdown_m(es, method=m, window=(-5, 4),
+                                      **({"e": 0} if tgt == "e = 0" else {"l_vec": "average"}))
+             for m in ("relative_magnitude", "smoothness") for tgt in ("e = 0", "average of e = 0 to 4")}
+print("\nbreakdown values\n" + pd.Series(breakdown).unstack().round(3).to_string())
+```
+
+## Stata
+
+`honestdid` reads the event study that `csdid` stores. Positions 3 to 6
+of the stored vector are the leads $-5$ to $-2$ and positions 7 to 11
+the effects at 0 to 4.
+
+```stata
+quietly csdid l_homicide, ivar(sid) time(year) gvar(g) long2
+quietly csdid_estat event, window(-4 4) estore(cs)
+estimates restore cs
+honestdid, pre(3/6) post(7/11) mvec(0(0.25)1)
+honestdid, pre(3/6) post(7/11) mvec(0(0.01)0.04) delta(sd)
+```
+
+```text
+. honestdid, pre(3/6) post(7/11) mvec(0(0.25)1)
+Warning: M = 0 with Delta^RM imposes exact parallel trends in the
+post-treatment period, even if pre-treatment parallel trends is violated
+
+|    M    |   lb   |   ub   |
+| ------- | ------ | ------ |
+|       . |  0.020 |  0.175 | (Original)
+|  0.0000 |  0.020 |  0.174 | 
+|  0.2500 | -0.001 |  0.194 | 
+|  0.5000 | -0.026 |  0.215 | 
+|  0.7500 | -0.052 |  0.240 | 
+|  1.0000 | -0.084 |  0.268 | 
+(method = C-LF, Delta = DeltaRM, alpha = 0.050)
+
+. honestdid, pre(3/6) post(7/11) mvec(0(0.01)0.04) delta(sd)
+
+|    M    |   lb   |   ub   |
+| ------- | ------ | ------ |
+|       . |  0.020 |  0.175 | (Original)
+|  0.0000 |  0.045 |  0.148 | 
+|  0.0100 |  0.024 |  0.177 | 
+|  0.0200 |  0.006 |  0.208 | 
+|  0.0300 |  0.003 |  0.238 | 
+|  0.0400 | -0.009 |  0.257 | 
+(method = FLCI, Delta = DeltaSD, alpha = 0.050)
+```
+
+:::
+
+The two programs agree to the third decimal. The relative-magnitudes
+intervals come from a test with a simulated critical value, and differ
+by 0.001 or 0.002 for that reason.
+
+The table is the answer to "how wrong could parallel trends be?". At
+$\bar M = 0$ the interval for the effect in the adoption year is 0.020
+to 0.174. At $\bar M = 0.25$ it already includes zero. The breakdown
+value is the largest bound at which the interval still excludes zero:
+0.23 for the adoption-year effect and 0.14 for the average over the
+first five years. In words, the conclusion that homicides rose survives
+only if the adopting states' trend, after adoption, departed from the
+other states' by less than a quarter of the largest year-to-year
+departure seen before adoption. Under smoothness the effect at adoption
+survives a change in slope of up to 0.033 a year, and the five-year
+average survives almost none.
+
+```{python}
+#| label: fig-stag-honest
+#| fig-cap: "Intervals for the effect of castle doctrine laws on log homicide in the adoption year, as the bound on post-adoption violations of parallel trends is relaxed. The bound is a multiple of the largest year-to-year violation seen before adoption. The interval includes zero once the multiple passes 0.23."
+#| fig-alt: "Vertical interval bars at eleven values of the bound from 0 to 1. The first bar runs from 0.02 to 0.17. Each later bar is wider. From 0.3 onwards the bars cross the horizontal line at zero, and at 1 the bar runs from about minus 0.08 to 0.27. A dotted vertical line marks the breakdown value at 0.23."
+#| fig-height: 3
+curve = sp.honest_did(es, e=0, method="relative_magnitude", window=(-5, 4),
+                      m_grid=list(np.round(np.arange(0, 1.01, 0.1), 2)))
+m_star = breakdown[("relative_magnitude", "e = 0")]
+fig, ax = plt.subplots(figsize=(7, 3))
+ax.vlines(curve.M, curve.ci_lower, curve.ci_upper, color=[BLUE if r else ORANGE for r in curve.rejects_zero],
+          lw=5)
+ax.axhline(0, color=INK, lw=0.8)
+ax.axvline(m_star, color=MUTED, lw=1, ls=":")
+ax.text(m_star + 0.015, 0.29, f"breakdown value {m_star:.2f}", fontsize=8.5, color=MUTED)
+ax.text(0.03, -0.09, "excludes zero", color=BLUE, fontsize=8.5)
+ax.text(0.62, -0.13, "includes zero", color=ORANGE, fontsize=8.5)
+ax.set_ylim(-0.16, 0.32)
+ax.set_xlabel(r"$\bar M$: allowed violation after adoption, as a multiple of the largest before")
+ax.set_ylabel("effect in the adoption year")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: ojs-honest
+#| echo: false
+lead_path = np.r_[event.att.loc[-5:-2].to_numpy(), 0.0]
+fine = sp.honest_did(es, e=0, method="relative_magnitude", window=(-5, 4),
+                     m_grid=list(np.round(np.arange(0, 1.01, 0.05), 2)))
+ojs_define(hd_es=[{"e": int(e), "att": float(r.att), "lo": float(r.att - 1.96 * r.se),
+                   "hi": float(r.att + 1.96 * r.se)} for e, r in event.loc[-5:4].iterrows()],
+           hd_step=float(np.abs(np.diff(lead_path)).max()),
+           hd_grid=[{"M": float(r.M), "lo": float(r.ci_lower), "hi": float(r.ci_upper)}
+                    for r in fine.itertuples()])
+```
+
+::: {.interactive}
+**Try it: how much violation is allowed.** The blue points are the castle
+event study. The orange wedge is the set of differential trends the
+relative-magnitudes bound allows after adoption: at each step the trend
+may move by at most $\bar M$ times 0.064, the largest step among the
+leads, so the wedge widens with every year. The green bar is the
+interval `sp.honest_did` reports for the effect in the adoption year at
+that $\bar M$. It starts at $\bar M = 0.25$, the second row of the table.
+
+Slide to 0 and the wedge closes: parallel trends holds exactly and the
+green bar is the usual interval. Slide to 1, "no worse after than
+before", and the wedge at $e = 0$ is two thirds the size of the estimate
+it sits beside. Note how fast the wedge grows to the right: effects
+several years out are much harder to defend than the effect at adoption.
+
+```{ojs}
+//| echo: false
+viewof hd_M = Inputs.range([0, 1], {value: 0.25, step: 0.05, label: "Bound M̄"})
+```
+
+```{ojs}
+//| echo: false
+hd_row = hd_grid.reduce((a, b) => Math.abs(b.M - hd_M) < Math.abs(a.M - hd_M) ? b : a)
+hd_wedge = d3.range(-1, 5).map(e => ({e, w: hd_M * hd_step * (e + 1)}))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 55,
+  x: {domain: [-5.5, 4.5], ticks: d3.range(-5, 5), label: "years since the law took effect"},
+  y: {domain: [-0.35, 0.4], label: "effect on log homicide rate"},
+  marks: [
+    Plot.areaY(hd_wedge, {x: "e", y1: d => -d.w, y2: "w", fill: ORANGE, fillOpacity: 0.22, clip: true}),
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.ruleX(hd_es.filter(d => d.e !== -1), {x: "e", y1: "lo", y2: "hi", stroke: BLUE, strokeWidth: 1.6}),
+    Plot.dot(hd_es, {x: "e", y: "att", r: 4.5, fill: BLUE}),
+    Plot.dot([{e: -1, att: 0}], {x: "e", y: "att", r: 4.5, stroke: BLUE, fill: "white"}),
+    Plot.ruleX([hd_row], {x: 0.22, y1: "lo", y2: "hi", stroke: GREEN, strokeWidth: 6}),
+    Plot.text([{x: 4.4, y: hd_wedge[5].w, t: "allowed violation"}], {x: "x", y: d => Math.max(-d.y - 0.03, -0.33), text: "t", fill: ORANGE, textAnchor: "end"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>largest step among the leads</small><b>${hd_step.toFixed(3)}</b></div>
+<div><small>allowed violation at e = 0</small><b style="color:${ORANGE}">± ${(hd_M * hd_step).toFixed(3)}</b></div>
+<div><small>allowed violation at e = 4</small><b style="color:${ORANGE}">± ${(5 * hd_M * hd_step).toFixed(3)}</b></div>
+<div><small>interval for the effect at e = 0</small><b style="color:${GREEN}">${hd_row.lo.toFixed(3)} to ${hd_row.hi.toFixed(3)}</b></div>
+<div><small>zero is</small><b>${hd_row.lo > 0 || hd_row.hi < 0 ? "excluded" : "included"}</b></div>
+</div>`
+```
+:::
+
+A breakdown value of 0.23 is small. It does not say the laws had no
+effect. It says the data cannot tell an 11 per cent rise in homicide from
+a drift between the two groups of states a quarter as large as the
+largest their own pre-period shows. The honest report of this study is
+the estimate, the event study and the breakdown value together.
+
 ## Asking the agent, and where agents go wrong: defaulting to two-way fixed effects
+
+Ask an agent for "the effect of the law" on a state panel and it writes
+`y ~ treated | state + year`. The regression is in every textbook it was
+trained on, it runs without a warning on any panel, and it returns one
+coefficient with a clustered standard error. Nothing in the output says
+which comparisons were made. On the simulated districts it returned
+$-0.32$ for an effect of 3.79, with no message.
+
+On the castle panel we can now set the agent's number beside the others.
+
+```{python}
+#| label: fig-stag-agent
+#| fig-cap: "Seven estimates of the effect of castle doctrine laws on log homicide rates from the same 550 rows, with 95 per cent intervals. The first is the regression an agent runs by default. The filled blue points make only clean comparisons, with the year before the law as the base."
+#| fig-alt: "Horizontal point-and-interval plot with seven rows. The agent's default regression is at 0.069 and a second two-way fixed-effects regression at 0.082, both with intervals from below zero to about 0.19. An imputation estimator is at 0.080 with a similar interval. Three filled blue points, Callaway-Sant'Anna with two control groups and Sun-Abraham, are at 0.110 with intervals from about 0.03 to 0.19. The last row, Callaway-Sant'Anna with the file's later adoption year, is at 0.019."
+#| fig-height: 3.3
+treated_fe = sp.feols("l_homicide ~ treated | sid + year", castle, vcov={"CRV1": "sid"})
+imputed = sp.did_imputation(castle, y="l_homicide", group="sid", time="year", first_treat="g",
+                            cluster="sid")
+rows = [("TWFE on the file's post (agent default)", default.params["post"], default.std_errors["post"], ORANGE),
+        ("TWFE, law year treated", treated_fe.params["treated"], treated_fe.std_errors["treated"], ORANGE),
+        ("Imputation, all earlier years as base", imputed.estimate, imputed.se, PURPLE),
+        ("Callaway-Sant'Anna, never treated", cs.estimate, cs.se, BLUE),
+        ("Callaway-Sant'Anna, not yet treated", cs_nyt.estimate, cs_nyt.se, BLUE),
+        ("Sun-Abraham", sa.estimate, sa.se, BLUE),
+        ("Callaway-Sant'Anna on the file's later date", *[getattr(list(timing.values())[1], k)
+                                                         for k in ("estimate", "se")], MUTED)]
+fig, ax = plt.subplots(figsize=(7, 3.3))
+for y, (name, est, se, colour) in enumerate(rows[::-1]):
+    ax.plot([est - 1.96 * se, est + 1.96 * se], [y, y], color=colour, lw=1.8)
+    ax.plot(est, y, "o", color=colour, ms=6)
+ax.axvline(0, color=INK, lw=0.8)
+ax.set_yticks(range(len(rows)))
+ax.set_yticklabels([r[0] for r in rows[::-1]], fontsize=8.5)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("effect on log homicide rate")
+fig.tight_layout()
+plt.show()
+print(pd.DataFrame([(r[0], r[1], r[2]) for r in rows], columns=["", "estimate", "se"]
+                   ).set_index("").round(3).to_string())
+```
+
+@fig-stag-agent sorts the gap between 0.069 and 0.110 into its parts.
+
+- **The adoption year, 0.069 to 0.082.** The agent took the treatment
+  column as it found it. `post` calls the year the law took effect
+  untreated.
+- **The base period, 0.082 to 0.110.** This step is not forbidden
+  comparisons: the decomposition put 3 per cent of the weight on them.
+  The regression measures each state's treated years against the average
+  of all its earlier years. The clean estimators measure against the one
+  year before the law, which the event study showed to be a low year.
+  `sp.did_imputation`, the estimator of Borusyak, Jaravel and Spiess
+  (2024), also makes only clean comparisons and also uses all earlier
+  years, and it lands at 0.080, beside the regression.
+- **The standard errors.** The clean estimators report standard errors a
+  third smaller. They are computed differently, and the cohorts of one
+  state contribute too little to them, as Montana showed. The gap is not
+  a gain in precision to rely on.
+
+So on this panel the default regression was not badly wrong, and the
+robust estimators disagree among themselves by as much as they disagree
+with it. That is a finding about the castle panel, reached by running the
+decomposition. The agent did not run it. Its 0.069 and its $-0.32$ came
+out of the same line of code with the same confidence, and it had no way
+to know which panel it was on. The related errors seen most often:
+
+- **Taking the treatment column as given**, without asking whether the
+  first "treated" period is fully treated and the last "untreated" one
+  fully untreated.
+- **A plain event-study regression**, often with the far leads and lags
+  binned or dropped, presented as a test of parallel trends. Its leads
+  are contaminated in the way @fig-stag-contam shows.
+- **Switching to a robust estimator and reporting "the ATT"** without
+  saying which control group, which base period and which weights. The
+  seven rows above are all "the ATT".
+- **Reading flat leads as proof.** The agent reports that the pre-trend
+  test "passed". @sec-difference-in-differences is about that sentence.
+- **Trusting a standard error from a cohort of one unit.**
+
+The instruction that prevents these names the diagnostics and the order.
+
+```text
+This is a staggered-adoption design. Before estimating any effect:
+1. Tabulate cohorts: first treated period, number of units, number never
+   treated. Flag any cohort with fewer than five units. Check whether the
+   first treated period is partly treated, and tell me how you coded it.
+2. Run sp.bacon_decomposition and report the weight on comparisons that
+   use already-treated units as controls.
+Then estimate group-time effects with sp.callaway_santanna (never-treated
+and not-yet-treated controls) and sp.sun_abraham. Do not report a two-way
+fixed-effects coefficient as the headline. Report the event study with
+the number of units behind each point, the overall effect with its
+aggregation stated, and sp.honest_did with the breakdown value. If
+estimators disagree, explain the gap before choosing one.
+```
 
 ## Against the experimental benchmark: a simulated staggered rollout with randomized timing, and sp.honest_did
 
+No stepped-wedge trial of castle doctrine exists, so the benchmark is
+simulated, as in @sec-experimental-benchmark when no experiment was to
+hand. A health ministry rolls a programme out to 150 clinics over nine
+quarters. Thirty clinics start in each of quarters 4, 5, 6 and 7, and
+thirty wait until after the study. The programme raises a clinic's score
+by 1 in its first quarter, 1.5 in its second and 2 from then on. Clinics
+differ in level and each has its own linear trend, so parallel trends
+does not hold clinic by clinic.
+
+In the first version a lottery decides each clinic's wave. In the second
+the ministry holds back the thirty clinics whose scores are rising most
+slowly and randomizes the order of the rest.
+
+```{python}
+#| label: rollout
+def rollout(selected, seed=2024, n=150, T=9, waves=(4, 5, 6, 7, 0)):
+    g = np.random.default_rng(seed)
+    trend = g.normal(0, 0.15, n)                              # each clinic's own trend
+    order = g.permutation(n)                                  # the lottery
+    if selected:                                              # flattest trends wait
+        last = np.argsort(trend + g.normal(0, 0.10, n))[: n // 5]
+        order = np.r_[g.permutation(np.setdiff1d(np.arange(n), last)), last]
+    first = np.empty(n, int)
+    first[order] = np.repeat(waves, n // len(waves))
+    t = np.arange(1, T + 1)
+    e = t[None, :] - first[:, None]
+    d = ((first[:, None] > 0) & (e >= 0)).astype(int)
+    tau = d * (1.0 + 0.5 * np.minimum(e, 2))
+    y = g.normal(0, 1, (n, 1)) + 0.2 * t + trend[:, None] * t + tau + g.normal(0, 0.5, (n, T))
+    return pd.DataFrame({"clinic": np.repeat(np.arange(n), T), "t": np.tile(t, n),
+                         "first": np.repeat(first, T), "e": e.ravel(), "d": d.ravel(),
+                         "tau": tau.ravel(), "y": y.ravel()})
+
+def estimates(p):
+    ro = sp.cluster_staggered_rollout(p, y="y", cluster="clinic", time="t", first_treat="first",
+                                      leads=3, lags=2)
+    cs_ = sp.callaway_santanna(p, y="y", g="first", t="t", i="clinic")
+    return cs_, ro, pd.Series({
+        "truth, all treated clinic-quarters": p.tau[p.d == 1].mean(),
+        "two-way fixed effects": sp.feols("y ~ d | clinic + t", p).params["d"],
+        "sp.callaway_santanna": cs_.estimate,
+        "sp.sun_abraham": sp.sun_abraham(p, y="y", g="first", t="t", i="clinic").estimate,
+        "truth, mean of quarters 0 to 2": 1.5,
+        "sp.cluster_staggered_rollout": ro.overall_att})
+
+lottery, chosen = rollout(False), rollout(True)
+(cs_lot, ro_lot, est_lot), (cs_cho, ro_cho, est_cho) = estimates(lottery), estimates(chosen)
+pd.DataFrame({"timing by lottery": est_lot, "slow clinics held back": est_cho}).round(3)
+```
+
+`sp.cluster_staggered_rollout` is StatsPAI's estimator for a
+stepped-wedge trial. It compares each wave with the never-treated
+clusters, averages the waves with equal weights at each event time, and
+reports the mean over the lags asked for, here quarters 0 to 2, with a
+cluster bootstrap. It needs a wave that stays untreated, which is why the
+last thirty clinics wait. Its target is the fifth row of the table, a
+different average from the first row.
+
+Under the lottery the clean estimators recover their targets: 1.68
+against 1.67, and 1.43 against 1.50, within sampling error. Two-way fixed
+effects gives 1.35. Randomizing the timing made every comparison of
+cohorts valid and did nothing about the regression's weights. The effect
+grows over the first three quarters, so already-treated clinics are bad
+controls here too. Two hundred lotteries confirm that this is bias and
+not one unlucky draw.
+
+```{python}
+#| label: rollout-mc
+def one_draw(selected, seed):
+    p = rollout(selected, seed)
+    Y, D = (p.pivot(index="clinic", columns="t", values=v).to_numpy(float) for v in ("y", "d"))
+    demean = lambda z: z - z.mean(1, keepdims=True) - z.mean(0) + z.mean()
+    return ((demean(D) * demean(Y)).sum() / (demean(D) ** 2).sum(),
+            sp.callaway_santanna(p, y="y", g="first", t="t", i="clinic").estimate)
+
+mc = {name: np.array([one_draw(sel, s) for s in range(200)])
+      for name, sel in [("timing by lottery", False), ("slow clinics held back", True)]}
+pd.DataFrame({k: v.mean(0) for k, v in mc.items()},
+             index=["two-way fixed effects, mean of 200", "sp.callaway_santanna, mean of 200"]).round(3)
+```
+
+When the ministry holds back the slow clinics, the estimators that were
+right under the lottery report 2.2 to 2.3 for an effect of 1.67. The
+treated clinics were on a steeper path before the programme and stay on
+it afterwards, and every estimator books the difference in paths as
+effect. No choice of estimator repairs a failure of parallel trends.
+
+```{python}
+#| label: fig-stag-bench
+#| fig-cap: "Event studies from sp.callaway_santanna on the simulated rollout, against the true effect (green). Left: a lottery decides when each clinic starts. Right: the clinics with the flattest trends are held back. Purple bars on the right are the sp.honest_did intervals that allow the pre-period trend to continue."
+#| fig-alt: "Two panels with event time from minus 3 to 2. In the left panel blue points with intervals lie near zero before adoption and on a green step line at 1, 1.5 and 2 after it. In the right panel the blue points before adoption slope upward from about minus 0.4 to zero, and after adoption they sit above the green line at about 1.2, 1.9 and 2.6 with intervals that miss it. Purple bars beside them are lower and cover the green line."
+#| fig-height: 3.3
+truth_e = pd.Series([0, 0, 0, 1.0, 1.5, 2.0], index=range(-3, 3))
+fig, axes = plt.subplots(1, 2, figsize=(7, 3.3), sharey=True)
+honest_rows = {}
+for ax, (name, fit) in zip(axes, [("timing by lottery", cs_lot), ("slow clinics held back", cs_cho)]):
+    dyn = sp.aggte(fit, type="dynamic")
+    ev = dyn.detail.set_index("relative_time").loc[-3:2]
+    ax.step(truth_e.index, truth_e, where="mid", color=GREEN, lw=1.8)
+    ax.errorbar(ev.index, ev.att, yerr=1.96 * ev.se, fmt="o", color=BLUE, ms=4.5, lw=1.3)
+    ax.plot(-1, 0, "o", mfc="white", mec=BLUE, ms=5.5)
+    for e in (0, 1, 2):
+        h = sp.honest_did(dyn, e=e, method="smoothness", window=(-3, 2), m_grid=[0.0]).iloc[0]
+        honest_rows[(name, e)] = (ev.att[e] - 1.96 * ev.se[e], ev.att[e] + 1.96 * ev.se[e],
+                                  h.ci_lower, h.ci_upper)
+        if name != "timing by lottery":
+            ax.plot([e + 0.22, e + 0.22], [h.ci_lower, h.ci_upper], color=PURPLE, lw=4)
+    ax.axhline(0, color=INK, lw=0.6)
+    ax.set_title(name, fontsize=9.5, color=INK, loc="left")
+    ax.set_xlabel("quarters since the clinic started")
+axes[0].set_ylabel("effect on the score")
+axes[1].text(-3.1, 2.6, "usual interval", color=BLUE, fontsize=8.5)
+axes[1].text(-3.1, 2.25, "trend-robust interval", color=PURPLE, fontsize=8.5)
+axes[1].text(-3.1, 1.9, "truth", color=GREEN, fontsize=8.5)
+fig.tight_layout()
+plt.show()
+print(pd.DataFrame(honest_rows, index=["usual, lower", "usual, upper", "honest M = 0, lower",
+                                       "honest M = 0, upper"]).round(2).T.to_string())
+```
+
+In the right panel of @fig-stag-bench the leads slope upwards, which is
+the steeper path showing before the programme starts. The usual intervals
+after adoption sit above the truth at every quarter. `sp.honest_did` with
+the smoothness bound and $M = 0$ assumes the pre-period slope carries on,
+subtracts it, and widens the interval for having estimated it. Those
+intervals cover 1, 1.5 and 2. In the left panel, where nothing was wrong,
+the same intervals also cover the truth and are wider than the usual
+ones, which is the cost of not assuming what the lottery guarantees.
+
+The correction worked because the violation was a difference in linear
+trends, the case $M = 0$ is built for. The pre-period can suggest that
+shape and cannot establish it. A selection rule that sends the programme
+to clinics just after a bad quarter, as in the training example of
+@sec-panel-data, produces no pre-trend to extrapolate. The relative
+magnitudes bound makes no assumption about shape, and its breakdown
+values for the average effect say how each design stands:
+
+```{python}
+#| label: rollout-breakdown
+pd.Series({name: sp.breakdown_m(sp.aggte(fit, type="dynamic"), l_vec="average",
+                                method="relative_magnitude", window=(-3, 2))
+           for name, fit in [("timing by lottery", cs_lot), ("slow clinics held back", cs_cho)]}
+          ).round(2).to_frame("breakdown value, average of quarters 0 to 2")
+```
+
+Both effects keep their sign under violations more than twice as large
+as any seen in their own pre-periods. That is not the same as being
+right: the second design is biased by a third and has a breakdown value
+of 2.5. The breakdown value measures how much violation would erase the
+sign of the effect. It does not measure whether the violation is there,
+and only the lottery settles that.
+
 ## Checklist
+
+Before reporting an effect from staggered adoption:
+
+- [ ] The cohorts are tabulated: first treated period, units in each,
+  units never treated. Cohorts of one or two units are named.
+- [ ] The first treated period is fully treated and the base period fully
+  untreated, or `anticipation` is set and the choice reported.
+- [ ] `sp.bacon_decomposition` has been run, and the weight on
+  comparisons with already-treated controls is stated.
+- [ ] The headline comes from an estimator that makes only clean
+  comparisons, with its control group, base period and aggregation
+  weights named.
+- [ ] Never-treated and not-yet-treated controls have both been tried.
+- [ ] The event study shows the reference period and the number of units
+  behind each point, and comes from `sp.callaway_santanna` or
+  `sp.sun_abraham`, not from a regression with one coefficient per event
+  time.
+- [ ] Flat leads are reported as "no detected pre-trend", with
+  `sp.honest_did` and the breakdown value beside them.
+- [ ] Where estimators disagree, the reason is identified: forbidden
+  comparisons, base period, timing or weights.
+- [ ] Standard errors are clustered by unit, and no inference is drawn
+  from a cohort of one.
+- [ ] The Stata run (`csdid`, `eventstudyinteract`) matches.
+
+| Condition | In a stepped-wedge trial | In staggered adoption |
+|---|---|---|
+| Comparable cohorts | Guaranteed by the lottery | Parallel trends, assumed for each cohort |
+| Clean baseline | Crossing dates set by protocol | No anticipation; depends on how timing is coded |
+| Valid controls | Not-yet-treated waves | Never or not yet treated; never already treated |
+| The estimand | Chosen in the protocol | Chosen by the aggregation; a regression chooses it silently |
+| Size of violations | Zero in expectation | Unknown; bounded against the pre-period with `sp.honest_did` |
+
+Two of the castle cohorts were a single state, and for those the methods
+of this chapter had nothing reliable to say. The next chapter is about
+that case: one treated unit, and a comparison group built for it by
+weighting the others.
