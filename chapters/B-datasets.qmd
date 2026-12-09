@@ -9,8 +9,8 @@ says so.
 
 One habit matters more than any table here. Several famous dataset names
 return **simulated replicas** by default: rows drawn from a random number
-generator calibrated to a published estimate, in which no person, state or
-election ever existed. The data frame says which it is. Print the flag
+generator calibrated to a published estimate, in which no person, county or
+country ever existed. The data frame says which it is. Print the flag
 first.
 
 ```{python}
@@ -65,7 +65,20 @@ def chapters_using(pattern):
 
 
 def used(name):
-    return chapters_using(rf"load_dataset\(\s*['\"]{name}['\"]|sp\.datasets\.{name}\(")
+    """Chapters that load the dataset: by its literal name, or through a variable.
+
+    A load through a variable is a cell that calls load_dataset(identifier) and
+    has the quoted name in it, as in `for name in ["a", "b"]: sp.load_dataset(name)`.
+    """
+    literal = rf"load_dataset\(\s*['\"]{name}['\"]|sp\.datasets\.{name}\("
+    hits = []
+    for p in chapter_files:
+        cells = re.findall(r"```\{python\}\n(.*?)\n```", p.read_text(), re.S)
+        if any(re.search(literal, c)
+               or (re.search(r"load_dataset\(\s*[A-Za-z_]", c) and re.search(rf"['\"]{name}['\"]", c))
+               for c in cells):
+            hits.append(f"@{sec_id[p]}")
+    return ", ".join(hits) if hits else "not used"
 
 
 def show(table):
@@ -98,6 +111,15 @@ show(pd.DataFrame({
 }))
 ```
 
+The "Source study" column is the catalogue's `paper` field. It names the
+study a dataset is associated with, which is not always where the rows
+come from. `lee_2008_senate` is the extract of United States Senate
+elections distributed with `rdrobust` (Cattaneo, Frandsen and Titiunik
+2015), not Lee's House elections; its `attrs["notes"]` say so, and
+@sec-regression-discontinuity explains. A load through a loop variable
+counts in the last column: @sec-synthetic-control loads
+`basque_terrorism` that way, only to print its flag.
+
 `sp.load_dataset("name")` and `sp.datasets.name()` are the same loader; the
 book uses both spellings. Four calls in the chapters pass an argument that
 selects the rows a chapter needs. The search below finds them and runs
@@ -108,10 +130,13 @@ each.
 calls = sorted(set(re.findall(r"(?:sp\.load_dataset\(\"\w+\"|sp\.datasets\.\w+\()[^)\n]*=[^)\n]*\)",
                               "\n".join(python_cells(p.read_text()) for p in chapter_files))))
 for call in calls:
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        d = eval(call.replace(")", ", download=False)") if "jel_medicaid" in call else call)
-    print(f"{call:<58} {d.shape[0]:>6,} rows   simulated: {d.attrs['simulated']}")
+    try:                                          # a fetched file that is not in the cache is not downloaded here
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            d = eval(call.replace(")", ", download=False)") if "jel_medicaid" in call else call)
+        print(f"{call:<58} {d.shape[0]:>6,} rows   simulated: {d.attrs['simulated']}")
+    except Exception as err:
+        print(f"{call:<58} not loaded ({type(err).__name__})")
 ```
 
 The complete-case Thornton sample is the 2,834 people of
@@ -136,9 +161,10 @@ The line `stata_csdid_simple_gvar_effyear` is the pair of numbers, 0.110383
 and 0.0387242, that @sec-staggered-did obtains from `sp.callaway_santanna`
 and from `csdid`. @sec-tables-replication reruns it beside
 `stata_csdid_simple_gvar_effyear_plus1`, the same estimator with the first
-treated year coded one year later, and runs the three `stata_twfe_`
-models in Stata again: the estimates and standard errors it prints agree
-with the pairs above to seven decimals.
+treated year coded one year later, and runs three of the four
+`stata_twfe_` models in Stata again, all but `stata_twfe_full`: the
+estimates and standard errors it prints agree with those three pairs to
+seven decimals.
 
 ## Fetched datasets
 
@@ -256,10 +282,11 @@ show(pd.DataFrame(rows))
 
 The `thornton_hiv.dta` file is the full replication file of Thornton's
 experiment from the repository of Cunningham's *Causal Inference: The
-Mixtape*. The bundled `thornton_hiv` holds the baseline variables and the
-outcome of @sec-randomized-experiments; the follow-up outcomes that
-@sec-broken-experiments needs, such as condoms bought, are only in the
-full file. `asciiqob.zip` is the extract of the 1980 census, 329,509 men,
+Mixtape*. The bundled `thornton_hiv` holds 17 of its columns: the
+assignment, the baseline variables and the outcome of
+@sec-randomized-experiments. The follow-up outcomes that
+@sec-broken-experiments needs, such as condoms bought, and the `site`
+column are only in the full file. `asciiqob.zip` is the extract of the 1980 census, 329,509 men,
 that Angrist and Pischke distribute with *Mostly Harmless Econometrics*.
 @sec-instrumental-variables uses it because the bundled
 `angrist_krueger_1991` is a simulated replica of 5,000 rows.
@@ -280,29 +307,65 @@ does not use it.
 ### Handing the data to Stata
 
 Stata has `use` for a file on disk and `webuse` for the examples on its
-own server. The book uses only the first, and never on a file from
-elsewhere. Each chapter writes the exact rows of its Python analysis with
-`df.to_stata("name.dta", write_index=False)`, from a cell marked
-`#| eval: false` or from a line quoted in the text, and the Stata block
-opens that file with `use name, clear`. The two programs therefore see
-the same rows, including any filtering and any column built in Python.
-The `.dta` files are working files: the repository's `.gitignore` excludes
-`chapters/*.dta`, so a reader who wants to run the Stata code runs the
-`to_stata` line first. These are the files the Stata blocks open.
+own server. The book uses only the first. In most chapters the Stata block
+opens, with `use name, clear`, a file that holds the rows of the Python
+analysis, so the two programs see the same rows, including any filtering
+and any column built in Python. The file is written from Python with
+`df.to_stata("name.dta", write_index=False)`. The `.dta` files are working
+files: the repository's `.gitignore` excludes `chapters/*.dta`, so a
+reader who wants to run the Stata code writes the file first.
+
+The chapters do not all show that step in the same way. The table lists
+every file a Stata block opens and what the chapter's source says about
+where it comes from. It is made by searching each chapter for the file's
+name and for `to_stata`.
+
+- *line shown*: the chapter has the `to_stata` call with the file's name,
+  in a cell marked `#| eval: false`, in a quoted line or in a comment.
+- *described*: the text names the file and says which rows it holds, and
+  the call is not shown in full.
+- *not described*: the file's name appears only in the Stata block.
+- *downloaded*: the file is not written from Python. It is the file the
+  chapter downloaded, and the Stata block repeats the chapter's filter.
+- *written by Stata*: an earlier Stata command in the chapter saved it.
 
 ```{python}
 #| label: tbl-data-dta
-#| tbl-cap: "Stata files written by the chapters."
-#| tbl-colwidths: [40,60]
+#| tbl-cap: "Stata files opened by the chapters' Stata blocks, and what each chapter's source says about the file."
+#| tbl-colwidths: [30,70]
 #| output: asis
 #| echo: false
-rows = []
+def provenance(name, text, stata_code):
+    outside = re.sub(r"```stata\n.*?\n```", "", text, flags=re.S)
+    if re.search(rf"to_stata\([^)\n]*{name}\.dta", text):
+        return "line shown"
+    if re.search(rf"(keep|saving)\({name}\b|^\s*save {name}\b", stata_code, re.M):
+        return "written by Stata"
+    if re.search(rf"https?://\S*{name}\.dta", python_cells(text)):
+        return "downloaded"
+    return "described" if f"{name}.dta" in outside else "not described"
+
+
+rows, no_file = [], []
 for p in chapter_files:
-    blocks = "\n".join(re.findall(r"```stata\n(.*?)\n```", p.read_text(), re.S))
+    text = p.read_text()
+    found = re.findall(r"```stata\n(.*?)\n```", text, re.S)
+    blocks = "\n".join(found)
     names = list(dict.fromkeys(re.findall(r"^\s*use (\w+)(?:\.dta)?, clear", blocks, re.M)))
     if names:
-        rows.append({"Chapter": f"@{sec_id[p]}", "Files opened with `use`": ", ".join(f"`{n}.dta`" for n in names)})
+        rows.append({"Chapter": f"@{sec_id[p]}",
+                     "Files opened with `use`": ", ".join(f"`{n}.dta` ({provenance(n, text, blocks)})" for n in names)})
+    elif found:
+        no_file.append(f"@{sec_id[p]}")
 show(pd.DataFrame(rows))
+```
+
+```{python}
+#| label: dta-no-file
+#| output: asis
+#| echo: false
+print("Chapters whose Stata blocks open no file in the code shown, and so are not in the table: "
+      + ", ".join(no_file) + ".")
 ```
 
 ## Simulated data
@@ -415,7 +478,7 @@ Simulation with a known truth is a different thing from a replica, and
 the book uses it on purpose: to check an estimator where the answer was
 chosen by us. StatsPAI's generators are named `sp.dgp_*`. Each takes a
 `seed`, and each returned frame records the truth it was built with in
-`attrs`. The table calls every generator once with `seed=1` and its other
+`attrs` (`sp.dgp_bartik` returns a dictionary of tables instead). The table calls every generator once with `seed=1` and its other
 arguments at their defaults.
 
 ```{python}
@@ -442,8 +505,8 @@ for n in sorted(x for x in dir(sp) if x.startswith("dgp_")):
 show(pd.DataFrame(rows))
 ```
 
-The two that the chapters on adjustment and on power rely on take
-arguments that set how hard the problem is. `sp.dgp_observational` has `confounding`, the strength with which the
+Two of them take arguments that set how hard the problem is, and the
+chapters use those arguments. `sp.dgp_observational` has `confounding`, the strength with which the
 first covariate drives treatment, and `hidden_confounding`, which adds a
 cause of treatment and outcome and leaves it out of the file.
 `sp.dgp_cluster_rct` has `icc`, the intraclass correlation of
@@ -523,13 +586,28 @@ real_dw = sp.load_dataset("nsw_dw", simulated=False)
 for label, d in [('nsw_dw, simulated=False', real_dw), ("nsw_lalonde", frames["nsw_lalonde"])]:
     print(f"{label:<24} treat = 1: {int((d.treat == 1).sum()):>4}   treat = 0: {int((d.treat == 0).sum()):>5}"
           f"   simulated: {d.attrs['simulated']}")
+
+# Whose rows are the comparison rows of nsw_lalonde? Match on age, schooling and three years of earnings.
+def row_keys(d):
+    return set(zip(d.age.astype(int), d.educ.astype(int), d.re74.round(0), d.re75.round(0), d.re78.round(0)))
+
+if "lalonde_panel" in frames:
+    wide = panel.pivot(index="id", columns="year", values="re").rename(columns={1975: "re75", 1978: "re78"})
+    one_row = panel[panel.year == 1975].merge(wide, on="id")
+    small = row_keys(frames["nsw_lalonde"].query("treat == 0"))
+    print(f"\nnsw_lalonde source_origin: {frames['nsw_lalonde'].attrs['source_origin'][:66]}")
+    print(f"distinct comparison rows in nsw_lalonde: {len(small)}")
+    print(f"  found among the CPS rows of lalonde_panel:  {len(small & row_keys(one_row[one_row['sample'] == 2]))}")
+    print(f"  found among the PSID rows of lalonde_panel: {len(small & row_keys(one_row[one_row['sample'] == 3]))}")
 ```
 
 In both, `treat = 0` marks survey respondents, so the difference in means
 by `treat` is the naive observational comparison and not an experimental
-estimate. @sec-experimental-benchmark also found that the comparison rows
-of `nsw_lalonde`, described as PSID in the metadata, match the CPS sample
-of `lalonde_panel` row for row.
+estimate. The last lines repeat a check from @sec-experimental-benchmark.
+The metadata of `nsw_lalonde` describes its comparison rows as PSID-1.
+Matched on age, schooling and earnings in three years, nearly all of them
+are rows of the CPS sample of `lalonde_panel`, and a handful match PSID
+rows.
 
 No other real dataset in the catalogue is an experiment. `nhefs` is an
 observational follow-up study, and nobody knows the right answer for it.
@@ -552,7 +630,7 @@ section states it.
 benchmark_source = {
     "sec-outcome-regression": "Real: the NSW experiment in `lalonde_panel`. Also `sp.dgp_observational`, true effect 0.5",
     "sec-propensity-score": "Real: the NSW experiment in `lalonde_panel`, with the randomized controls as a placebo group",
-    "sec-doubly-robust": "Real: the NSW experiment in `lalonde_panel`",
+    "sec-doubly-robust": "Real: the NSW experiment in `lalonde_panel`, with the randomized controls as a placebo group",
     "sec-double-ml": "Real: the NSW experiment in `lalonde_panel`",
     "sec-heterogeneous-effects": "Real: the NSW experimental sample of `lalonde_panel`, for subgroups and calibration",
     "sec-instrumental-variables": "Real: Thornton's experiment, from the downloaded `thornton_hiv.dta`; the instrument was randomized",

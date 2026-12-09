@@ -1,11 +1,13 @@
 # Stata to StatsPAI Translation Table {#sec-translation-table}
 
 This appendix lists the Stata commands that the chapters of this book
-ran, each beside the StatsPAI call that the chapter set against it, with
-what the chapter found when it compared the two outputs. It is a table of
-what was done, not of what could be done: StatsPAI has many functions the
-book never calls and Stata has many commands it never runs, and neither
-appears here.
+set beside a StatsPAI call, with what the chapter found when it compared
+the two outputs. It is a table of what was done, not of what could be
+done: StatsPAI has many functions the book never calls and Stata has many
+commands it never runs, and neither appears here. It is also not a list
+of every line of Stata in the book. Commands that only prepare data or
+print a table for another command, such as `stset`, `predict` or
+`strate`, have no row of their own.
 
 ```{python}
 #| label: setup
@@ -37,9 +39,13 @@ chapter_text = {re.search(r"^# .*\{#(sec-[\w-]+)\}", p.read_text(), re.M).group(
 
 
 def stata_blocks(text):
-    """Each Stata block of a chapter, and whether a block of output follows it."""
+    """Each Stata block of a chapter, and whether a block of output follows it.
+
+    The output is the next fenced block, if it is a `text` block and at most a
+    short sentence (400 characters, no other fence) stands between the two.
+    """
     blocks = []
-    for m in re.finditer(r"```stata\n(.*?)\n```(\s*\n```text)?", text, re.S):
+    for m in re.finditer(r"```stata\n(.*?)\n```((?:(?!```).){0,400}?```text)?", text, re.S):
         blocks.append((m.group(1), m.group(2) is not None))
     return blocks
 
@@ -105,7 +111,7 @@ row(S, "cs got any, or", "o",
     "`sp.risk_difference(a, b, c, d)`, `sp.relative_risk`, `sp.odds_ratio`, `sp.number_needed_to_treat`",
     "sec-potential-outcomes",
     "Risk difference, risk ratio and their intervals identical to the digits shown. The odds-ratio interval "
-    "differs in the third digit: `sp.odds_ratio` uses Woolf's interval and `cs` Cornfield's. "
+    "differs in the third decimal: `sp.odds_ratio` uses Woolf's interval and `cs` Cornfield's. "
     "`cs got any, or woolf` gives the StatsPAI values.")
 row(S, "ttest got, by(any) unequal", "o",
     '`sp.ttest(df, "got", by="any", unequal=True, reverse=True)`; `sp.difference_in_means(df, "got", "any")`',
@@ -115,10 +121,11 @@ row(S, "ttest got, by(any) unequal", "o",
 row(S, "permute any diff = (r(mu_2) - r(mu_1)), reps(10000) seed(2026): ttest got, by(any)", "o",
     '`sp.ri_test(df, y="got", treat="any", n_perms=10_000, seed=2026)`',
     "sec-randomized-experiments",
-    "Same conclusion: none of 10,000 reassignments reaches the observed difference. The draws are not the same draws.",
+    "Same conclusion: none of 10,000 reassignments reaches the observed difference. The draws are not the same "
+    "draws. `permute` and `ritest` are in one block, and the output the chapter prints is that of `ritest`.",
     find="permute any diff = (r(mu_2) - r(mu_1)), reps(10000) seed(2026) nodots:")
 row(S, "ritest any _b[any], reps(10000) seed(2026): regress got any", "c",
-    '`sp.ri_test(...)`; with `strata="district"` or `cluster="cluster_id"` for those designs',
+    '`sp.ri_test(...)`; with `strata="district"` for the blocked design',
     "sec-randomized-experiments",
     "`sp.ri_test` lists every assignment when there are few and returns the exact p-value (0.2222 in one village); "
     "`ritest` always samples (0.2200 there).",
@@ -178,8 +185,9 @@ row(S, "tabulate any followed, row chi2", "o",
 row(S, "leebounds numcond any, select(followed)", "c",
     '`sp.lee_bounds(ru, y="numcond", treat="any", selection="followed", trimming="exact")`',
     "sec-broken-experiments",
-    "Same bounds with `trimming=\"exact\"`. The default of `sp.lee_bounds` treats ties at the trimming point "
-    "differently and gives another upper bound when many outcomes are tied.")
+    "Same bounds with `trimming=\"exact\"`. The default of `sp.lee_bounds` trims at a quantile. Here the trimming "
+    "point falls among hundreds of tied zeros, so the default removes none of them, returns the untrimmed "
+    "difference, −0.143, as the upper bound, and prints a warning.")
 row(S, "generate minutes_cuped = minutes - theta * (minutes_before - r(mean))` then `ttest minutes_cuped, by(new_ranking) unequal", "h",
     '`sp.cuped(ab, "minutes", "new_ranking", ["minutes_before"])`',
     "sec-online-experiments",
@@ -204,10 +212,10 @@ row(S, "regress lwage educ exper expersq black south smsa, vce(robust)", "o",
     "sec-first-analysis",
     "Largest gap over all coefficients and standard errors about 5e-13, the rounding of the twelve digits Stata "
     "displayed. `vce(robust)` is HC1.")
-row(S, "regress y x, vce(hc2)", "o", '`sp.regress("y ~ x", df, robust="hc2")`',
+row(S, "regress re78 treat age educ ... if grp <= 1, vce(hc2)", "o", '`sp.regress(formula_all, t_cps, robust="hc2")`',
     "sec-experimental-benchmark",
-    "Coefficients and HC2 standard errors agree to the digits Stata prints, on three samples. HC2 with one "
-    "binary regressor is Neyman's standard error (@sec-randomized-experiments).",
+    "Coefficients and HC2 standard errors agree to the digits Stata prints, on three samples: the experiment, "
+    "the trained with the PSID and the trained with the CPS.",
     find="quietly regress re78 treat `x' if grp <= 1, vce(hc2)")
 row(S, "ttest re78 if grp <= 1, by(treat) unequal", "o",
     '`sp.ttest(d, "re78", by="treat", unequal=True, reverse=True)`',
@@ -236,7 +244,7 @@ row(S, "eivreg earn reported, reliab(reported r)", "o",
     'the naive slope divided by the reliability; `sp.simex("earn ~ reported", trainees, error_sd={"reported": sigma_u}, extrapolant="nonlinear")`',
     "sec-bias",
     "Not the same estimator. `eivreg` gives 0.492; dividing the naive slope by a reliability estimated another "
-    "way gives 0.494; `sp.simex` with the nonlinear extrapolant lands in the same place by simulation.",
+    "way gives 0.494; `sp.simex` with the nonlinear extrapolant lands close by, at 0.500, by simulation.",
     find="eivreg earn reported, reliab(reported")
 row(S, "simex (earn=) (hours: reported), suuinit(suu) seed(12)", "c", "`sp.simex(...)`", "sec-bias",
     "Not installed on the machine that built the book; the code is shown as a comment. The quadratic "
@@ -244,12 +252,12 @@ row(S, "simex (earn=) (hours: reported), suuinit(suu) seed(12)", "c", "`sp.simex
 row(S, "dsregress y train, controls(earn-z18_3)", "o",
     '`sp.rlasso_effect(terms, "y", "train", data=big, method="double selection")`',
     "sec-double-ml",
-    "Estimate identical to seven digits, 0.9313027; standard errors 0.05079 and 0.05077. The two set the lasso "
+    "Estimate identical to seven digits, 0.9313027; standard errors 0.05079 in Stata and 0.05077 in StatsPAI. The two set the lasso "
     "penalty by different formulas and happen to select the same four controls.")
 row(S, "xporegress y train, controls(earn-z18_3) xfolds(5) rseed(17)", "o",
     '`sp.dml(big, y="y", treat="train", covariates=terms, ml_g=sp.RlassoRegressor(), ml_m=sp.RlassoRegressor())`',
     "sec-double-ml",
-    "0.868 against 0.882. `xporegress` draws its own folds and sets its own lasso penalty; the gap comes from "
+    "0.868 in Stata against 0.882 in StatsPAI. `xporegress` draws its own folds and sets its own lasso penalty; the gap comes from "
     "the different split and the different penalty.")
 row(S, "ddml init partial, foldvar(fold)` ... `ddml estimate, robust", "c",
     "`sp.dml(..., fold_indices=big.fold.to_numpy())`", "sec-double-ml",
@@ -271,9 +279,12 @@ row(S, "speccurve", "c", "`sc.plot()` of the `sp.spec_curve` result", "sec-forki
     "Named as the community command that draws the figure from stored estimates.",
     find="the community command `speccurve`", where="text")
 row(S, "rwolf y y_alt y_rate, indepvar(treat) controls(x1 x2) vce(cluster unit) cluster(unit) reps(1000)", "c",
-    '`sp.romano_wolf(panel, y=["y", "y_alt", "y_rate"], x="treat", controls=["x1", "x2"], cluster="unit", n_boot=1000, seed=31)`',
+    'the chapter\'s own `romano_wolf(panel, ["y", "y_alt", "y_rate"])`, written out in the chapter with a cluster bootstrap',
     "sec-forking-paths",
-    "Not installed on the machine that built the chapter, so there is no output to compare.", where="text")
+    "Not installed on the machine that built the chapter, so there is no output to compare. The chapter does "
+    "not use `sp.romano_wolf`. In StatsPAI 1.49.0, when the bootstrap draws a unit twice the two copies are "
+    "counted as one cluster, and the adjusted p-values come out too small: 0.07 where the chapter's own code gives 0.21.",
+    where="text")
 ```
 
 ```{python}
@@ -285,7 +296,7 @@ row(S, "logit qsmk ...` ... `regress wt82_71 qsmk [pweight = sw], vce(robust)", 
     '`sp.propensity_score`, `sp.ps_weights(ps, nh.qsmk, estimand="ATE", stabilize=True)`, '
     "`sp.target_trial_emulate(protocol, nh, ..., weights=...)`",
     "sec-target-trial",
-    "Point estimate and weights identical to every digit shown. Standard errors 0.5255 and 0.5258: "
+    "Point estimate and weights identical to every digit shown. Standard errors 0.5255 in StatsPAI and 0.5258 in Stata: "
     "`sp.target_trial_emulate` uses the HC0 sandwich and `vce(robust)` multiplies it by n/(n−2). Both treat the weights as known.",
     find="regress wt82_71 qsmk [pweight = sw], vce(robust)")
 row(S, "teffects ra (wt82_71 ...) (qsmk)", "o",
@@ -319,7 +330,7 @@ row(S, "logit treat age educ ...` ... `regress re78 treat [pweight = w], vce(rob
     '`sp.ipw(obs, y="re78", treat="treat", covariates=x8, estimand="ATT", se_method="sandwich")`',
     "sec-propensity-score",
     "The weights `teffects ipw` would not use, built by hand: 1 for the trained and ps/(1 − ps) for the others. "
-    "Estimate 1,758.851 in both. Standard errors 917.8 and 916.4: `se_method=\"sandwich\"` accounts for the "
+    "Estimate 1,758.851 in both. Standard errors 917.8 from `sp.ipw` and 916.4 from Stata: `se_method=\"sandwich\"` accounts for the "
     "estimated score and the weighted regression takes the weights as known.",
     find="regress re78 treat [pweight = w], vce(robust)")
 row(S, "teffects aipw (wt82_71 ...) (qsmk ...)", "o",
@@ -328,13 +339,20 @@ row(S, "teffects aipw (wt82_71 ...) (qsmk ...)", "o",
     "Estimate 3.373265 in both and the standard error identical to every digit shown. The three arguments are "
     "all needed: by default `sp.aipw` cross-fits, which gives 3.55 here and a value that moves with the seed.",
     find="teffects aipw (wt82_71 i.sex i.race c.age##c.age i.education")
+row(S, "teffects ipwra (re78 age educ ...) (treat age educ ...), atet", "o",
+    "`sp.ipw` and `sp.aipw` on the same rows",
+    "sec-doubly-robust",
+    "Stata declines the NSW comparison with the PSID: 153 observations completely determined. `teffects aipw` "
+    "and `teffects ipw` stop with the same message. StatsPAI estimates and warns; `sp.ipw` reports an "
+    "effective comparison sample of 43 out of 2,490.",
+    find="teffects ipwra (re78 age educ black hisp married nodegree re74 re75)")
 row(S, "teffects ipwra (wt82_71 ...) (qsmk ...)", "o",
     "none in StatsPAI 1.49; three lines of weighted least squares in the chapter",
     "sec-doubly-robust", "The hand calculation and Stata agree on 3.357834.",
     find="teffects ipwra (wt82_71 i.sex i.race c.age##c.age i.education")
 row(S, "eltmle wt82_71 qsmk ..., tmle", "c",
     '`sp.tmle(nh, y="wt82_71", treat="qsmk", covariates=raw)`', "sec-doubly-robust",
-    "3.40 against 3.41, and not expected to match: each fits the two models with its own collection of learners, "
+    "3.40 from `eltmle` against 3.41 from `sp.tmle`, and not expected to match: each fits the two models with its own collection of learners, "
     "and the `eltmle` call was given the four squared terms where `sp.tmle` was given the nine raw covariates. "
     "Given the same two fitted models through `Q=` and `g1W=`, `sp.tmle` reproduces the hand calculation.",
     find="smokeyrs sy2 exercise active wt71 wt71_2, tmle")
@@ -382,7 +400,7 @@ row(S, "rdplot y x, c(0) hide", "c", '`sp.rdplot(sen, y="y", x="x", c=0)`', "sec
 row(S, "rdrandinf y x, cutoff(0) wl(-0.75) wr(0.75) reps(10000) seed(21)", "c",
     '`sp.rdrandinf(sen, y="y", x="x", c=0, wl=-0.75, wr=0.75, n_perms=10_000, seed=21)`',
     "sec-regression-discontinuity",
-    "Same counts, means and difference. Randomization p-values 0.0007 and 0.001: each program draws its own "
+    "Same counts, means and difference. Randomization p-values 0.0007 in StatsPAI and 0.001 in Stata: each program draws its own "
     "10,000 assignments. `rdrandinf` is in the package `rdlocrand`.")
 row(S, "rddensity x, c(0)", "c", '`sp.rddensity(sen, x="x", c=0)`', "sec-regression-discontinuity",
     "Same statistic, p-value and bandwidths, and the same binomial tests.")
@@ -497,7 +515,8 @@ row(S, "expand 2, generate(arm)` ... `logit stays i.frail ...", "h",
     "The 24-month risks agree to the digits shown. Stata has no command for cloning, censoring and weighting; "
     "the block does each step.", find="expand 2, generate(arm)")
 row(S, "stset fu, failure(died) id(id)` then `stsplit post, at(0) after(time = start)", "o",
-    "a person-time split in pandas; `sp.immortal_time_check` flags the problem", "sec-target-trial",
+    "a person-time split in pandas. `sp.immortal_time_check` returns zero here: in 1.49 it flags only treatment "
+    "that starts before time zero", "sec-target-trial",
     "Same deaths, months and rates as the pandas version. `stsplit` gives −1 before the start and 0 after, and "
     "0 to everyone who never started, which must be recoded.", find="stsplit post, at(0) after(time = start)")
 row(S, "logit A A_lag L` ... `regress Y cumA [pweight = sw] if visit == 3, vce(cluster id)", "h",
@@ -523,6 +542,9 @@ row(S, "stci, rmean by(qsmk)", "o", '`sp.rmst(nh, duration="survtime", event="de
 row(S, "stcox qsmk, efron", "o", '`sp.cox("survtime ~ qsmk", data=nh, event="death")`', "sec-survival",
     "Same hazard ratio and interval to the three decimals the chapter prints. `sp.cox` handles ties by Efron's "
     "method by default and `stcox` by Breslow's, hence the option.")
+row(S, "stcox qsmk sex race age smokeintensity smokeyrs wt71, efron", "o",
+    '`sp.cox("survtime ~ qsmk + sex + race + age + smokeintensity + smokeyrs + wt71", data=nh, event="death")`',
+    "sec-survival", "Hazard ratio 1.065 with interval 0.836 to 1.355 in both, to the three decimals the chapter prints.")
 row(S, "stset survtime [pweight = sw], failure(death)` then `stcox qsmk", "o",
     '`sp.cox("survtime ~ qsmk", data=nh, event="death", weights="sw", ties="breslow", robust="hc0", ssc="stata")`',
     "sec-survival",
@@ -575,7 +597,7 @@ row(S, "generate double w = (action == rule_a) / prob` then `mean w_reward", "h"
     "Identical in every digit shown, standard error included. Stata has no command for off-policy evaluation.",
     find="mean w_reward")
 row(S, "mean reward [pweight = w]", "o", '`sp.ope.evaluate("SNIPS", ...)`', "sec-off-policy",
-    "Same value. Standard errors 0.070615 and 0.070610: Stata's finite-sample factor counts only the rows with "
+    "Same value. Standard errors 0.070615 in Stata and 0.070610 in StatsPAI: Stata's finite-sample factor counts only the rows with "
     "a positive weight.")
 ```
 
@@ -608,7 +630,7 @@ row(S, "sensemakr wt82_71 qsmk ..., treat(qsmk) gbenchmark(age age_sq) gname(age
 row(S, "evalue rr 1.595, lcl(1.392) ucl(1.827)", "c", '`sp.evalue(rr, ci=(rr_lo, rr_hi), measure="RR")`',
     "sec-sensitivity",
     "2.569 against 2.568: the Stata command takes the rounded numbers typed by hand.")
-row(S, "psacalc delta qsmk, rmax(1.3 × R²)", "c", '`sp.oster_bounds(nh, y="wt82_71", treat="qsmk", controls=covariates)`',
+row(S, "psacalc delta qsmk, rmax(1.3 × R²)` and `psacalc beta qsmk, rmax(1.3 × R²)", "c", '`sp.oster_bounds(nh, y="wt82_71", treat="qsmk", controls=covariates)`',
     "sec-sensitivity",
     "Same δ and adjusted coefficient once `rmax()` is set. `psacalc` sets the maximal R² to 1 unless told; "
     "`sp.oster_bounds` to 1.3 times the R² with controls.", find="psacalc delta qsmk, rmax(")
@@ -650,13 +672,15 @@ Each row has four parts.
 
 - **Stata.** The command as the chapter ran it, shortened with `...` where
   a variable list is long. Under it is where the command comes from:
-  *official* means it ships with Stata 18; *community* means a
-  user-written package, installed with `ssc install` or from its authors;
-  *official commands, by hand* means Stata has no command for the method
-  and the chapter builds the estimate from several. A row marked **not
-  run** names a command the chapter mentions or shows as code and did not
-  execute. Every other row has real output in the chapter, from Stata
-  18 MP.
+  *official* means it ships with Stata (version 18, except `cate`, which
+  is new in 19); *community* means a user-written package, installed with
+  `ssc install` or from its authors; *official commands, by hand* means
+  the chapter builds the estimate from several official commands, because
+  Stata has no command for the method or because the command declined. A
+  row marked **not run** names a command the chapter mentions or shows as
+  code and did not execute. Every other row is in a Stata block whose
+  output the chapter prints, from Stata 18 MP. Where two commands share a
+  block and the chapter prints the output of one, the row says so.
 - **StatsPAI.** The call the chapter made, with the arguments that make
   the two programs compute the same thing. Arguments that only name
   columns are sometimes shortened.
@@ -679,8 +703,8 @@ print(f"{len(names)} distinct sp functions named; all exist in StatsPAI {sp.__ve
 
 Those counts come from the checks the page ran while building its tables.
 For every row, the Stata code was found in a Stata block of the chapter
-cited, and the block is followed by a block of output, unless the row is
-marked not run. Every `sp.` name was looked up in the installed package
+cited, and the block is followed by a block of output, directly or after
+one short sentence, unless the row is marked not run. Every `sp.` name was looked up in the installed package
 and found in the text of that chapter. A row that failed either check
 would have stopped the build.
 
@@ -767,7 +791,7 @@ for fn, arg, note in overridden:
 show("experiments")
 ```
 
-Three things in these chapters have no Stata side. `sp.randomize` and
+Four functions in these chapters have no Stata side. `sp.randomize` and
 `sp.balance_table` in @sec-randomized-experiments, `sp.spillover` in
 @sec-broken-experiments and the always-valid test `sp.msprt` in
 @sec-online-experiments are shown in StatsPAI only.
@@ -834,8 +858,9 @@ uses them to show that the default of `ivregress` and the default of
 show("panel")
 ```
 
-Apart from `didregress` and `xtdidregress`, every difference-in-differences
-and synthetic control command in this table is a community package. That
+Apart from `didregress`, `xtdidregress` and their `estat` tests, every
+difference-in-differences and synthetic control command in this table is
+a community package. That
 matters for replication: the version installed decides the answer, and
 @sec-panel-data records the version of `reghdfe` it ran.
 
@@ -895,8 +920,8 @@ precision. Compare from those stored values and not from the log.
 
 The tables above start from Stata. Going the other way, these are the
 `sp.` functions that the chapters call in executed code and that no row
-above names, listed under the first chapter that calls each. For these
-the chapter shows no Stata counterpart. Data loaders and generators are
+above names, listed under the first chapter that calls each. No row
+above pairs them with a Stata command. Data loaders and generators are
 left out; they are in @sec-datasets.
 
 ```{python}
