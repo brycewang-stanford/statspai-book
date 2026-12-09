@@ -35,7 +35,7 @@ TREATMENT = "treatment"
 ZH = dict(
     TITLE=[[("用 ", INK), ("AI 智能体", VERM)], [("做因果推断", INK)]],
     TITLE_LEAD=182, TITLE_TRACK=2,
-    SUBTITLE="用 Python 与 StatsPAI 做实证分析",
+    SUBTITLE="Python 实证分析与 StatsPAI 应用",
     TAGLINE=("一行导入，覆盖每种研究设计", "与 Stata 和 R 交叉核验"),
     PROMPT="这项政策有效吗？先检查研究设计，再做估计。",
     TREATMENT="处理",
