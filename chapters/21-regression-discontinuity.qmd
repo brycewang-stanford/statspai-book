@@ -1,30 +1,1700 @@
----
-stub: true
----
-
 # Regression Discontinuity {#sec-regression-discontinuity}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+Some treatments are handed out by a rule with a threshold. A scholarship goes
+to applicants who score at least 70. A drug is prescribed when blood pressure
+passes 140. A candidate takes the seat with more than half of the two-party
+vote. Nobody randomized anything, and people far above the threshold differ
+from people far below it in every way that matters. But the rule is known
+exactly, and that is more than any chapter of Part IV could say about how
+treatment was assigned.
 
-- **Data:** lee_2008_senate
-- **Functions:** `sp.rdrobust`, `sp.rdplot`, `sp.rddensity`, `sp.rdrandinf`, `sp.rdbwsensitivity`
-- **Stata counterpart:** rdrobust, rdplot, rddensity, rdlocrand (all community)
-- **Starting material:** Cattaneo, Idrobo and Titiunik, Foundations and Extensions, notebook 06
-:::
+A **regression discontinuity** (RD) design uses the rule. It compares units
+just above the threshold with units just below it, on the argument that a
+candidate who wins by a few hundred votes and one who loses by a few hundred
+are alike in everything except the result. The design goes back to
+Thistlethwaite and Campbell (1960), and Lee (2008) gave the argument its modern
+form with close elections.
+
+This chapter shows why the comparison at the threshold behaves like a small
+experiment, builds the estimator by hand as the gap between two straight lines,
+and then uses `sp.rdrobust` and Stata's `rdrobust`. It spends as much time on
+how the design fails: when units can choose which side of the threshold they
+land on, and when the analyst can choose the bandwidth and the polynomial until
+the gap looks right.
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+from scipy import stats
+
+BLUE, ORANGE, INK, MUTED, GREEN = "#257de0", "#f47230", "#1c2333", "#666666", "#2a9d6f"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## The question: does incumbency help win the next election?
 
+A party that holds a seat usually keeps it. That could be because holding the
+seat helps: the incumbent has an office, a staff, a record and a name that
+voters know. Or it could be because the party won the seat for reasons that
+have not gone away. A state that elected a Democrat six years ago is a state
+with many Democratic voters, and it will have many of them next time whoever
+holds the seat.
+
+The data are elections to the United States Senate.
+
+```{python}
+#| label: senate
+senate = sp.load_dataset("lee_2008_senate")
+print("simulated:", senate.attrs["simulated"])
+print(senate.attrs["source_origin"])
+print(f"{len(senate):,} elections, {int(senate.y.isna().sum())} with no outcome")
+
+sen = senate.dropna().reset_index(drop=True)
+sen["won"] = (sen.x >= 0).astype(int)
+sen.groupby("won").agg(elections=("y", "size"), mean_margin=("x", "mean"),
+                       mean_vote_next=("y", "mean")).round(2)
+```
+
+The file is real data, not one of the simulated replicas that StatsPAI
+ships for some famous studies. Despite its name it is not Lee's sample of
+House elections. It is the Senate extract distributed with the `rdrobust`
+packages as `rdrobust_RDsenate`, from Cattaneo, Frandsen and Titiunik
+(2015), and it has two columns. The documentation of that package
+describes them as follows. The **running variable** `x` is the Democratic
+candidate's margin of victory in a Senate election, in percentage points:
+positive when the Democrat won, negative when the Democrat lost. The
+outcome `y` is the Democratic share of the vote in the next election for
+the same seat, six years later. Treatment is winning, `x >= 0`. We drop
+the 93 elections with no recorded outcome and work with 1,297.
+
+Where the Democrat won, the party's vote share next time averaged 62.6
+per cent. Where the Democrat lost it averaged 40.9 per cent. The
+difference is 21.7 points, and it is not the effect of holding the seat.
+The second column of the table says why: the winners won by 30 points on
+average and the losers lost by 18. These are different states.
+
+```{python}
+#| label: fig-rd-senate
+#| fig-cap: "Senate elections: the Democratic margin of victory, and the Democratic vote share in the next election for the same seat. Each point is one election. Points to the right of zero are seats the Democrat won."
+#| fig-alt: "A scatter plot of 1,297 points. The horizontal axis is the Democratic margin from minus 100 to 100 and the vertical axis the Democratic vote share at the next election from 0 to 100. The cloud rises from lower left to upper right. Points left of a vertical line at zero are orange and points right of it are blue. Horizontal lines mark the two group means, about 41 on the left and 63 on the right."
+fig, ax = plt.subplots(figsize=(7, 3.4))
+for won, colour in [(0, ORANGE), (1, BLUE)]:
+    g = sen[sen.won == won]
+    ax.scatter(g.x, g.y, s=7, color=colour, alpha=0.35, linewidths=0)
+    ax.hlines(g.y.mean(), g.x.min(), g.x.max(), color=colour, lw=1.6)
+ax.axvline(0, color=INK, lw=0.9)
+ax.text(-98, 97, "Democrat lost", color=ORANGE, fontsize=9, va="top")
+ax.text(98, 4, "Democrat won", color=BLUE, fontsize=9, ha="right")
+ax.set_xlabel("Democratic margin of victory, percentage points")
+ax.set_ylabel("Democratic vote share\nat the next election")
+ax.set_ylim(0, 100)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-rd-senate shows every election. The horizontal lines are the two means of
+the table. The cloud slopes upward on both sides of zero: the larger the
+Democratic margin this time, the larger the Democratic share next time. That
+slope is the confounding. It would be there if holding the seat did nothing at
+all. The question of the chapter is whether, on top of the slope, the cloud
+steps up as it crosses zero.
+
 ## The target trial: randomize treatment among units at the cutoff
+
+Following @sec-target-trial, we write down the experiment before estimating
+anything. No one can randomize who wins a landslide. What can be imagined is
+this: take the elections that end in an exact tie and settle each with a coin.
+
+| Component | Target trial | Emulation with the Senate file | Gap |
+|---|---|---|---|
+| Eligibility | Senate elections that end level, at a margin of zero | Elections with a margin close to zero | No election is at zero exactly; "close" has to be chosen |
+| Strategies | The Democrat is seated; the Democrat is not | The same | |
+| Assignment | A coin | The count of votes | As good as a coin only if nobody controls the margin precisely |
+| Follow-up | From election day to the next election for the seat | The same | 93 elections have no outcome |
+| Outcome | Democratic vote share at that election | The same | |
+| Contrast | Average effect of being seated, among tied elections | The same, at the limit of a margin of zero | Says nothing about safe seats |
+| Analysis | Difference in means | Gap between two fitted lines at zero | Needs a bandwidth |
+
+Two rows carry the chapter. The assignment row is the identifying assumption,
+and the next section states it. The contrast row is a limitation that no
+analysis removes. In symbols, with $X$ the running variable, $c$ the **cutoff**
+and treatment $D = 1$ when $X \ge c$, the target is
+
+$$
+\tau = E\big[\,Y(1) - Y(0) \mid X = c\,\big] .
+$$
+
+In words: the average effect of treatment among units whose running variable
+sits exactly at the cutoff. When every unit at or above the cutoff is treated
+and none below it, as here, the design is **sharp**.
+
+### A world where both curves are known
+
+The Senate file cannot show what a tied election would have looked like under
+the other result. A simulation can. Students sit an entrance exam. Those who
+score at or above the pass mark get a scholarship. The outcome is the mark at
+the end of the first year. We record the exam score as points above the pass
+mark, so the cutoff is zero.
+
+```{python}
+#| label: world
+def world(n, seed, share=0.0, reach=4.0):
+    """Students, an exam with a pass mark at 0, and a scholarship for those who pass."""
+    r = np.random.default_rng(seed)
+    score = np.clip(r.normal(0, 20, n), -50, 50)          # exam score, points from the pass mark
+    u = r.normal(0, 1, n)                                 # persistence: unmeasured
+    grit = u + r.normal(0, 1, n)                          # a questionnaire taken before the exam
+    y0 = 50 + 12 * np.tanh(score / 8) + 5 * u + r.normal(0, 6, n)   # mark without the scholarship
+    y1 = y0 + 5 - 0.1 * score                                       # mark with it
+    # used later: the most persistent of those who just failed get their score moved up
+    keen = pd.Series(u + r.normal(0, 0.5, n)).rank(pct=True).to_numpy()
+    bump = r.uniform(0, reach, n)
+    moved = (score < 0) & (score >= -reach) & (keen > 1 - share)
+    x = np.where(moved, bump, score)                      # the score on record
+    d = (x >= 0).astype(int)
+    return pd.DataFrame({"x": x, "d": d, "y": np.where(d == 1, y1, y0), "y0": y0, "y1": y1,
+                         "grit": grit, "moved": moved.astype(int), "score": score, "keen": keen, "bump": bump})
+
+sch = world(4000, seed=2021)
+effect = sch.y1 - sch.y0
+pd.Series({
+    "difference in means, holders minus the rest": sch.y[sch.d == 1].mean() - sch.y[sch.d == 0].mean(),
+    "true effect at the pass mark": 5.0,
+    "true average effect among holders": effect[sch.d == 1].mean(),
+    "true average effect among the rest": effect[sch.d == 0].mean(),
+}).round(2).to_frame("points")
+```
+
+Every student has two potential marks. The mark without the scholarship rises
+with the exam score, steeply around the pass mark. The scholarship adds $5 -
+0.1 \times$ score: five points for a student at the pass mark, less for
+stronger students and more for weaker ones. The `share` argument is zero for
+now, so nobody's score is moved.
+
+```{python}
+#| label: fig-rd-potential
+#| fig-cap: "The two potential-outcome curves in the simulated scholarship. Solid stretches are observed: marks without the scholarship below the pass mark and marks with it above. Dashed stretches are never observed. At the pass mark, and only there, an observed point of each curve is available."
+#| fig-alt: "Two S-shaped curves against the exam score from minus 50 to 50. The orange curve, the mean mark without the scholarship, is solid left of zero and dashed right of it. The blue curve, the mean mark with the scholarship, lies above it, dashed left of zero and solid right of it. The gap between them is 10 at minus 50, 5 at zero and 0 at 50. A vertical bracket at zero is labelled effect at the pass mark, 5. Faint points show 500 students scattered around the solid stretches."
+grid = np.linspace(-50, 50, 401)
+m0 = 50 + 12 * np.tanh(grid / 8)
+m1 = m0 + 5 - 0.1 * grid
+some = sch.sample(500, random_state=1)
+
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.scatter(some.x, some.y, s=6, color=np.where(some.d == 1, BLUE, ORANGE), alpha=0.25, linewidths=0)
+ax.plot(grid[grid < 0], m0[grid < 0], color=ORANGE, lw=2.4)
+ax.plot(grid[grid >= 0], m0[grid >= 0], color=ORANGE, lw=1.6, ls="--")
+ax.plot(grid[grid >= 0], m1[grid >= 0], color=BLUE, lw=2.4)
+ax.plot(grid[grid < 0], m1[grid < 0], color=BLUE, lw=1.6, ls="--")
+ax.axvline(0, color=INK, lw=0.8)
+ax.annotate("", xy=(0, 55), xytext=(0, 50), arrowprops=dict(arrowstyle="<->", color=INK, lw=1.2))
+ax.annotate("effect at the\npass mark, 5", xy=(0.3, 52.5), xytext=(6, 43.5), fontsize=8.5, color=INK,
+            arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.7))
+ax.text(-49, 50, "with the scholarship,\nnot observed", color=BLUE, fontsize=8.5)
+ax.text(-49, 32.5, "without, observed", color=ORANGE, fontsize=8.5)
+ax.text(49, 68.5, "with, observed", color=BLUE, fontsize=8.5, ha="right")
+ax.text(49, 55.5, "without, not observed", color=ORANGE, fontsize=8.5, ha="right")
+ax.set_xlabel("exam score, points from the pass mark")
+ax.set_ylabel("first-year mark")
+ax.set_ylim(25, 75)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-rd-potential draws the two average curves. Look first at how little of the
+picture is observed. To the left of zero we see only the orange curve and to
+the right only the blue one. At no exam score do we see both. Positivity, which
+@sec-target-trial listed as a condition for every adjustment method, fails
+everywhere: given the score, the probability of treatment is zero or one.
+Adjusting for the score by matching or weighting is impossible, because no two
+students with the same score differ in treatment.
+
+Now look at zero. The solid orange curve arrives at the pass mark from the left
+and the solid blue curve leaves it to the right. If the orange curve does not
+break at zero, its last observed point tells us where its dashed continuation
+starts. The vertical distance between the end of one solid curve and the start
+of the other is then the effect for a student at the pass mark: 5 points.
+
+### What the estimate is local to
+
+The table printed with the simulation has four numbers. Holders outscore the
+rest by 22.2 points at the end of the year, which is mostly the upward slope.
+The effect at the pass mark is 5. The average effect among all scholarship
+holders is 3.4, and among the students who failed it would have been 6.6. An RD
+design recovers the first of these and is silent on the other two. The dashed
+curves in @fig-rd-potential are never seen, and nothing in the data says
+whether the gap narrows, widens or stays put away from zero.
+
+For the Senate this means the estimate is about seats decided by almost
+nothing, not about a state one party wins by 30 points. Whether that is a
+weakness depends on the decision. A rule-maker thinking of moving the pass mark
+by two points wants the effect on students near it, and that is the number RD
+gives.
 
 ## What replaces randomization: continuity at the cutoff, or local randomization near it
 
+### Narrow windows by hand
+
+The oldest idea is to throw away everyone far from the cutoff and compare means
+among those who remain. In the simulation we can see what that comparison
+contains, because both potential marks are in the file.
+
+```{python}
+#| label: windows
+rows = []
+for w in [50, 20, 10, 5, 2, 1]:
+    g = sch[sch.x.abs() < w]
+    a, b = g[g.d == 1], g[g.d == 0]
+    rows.append({"window": f"within {w} point{'s' * (w > 1)}", "students": len(g),
+                 "difference in means": a.y.mean() - b.y.mean(),
+                 "gap in Y(0)": a.y0.mean() - b.y0.mean(),
+                 "gap in grit": a.grit.mean() - b.grit.mean(),
+                 "standard error": np.sqrt(a.y.var() / len(a) + b.y.var() / len(b))})
+pd.DataFrame(rows).set_index("window").round(2)
+```
+
+The column "gap in Y(0)" is the difference between the two groups in the mark
+they would have had with no scholarship. In an experiment it is zero on
+average. Here it is 18.7 points when everyone is compared, because students who
+pass are stronger students, and the difference in means of 22.2 is mostly that.
+As the window narrows the gap in $Y(0)$ falls: 12.3 within 10 points, 3.1
+within 2. The comparison is turning into an experiment. The price is in the
+last column. Within 2 points there are 334 students, and the standard error has
+grown from 0.26 to 0.79.
+
+Two things in this table become the two ways of justifying an RD design. The
+gap in $Y(0)$ shrinks towards zero as the window shrinks, without ever being
+exactly zero: that is continuity. And in a small enough window the gap is
+negligible next to the noise, so the window can be analysed as if a coin had
+been tossed in it: that is local randomization.
+
+### Continuity
+
+The **continuity assumption** says that the average potential outcomes, as
+functions of the running variable, do not jump at the cutoff:
+
+$$
+\lim_{x \uparrow c} E[Y(0) \mid X = x] \;=\; \lim_{x \downarrow c} E[Y(0) \mid X = x],
+$$
+
+and the same for $Y(1)$. In words: units a hair below the cutoff and units a
+hair above it would have had the same average outcome if both had been left
+untreated. Hahn, Todd and Van der Klaauw (2001) showed that this is all that is
+needed. Just below the cutoff we observe $Y(0)$ and just above it $Y(1)$, so
+
+$$
+\tau \;=\; \lim_{x \downarrow c} E[Y \mid X = x] \;-\; \lim_{x \uparrow c} E[Y \mid X = x] .
+$$
+
+In words: the effect at the cutoff is the height at which the observed outcomes
+arrive from the right minus the height at which they arrive from the left.
+
+What the assumption buys is the dashed curves' starting points in
+@fig-rd-potential, and nothing further along them. What it replaces is
+exchangeability. In Part IV we assumed that treated and untreated units were
+comparable once measured covariates were held fixed, and had to defend the list
+of covariates. Here the only variable that decides treatment is the running
+variable, we hold it (nearly) fixed, and what we assume is that nothing else
+changes abruptly at the same point.
+
+::: {.callout-note title="Intuition"}
+Lee's argument for close elections is about control. Candidates can do a
+great deal to raise their vote: money, visits, advertising. What they
+cannot do is decide whether they finish on 50.1 or 49.9 per cent. Weather,
+turnout and counting put some luck into every total. If each unit's
+running variable has a chance component that nobody controls, then among
+units that end up next to the cutoff, which side they fall on is settled
+by that chance. A lottery was held without anyone organizing it.
+:::
+
+The intuition also says how continuity fails: when someone *can* decide which
+side to finish on.
+
+### What breaks it: sorting across the cutoff
+
+Suppose the exam board allows appeals. A student who misses the pass mark by
+less than four points can ask for a re-mark, and a successful appeal puts the
+recorded score a little above the pass mark. Persistent students appeal.
+Persistence also raises first-year marks, and it is not in the data. The
+`share` argument of `world` sets what share of the students in the four points
+below the pass mark get their score moved, taking the most persistent first.
+The students, their exams and their potential marks are the same as before;
+only the recorded score of those who were moved changes.
+
+```{python}
+#| label: sorting
+sorted_world = world(4000, seed=2021, share=0.3)
+print(f"students whose recorded score was moved: {sorted_world.moved.sum()} of {len(sorted_world):,}")
+
+def just(g, lo, hi):
+    return g[(g.x >= lo) & (g.x < hi)]
+
+pd.DataFrame({
+    name: {"students, 2 points below": len(just(g, -2, 0)), "students, 2 points above": len(just(g, 0, 2)),
+           "mean Y(0), 2 points below": just(g, -2, 0).y0.mean(), "mean Y(0), 2 points above": just(g, 0, 2).y0.mean(),
+           "mean grit, 2 points below": just(g, -2, 0).grit.mean(), "mean grit, 2 points above": just(g, 0, 2).grit.mean()}
+    for name, g in [("no sorting", sch), ("30 per cent sort", sorted_world)]}).round(2)
+```
+
+```{python}
+#| label: fig-rd-sorting
+#| fig-cap: "What sorting does. Left: students by recorded score, in bins of one point, when 30 per cent of those within four points below the pass mark are moved above it; the outline is the same cohort with no sorting. Right: the mean mark the students in each bin would have had without the scholarship, with sorting (filled) and without (hollow)."
+#| fig-alt: "Two panels over recorded scores from minus 12 to 12. Left: a histogram with about 70 to 90 students per one-point bin, except that the four bins just below zero hold about 50 and the four bins just above zero 100 to 117; a thin outline shows the unsorted counts, level across zero. Right: binned means of the untreated mark rising from about 39 to 61. The hollow points pass smoothly through zero. In the four bins below zero the filled points lie one to three points under the hollow ones, leaving a visible step at zero."
+edges = np.arange(-12, 13, 1)
+mids = edges[:-1] + 0.5
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.3))
+
+ax = axes[0]
+base, _ = np.histogram(sch.x, bins=edges)
+now, _ = np.histogram(sorted_world.x, bins=edges)
+ax.bar(mids, now, width=0.92, color=np.where(mids > 0, BLUE, ORANGE), alpha=0.75)
+ax.step(edges, np.r_[base, base[-1]], where="post", color=INK, lw=0.9)
+ax.axvline(0, color=INK, lw=0.8)
+ax.text(-11.8, 118, "failed", color=ORANGE, fontsize=9)
+ax.text(11.8, 118, "passed", color=BLUE, fontsize=9, ha="right")
+ax.set_ylim(0, 128)
+ax.set_xlabel("recorded score")
+ax.set_ylabel("students per point")
+
+ax = axes[1]
+for g, filled in [(sch, False), (sorted_world, True)]:
+    means = g.groupby(pd.cut(g.x, edges, right=False), observed=True).y0.mean().to_numpy()
+    ax.scatter(mids, means, s=26, zorder=3 if filled else 2,
+               facecolors=np.where(mids > 0, BLUE, ORANGE) if filled else "none",
+               edgecolors=np.where(mids > 0, BLUE, ORANGE) if filled else MUTED, linewidths=0.9)
+ax.axvline(0, color=INK, lw=0.8)
+ax.text(-11.8, 63, "hollow: no sorting\nfilled: with sorting", fontsize=8.5, color=INK, va="top")
+ax.set_ylim(37, 63.5)
+ax.set_xlabel("recorded score")
+ax.set_ylabel("mean mark without the scholarship")
+fig.tight_layout()
+plt.show()
+```
+
+Only 94 students in 4,000 were moved, and @fig-rd-sorting shows two
+consequences. In the left panel the count of students drops just below the pass
+mark and piles up just above it. In the right panel the hollow points, with no
+sorting, pass through zero without a break. The filled points step up. The
+students just above the pass mark now include the persistent ones who appealed,
+and the students just below have lost them. Within two points of the pass mark,
+the mean untreated mark differs by 3.1 points across the cutoff when nobody
+sorts, which is the slope, and by 4.8 when 30 per cent do. The extra step is in
+$Y(0)$. It has nothing to do with the scholarship, and an RD estimate will add
+it to the effect.
+
+The table shows the same thing in a variable we can observe. `grit`, a
+questionnaire score taken before the exam, is level across the pass mark
+without sorting and 0.54 higher above it with sorting. The counts and the
+pre-exam covariate are the two places where sorting leaves a trace, and the
+last section of the chapter turns each into a test.
+
+### Local randomization
+
+The second justification is stronger and simpler. **Local randomization**
+assumes there is a window $W = [c - w, c + w]$ inside which the running
+variable is unrelated to the potential outcomes, so that which units in the
+window fall above the cutoff is as good as a draw from a bag (Cattaneo,
+Frandsen and Titiunik 2015). Inside the window the design is then the
+completely randomized experiment of @sec-randomized-experiments, and everything
+in that chapter applies: the difference in means, and Fisher's randomization
+test with its exact p-value.
+
+| | Continuity | Local randomization |
+|---|---|---|
+| Assumes | Average potential outcomes do not jump at the cutoff | In a window, the side a unit falls on is unrelated to its potential outcomes |
+| Slopes inside the window | Allowed, and modelled with a line | Assumed away |
+| Estimator | Gap between two fitted lines at the cutoff | Difference in means inside the window |
+| Inference | Large-sample, with a correction for bias | Randomization test, exact in small samples |
+| Choice the analyst makes | Bandwidth | Window |
+| Works with few or discrete values of the running variable | Poorly | Yes |
+
+The windows table above shows what local randomization gives up. Within two
+points of the pass mark the gap in $Y(0)$ was 3.1, not zero, because the
+untreated mark still slopes inside the window. Continuity lets us model that
+slope; local randomization asks us to pick a window small enough to ignore it.
+We use continuity for the main estimate and local randomization as the check
+against an experimental analysis.
+
 ## Doing it by hand: local linear regression at the cutoff
+
+### Six students
+
+Take six students, three on each side of the pass mark.
+
+| Exam score | −3 | −2 | −1 | 1 | 2 | 3 |
+|---|---|---|---|---|---|---|
+| First-year mark | 44 | 46 | 48 | 56 | 57 | 58 |
+
+The difference in means is $57 - 46 = 11$. But the marks rise with the score on
+both sides, and part of the 11 is that rise. Below the pass mark the marks go
+up 2 for each point of score, so the line through them reaches $48 + 2 = 50$ at
+a score of zero. Above it they go up 1 per point, and the line through them,
+run back to zero, starts at $56 - 1 = 55$. The gap between the two lines at the
+pass mark is $55 - 50 = 5$. The other 6 points of the difference in means came
+from comparing students at an average score of 2 with students at an average
+score of −2.
+
+### The formula
+
+With real data two refinements are needed. Lines are fitted only to units
+within a **bandwidth** $h$ of the cutoff, because a line is a good description
+of a curve only over a short stretch. And units nearer the cutoff count for
+more. The **triangular kernel** gives a unit at distance $|X_i - c|$ the weight
+
+$$
+K_i = \max\!\Big(0,\; 1 - \frac{|X_i - c|}{h}\Big),
+$$
+
+which is 1 at the cutoff and falls in a straight line to 0 at the edge of the
+bandwidth. On each side we solve a weighted least-squares problem,
+
+$$
+(\hat\alpha_+, \hat\beta_+) = \arg\min_{a,\,b} \sum_{X_i \ge c} K_i \,\big(Y_i - a - b\,(X_i - c)\big)^2 ,
+$$
+
+and likewise $(\hat\alpha_-, \hat\beta_-)$ for $X_i < c$. Because the running
+variable is centred at the cutoff, each intercept is the height of that side's
+line at the cutoff, and the **local linear** estimate is
+
+$$
+\hat\tau = \hat\alpha_+ - \hat\alpha_- .
+$$
+
+In words: the predicted outcome at the cutoff from a weighted line fitted to
+the units just above, minus the same from the units just below. A line and not
+a mean, because a mean of units on one side of a slope sits above or below the
+value at the edge, as the six students showed.
+
+### The Senate, in NumPy
+
+```{python}
+#| label: by-hand
+def side_fit(x, y, h, p=1, kernel="triangular"):
+    """Weighted polynomial of order p on one side: coefficients and the variance of the intercept."""
+    w = 1 - np.abs(x) / h if kernel == "triangular" else np.ones(len(x))
+    scale = np.abs(x).max()                        # rescaling x leaves the intercept unchanged
+    X = np.vander(x / scale, p + 1, increasing=True)
+    A = X.T @ (w[:, None] * X)
+    beta = np.linalg.solve(A, X.T @ (w * y))
+    resid = y - X @ beta
+    meat = X.T @ ((w * resid)[:, None] ** 2 * X) * len(y) / (len(y) - p - 1)      # HC1
+    V = np.linalg.solve(A, np.linalg.solve(A, meat).T)
+    return beta / scale ** np.arange(p + 1), V[0, 0]
+
+def rd_by_hand(x, y, h=np.inf, p=1, kernel="triangular"):
+    """Gap at zero between two polynomial fits, and its standard error."""
+    below, above = (x < 0) & (x > -h), (x >= 0) & (x < h)
+    (b0, v0), (b1, v1) = side_fit(x[below], y[below], h, p, kernel), side_fit(x[above], y[above], h, p, kernel)
+    return b1[0] - b0[0], np.sqrt(v0 + v1)
+
+xs, ys = sen.x.to_numpy(), sen.y.to_numpy()
+h_mse = float(sp.rdbwselect(sen, y="y", x="x")["h_left"].iloc[0])
+
+left, _ = side_fit(xs[(xs < 0) & (xs > -h_mse)], ys[(xs < 0) & (xs > -h_mse)], h_mse)
+right, _ = side_fit(xs[(xs >= 0) & (xs < h_mse)], ys[(xs >= 0) & (xs < h_mse)], h_mse)
+tau_hand, se_hand = rd_by_hand(xs, ys, h_mse)
+print(f"bandwidth {h_mse:.3f}: {((xs < 0) & (xs > -h_mse)).sum()} elections below, "
+      f"{((xs >= 0) & (xs < h_mse)).sum()} above")
+print(f"line below: {left[0]:.3f} + {left[1]:.3f} x      line above: {right[0]:.3f} + {right[1]:.3f} x")
+print(f"gap at zero: {tau_hand:.4f}   standard error: {se_hand:.4f}")
+
+fit = sp.rdrobust(sen, y="y", x="x", h=h_mse, vce="hc1")
+print(f"sp.rdrobust, conventional row: {fit.model_info['conventional']['estimate']:.4f}   "
+      f"standard error: {fit.model_info['conventional']['se']:.4f}")
+```
+
+We borrowed the bandwidth, 17.754 points, from `sp.rdbwselect`; the next
+subsection says where it comes from. Within it there are 360 elections the
+Democrat lost and 323 the Democrat won. The line through the losses reaches
+45.17 per cent at a margin of zero. The line through the wins starts at 52.59.
+The gap is 7.41 points of vote share, and it matches the conventional estimate
+of `sp.rdrobust` to every digit, as does the standard error once we ask
+`sp.rdrobust` for the same heteroskedasticity- robust variance (HC1, on each
+side) that the function above computes.
+
+```{python}
+#| label: fig-rd-local-linear
+#| fig-cap: "The estimate by hand. Points are means of the outcome in bins two points wide. The lines are the two weighted fits inside the bandwidth, and the shaded triangles show the weight each election gets. The estimate is the gap between the lines at zero."
+#| fig-alt: "Binned means of the next-election vote share against the margin from minus 40 to 40, rising from about 38 to 62. A shaded band covers margins within 17.75 of zero. Inside it an orange line rises to 45.2 at zero and a blue line starts at 52.6 at zero. A bracket between them is labelled 7.41. Along the bottom two grey triangles peak at zero and fall to nothing at the edges of the band."
+edges = np.arange(-40, 41, 2)
+binned = sen.groupby(pd.cut(sen.x, edges, right=False), observed=True).agg(x=("x", "mean"), y=("y", "mean"))
+
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.axvspan(-h_mse, h_mse, color="#eef1f5", zorder=0)
+ax.scatter(binned.x, binned.y, s=22, color=np.where(binned.x >= 0, BLUE, ORANGE), zorder=3)
+ax.plot([-h_mse, 0], [left[0] - left[1] * h_mse, left[0]], color=ORANGE, lw=2.2)
+ax.plot([0, h_mse], [right[0], right[0] + right[1] * h_mse], color=BLUE, lw=2.2)
+ax.fill([-h_mse, 0, h_mse], [30, 35, 30], color="#b9bec7", zorder=1, lw=0)
+ax.text(0, 35.6, "kernel weight", fontsize=8, color=MUTED, ha="center")
+ax.annotate("", xy=(0, right[0]), xytext=(0, left[0]), arrowprops=dict(arrowstyle="<->", color=INK, lw=1.2))
+ax.text(-1.2, (left[0] + right[0]) / 2 + 1.6, f"{tau_hand:.2f}", fontsize=9.5, color=INK, ha="right")
+ax.text(-h_mse, 67.5, f" bandwidth: {h_mse:.2f} points either side", fontsize=8.5, color=MUTED, va="top")
+ax.set_xlim(-40, 40)
+ax.set_ylim(30, 68)
+ax.set_xlabel("Democratic margin of victory, percentage points")
+ax.set_ylabel("Democratic vote share\nat the next election")
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-rd-local-linear, look at the two line ends at zero. Bare winners went
+on to take about 52.6 per cent of the vote six years later, and bare losers'
+parties about 45.2 per cent. The difference in means of the first section was
+21.7 points; the slope accounted for most of it.
+
+### The bandwidth trades bias for variance
+
+Everything above depended on $h$. The estimate at five bandwidths:
+
+```{python}
+#| label: bandwidths
+table = pd.DataFrame([{"bandwidth": h, "elections used": int((np.abs(xs) < h).sum()),
+                       **dict(zip(["estimate", "standard error"], rd_by_hand(xs, ys, h)))}
+                      for h in [5, 10, h_mse, 40, 100]])
+table["lower"] = table.estimate - 1.96 * table["standard error"]
+table["upper"] = table.estimate + 1.96 * table["standard error"]
+table.round(2)
+```
+
+```{python}
+#| label: ojs-bandwidth
+#| echo: false
+wide = np.arange(-100, 101, 4)
+bw_binned = sen.groupby(pd.cut(sen.x, wide, right=False), observed=True).agg(x=("x", "mean"), y=("y", "mean"))
+ojs_define(bw_sen={"x": sen.x.round(4).tolist(), "y": sen.y.round(4).tolist()},
+           bw_bins=[{"x": round(float(a), 3), "y": round(float(b), 3)} for a, b in zip(bw_binned.x, bw_binned.y)],
+           bw_opt=round(h_mse, 3))
+```
+
+::: {.interactive}
+**Try it: choose the bandwidth.** The upper panel shows the Senate
+elections in bins four points wide, the shaded bandwidth, and the two
+weighted lines fitted inside it. The lower panel traces the estimate and
+its conventional 95 per cent interval over every bandwidth from 3 to 100,
+with a dot at the current one and a green line at the bandwidth
+`sp.rdbwselect` chose. The slider starts there, at the estimate computed
+by hand above.
+
+Pull the slider down to 5: the lines are fitted to 245 elections and the
+interval is nearly twice as wide. Push it up to 100: the interval is narrow,
+and each line now has to describe every election from a dead heat to an
+uncontested seat.
+
+```{ojs}
+//| echo: false
+viewof bw_h = Inputs.range([3, 100], {value: 17.75, step: 0.25, label: "Bandwidth, points"})
+```
+
+```{ojs}
+//| echo: false
+bw_ll = (xs, ys, h, right) => {
+  let S0 = 0, S1 = 0, S2 = 0, T0 = 0, T1 = 0;
+  const idx = [];
+  xs.forEach((x, i) => {
+    if ((right ? x >= 0 : x < 0) && Math.abs(x) < h) {
+      const w = 1 - Math.abs(x) / h;
+      S0 += w; S1 += w * x; S2 += w * x * x; T0 += w * ys[i]; T1 += w * x * ys[i];
+      idx.push(i);
+    }
+  });
+  const det = S0 * S2 - S1 * S1, a = (S2 * T0 - S1 * T1) / det, b = (S0 * T1 - S1 * T0) / det;
+  let v = 0;
+  for (const i of idx) {
+    const w = 1 - Math.abs(xs[i]) / h;
+    v += (w * (ys[i] - a - b * xs[i]) * (S2 - S1 * xs[i]) / det) ** 2;
+  }
+  return {a, b, v: v * idx.length / (idx.length - 2), n: idx.length};
+}
+bw_at = h => {
+  const L = bw_ll(bw_sen.x, bw_sen.y, h, false), R = bw_ll(bw_sen.x, bw_sen.y, h, true);
+  const est = R.a - L.a, se = Math.sqrt(L.v + R.v);
+  return {h, L, R, est, se, lo: est - 1.96 * se, hi: est + 1.96 * se};
+}
+bw_now = bw_at(bw_h)
+bw_path = d3.range(3, 100.01, 1).map(bw_at)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290,
+  marginLeft: 50,
+  x: {domain: [-100, 100], label: "Democratic margin of victory, percentage points"},
+  y: {domain: [20, 95], label: "Democratic vote share at the next election"},
+  marks: [
+    Plot.rect([{x1: -bw_h, x2: bw_h}], {x1: "x1", x2: "x2", y1: 20, y2: 95, fill: MUTED, fillOpacity: 0.12}),
+    Plot.ruleX([0], {stroke: MUTED}),
+    Plot.dot(bw_bins, {x: "x", y: "y", r: 3, fill: d => d.x >= 0 ? BLUE : ORANGE, clip: true}),
+    Plot.line([{x: -bw_h, y: bw_now.L.a - bw_now.L.b * bw_h}, {x: 0, y: bw_now.L.a}], {x: "x", y: "y", stroke: ORANGE, strokeWidth: 2.6, clip: true}),
+    Plot.line([{x: 0, y: bw_now.R.a}, {x: bw_h, y: bw_now.R.a + bw_now.R.b * bw_h}], {x: "x", y: "y", stroke: BLUE, strokeWidth: 2.6, clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 210,
+  marginLeft: 50,
+  x: {domain: [0, 100], label: "bandwidth, points"},
+  y: {domain: [-2, 22], label: "estimate and 95% interval"},
+  marks: [
+    Plot.areaY(bw_path, {x: "h", y1: "lo", y2: "hi", fill: BLUE, fillOpacity: 0.15, clip: true}),
+    Plot.line(bw_path, {x: "h", y: "est", stroke: BLUE, strokeWidth: 2}),
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.ruleX([bw_opt], {stroke: GREEN, strokeWidth: 2}),
+    Plot.text([{x: bw_opt, y: 20.5}], {x: "x", y: "y", text: () => "chosen by sp.rdbwselect", fill: GREEN, textAnchor: "start", dx: 6}),
+    Plot.ruleX([bw_now], {x: "h", y1: "lo", y2: "hi", stroke: ORANGE, strokeWidth: 2.5, clip: true}),
+    Plot.dot([bw_now], {x: "h", y: "est", r: 6, fill: ORANGE, stroke: "white"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>elections used: below / above</small><b>${bw_now.L.n} / ${bw_now.R.n}</b></div>
+<div><small>line below reaches</small><b style="color:${ORANGE}">${bw_now.L.a.toFixed(2)}</b></div>
+<div><small>line above starts at</small><b style="color:${BLUE}">${bw_now.R.a.toFixed(2)}</b></div>
+<div><small>estimate</small><b>${bw_now.est.toFixed(2)}</b></div>
+<div><small>standard error</small><b>${bw_now.se.toFixed(2)}</b></div>
+<div><small>95% interval</small><b>${bw_now.lo.toFixed(2)} to ${bw_now.hi.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+In the Senate data the estimate runs from 12.3 at a bandwidth of 5 down to 6.9
+at 40 and 5.6 at 100. All of these are honest calculations. Which is right
+cannot be read from the Senate file, because the truth is not in it. The
+simulation has a truth. We take 500 cohorts of 1,000 students and use as the
+outcome `y0`, the mark without the scholarship. That is a world in which the
+scholarship does nothing, and the true jump at the pass mark is zero.
+
+```{python}
+#| label: bias-variance
+null_worlds = [world(1000, seed=s) for s in range(500)]
+hs = np.array([3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30])
+jumps = np.array([[rd_by_hand(g.x.to_numpy(), g.y0.to_numpy(), h)[0] for h in hs] for g in null_worlds])
+bv = pd.DataFrame({"bias": jumps.mean(0), "sd": jumps.std(0)}, index=pd.Index(hs, name="bandwidth"))
+bv["rmse"] = np.sqrt(bv.bias ** 2 + bv.sd ** 2)
+bv.loc[[3, 5, 8, 10, 12, 20, 25]].round(2).T
+```
+
+```{python}
+#| label: fig-rd-bias-variance
+#| fig-cap: "Bias against variance in 500 simulated cohorts in which the true jump is zero. Left: the estimates at three bandwidths. Right: squared bias, variance and their sum, the mean squared error, by bandwidth."
+#| fig-alt: "Two panels. Left: three histograms of estimated jumps. At a bandwidth of 4 the histogram is centred on zero and spreads from about minus 8 to 8. At 8 it is centred near 0.5 and spreads from minus 5 to 6. At 25 it is narrow, from about 3 to 9, and centred near 5.4, far from the vertical line at zero. Right: against bandwidth from 3 to 30, a variance curve falling from about 12 to 1, a squared-bias curve rising from zero past 16 by a bandwidth of 20, and their sum, U-shaped with a minimum of about 4 near a bandwidth of 10."
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.3))
+ax = axes[0]
+for h, colour in [(4, MUTED), (8, GREEN), (25, ORANGE)]:
+    col = jumps[:, list(hs).index(h)]
+    ax.hist(col, bins=np.arange(-10, 12.01, 0.5), color=colour, alpha=0.55)
+    ax.text({4: -7.5, 8: -2.6, 25: 5.6}[h], {4: 22, 8: 60, 25: 96}[h], f"h = {h}", color=colour, fontsize=9, ha="center")
+ax.axvline(0, color=INK, lw=1)
+ax.text(-0.3, 104, "truth", fontsize=8.5, color=INK, ha="right")
+ax.set_ylim(0, 110)
+ax.set_xlabel("estimated jump")
+ax.set_ylabel("cohorts")
+
+ax = axes[1]
+ax.plot(hs, bv.sd ** 2, color=BLUE, lw=2)
+ax.plot(hs, bv.bias ** 2, color=ORANGE, lw=2)
+ax.plot(hs, bv.rmse ** 2, color=INK, lw=2.4)
+ax.text(23, 2.1, "variance", color=BLUE, fontsize=9)
+ax.text(20.5, 10, "bias²", color=ORANGE, fontsize=9)
+ax.text(10, 10, "mean squared\nerror", color=INK, fontsize=9, ha="center")
+ax.set_ylim(0, 16)
+ax.set_xlabel("bandwidth")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-rd-bias-variance shows the trade. With a bandwidth of 4 the estimates are
+centred on the truth and scattered over a dozen points: each uses about 160
+students. With a bandwidth of 25 they are tightly bunched around 5.4, which is
+wrong. The untreated mark is S-shaped, a line fitted over 25 points on each
+side cuts through the S, and the two lines meet the pass mark at different
+heights although the curve has no break. A wide bandwidth is not a cautious
+choice that merely costs some locality. It manufactures a jump.
+
+The right panel adds the two errors up. Variance falls as the bandwidth widens
+and squared bias rises, and their sum has a bottom, here between 8 and 10
+points. The **MSE-optimal bandwidth** (Imbens and Kalyanaraman 2012; Calonico,
+Cattaneo and Titiunik 2014) estimates where that bottom is from the data: it
+estimates the curvature on each side and the noise near the cutoff, and solves
+for the $h$ that minimizes the estimated mean squared error. `sp.rdbwselect`
+does this, and it is where the 17.754 for the Senate came from. The analyst
+does not choose it, which matters in the section on agents below.
+
+### Why the interval needs a correction
+
+The MSE-optimal bandwidth balances bias against noise, so at that bandwidth the
+bias is by construction about as large as the standard error. An interval of
+the estimate plus or minus 1.96 standard errors is centred in the wrong place
+by an amount that does not shrink relative to its width. We check on the 500
+cohorts, letting `sp.rdrobust` choose the bandwidth in each.
+
+```{python}
+#| label: coverage
+rows = []
+warnings.simplefilter("ignore")          # sp.rdrobust warns when its density test rejects; see the last section
+for g in null_worlds:
+    r = sp.rdrobust(g, y="y0", x="x")
+    conv = r.model_info["conventional"]
+    rows.append({"h": r.model_info["bandwidth_h"], "conventional": conv["estimate"],
+                 "conventional covers 0": conv["ci"][0] < 0 < conv["ci"][1], "conventional width": conv["ci"][1] - conv["ci"][0],
+                 "robust": r.estimate, "robust covers 0": r.ci[0] < 0 < r.ci[1], "robust width": r.ci[1] - r.ci[0],
+                 "density warning": r.model_info["mccrary"]["pvalue"] < 0.05})
+cover = pd.DataFrame(rows)
+print(f"bandwidth chosen: mean {cover.h.mean():.1f}, from {cover.h.min():.1f} to {cover.h.max():.1f}")
+cover.drop(columns="h").mean().round(3).to_frame("mean over 500 cohorts").T
+```
+
+The conventional estimate is too high by 0.52 on average, and its 95 per cent
+interval contains the truth in 89.4 per cent of cohorts. The **robust
+bias-corrected** interval of Calonico, Cattaneo and Titiunik (2014) repairs
+this in two steps. It estimates the bias, using a quadratic fitted over a
+second, wider bandwidth $b$ to measure the curvature the line ignored, and
+subtracts it. Then it widens the standard error to account for the fact that
+the correction is itself an estimate. Its interval is 12 per cent wider and
+covers in 93.6 per cent of cohorts. This is the "Robust" row of every
+`rdrobust` table, and it is the interval to report.
+
+### Why not one polynomial through everything
+
+Before local linear regression became standard, the usual RD analysis used all
+the data and a flexible curve: a polynomial of order three, four or five in the
+running variable on each side. It looks like a way of getting the bias of a
+narrow bandwidth with the precision of a wide one. We fit orders one to six to
+one cohort from the world with no jump.
+
+```{python}
+#| label: fig-rd-polynomials
+#| fig-cap: "Global polynomials of order one to six fitted to all 1,000 students of one simulated cohort in which the true jump is zero. Points are means in bins of four points. Each panel reports the jump the fit finds at the pass mark and its standard error."
+#| fig-alt: "Six small panels, one per polynomial order, each showing the same S-shaped cloud of binned means from minus 50 to 50 with a curve fitted on each side of zero. Order 1: two straight lines that miss the bend and leave a gap of 11.9 at zero. Order 2: a gap of 6.2. Order 3: a gap of 3.0. Orders 4 to 6: curves that follow the points more closely and wiggle at the far ends, with gaps of 1.9, 0.3 and minus 1.7 and standard errors growing from 1.8 to 2.7."
+one = null_worlds[3]
+x1, y1 = one.x.to_numpy(), one.y0.to_numpy()
+edges = np.arange(-50, 51, 4)
+b1 = one.groupby(pd.cut(one.x, edges, right=False), observed=True).agg(x=("x", "mean"), y=("y0", "mean"))
+
+fig, axes = plt.subplots(2, 3, figsize=(7.4, 4.6), sharex=True, sharey=True)
+poly_one = {}
+for p, ax in zip(range(1, 7), axes.ravel()):
+    ax.scatter(b1.x, b1.y, s=10, color=MUTED, alpha=0.7)
+    for mask, colour in [(x1 < 0, ORANGE), (x1 >= 0, BLUE)]:
+        beta, _ = side_fit(x1[mask], y1[mask], np.inf, p, "uniform")
+        gx = np.linspace(x1[mask].min(), x1[mask].max(), 200)
+        ax.plot(gx, np.vander(gx, p + 1, increasing=True) @ beta, color=colour, lw=1.8)
+    poly_one[p] = rd_by_hand(x1, y1, np.inf, p, "uniform")
+    ax.axvline(0, color=INK, lw=0.6)
+    ax.set_title(f"order {p}: jump {poly_one[p][0]:+.1f} ({poly_one[p][1]:.1f})", fontsize=9, color=INK, loc="left")
+    ax.set_ylim(30, 70)
+for ax in axes[1]:
+    ax.set_xlabel("exam score")
+for ax in axes[:, 0]:
+    ax.set_ylabel("mark without scholarship")
+fig.tight_layout()
+plt.show()
+```
+
+The truth in @fig-rd-polynomials is that nothing happens at zero. Read the
+panel titles. Each is a jump "found" by a regression that uses every student,
+with a standard error that looks reassuring. Low orders cannot bend enough to
+follow the S and leave a gap where the two stiff curves fail to meet. High
+orders can follow it, but a polynomial's value at the edge of its data is
+governed by points far away, and the standard error in the titles grows with
+each order. The six answers do not agree with one another, and an analyst free
+to choose the order is free to choose among them. Over the 500 cohorts:
+
+```{python}
+#| label: polynomials-sim
+poly = np.array([[rd_by_hand(g.x.to_numpy(), g.y0.to_numpy(), np.inf, p, "uniform") for p in range(1, 7)]
+                 for g in null_worlds])
+summary = pd.DataFrame({"mean jump": poly[:, :, 0].mean(0), "sd of jump": poly[:, :, 0].std(0),
+                        "share significant at 5%": (np.abs(poly[:, :, 0] / poly[:, :, 1]) > 1.96).mean(0)},
+                       index=[f"global, order {p}" for p in range(1, 7)])
+summary.loc["local linear, sp.rdrobust, robust"] = [cover.robust.mean(), cover.robust.std(), 1 - cover["robust covers 0"].mean()]
+summary.round(3)
+```
+
+Orders one to three find a jump that is not there, on average 12.2, 6.0 and 1.7
+points, and call it significant in 100, 100 and 22 per cent of cohorts. Orders
+four to six are close to right on average in this world and noisier with each
+order: the spread of the order-six estimate is 2.7, against 2.2 for the
+bias-corrected local fit, although the polynomial uses all 1,000 students and
+the local fit about a third of them. Order four happens to suit this curve.
+Nothing in the output of the order-three fit says that three was too few, and
+which order is enough depends on a curve nobody knows. Gelman and Imbens (2019)
+give further reasons to avoid the practice, among them that a global fit puts
+large and erratic weights on observations far from the cutoff. A local line
+with a bandwidth chosen by a stated rule has none of these degrees of freedom.
 
 ## In StatsPAI and in Stata: sp.rdrobust; rdrobust
 
+`sp.rdrobust` does the three steps of the last section in one call: it selects
+the bandwidth, fits the two local lines, and computes the robust bias-corrected
+interval. Stata's `rdrobust` is the community command by the authors of the
+method (Calonico, Cattaneo, Farrell and Titiunik), and `sp.rdrobust` is written
+to reproduce it.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-rdrobust
+rd = sp.rdrobust(sen, y="y", x="x", c=0)
+print(rd.summary())
+```
+
+## Stata
+
+`rdrobust` is not part of official Stata; it is installed from the authors'
+repository or with `ssc install rdrobust`. The file `senate21.dta` holds the
+same 1,297 rows, written with `sen[["x", "y"]].to_stata("senate21.dta",
+write_index=False)`.
+
+```stata
+use senate21, clear
+rdrobust y x, c(0) all
+```
+
+```text
+Sharp RD estimates using local polynomial regression.
+
+      Cutoff c = 0 | Left of c  Right of c            Number of obs =       1297
+-------------------+----------------------            BW type       =      mserd
+     Number of obs |       595         702            Kernel        = Triangular
+Eff. Number of obs |       360         323            VCE method    =         NN
+    Order est. (p) |         1           1
+    Order bias (q) |         2           2
+       BW est. (h) |    17.754      17.754
+       BW bias (b) |    28.028      28.028
+         rho (h/b) |     0.633       0.633
+
+Outcome: y. Running variable: x.
+--------------------------------------------------------------------------------
+            Method |   Coef.    Std. Err.    z     P>|z|    [95% Conf. Interval]
+-------------------+------------------------------------------------------------
+      Conventional |  7.4141     1.4587   5.0826   0.000     4.5551      10.2732
+    Bias-corrected |  7.5065     1.4587   5.1460   0.000    4.64747      10.3655
+            Robust |  7.5065     1.7413   4.3110   0.000     4.0937      10.9193
+--------------------------------------------------------------------------------
+```
+
+:::
+
+The two programs agree on every digit shown: the bandwidths, 360 and 323
+elections inside them, and both rows of estimates. Reading the table:
+
+- **Conventional** is the gap between the two local lines, the 7.41 we
+  computed by hand. Its standard error here is the default
+  nearest-neighbour one, 1.4587, where ours was HC1.
+- **Bias-corrected** (Stata's middle row, with the `all` option) subtracts
+  the estimated bias, which moves the estimate to 7.51, and keeps the old
+  standard error. It is shown for completeness and should not be used.
+- **Robust** has the corrected estimate and the widened standard error.
+  Its interval, 4.09 to 10.92, is the one that covered 95 per cent of the
+  time in the simulation.
+
+One difference in presentation can cause a wrong number in a report.
+`rd.estimate` is the bias-corrected 7.51, and Stata's default output (without
+`all`) prints the conventional 7.41 beside the robust interval. Both
+conventions are in use. The conventional estimate is in
+`rd.model_info["conventional"]`. Say which one you report.
+
+The estimate says that a party that barely wins a Senate seat takes about 7.4
+percentage points more of the vote at the next election for that seat than a
+party that barely loses, with a robust interval from 4.1 to 10.9. The
+comparison of all winners with all losers gave 21.7.
+
+### The picture: sp.rdplot
+
+An RD analysis is expected to show its data. The convention is a binned
+scatter: the mean of the outcome in bins of the running variable, with a smooth
+curve on each side.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: fig-rd-rdplot
+#| fig-cap: "sp.rdplot on the Senate data: means of the outcome in evenly spaced bins, and a fourth-order polynomial fitted to all the data on each side. The number of bins is chosen so that the binned means are about as variable as the raw data."
+#| fig-alt: "Binned means of the next-election Democratic vote share against the Democratic margin from minus 100 to 100. Fifteen wide bins on the left rise from about 30 to 45 with scatter at the far left; thirty-five narrower bins on the right rise from about 53 to 90. A smooth orange curve runs through the left side and a blue one through the right. At zero the right-hand curve starts about nine points above the end of the left-hand one."
+fig, ax = plt.subplots(figsize=(7, 3.6))
+sp.rdplot(sen, y="y", x="x", c=0, ax=ax, hide_ci=True, title="",
+          x_label="Democratic margin of victory, percentage points",
+          y_label="Democratic vote share\nat the next election")
+for line in ax.lines:                            # the book's colours: treated blue, untreated orange
+    if len(line.get_xdata()) > 2:
+        line.set_color(BLUE if np.mean(line.get_xdata()) > 0 else ORANGE)
+ax.set_title("")
+ax.set_ylim(0, 100)
+fig.tight_layout()
+plt.show()
+
+info = fig.rdplot_data
+print(f"bins: {info['J'][0]} below, {info['J'][1]} above; order of the polynomial: {info['p']}")
+print(f"gap between the two polynomials at zero: {info['coef'][0, 1] - info['coef'][0, 0]:.2f}")
+```
+
+## Stata
+
+```stata
+rdplot y x, c(0) hide
+```
+
+```text
+RD Plot with evenly spaced mimicking variance number of bins using spacings estimators.
+
+         Cutoff c = 0 | Left of c  Right of c        Number of obs  =       1297
+----------------------+----------------------        Kernel         =    Uniform
+        Number of obs |       595         702
+   Eff. Number of obs |       595         702
+  Order poly. fit (p) |         4           4
+     BW poly. fit (h) |   100.000     100.000
+ Number of bins scale |     1.000       1.000
+
+Outcome: y. Running variable: x.
+---------------------------------------------
+                      | Left of c  Right of c
+----------------------+----------------------
+        Bins selected |        15          35
+   Average bin length |     6.667       2.857
+    Median bin length |     6.667       2.857
+----------------------+----------------------
+    IMSE-optimal bins |         8           9
+  Mimicking Var. bins |        15          35
+```
+
+:::
+
+Both choose 15 bins below zero and 35 above. In @fig-rd-rdplot, look at the two
+or three bins on either side of zero and not at the curves. The curves are
+global fourth-order polynomials, the kind of fit the last section warned
+against, and the gap between them at zero is 9.41, not 7.41. They are there to
+guide the eye across the whole range. The estimate comes from `sp.rdrobust`.
+
+### Fuzzy designs: an instrument at the cutoff
+
+Sometimes crossing the cutoff does not settle treatment. It only makes
+treatment more likely. Suppose the scholarship is offered to everyone who
+passes, 80 per cent of them take it up, and 10 per cent of those who fail get
+one by another route. The probability of treatment jumps at the pass mark from
+0.1 to 0.8, not from 0 to 1. This is a **fuzzy** design, and it is the
+encouragement design of @sec-broken-experiments held at one point: passing is
+the randomized offer, holding the scholarship is the treatment received, and
+@sec-instrumental-variables gives the general theory. The estimate is a ratio
+of two jumps,
+
+$$
+\hat\tau_{\text{fuzzy}} = \frac{\text{jump in the outcome at the cutoff}}{\text{jump in the share treated at the cutoff}} ,
+$$
+
+in words, the effect of crossing the cutoff on the outcome, scaled up by the
+share of units whose treatment the crossing changed. Like every
+instrumental-variable estimate it is an average effect among compliers: here,
+students at the pass mark who hold a scholarship if and only if they pass.
+
+```{python}
+#| label: fuzzy
+r = np.random.default_rng(7)
+fz = sch[["x", "y0"]].copy()
+fz["took"] = np.where(fz.x >= 0, r.random(len(fz)) < 0.8, r.random(len(fz)) < 0.1).astype(int)
+fz["y"] = fz.y0 + 5 * fz.took                                   # the scholarship adds 5 for everyone
+
+fuzzy = sp.rdrobust(fz, y="y", x="x", fuzzy="took")
+h_f = fuzzy.model_info["bandwidth_h"]
+jump_y, _ = rd_by_hand(fz.x.to_numpy(), fz.y.to_numpy(), h_f)
+jump_d, _ = rd_by_hand(fz.x.to_numpy(), fz.took.to_numpy(float), h_f)
+print(f"by hand: jump in the mark {jump_y:.3f} / jump in take-up {jump_d:.3f} = {jump_y / jump_d:.3f}")
+print(f"sp.rdrobust(fuzzy=): conventional {fuzzy.model_info['conventional']['estimate']:.3f}, "
+      f"robust interval {fuzzy.ci[0]:.2f} to {fuzzy.ci[1]:.2f}")
+```
+
+The mark jumps by 4.52 at the pass mark and take-up by 0.70. Their ratio, 6.45,
+is the conventional estimate of `sp.rdrobust` with `fuzzy="took"`. It is
+noisier than a sharp estimate, since dividing by 0.7 scales up the error too,
+and the robust interval, 1.87 to 6.91, contains the true effect of 5. In Stata
+the call is `rdrobust y x, fuzzy(took)`. All the assumptions of an instrument
+are needed in addition to continuity, including that passing affects the mark
+only through the scholarship.
+
 ## Asking the agent, and where agents go wrong: bandwidth shopping and high-order polynomials
+
+Ask an agent to "estimate the discontinuity and check that it is robust". A
+capable agent can run fifty specifications in the time it takes to read this
+sentence: local fits at ten bandwidths, two kernels, lines and quadratics, and
+global polynomials of every order. Each is a legitimate regression. If the
+instruction, or the agent's sense of what the user hopes for, rewards a
+significant result, the report will lead with the specifications that have one.
+
+We run that search where the true jump is zero. For each of the 500 cohorts we
+estimate 46 specifications and record which are significant at the 5 per cent
+level with the standard errors any regression program prints.
+
+```{python}
+#| label: shopping
+specs = ([("local", h, kernel, p) for h in (6, 8, 10, 12, 15, 20, 25, 30, 40, 50)
+          for kernel in ("triangular", "uniform") for p in (1, 2)]
+         + [("global", np.inf, "uniform", p) for p in range(1, 7)])
+
+z = np.array([[np.divide(*rd_by_hand(g.x.to_numpy(), g.y0.to_numpy(), h, p, kernel))
+               for _, h, kernel, p in specs] for g in null_worlds])
+sig = np.abs(z) > 1.96
+narrow = np.array([kind == "local" and h <= 8 for kind, h, _, _ in specs])
+print(f"specifications: {len(specs)}, of which local with a bandwidth of 8 or less: {narrow.sum()}")
+print(f"  rejection rates of those {narrow.sum()}: {sig[:, narrow].mean(0).min():.3f} to {sig[:, narrow].mean(0).max():.3f}")
+print(f"share of all cohort-specification pairs that are significant: {sig.mean():.3f}")
+print(f"mean number of significant specifications per cohort: {sig.sum(1).mean():.1f}")
+print(f"cohorts with at least one significant specification: {sig.any(1).mean():.3f}")
+print(f"  the same, searching only the {narrow.sum()} narrow local specifications: {sig[:, narrow].any(1).mean():.3f}")
+print(f"sp.rdrobust, default call, robust interval excludes zero: {1 - cover['robust covers 0'].mean():.3f}")
+```
+
+```{python}
+#| label: fig-rd-shopping
+#| fig-cap: "Share of 500 cohorts with no true jump in which each specification reports a jump significant at the 5 per cent level. Lines are local fits by bandwidth; points at the right are global polynomials by order. The dotted line is 5 per cent."
+#| fig-alt: "Left part: four lines against bandwidth from 6 to 50. The two local linear lines, uniform and triangular kernel, start near 6 to 10 per cent at bandwidths of 6 and 8, reach 47 and 18 per cent at 12, and are at 100 and 89 per cent by 20. The two local quadratic lines stay under 10 per cent up to a bandwidth of 20 and rise to 100 and 88 per cent at 50. Right part: six points for global polynomial orders 1 to 6, at 100, 100 and 22 per cent for orders 1 to 3 and near 5 to 6 per cent for orders 4 to 6."
+rate = pd.DataFrame(specs, columns=["kind", "h", "kernel", "p"]).assign(share=sig.mean(0))
+fig, (ax, ax2) = plt.subplots(1, 2, figsize=(7.4, 3.4), sharey=True, gridspec_kw={"width_ratios": [3, 1.3]})
+for (kernel, p), colour, style in [(("uniform", 1), ORANGE, "-"), (("triangular", 1), ORANGE, "--"),
+                                   (("uniform", 2), BLUE, "-"), (("triangular", 2), BLUE, "--")]:
+    g = rate[(rate.kind == "local") & (rate.kernel == kernel) & (rate.p == p)]
+    ax.plot(g.h, g.share, color=colour, ls=style, lw=2, marker="o", ms=3.5)
+ax.text(6, 0.95, "local linear", color=ORANGE, fontsize=9)
+ax.text(29, 0.58, "local\nquadratic", color=BLUE, fontsize=9, ha="right")
+ax.text(50.5, 0.2, "solid: uniform kernel\ndashed: triangular", color=MUTED, fontsize=8.5, ha="right")
+g = rate[rate.kind == "global"]
+ax2.scatter(g.p, g.share, color=INK, s=28, zorder=3)
+for a in (ax, ax2):
+    a.axhline(0.05, color=MUTED, lw=1, ls=":")
+ax.set_xlabel("bandwidth of the local fit")
+ax.set_ylabel("share of cohorts with a\n'significant' jump")
+ax2.set_xlabel("order of the global polynomial")
+ax2.set_xticks(range(1, 7))
+ax.set_ylim(0, 1.04)
+fig.tight_layout()
+plt.show()
+```
+
+The true jump is zero, and 43 per cent of all the regressions run report one.
+An agent that searches the 46 finds a significant jump in every cohort, on
+average in 20 of them. @fig-rd-shopping shows where they are. Local linear fits
+reject at 6 to 10 per cent with a bandwidth of 6 or 8, in a fifth to a half of
+cohorts at 12, and in nine in ten or more from 20 on, for the reason given in
+@fig-rd-bias-variance: the bias of a wide line is read as a discontinuity.
+Linear and quadratic global polynomials reject every time. None of this needs
+bad faith. "I tried a wider bandwidth for precision" and "I used all the data
+with a flexible polynomial" both sound like diligence.
+
+Staying with cautious choices does not rescue the search. Restricted to the 8
+local specifications with a bandwidth of 8 or less, none of which rejects in
+more than 10 per cent of cohorts, an agent still finds at least one significant
+result in 20 per cent of cohorts. The default call of `sp.rdrobust`, which
+makes no choice, rejects in 6.4 per cent. @sec-forking-paths takes up the
+general problem; the RD version is unusually tempting because every
+specification can be defended.
+
+### The honest display: sp.rdbwsensitivity
+
+The remedy is the same as for any search: fix the specification by rule, and
+show the others, all of them, without selecting. `sp.rdbwsensitivity`
+re-estimates over a grid of bandwidths from half to twice the MSE-optimal one
+and returns every row.
+
+```{python}
+#| label: fig-rd-bwsens
+#| fig-cap: "sp.rdbwsensitivity on the Senate data: the bias-corrected estimate and robust 95 per cent interval at fifteen bandwidths from half to twice the MSE-optimal bandwidth, which is marked by the vertical line."
+#| fig-alt: "Fifteen points with vertical interval bars against bandwidth from about 9 to 35.5. The estimate is about 13 at the smallest bandwidth, falls to about 8 by a bandwidth of 18, and stays between 7.3 and 8.2 from there on. The intervals narrow from about 7 to 19 at the left to about 4.4 to 10.6 at the right. Every interval lies above the horizontal line at zero. A vertical dashed line marks 17.75."
+fig, ax = plt.subplots(figsize=(7, 3.3))
+sens = sp.rdbwsensitivity(sen, y="y", x="x", ax=ax)
+ax.set_title("")
+ax.set_xlabel("bandwidth, points")
+ax.set_ylabel("estimated jump in vote share")
+ax.set_ylim(-1, 20)
+fig.tight_layout()
+plt.show()
+
+check = sp.rdrobust(sen, y="y", x="x", h=sens.bandwidth[0], p=2).model_info["conventional"]["estimate"]
+print(f"first row: bandwidth {sens.bandwidth[0]:.2f}, estimate {sens.estimate[0]:.3f}; "
+      f"local quadratic at that bandwidth: {check:.3f}")
+print(f"estimates from {sens.estimate.min():.2f} to {sens.estimate.max():.2f}; "
+      f"intervals excluding zero: {(sens.ci_lower > 0).sum()} of {len(sens)}")
+```
+
+Two things about this function need saying. It reports the robust row of
+`sp.rdrobust` at each bandwidth, and when a bandwidth is given by hand the bias
+bandwidth $b$ defaults to the same value. A local line bias-corrected with a
+quadratic over the same window is a local quadratic, as the check on the first
+row confirms. So the points in @fig-rd-bwsens are not the conventional
+estimates of the widget above, and at the MSE-optimal bandwidth the figure
+shows about 8.3, not the 7.51 of the main table, where $b$ was 28.
+
+With that understood, the display is honest. The estimate is 13.0 at half the
+optimal bandwidth and settles between 7.3 and 8.3 from the optimal bandwidth
+upwards. All fifteen intervals exclude zero. A reader sees that the sign and
+the rough size do not hang on the bandwidth, and also that "7.4" carries more
+precision than the design supports.
+
+### What to ask for
+
+The errors seen most often in agent-written RD analyses:
+
+- **A bandwidth chosen by the analyst.** Any `h=` in the main estimate that
+  did not come from a selector, or a "robustness" table listing three
+  bandwidths out of an unknown number tried.
+- **Global polynomials.** `y ~ treated + x + x² + ...` on the full sample.
+  The plain `y ~ treated + x` is the order-one case, the worst cell of
+  @fig-rd-shopping.
+- **The conventional interval.** The first row of the table is reported with
+  its own standard error and the robust row is ignored.
+- **Controls added to rescue the estimate.** Covariates cannot repair an RD
+  design. If adding them moves the estimate, something is discontinuous at
+  the cutoff that should not be.
+- **Checks run after the estimate,** and reported only if they pass.
+- **Speaking for units away from the cutoff.** "Incumbency adds seven points"
+  without "in elections decided by a hair".
+
+A prompt that closes most of these doors:
+
+```text
+This is a sharp regression discontinuity: treatment is x >= 0.
+
+Before estimating the effect, and without looking at the outcome:
+1. Plot the density of x and run sp.rddensity. Report the statistic.
+2. For every pre-treatment covariate, estimate the jump at the cutoff with
+   sp.rdrobust. Report all of them.
+Stop and show me these.
+
+Then estimate once: sp.rdrobust with its defaults (local linear, triangular
+kernel, MSE-optimal bandwidth). Report the conventional estimate, the robust
+bias-corrected interval, the bandwidth and the number of observations inside
+it. Do not pass h=. Do not fit global polynomials.
+
+Then show sp.rdbwsensitivity and placebo cutoffs in full, whatever they look
+like. State that the estimate applies to units at the cutoff.
+```
 
 ## Against the experimental benchmark: randomization inference in a window, and density and covariate checks as balance tests
 
+In @sec-experimental-benchmark an observational method was judged against an
+experiment run on the same question. No one has randomized Senate seats. What
+an RD design offers is a claim to *be* an experiment, in a small window, and
+that claim can be examined in the two ways any experiment is examined: analyse
+it as one, and check that the arms look like the product of a coin.
+
+### The window as an experiment
+
+Take the elections decided by less than three quarters of a percentage point.
+If local randomization holds in that window, then which of these seats the
+Democrat won is as good as random, and Fisher's test of
+@sec-randomized-experiments applies. Under the sharp null that winning changes
+no party's later vote share, every election's outcome is what it would have
+been under the other result, and we can deal the "won" labels again and see how
+often chance alone separates the groups by as much as the data do.
+
+```{python}
+#| label: window-by-hand
+def window_test(w, draws=10_000, seed=21):
+    g = sen[sen.x.abs() <= w]
+    yw, won = g.y.to_numpy(), (g.x >= 0).to_numpy()
+    n1, n0 = int(won.sum()), int((~won).sum())
+    observed = yw[won].mean() - yw[~won].mean()
+    # each row deals n1 "won" labels at random among the elections in the window
+    deal = np.argsort(np.random.default_rng(seed).random((draws, len(yw))), axis=1) < n1
+    dealt = (deal * yw).sum(1) / n1 - (~deal * yw).sum(1) / n0
+    extreme = int((np.abs(dealt) >= abs(observed) - 1e-12).sum())
+    return {"w": w, "lost": n0, "won": n1, "mean_lost": yw[~won].mean(), "mean_won": yw[won].mean(),
+            "diff": observed, "extreme": extreme, "p": extreme / draws,
+            "p_count": stats.binomtest(n0, n0 + n1, 0.5).pvalue}, dealt
+
+res, dealt = window_test(0.75)
+print(f"{res['lost']} elections just lost, {res['won']} just won")
+print(f"mean vote share next time: {res['mean_lost']:.2f} and {res['mean_won']:.2f}; difference {res['diff']:.2f}")
+print(f"deals at least as extreme: {res['extreme']} of {len(dealt):,}; largest |difference| dealt: {np.abs(dealt).max():.2f}")
+print(f"binomial test of {res['lost']} losses in {res['lost'] + res['won']}: p = {res['p_count']:.3f}")
+```
+
+```{python}
+#| label: fig-rd-randinf
+#| fig-cap: "Fisher's randomization test in the window of elections decided by less than 0.75 points. The histogram is the difference in mean vote share at the next election over 10,000 random re-deals of the 'won' label among the 37 elections. The line is the difference observed."
+#| fig-alt: "A bell-shaped histogram of 10,000 differences in means, centred on zero and spreading from about minus 9 to 9. A vertical orange line at 9.69 stands at the extreme right edge of the histogram, with two deals beyond it."
+fig, ax = plt.subplots(figsize=(7, 2.9))
+ax.hist(dealt, bins=50, color=BLUE, alpha=0.8)
+ax.axvline(res["diff"], color=ORANGE, lw=2.2)
+ax.text(res["diff"] - 0.25, ax.get_ylim()[1] * 0.9, f"observed, {res['diff']:.2f}", ha="right", color=INK, fontsize=9)
+ax.set_xlabel("difference in means under the sharp null, percentage points")
+ax.set_ylabel("deals")
+fig.tight_layout()
+plt.show()
+```
+
+There are 37 elections in the window: 15 the Democrat just lost and 22 the
+Democrat just won. The winners' party took 52.5 per cent next time and the
+losers' 42.8, a difference of 9.69 points. There are about nine billion ways to
+choose which 22 of 37 elections are wins, too many to list as we listed the 495
+deals of one village in @sec-randomized-experiments, so we draw 10,000. In
+@fig-rd-randinf only 2 of them reach the observed difference. The p-value is
+about 0.0002, and it rests on no bandwidth, no line and no large-sample
+approximation: only on the claim that within this window the result was a coin
+toss.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-rdrandinf
+ri = sp.rdrandinf(sen, y="y", x="x", c=0, wl=-0.75, wr=0.75, n_perms=10_000, seed=21)
+print(ri.summary())
+```
+
+## Stata
+
+`rdrandinf` belongs to the community package `rdlocrand`.
+
+```stata
+rdrandinf y x, cutoff(0) wl(-0.75) wr(0.75) reps(10000) seed(21)
+```
+
+```text
+Selected window = [-.75 ; .75]
+
+Inference for sharp design
+
+Cutoff c = 0.00   |  Left of c  Right of c        Number of obs =           1297
+------------------+-----------------------        Order of poly =              0
+     Number of obs|        595         702        Kernel type   =        uniform
+Eff. Number of obs|         15          22        Reps          =          10000
+   Mean of outcome|     42.808      52.497        Window        =    set by user
+   S.D. of outcome|      7.042       7.742        H0:       tau =          0.000
+            Window|     -0.750       0.750        Randomization =  fixed margins
+
+Outcome: y. Running variable: x.
+--------------------------------------------------------------------------------
+                  |              Finite sample             Large sample
+                  |             ---------------  -------------------------------
+         Statistic|      T           P>|T|         P>|T|   Power vs d =     3.52
+------------------+-------------------------------------------------------------
+    Diff. in means|      9.689       0.001          0.000                  0.300
+--------------------------------------------------------------------------------
+```
+
+:::
+
+All three agree on the 15 and 22 elections, the two means and the difference of
+9.69. The randomization p-values are 0.0002 by hand, 0.0007 from `sp.rdrandinf`
+and 0.001 from Stata. They differ because each drew its own 10,000 deals, and a
+p-value this small is a count of a handful of deals. `sp.rdrandinf` adds an
+interval, 4.78 to 14.60, made by finding every constant effect that the same
+test does not reject.
+
+The window estimate, 9.7, is larger than the local linear 7.4. Part of that is
+the slope the window ignores and part is noise in 37 elections; the interval is
+wide enough to hold both. We chose 0.75 points ourselves, which is exactly the
+freedom the last section warned about. The principled way is to choose the
+window from pre-treatment covariates, taking the largest window in which they
+are balanced; `sp.rdwinselect` and Stata's `rdwinselect` do this. This extract
+has no covariates, so we show every window instead.
+
+```{python}
+#| label: ojs-window
+#| echo: false
+wn_rows = [window_test(w)[0] for w in np.arange(0.25, 5.01, 0.25)]
+near = sen[sen.x.abs() <= 6]
+ojs_define(wn_grid=[{k: (round(float(v), 4) if isinstance(v, float) else int(v)) for k, v in row.items()} for row in wn_rows],
+           wn_pts=[{"x": round(float(a), 3), "y": round(float(b), 2)} for a, b in zip(near.x, near.y)],
+           wn_ll=round(float(rd.model_info["conventional"]["estimate"]), 2))
+```
+
+::: {.interactive}
+**Try it: widen the window.** Each point in the upper panel is one Senate
+election decided by less than six points. The shaded band is the window,
+and the two horizontal lines are the mean outcomes of the elections
+inside it on each side. The lower panel shows the difference between
+those means at every window, with the local linear estimate in green. The
+slider starts at the 0.75 points used above, and the readout repeats the
+numbers computed by hand: the same function, the same 10,000 deals.
+
+At 0.25 points there are 9 elections, and 333 deals in 10,000 do as well as the
+real one. Widening the window adds elections, and from 1.5 points on no deal in
+10,000 reaches the observed difference. Past 2.25 points the difference in
+means falls from above 10 towards the local linear estimate. The last readout
+is the binomial test of the next subsection.
+
+```{ojs}
+//| echo: false
+viewof wn_w = Inputs.range([0.25, 5], {value: 0.75, step: 0.25, label: "Window: points either side"})
+```
+
+```{ojs}
+//| echo: false
+wn_now = wn_grid[Math.round(wn_w / 0.25) - 1]
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280,
+  marginLeft: 50,
+  x: {domain: [-6, 6], label: "Democratic margin of victory, percentage points"},
+  y: {domain: [20, 80], label: "Democratic vote share at the next election"},
+  marks: [
+    Plot.rect([wn_now], {x1: d => -d.w, x2: "w", y1: 20, y2: 80, fill: MUTED, fillOpacity: 0.12}),
+    Plot.ruleX([0], {stroke: MUTED}),
+    Plot.dot(wn_pts, {x: "x", y: "y", r: 3, fill: d => d.x >= 0 ? BLUE : ORANGE, fillOpacity: d => Math.abs(d.x) <= wn_now.w ? 0.9 : 0.25, clip: true}),
+    Plot.ruleY([wn_now], {x1: d => -d.w, x2: 0, y: "mean_lost", stroke: ORANGE, strokeWidth: 3}),
+    Plot.ruleY([wn_now], {x1: 0, x2: "w", y: "mean_won", stroke: BLUE, strokeWidth: 3})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190,
+  marginLeft: 50,
+  x: {domain: [0, 5], label: "window: points either side of zero"},
+  y: {domain: [0, 16], label: "difference in means"},
+  marks: [
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.ruleY([wn_ll], {stroke: GREEN, strokeWidth: 2}),
+    Plot.text([{x: 5, y: wn_ll}], {x: "x", y: "y", text: () => `local linear, ${wn_ll}`, fill: GREEN, textAnchor: "end", dy: 10}),
+    Plot.line(wn_grid, {x: "w", y: "diff", stroke: BLUE, strokeWidth: 2}),
+    Plot.dot([wn_now], {x: "w", y: "diff", r: 6, fill: ORANGE, stroke: "white"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>elections: just lost / just won</small><b>${wn_now.lost} / ${wn_now.won}</b></div>
+<div><small>mean outcome: lost / won</small><b>${wn_now.mean_lost.toFixed(2)} / ${wn_now.mean_won.toFixed(2)}</b></div>
+<div><small>difference in means</small><b>${wn_now.diff.toFixed(2)}</b></div>
+<div><small>deals at least as extreme</small><b>${wn_now.extreme} of 10,000</b></div>
+<div><small>binomial test of the two counts</small><b>p = ${wn_now.p_count.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+### The density test is a balance test on the count
+
+In an experiment the first check is that the arms have the sizes the design
+intended. If a coin decided 37 close elections, the number of losses is
+binomial with probability one half. We saw 15 losses and 22 wins, and the last
+line of the by-hand output above gives the test: p = 0.32.
+
+A split of 15 to 22 is unremarkable for 37 tosses. Sorting, as @fig-rd-sorting
+showed, is what would make it remarkable: units moving across the cutoff leave
+too few on one side and too many on the other. The **density test** applies the
+same idea without committing to a window. McCrary (2008) proposed it; the
+version of Cattaneo, Jansson and Ma (2020) in `sp.rddensity` estimates the
+density of the running variable just below and just above the cutoff with local
+polynomials and tests whether the two are equal.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-rddensity
+dens = sp.rddensity(sen, x="x", c=0)
+m = dens.model_info
+print(f"T = {dens.estimate:.4f}, p = {dens.pvalue:.4f}")
+print(f"density just below {m['density_left']:.4f}, just above {m['density_right']:.4f}; "
+      f"bandwidths {m['bandwidth_left']:.3f} and {m['bandwidth_right']:.3f}")
+print(m["binomial_tests"].round(4).to_string(index=False))
+```
+
+## Stata
+
+```stata
+rddensity x, c(0)
+```
+
+```text
+RD Manipulation test using local polynomial density estimation.
+
+     c =     0.000 | Left of c  Right of c          Number of obs =         1297
+-------------------+----------------------          Model         = unrestricted
+     Number of obs |       595         702          BW method     =         comb
+Eff. Number of obs |       375         376          Kernel        =   triangular
+    Order est. (p) |         2           2          VCE method    =    jackknife
+    Order bias (q) |         3           3
+       BW est. (h) |    18.439      22.774
+
+Running variable: x.
+------------------------------------------
+            Method |      T          P>|T|
+-------------------+----------------------
+            Robust |   -0.7600      0.4473
+------------------------------------------
+```
+
+:::
+
+The two programs give the same statistic, −0.76 with a p-value of 0.447, and
+the same bandwidths. Stata also prints the ten binomial tests, with the same
+counts and p-values, which we leave out. There is no sign that Senate margins
+pile up on either side of zero. That is what the institution suggests: millions
+of votes are cast, and no candidate can place a total within a fraction of a
+point.
+
+### Covariates and placebo cutoffs are the balance table
+
+The second check on an experiment is the balance table of
+@sec-randomized-experiments: variables fixed before treatment should not differ
+between arms beyond what chance allows. The RD analogue treats each
+pre-treatment covariate as if it were the outcome and estimates its jump at the
+cutoff. A covariate measured before the running variable was determined cannot
+be affected by treatment, so a jump in it means the units on the two sides
+differ for some other reason.
+
+The scholarship simulation has such a covariate, `grit`, and a dial for
+sorting. For each setting of the dial we compute what an analyst would see: the
+counts within two points of the pass mark and their binomial test, the jump in
+grit, and the estimated effect, by the local linear formula with a fixed
+bandwidth of 8.
+
+```{python}
+#| label: sorting-checks
+def sorting_report(share):
+    g = world(4000, seed=2021, share=share)
+    gx = g.x.to_numpy()
+    below, above = int(((gx < 0) & (gx >= -2)).sum()), int(((gx >= 0) & (gx < 2)).sum())
+    est, se = rd_by_hand(gx, g.y.to_numpy(), 8)
+    return {"share sorting": share, "moved": int(g.moved.sum()), "2 points below": below, "2 points above": above,
+            "binomial p": stats.binomtest(below, below + above, 0.5).pvalue,
+            "jump in grit": rd_by_hand(gx, g.grit.to_numpy(), 8)[0], "estimated effect": est, "se": se}
+
+pd.DataFrame([sorting_report(s) for s in [0, 0.1, 0.2, 0.3, 0.5]]).set_index("share sorting").round(3)
+```
+
+```{python}
+#| label: sp-sorting
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    rd_sorted = sp.rdrobust(sorted_world, y="y", x="x")
+print("sp.rdrobust warns:", caught[0].message if caught else "nothing")
+print(f"\nsp.rdrobust, 30 per cent sorting: {rd_sorted.model_info['conventional']['estimate']:.2f}, "
+      f"robust interval {rd_sorted.ci[0]:.2f} to {rd_sorted.ci[1]:.2f}   (truth 5)")
+for name, g in [("no sorting", sch), ("30 per cent sort", sorted_world)]:
+    d_test = sp.rddensity(g, x="x")
+    print(f"{name:>17}: sp.rddensity T = {d_test.estimate:5.2f}, p = {d_test.pvalue:.4f}")
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    balance = sp.rdbalance(sorted_world, x="x", covs=["grit"])
+balance.round(4)
+```
+
+The true effect at the pass mark is 5 in every row of the first table. With no
+sorting the fixed-bandwidth estimate is 5.44. When 30 per cent of the
+near-misses are moved, 94 students in 4,000, it is 7.49. The robust interval of
+`sp.rdrobust`, 4.79 to 9.07, only just contains the truth, and nothing in the
+regression output says that anything is wrong. The checks do. The counts within
+two points go from 161 and 173 to 108 and 221, `sp.rddensity` returns a p-value
+of 0.0002, `sp.rdbalance` finds a jump of 0.83 in grit, and `sp.rdrobust`
+itself runs the density test and warns. Even at 10 per cent, 34 students, the
+estimate is off by a point and a half, and here the count still objects. A
+cleverer sorter would leave less trace: the tests can find sorting and cannot
+rule it out. They also raise false alarms: in the 500 cohorts of the coverage
+check nobody sorted, and the warning fired in 4.4 per cent of them, as a test
+at the 5 per cent level should.
+
+```{python}
+#| label: ojs-sorting
+#| echo: false
+so_near = sch[sch.score.abs() <= 12]
+ojs_define(so_data={k: so_near[k].round(5).tolist() for k in ["score", "y0", "grit", "keen", "bump"]})
+```
+
+::: {.interactive}
+**Try it: let students sort.** The slider sets the share of students
+within four points below the pass mark whose recorded score is moved
+above it, the most persistent first. The upper panel counts students by
+recorded score, with the moved students in green. The lower panel shows
+mean first-year marks by score and the two local lines, fitted with a
+bandwidth of 8. The true effect is 5 at every setting. The readout is the
+row of the table above for that share; it starts at 30 per cent.
+
+Set the slider to zero: the counts are level across the pass mark and the
+estimate is near 5. Raise it one step at a time and compare how far the
+estimate has moved with how loudly each check objects.
+
+```{ojs}
+//| echo: false
+viewof so_share = Inputs.range([0, 0.6], {value: 0.3, step: 0.05, label: "Share who sort"})
+```
+
+```{ojs}
+//| echo: false
+so_units = so_data.score.map((s, i) => {
+  const moved = s < 0 && s >= -4 && so_data.keen[i] > 1 - so_share;
+  const x = moved ? so_data.bump[i] : s;
+  return {x, moved, grit: so_data.grit[i], y: so_data.y0[i] + (x >= 0 ? 5 - 0.1 * s : 0)};
+})
+so_bins = d3.range(-12, 12).map(b => {
+  const g = so_units.filter(d => d.x >= b && d.x < b + 1);
+  return {b, n: g.length, stay: g.filter(d => !d.moved).length, y: d3.mean(g, d => d.y)};
+})
+so_binom = (k, n) => {
+  const lf = [0];
+  for (let j = 1; j <= n; j++) lf.push(lf[j - 1] + Math.log(j));
+  const pm = j => Math.exp(lf[n] - lf[j] - lf[n - j] - n * Math.LN2);
+  let p = 0;
+  for (let j = 0; j <= n; j++) if (pm(j) <= pm(k) * (1 + 1e-7)) p += pm(j);
+  return Math.min(1, p);
+}
+so_res = {
+  const xs = so_units.map(d => d.x), ys = so_units.map(d => d.y), gs = so_units.map(d => d.grit);
+  const L = bw_ll(xs, ys, 8, false), R = bw_ll(xs, ys, 8, true);
+  const below = xs.filter(x => x < 0 && x >= -2).length, above = xs.filter(x => x >= 0 && x < 2).length;
+  return {L, R, est: R.a - L.a, se: Math.sqrt(L.v + R.v), below, above,
+          grit: bw_ll(xs, gs, 8, true).a - bw_ll(xs, gs, 8, false).a,
+          moved: so_units.filter(d => d.moved).length, p: so_binom(below, below + above)};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 200,
+  marginLeft: 50,
+  x: {domain: [-12, 12], label: "recorded score, points from the pass mark"},
+  y: {domain: [0, 150], label: "students per point"},
+  marks: [
+    Plot.rect(so_bins, {x1: d => d.b + 0.05, x2: d => d.b + 0.95, y1: 0, y2: "stay", fill: d => d.b >= 0 ? BLUE : ORANGE, fillOpacity: 0.75}),
+    Plot.rect(so_bins, {x1: d => d.b + 0.05, x2: d => d.b + 0.95, y1: "stay", y2: "n", fill: GREEN}),
+    Plot.ruleX([0], {stroke: MUTED}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 240,
+  marginLeft: 50,
+  x: {domain: [-12, 12], label: "recorded score, points from the pass mark"},
+  y: {domain: [30, 75], label: "mean first-year mark"},
+  marks: [
+    Plot.ruleX([0], {stroke: MUTED}),
+    Plot.dot(so_bins, {x: d => d.b + 0.5, y: "y", r: 3.5, fill: d => d.b >= 0 ? BLUE : ORANGE}),
+    Plot.line([{x: -8, y: so_res.L.a - 8 * so_res.L.b}, {x: 0, y: so_res.L.a}], {x: "x", y: "y", stroke: ORANGE, strokeWidth: 2.6}),
+    Plot.line([{x: 0, y: so_res.R.a}, {x: 8, y: so_res.R.a + 8 * so_res.R.b}], {x: "x", y: "y", stroke: BLUE, strokeWidth: 2.6})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>students moved</small><b style="color:${GREEN}">${so_res.moved}</b></div>
+<div><small>within 2 points: below / above</small><b>${so_res.below} / ${so_res.above}</b></div>
+<div><small>binomial test</small><b>p = ${so_res.p < 0.001 ? so_res.p.toExponential(1) : so_res.p.toFixed(3)}</b></div>
+<div><small>jump in grit</small><b>${so_res.grit.toFixed(3)}</b></div>
+<div><small>estimated effect (truth 5)</small><b>${so_res.est.toFixed(3)}</b></div>
+<div><small>standard error</small><b>${so_res.se.toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+The Senate extract has no covariates, so the covariate check cannot be run on
+it, and a report on these data should say so. One falsification test remains.
+If the jump at zero is the effect of winning, there should be no jump at
+margins where nothing happens. **Placebo cutoffs** move the cutoff to such a
+margin and estimate again, using only elections on one side of the true cutoff
+so that the real jump cannot leak in.
+
+```{python}
+#| label: placebo
+rows = []
+for c in [-30, -20, -10, -5, 0, 5, 10, 20, 30]:
+    side = sen if c == 0 else sen[sen.x < 0] if c < 0 else sen[sen.x >= 0]
+    r = sp.rdrobust(side, y="y", x="x", c=c)
+    rows.append({"cutoff": c, "estimate": r.estimate, "lower": r.ci[0], "upper": r.ci[1], "p": r.pvalue,
+                 "bandwidth": r.model_info["bandwidth_h"],
+                 "elections used": r.model_info["n_effective_left"] + r.model_info["n_effective_right"]})
+placebo = pd.DataFrame(rows).set_index("cutoff")
+auto = sp.rdplacebo(sen, y="y", x="x", placebo_cutoffs=[-10], ax=plt.figure().gca())
+plt.close("all")
+print(f"sp.rdplacebo at -10: {auto.estimate[0]:.3f}")
+placebo.round(3)
+```
+
+At the true cutoff the estimate is 7.51, from 683 elections. Seven of the eight
+placebo cutoffs give intervals that contain zero. The one at −10 does not: it
+reports a jump of −25 points. Look at how it was made. The bandwidth selector
+chose 1.67 points there, the estimate rests on 59 elections, and a 25-point
+fall in vote share between seats lost by 11 and seats lost by 9 is not a
+credible fact about American politics. Eight tests at the 5 per cent level give
+at least one false alarm a third of the time, and a data-driven bandwidth on a
+few hundred observations is occasionally very small. We report it because the
+table is only worth something if it is shown whole. `sp.rdplacebo` runs the
+same loop and returns the same numbers, without the bandwidths. A placebo
+cutoff is in any case a weaker check than a covariate: it asks whether the
+outcome is smooth elsewhere, which supports continuity at zero only by analogy.
+
+| In a randomized experiment | In a regression discontinuity |
+|---|---|
+| The coin was fair: arm sizes match the design | Density test; binomial test in a window |
+| Balance table of baseline covariates | Jump in each pre-treatment covariate at the cutoff |
+| Placebo outcome that treatment cannot affect | The same, and placebo cutoffs |
+| Difference in means, randomization test | The same inside a window (`sp.rdrandinf`) |
+| Protocol fixed before the outcome is seen | Bandwidth by rule; all bandwidths shown |
+
+The experiment has one thing the table cannot supply. Its coin is known to be a
+coin. In an RD design, the claim that nothing else changes at the cutoff is an
+argument about an institution: who sets the running variable, what they know,
+and how precisely they can act. The tests can contradict that argument and
+cannot prove it.
+
 ## Checklist
+
+Before reporting a regression discontinuity estimate:
+
+- [ ] The rule is written down: the running variable, the cutoff, and
+  whether crossing it determines treatment (sharp) or only shifts its
+  probability (fuzzy).
+- [ ] Someone has asked who could have known the cutoff and moved the
+  running variable, and how precisely.
+- [ ] The density of the running variable was plotted and tested
+  (`sp.rddensity`) before the outcome was analysed.
+- [ ] The jump in every pre-treatment covariate was estimated and all are
+  reported. If there are no covariates, the report says so.
+- [ ] The binned scatter (`sp.rdplot`) is shown, and the jump is visible in
+  the bins next to the cutoff.
+- [ ] The main estimate is local linear with a bandwidth chosen by a stated
+  rule (`sp.rdrobust` defaults), and the interval is the robust
+  bias-corrected one. The text says which point estimate sits beside it.
+- [ ] No global polynomial is used for estimation.
+- [ ] Estimates at other bandwidths (`sp.rdbwsensitivity`) and at placebo
+  cutoffs are shown in full.
+- [ ] If the running variable is discrete or there are few units near the
+  cutoff, a local-randomization analysis (`sp.rdrandinf`) is given, with
+  the window chosen from covariates or shown for many windows.
+- [ ] For a fuzzy design, the jump in treatment is reported and the
+  estimate is described as an effect among compliers at the cutoff.
+- [ ] The conclusion is stated for units at the cutoff and nobody else.
+
+A discontinuity gives an experiment at one value of one variable. The next
+chapter turns to data that follow the same units over time, where the
+comparison is of each unit with itself.
