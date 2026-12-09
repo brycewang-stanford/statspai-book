@@ -14,6 +14,8 @@ export function scrubber(values, {
   loop = false,
   initial = 0,
   format = (v) => v,
+  play = "▶ Play",       // button text; the Chinese pages pass their own
+  pause = "❚❚ Pause",
 } = {}) {
   values = Array.from(values);
   const form = document.createElement("form");
@@ -34,7 +36,7 @@ export function scrubber(values, {
   const stop = () => {
     if (timer !== null) clearInterval(timer);
     timer = null;
-    form.b.textContent = "▶ Play";
+    form.b.textContent = play;
   };
   const step = () => {
     if (!form.isConnected) return stop();
@@ -55,7 +57,7 @@ export function scrubber(values, {
       emit();
     }
     timer = setInterval(step, delay);
-    form.b.textContent = "❚❚ Pause";
+    form.b.textContent = pause;
   };
   form.i.oninput = (event) => {
     if (event && event.isTrusted && timer !== null) stop();
@@ -129,4 +131,28 @@ export function qnorm(p) {
   const r = q * q;
   return ((((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q) /
     (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+}
+
+// An SVG arrow from (x1, y1) to (x2, y2), as a string to place inside an <svg>.
+// `pad` keeps both ends clear of the nodes, `bend` bows the line sideways.
+export function svgArrow(x1, y1, x2, y2, {
+  color = "currentColor", dash = "", width = 1.8, pad = 20, bend = 0, opacity = 1,
+} = {}) {
+  const len = Math.hypot(x2 - x1, y2 - y1);
+  const cx = (x1 + x2) / 2 - (bend * (y2 - y1)) / len;
+  const cy = (y1 + y2) / 2 + (bend * (x2 - x1)) / len;
+  const unit = (ax, ay, bx, by) => {
+    const l = Math.hypot(bx - ax, by - ay);
+    return [(bx - ax) / l, (by - ay) / l];
+  };
+  const [sx, sy] = unit(x1, y1, cx, cy);
+  const [ex, ey] = unit(cx, cy, x2, y2);
+  const ax = x1 + pad * sx, ay = y1 + pad * sy;
+  const bx = x2 - pad * ex, by = y2 - pad * ey;
+  const h = 10, w = 4.5;
+  const head = `${bx},${by} ${bx - h * ex - w * ey},${by - h * ey + w * ex} ${bx - h * ex + w * ey},${by - h * ey - w * ex}`;
+  return `<g opacity="${opacity}">
+    <path d="M${ax},${ay} Q${cx},${cy} ${bx - (h - 1) * ex},${by - (h - 1) * ey}" fill="none"
+      stroke="${color}" stroke-width="${width}" stroke-dasharray="${dash}"/>
+    <polygon points="${head}" fill="${color}"/></g>`;
 }
