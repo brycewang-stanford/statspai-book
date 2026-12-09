@@ -1,0 +1,165 @@
+---
+lang: zh
+zh-source: "2bb2259"
+---
+
+# 第二部分　随机实验：基准 {.unnumbered}
+
+[English](../chapters/part-experiments.qmd) | **简体中文**
+
+在所有分配规则中，只有随机分配能让均值之差不借助任何额外假设就成为因果效应。这一部分完整地讲授实验：设计、推断、回归调整，以及实验出问题的各种方式。之后的每一章都要与它们作比较。
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, pnorm, BLUE, ORANGE, MUTED } from "../theme/widgets.js"
+```
+
+::: {.interactive}
+**动手试一试：同一批人，一次又一次地随机分配。** 每一步都为每个人重新抛一次硬币，让其中一半人接受处理，并把结果均值之差加入直方图。每个人的真实效应都是 5。按下 ▶ 播放，然后改变实验的规模。
+
+```{ojs}
+//| echo: false
+viewof pe_n = Inputs.radio([40, 160, 640], {value: 160, label: "实验人数"})
+viewof pe_k = scrubber(d3.range(1, 301), {label: "随机分配次数", delay: 50, initial: 59, play: "▶ 播放", pause: "❚❚ 暂停"})
+```
+
+```{ojs}
+//| echo: false
+pe_effect = 5
+pe_pop = {
+  const r = rng(2026);
+  return d3.range(640).map(() => r.normal(50, 10));
+}
+pe_assign = (n, k) => rng(n * 1000 + k).choose(n, n / 2)
+pe_draws = {
+  const out = {};
+  for (const n of [40, 160, 640]) {
+    out[n] = d3.range(1, 301).map(k => {
+      const d = pe_assign(n, k);
+      let s1 = 0, s0 = 0;
+      for (let i = 0; i < n; i++) { if (d[i]) s1 += pe_pop[i] + pe_effect; else s0 += pe_pop[i]; }
+      return (s1 - s0) / (n / 2);
+    });
+  }
+  return out;
+}
+pe_seen = pe_draws[pe_n].slice(0, pe_k)
+pe_now = {
+  const d = pe_assign(pe_n, pe_k);
+  return d3.range(pe_n).map(i => ({
+    arm: d[i] ? "处理组" : "对照组",
+    y: pe_pop[i] + (d[i] ? pe_effect : 0)
+  }));
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 150,
+  marginLeft: 60,
+  x: {domain: [15, 90], label: "最近一次随机分配中的结果"},
+  y: {domain: ["处理组", "对照组"], label: null},
+  color: {domain: ["处理组", "对照组"], range: [BLUE, ORANGE]},
+  marks: [
+    Plot.dot(pe_now, {x: "y", y: "arm", fill: "arm", r: 3, fillOpacity: 0.45}),
+    Plot.tickX(pe_now, Plot.groupY({x: "mean"}, {x: "y", y: "arm", stroke: "currentColor", strokeWidth: 3}))
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 240,
+  marginLeft: 60,
+  x: {domain: [-5, 15], label: "均值之差：处理组减对照组"},
+  y: {domain: [0, 90], label: "随机分配次数"},
+  marks: [
+    Plot.rectY(pe_seen, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-5, 15.01, 0.5), fill: BLUE, fillOpacity: 0.8})),
+    Plot.ruleX([pe_effect], {strokeWidth: 2}),
+    Plot.text([pe_effect], {x: d => d, frameAnchor: "top", dy: 2, dx: -6, textAnchor: "end", text: () => "真实效应"}),
+    Plot.ruleX([pe_seen[pe_seen.length - 1]], {stroke: ORANGE, strokeWidth: 2, strokeDasharray: "4 3"}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>真实效应</small><b>${pe_effect.toFixed(2)}</b></div>
+  <div><small>最近一次随机分配（虚线）</small><b>${pe_seen[pe_seen.length - 1].toFixed(2)}</b></div>
+  <div><small>${pe_k} 次随机分配的均值</small><b>${mean(pe_seen).toFixed(2)}</b></div>
+  <div><small>标准差</small><b>${pe_k > 1 ? sd(pe_seen).toFixed(2) : "–"}</b></div>
+</div>`
+```
+
+上方的图展示一次随机分配：按组画出每个人的结果，粗刻度标出各组的均值。没有哪一次随机分配恰好给出 5。无论样本量多大，直方图都以 5 为中心，这就是无偏的含义。人数增加到四倍，分布的离散程度减半。这一离散程度就是本部分各章根据一次实验算出的标准误。
+:::
+
+无偏不等于有信息量。规模太小的实验，其估计值虽以真值为中心，却噪声太大，无法与零区分开来；而这一点在任何人被随机分配之前就可以算出来。
+
+::: {.interactive}
+**动手试一试：实验需要多大规模？** 结果变量的标准差为 10。设定真实效应和每组人数。灰色曲线是效应为零时估计值的分布，蓝色曲线是给定真实效应时估计值的分布。
+
+```{ojs}
+//| echo: false
+viewof pw_effect = Inputs.range([0, 6], {value: 3, step: 0.1, label: "真实效应"})
+viewof pw_n = Inputs.range([20, 1000], {value: 100, step: 10, label: "每组人数"})
+```
+
+```{ojs}
+//| echo: false
+pw_se = 10 * Math.sqrt(2 / pw_n)
+pw_crit = 1.96 * pw_se
+pw_power = 1 - pnorm((pw_crit - pw_effect) / pw_se) + pnorm((-pw_crit - pw_effect) / pw_se)
+pw_grid = d3.range(-8, 12.001, 0.04).map(x => ({
+  x,
+  h0: Math.exp(-((x / pw_se) ** 2) / 2),
+  h1: Math.exp(-(((x - pw_effect) / pw_se) ** 2) / 2)
+}))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 260,
+  marginLeft: 20,
+  marginTop: 26,
+  x: {domain: [-8, 12], label: "估计效应"},
+  y: {axis: null, domain: [0, 1.18]},
+  marks: [
+    Plot.areaY(pw_grid.filter(g => g.x >= pw_crit), {x: "x", y: "h1", fill: BLUE, fillOpacity: 0.35}),
+    Plot.areaY(pw_grid.filter(g => g.x <= -pw_crit), {x: "x", y: "h1", fill: BLUE, fillOpacity: 0.35}),
+    Plot.line(pw_grid, {x: "x", y: "h0", stroke: MUTED, strokeWidth: 2}),
+    Plot.line(pw_grid, {x: "x", y: "h1", stroke: BLUE, strokeWidth: 2}),
+    Plot.ruleX([-pw_crit, pw_crit], {strokeDasharray: "4 3"}),
+    Plot.text([0], {x: d => d, y: 1.08, fill: MUTED, text: () => "假如效应为零"}),
+    Plot.text([pw_effect], {x: d => d, y: 1.08, dy: pw_effect < 2.5 * pw_se ? -13 : 0, fill: BLUE, text: () => "给定真实效应"}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>估计值的标准误</small><b>${pw_se.toFixed(2)}</b></div>
+  <div><small>统计功效：结果显著的概率（阴影）</small><b>${(100 * pw_power).toFixed(0)}%</b></div>
+  <div><small>有 80% 把握检测到的最小效应</small><b>${(2.8 * pw_se).toFixed(2)}</b></div>
+  <div><small>实验总人数</small><b>${2 * pw_n}</b></div>
+</div>`
+```
+
+估计值落在两条虚线之外时，结果才算显著；效应为零时，这种情况发生的概率是 5%。统计功效是蓝色曲线落在虚线之外的那部分面积。每组 100 人、真实效应为 3 时，功效略高于一半，所以对一个确实有效的处理做这种规模的实验，漏掉效应的次数和发现效应的次数差不多。要把最小可检测效应减半，需要四倍的人数。[第 7 章](07-cluster-block-power.qmd)为以整个村庄为单位做随机分配的试验做这一计算，在那里村庄的数量比人数更重要。
+:::
+
+**本部分内容**
+
+- [第 4 章](04-potential-outcomes.qmd)：定义潜在结果、由潜在结果构造的各种平均效应，以及分配机制。
+- [第 5 章](05-randomized-experiments.qmd)：手工分析一项完全随机实验：均值之差、内曼（Neyman）方差和费希尔（Fisher）随机化检验。
+- [第 6 章](06-regression-in-experiments.qmd)：说明在实验中做协变量调整会改变什么、不会改变什么。
+- [第 7 章](07-cluster-block-power.qmd)：讲解区组、配对和整群设计，并计算一项试验需要多大规模。
+- [第 8 章](08-broken-experiments.qmd)：处理不依从、样本流失和干扰问题。
+- [第 9 章](09-online-experiments.qmd)：把同样的思想用于大规模 A/B 测试。

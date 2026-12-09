@@ -1,0 +1,1410 @@
+---
+lang: zh
+zh-source: "2bb2259"
+---
+
+# 第 6 章　实验中的回归 {#sec-zh-regression-in-experiments .unnumbered}
+
+[English](../chapters/06-regression-in-experiments.qmd) | **简体中文**
+
+[第 5 章](05-randomized-experiments.qmd)用均值之差分析了一项实验。而大多数已发表的实验报告的是回归：等号右边放处理变量和一串协变量。本章要问：这个回归估计的是什么，什么时候有帮助，什么时候有害。
+
+简短的回答分三部分。只把结果对处理做回归，得到的就是均值之差。加入在处理之前测量的协变量，不会改变估计的对象；它可以让估计更精确，而调整的形式很重要。加入任何在处理之后测量的变量，都会改变估计的对象，通常变成一个没有人想问的东西。
+
+```{python}
+#| label: setup
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN = "#2a9d6f"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, pnorm, qnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 问题：对协变量做调整，改变的是答案，还是只改变精度？
+
+回到[第 1 章](01-causal-questions.qmd)的职业培训课程。一千名工人参加一项实验。对每个人，我们知道他前一年的收入 `prior`。结果是之后一年的收入，两者的单位都是千美元。前一年收入能很好地预测之后的收入，所以即使没有课程，两个随机分出的工人组的平均收入也会因偶然而不同。这种偶然差异就是均值之差中的噪声。如果能去掉之后收入中由前一年收入解释的那部分，剩下的噪声就会更少。
+
+我们构造两个总体。在第一个总体中，课程使每个人的收入提高大致相同的数额。第二个总体是有意设计的极端情形：课程使低收入者的收入大幅提高，却使高收入者的收入下降。我们为每名工人生成两个潜在结果，因此每个总体中真实的平均效应都是已知的。
+
+```{python}
+#| label: populations
+rng = np.random.default_rng(2026)
+
+
+def make_population(n, slope_treated):
+    """潜在收入；slope_treated = 0.9 时效应恒定。"""
+    prior = rng.gamma(4, 3.5, n)
+    y0 = 6 + 0.9 * prior + rng.normal(0, 3, n)
+    y1 = y0 + 2 + (slope_treated - 0.9) * (prior - 14) + rng.normal(0, 1, n)
+    return prior, y0, y1
+
+
+constant = make_population(1000, slope_treated=0.9)
+varying = make_population(1000, slope_treated=-0.6)
+
+for name, (prior, y0, y1) in {"恒定效应": constant,
+                              "变化效应": varying}.items():
+    low = prior < np.median(prior)
+    print(f"{name}：平均效应 {np.mean(y1 - y0):.2f}，"
+          f"低收入者 {np.mean((y1 - y0)[low]):.2f}，"
+          f"高收入者 {np.mean((y1 - y0)[~low]):.2f}")
+```
+
+在第一个总体中，课程对低收入者和高收入者都值约 2.0 千美元。在第二个总体中，平均效应为 1.8，它由两部分组成：前一年收入低于中位数的工人增加 10.0，高于中位数的工人减少 6.4。
+
+### 一个小例子：八名工人
+
+在看一千人之前，先看八名工人，他们的数字可以手工核对。他们前一年的收入从 4 到 18 不等。没有课程时，每个人的收入会比前一年多约 6，上下浮动 1。课程使每个人的收入恰好增加 2。
+
+```{python}
+#| label: eight-workers
+w8 = pd.DataFrame({"prior": [4, 6, 8, 10, 12, 14, 16, 18]},
+                  index=pd.Index(range(1, 9), name="worker"))
+w8["without course"] = w8["prior"] + 6 + np.array([1, -1, -1, 1, 1, -1, -1, 1])
+w8["with course"] = w8["without course"] + 2
+w8.T
+```
+
+八人中有四人参加课程。假设抽签选中了 5 到 8 号工人，也就是前一年收入最高的四个人。处理组的收入为 21、21、23 和 27，均值为 23。对照组的收入为 11、11、13 和 17，均值为 13。均值之差为 10，是真实效应 2 的五倍。
+
+随机分配本身并没有出错。这次抽签与其他任何一次抽签的可能性相同。处理组前一年平均收入 15，对照组 7，相差 8；而前一年每多一千的收入，大约对应下一年多一千。所以在 10 的差距中，约有 $1 \times 8 = 8$ 在课程开始之前就已存在。减去它，剩下的就是 2。
+
+这个减法就是协变量调整。我们把两组之间前一年平均收入的差距称为**不平衡**（imbalance）。调整后的估计值等于均值之差，减去不平衡乘以之后收入对前一年收入的斜率。把收入对课程和前一年收入做回归，做的是同一件事，只是斜率从数据中估计。
+
+从八名工人中选出四人，共有 70 种选法。我们对每一种都计算这两个估计值。
+
+```{python}
+#| label: eight-assignments
+from itertools import combinations
+
+w8_x = w8["prior"].to_numpy(float)
+w8_y0 = w8["without course"].to_numpy(float)
+w8_y1 = w8["with course"].to_numpy(float)
+
+w8_rows = []
+for treated in combinations(range(8), 4):
+    w8_a = np.zeros(8)
+    w8_a[list(treated)] = 1
+    w8_y = np.where(w8_a == 1, w8_y1, w8_y0)
+    diff = w8_y[w8_a == 1].mean() - w8_y[w8_a == 0].mean()
+    imbalance = w8_x[w8_a == 1].mean() - w8_x[w8_a == 0].mean()
+    coef = np.linalg.lstsq(np.column_stack([np.ones(8), w8_a, w8_x]), w8_y,
+                           rcond=None)[0]
+    w8_rows.append({"treated": "".join(str(i + 1) for i in treated),
+                    "imbalance": imbalance, "difference in means": diff,
+                    "slope": coef[2], "adjusted": coef[1]})
+w8_all = pd.DataFrame(w8_rows).set_index("treated")
+
+print(w8_all.loc[["5678", "1368", "1234"]].round(2))
+print()
+print(w8_all[["difference in means", "adjusted"]].agg(["mean", "std", "min", "max"])
+      .round(2))
+```
+
+第一行就是刚才描述的那次抽签。第二行是一次平衡的抽签，即 1、3、6、8 号工人，此时均值之差已经是 2。第三行是第一行的镜像，处理组是收入最低的四个人：均值之差为 $-6$，仿佛课程有害。
+
+在全部 70 次抽签上，两个估计量的平均值都恰好是 2，都没有偏差。它们的区别在于离散程度。均值之差的范围是 $-6$ 到 10；调整后估计值的范围是 0 到 4，标准差只有前者的四分之一。@fig-zh-eight-workers 把这 70 次抽签画在各自的不平衡上。
+
+```{python}
+#| label: fig-zh-eight-workers
+#| fig-cap: "从八名工人中选四人接受处理的全部 70 种方式。均值之差随前一年收入的偶然不平衡一比一地变动，调整后的估计值则不会。"
+#| fig-alt: "70 种分配的散点图。横轴为处理组前一年平均收入减去对照组的值，从负 8 到 8。灰点是均值之差，沿一条直线从负 6 升到 10。橙点是调整后的估计值，位于 0 到 4 之间的一条水平带中，围绕真实效应 2。"
+#| fig-height: 3.6
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.axhline(2, color=INK, lw=0.8, ls="--")
+ax.scatter(w8_all["imbalance"], w8_all["difference in means"], s=34,
+           color=MUTED, alpha=0.45, linewidth=0)
+ax.scatter(w8_all["imbalance"], w8_all["adjusted"], s=34, color=ORANGE,
+           alpha=0.55, linewidth=0)
+ax.text(8.3, 10, "均值之差", color=MUTED, va="center", fontsize=9)
+ax.text(8.3, 3.2, "调整后", color=ORANGE, va="center", fontsize=9)
+ax.text(8.3, 1.4, "真实效应 2", color=INK, va="center", fontsize=9)
+ax.set_xlim(-9, 11.5)
+ax.set_xticks(range(-8, 9, 4))
+ax.set_xlabel("不平衡：前一年平均收入，处理组减对照组")
+ax.set_ylabel("估计值")
+fig.tight_layout()
+plt.show()
+```
+
+灰点落在一条斜率为 1 的直线上。均值之差的误差几乎全部来自不平衡。橙点是平的：减去不平衡之后，剩下的是每名工人收入中那上下 1 的浮动，任何协变量都预测不了它。本章其余部分讲的就是一千名工人版本的这幅图，外加一个复杂之处。八名工人、一条直线，斜率很容易估对；面对真实数据，调整的形式就很重要了。
+
+## 设计：是随机分配为回归提供依据，而不是反过来
+
+介绍回归时，通常把它当作一个模型：结果是回归元的线性函数，再加上一个具有某些性质的误差项。如果模型是错的，教科书就不提供任何保证。收入与任何变量都不是线性关系，所以这会是一个糟糕的基础。
+
+在实验中，回归不需要这样的模型。因为处理是随机分配的，无论收入与协变量之间是什么关系，下面三条事实都成立。
+
+1. **只有处理。** 把 $Y$ 对 $A$ 做回归，$A$ 的系数恰好等于 $\bar Y_1 - \bar Y_0$，它的 HC2 标准误恰好等于内曼（Neyman）标准误。我们在[第 5 章](05-randomized-experiments.qmd)验证过这两点。
+2. **处理加协变量。** 按照设计，处理与每一个处理前协变量都独立。因此在大样本中，无论是否加入协变量，$A$ 的系数估计的都是同一个平均效应。协变量自身的系数不必有任何含义，回归也不必拟合得好。
+3. **精度。** 调整后估计值的方差，取决于协变量能预测多少结果，也取决于调整的形式。
+
+### 处理的系数为什么不动
+
+八名工人的例子展示了带一个协变量的回归计算的是什么。对一个协变量而言，这是一个恒等式，在任何数据集中都成立：
+
+$$
+\hat\tau_{\text{adjusted}}
+= (\bar Y_1 - \bar Y_0) - \hat\beta\,(\bar X_1 - \bar X_0) .
+$$
+
+用文字表述：调整后的估计值等于结果的均值之差，减去协变量的斜率乘以协变量的均值之差。$\hat\beta$ 是同一个回归中 $X$ 的系数。
+
+第二条事实来自最后一个因子。$X$ 在抽签之前就已确定，而抽签不理会它，所以处理组是实验中 $X$ 值的一个随机样本，对照组也是。$\bar X_1 - \bar X_0$ 在有些抽签中为正，在另一些中为负，平均为零。因此无论 $\hat\beta$ 是多少，修正项的平均值都接近零。这个斜率可以来自一条对收入拟合得很差的直线，甚至可以是错的斜率；调整后的估计值仍然以与均值之差相同的平均效应为中心。这就是随机分配带来的东西：回归只被当作算术来用，它的模型并不需要。
+
+没有随机分配时，这个论证在第二句就停住了。如果工人自己选择是否参加课程，$\bar X_1 - \bar X_0$ 的平均值就不为零，修正项也不再是噪声，斜率对不对开始变得重要。本章最后一节会回到这一点。
+
+### 精度从哪里来
+
+均值之差是相对于每组内部结果的离散程度来比较的。当效应恒定、两组分别有 $n_1$ 和 $n_0$ 名工人时，它的方差近似为
+
+$$
+\operatorname{Var}(\bar Y_1 - \bar Y_0) \approx S^2 \left( \frac{1}{n_1} + \frac{1}{n_0} \right),
+$$
+
+其中 $S^2$ 是同一组内工人收入的方差。工人之间收入不同，主要是因为他们前一年的收入就不同。$S^2$ 的这一部分是事先已知的，与课程毫无关系。调整用“收入减去由前一年收入预测的部分”替换每名工人的收入，再在剩下的部分上比较两组。
+
+```{python}
+#| label: fig-zh-residual-spread
+#| fig-cap: "对恒定效应总体做的一次随机分配，每组 500 名工人。左：之后的收入。右：同样的收入减去由前一年收入预测的部分。两个面板中两组均值的差距大致相同；但衬托这个差距的离散程度不同。"
+#| fig-alt: "两个面板，按组别（不参加课程、参加课程）画出加了抖动的点，纵轴刻度相同。左面板中两组的收入都约从 5 到 60。右面板中调整后的收入落在窄得多的带中。水平短线标出各组均值，两个面板中两组均值都相差约两千美元。"
+#| fig-height: 3.8
+rng_spread = np.random.default_rng(61)
+c_prior, c_y0, c_y1 = constant
+c_a = np.zeros(len(c_prior), int)
+c_a[rng_spread.choice(len(c_prior), 500, replace=False)] = 1
+c_y = np.where(c_a == 1, c_y1, c_y0)
+c_x = c_prior - c_prior.mean()
+c_beta = np.linalg.lstsq(np.column_stack([np.ones(len(c_x)), c_a, c_x]), c_y,
+                         rcond=None)[0]
+c_resid = c_y - c_beta[2] * c_x
+
+fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.8), sharey=True)
+jitter = rng_spread.uniform(-0.28, 0.28, len(c_y))
+spread_rows = {}
+for ax, values, title in zip(
+        axes, [c_y, c_resid],
+        ["之后的收入", "之后的收入减去\n由前一年收入预测的部分"]):
+    for arm, colour in ((0, BLUE), (1, ORANGE)):
+        v = values[c_a == arm]
+        ax.scatter(arm + jitter[c_a == arm], v, s=5, color=colour, alpha=0.3,
+                   linewidth=0)
+        ax.plot([arm - 0.36, arm + 0.36], [v.mean()] * 2, color=INK, lw=1.6)
+        ax.text(arm, 62, f"标准差 {v.std(ddof=1):.1f}", ha="center", color=colour,
+                fontsize=9)
+    spread_rows["调整后" if values is c_resid else "之后的收入"] = [
+        values[c_a == 1].mean() - values[c_a == 0].mean(),
+        values[c_a == 0].std(ddof=1), values[c_a == 1].std(ddof=1)]
+    ax.set_xticks([0, 1])
+    ax.set_xticklabels(["不参加课程", "参加课程"])
+    ax.set_xlim(-0.6, 1.6)
+    ax.set_ylim(0, 66)
+    ax.set_title(title, loc="left", color=INK, fontsize=10)
+axes[0].set_ylabel("千美元")
+fig.tight_layout()
+plt.show()
+
+pd.DataFrame(spread_rows, index=["两组均值之差", "标准差，不参加课程",
+                                 "标准差，参加课程"]).T.round(2)
+```
+
+@fig-zh-residual-spread 展示了一次抽签。黑色短线是两组的均值。在左面板中，它们相隔的距离是均值之差，各自位于一团标准差约为 7 的点云中。在右面板中，它们相隔的距离是调整后的估计值，点云的标准差约为 3。两个面板中处理效应的大小相同，但它周围的噪声减少了一半以上。
+
+协变量所解释的 $S^2$ 的比例，就是在组内把结果对协变量回归得到的 $R^2$。剩下的是其中的 $1 - R^2$，因此在效应恒定时
+
+$$
+\operatorname{Var}(\hat\tau_{\text{adjusted}}) \approx (1 - R^2)\,
+\operatorname{Var}(\bar Y_1 - \bar Y_0) .
+$$
+
+方差按协变量所能预测的那部分结果的比例下降。一个 $R^2 = 0.75$ 的协变量能把标准误减半，相当于把样本扩大到四倍。一个 $R^2 = 0.05$ 的协变量只能把标准误降低不到 3%。
+
+::: {.callout-note title="直观理解"}
+要知道某种节食方法是否有效，我们可以在结束时给两组人称体重，然后比较。人与人之间的体重相差几十千克，而节食只能让体重变化两三千克。或者，我们也可以在开始时给每个人称一次体重，再比较各组变化了多少。第二种比较的参照是体重*变化*的差异，它要小得多。协变量调整就是第二种比较，只不过初始值的斜率是估计出来的，而不是设为一。
+:::
+
+::: {.interactive}
+**动手试试：一个协变量值多少。** 滑块设定协变量的 $R^2$。观察两个方差之比与 $1 - R^2$ 的对照。
+
+图中把 200 名工人随机分配 2,000 次，每组 100 人。收入的标准差为 7，课程使每个人的收入增加 2。灰色是 2,000 次抽签中的均值之差；蓝色是对协变量做调整后的估计值。
+
+```{ojs}
+//| echo: false
+viewof r2_R2 = Inputs.range([0, 0.95], {value: 0.8, step: 0.05, label: "协变量的 R²"})
+```
+
+```{ojs}
+//| echo: false
+r2_sim = {
+  const g = rng(606), n = 200, reps = 2000, sdY = 7, effect = 2;
+  let x = Array.from({length: n}, () => g.normal());
+  let e = Array.from({length: n}, () => g.normal());
+  const mx = mean(x), sx = sd(x);
+  x = x.map(v => (v - mx) / sx);
+  const me = mean(e);
+  const bex = d3.sum(e, (v, i) => (v - me) * x[i]) / d3.sum(x, v => v * v);
+  e = e.map((v, i) => v - me - bex * x[i]);
+  const se = sd(e);
+  e = e.map(v => v / se);
+  const y0 = x.map((v, i) => 20 + sdY * (Math.sqrt(r2_R2) * v + Math.sqrt(1 - r2_R2) * e[i]));
+  const raw = [], adj = [];
+  for (let r = 0; r < reps; r++) {
+    const a = g.choose(n, n / 2);
+    const s = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]];
+    for (let i = 0; i < n; i++) {
+      const y = y0[i] + effect * a[i], t = s[a[i]];
+      t[0] += 1; t[1] += x[i]; t[2] += y; t[3] += x[i] * y; t[4] += x[i] * x[i];
+    }
+    let sxy = 0, sxx = 0;
+    for (const t of s) {
+      sxy += t[3] - t[1] * t[2] / t[0];
+      sxx += t[4] - t[1] * t[1] / t[0];
+    }
+    const d = s[1][2] / s[1][0] - s[0][2] / s[0][0];
+    const dx = s[1][1] / s[1][0] - s[0][1] / s[0][0];
+    raw.push(d);
+    adj.push(d - (sxy / sxx) * dx);
+  }
+  return {raw, adj, seRaw: sd(raw), seAdj: sd(adj)};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290, marginLeft: 50,
+  x: {domain: [-1.5, 5.5], label: "效应的估计值（千美元）"},
+  y: {domain: [0, 400], label: "随机分配次数"},
+  marks: [
+    Plot.rectY(r2_sim.raw, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-1.5, 5.51, 0.1), fill: MUTED, fillOpacity: 0.6})),
+    Plot.rectY(r2_sim.adj, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-1.5, 5.51, 0.1), fill: BLUE, fillOpacity: 0.6})),
+    Plot.ruleX([2], {strokeDasharray: "4,3"}),
+    Plot.ruleY([0]),
+    Plot.text([{x: -1.4, y: 380, t: "均值之差"}], {x: "x", y: "y", text: "t", fill: MUTED, textAnchor: "start", fontWeight: "bold"}),
+    Plot.text([{x: -1.4, y: 350, t: "对协变量调整后"}], {x: "x", y: "y", text: "t", fill: BLUE, textAnchor: "start", fontWeight: "bold"}),
+    Plot.text([{x: 2.08, y: 390, t: "真实效应"}], {x: "x", y: "y", text: "t", textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>标准误，均值之差</small><b>${r2_sim.seRaw.toFixed(3)}</b></div>
+<div><small>标准误，调整后</small><b>${r2_sim.seAdj.toFixed(3)}</b></div>
+<div><small>方差之比</small><b>${((r2_sim.seAdj / r2_sim.seRaw) ** 2).toFixed(3)}</b></div>
+<div><small>1 − R²</small><b>${(1 - r2_R2).toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+在每一种设定下，两个直方图都以真实效应为中心，变化的只有蓝色直方图的宽度。$R^2 = 0$ 时两者重合，调整后的估计值还要稍差一点，因为它花了一个自由度去估计一个等于零的斜率。
+
+### 调整的形式
+
+第三点需要小心。Freedman（2008）证明，当两组规模不同、效应又随 $X$ 变化时，通常的回归（$Y$ 对 $A$ 和 $X$）可能比均值之差*更不*精确，而且它的常规标准误可能是错的。Lin（2013）证明，只需一处改动就能消除这两个问题：把协变量在其均值处中心化，并让它们与处理交互，
+
+$$
+Y_i = \alpha + \tau A_i + \beta'(X_i - \bar X) + \gamma' A_i (X_i - \bar X) + e_i ,
+$$
+
+并使用稳健标准误。这样，在大样本中，无论真实情况如何，系数 $\tau$ 都至少与均值之差一样精确。
+
+用文字表述：收入是前一年收入的一条直线，每组有自己的截距和自己的斜率。$\beta$ 是对照组中的斜率，$\beta + \gamma$ 是处理组中的斜率，$\tau$ 是两条直线在 $X$ 等于其均值处的垂直距离。加法回归就是把这个回归中的 $\gamma$ 设为零，于是两条直线被迫平行。
+
+每个部分都有它的作用。交互项让每组的调整使用该组自己的斜率，这正是消除 Freedman 所说的精度损失的关键。中心化使 $\tau$ 成为平均工人处的差距，而不是 $X = 0$ 的工人处的差距；下一节会说明，平均处的差距就是差距的平均。无论两条直线能否很好地描述收入，稳健标准误都有效。
+
+所以逻辑是从设计推到回归。随机分配使回归成为计算平均效应的一种有效方式，而回归并不能让一个比较变成因果比较。
+
+## 手工计算：作为均值之差的 OLS，以及交互（Lin）调整
+
+### 对处理虚拟变量做 OLS
+
+再看那八名工人，这次让 2、5、7、8 号工人接受处理。把收入对取值为 0 或 1 的处理指示变量作图，并用最小二乘拟合一条直线。
+
+```{python}
+#| label: fig-zh-dummy-line
+#| fig-cap: "八名工人，其中四人接受处理。穿过 0 处一团点和 1 处一团点的最小二乘直线经过两个组均值，所以它的斜率就是均值之差。"
+#| fig-alt: "纵轴为收入，横轴为取值 0 和 1 的处理指示变量。四个蓝点位于 0 的上方，均值为 15；四个橙点位于 1 的上方，均值为 21。一条直线连接两个均值，截距为 15，斜率为 6。"
+#| fig-height: 3.4
+d8_a = np.isin(np.arange(1, 9), [2, 5, 7, 8]).astype(int)
+d8_y = np.where(d8_a == 1, w8_y1, w8_y0)
+d8_slope, d8_intercept = np.polyfit(d8_a, d8_y, 1)
+d8_m0, d8_m1 = d8_y[d8_a == 0].mean(), d8_y[d8_a == 1].mean()
+
+fig, ax = plt.subplots(figsize=(7, 3.4))
+for arm, colour in ((0, BLUE), (1, ORANGE)):
+    ax.scatter(np.full(4, arm), d8_y[d8_a == arm], s=28, color=colour, alpha=0.7)
+ax.plot([-0.15, 1.15], [d8_intercept - 0.15 * d8_slope,
+                        d8_intercept + 1.15 * d8_slope], color=INK, lw=1.4)
+ax.scatter([0, 1], [d8_m0, d8_m1], s=150, facecolor="none", edgecolor=INK,
+           linewidth=1.3, zorder=3)
+ax.plot([0, 1, 1], [d8_m0, d8_m0, d8_m1], color=MUTED, lw=0.9, ls=":")
+ax.text(-0.06, d8_m0 + 0.2, f"均值 {d8_m0:.0f}", ha="right", color=BLUE, fontsize=9)
+ax.text(1.06, d8_m1 - 1.0, f"均值 {d8_m1:.0f}", ha="left", color=ORANGE, fontsize=9)
+ax.text(1.03, (d8_m0 + d8_m1) / 2 - 0.6, f"斜率 {d8_slope:.0f}", color=INK,
+        fontsize=9)
+ax.set_xticks([0, 1])
+ax.set_xticklabels(["0：不参加课程", "1：参加课程"])
+ax.set_xlim(-0.5, 1.5)
+ax.set_xlabel("处理指示变量 A")
+ax.set_ylabel("之后的收入")
+fig.tight_layout()
+plt.show()
+print(f"截距 {d8_intercept:.2f}，斜率 {d8_slope:.2f}；"
+      f"组均值 {d8_m0:.2f} 和 {d8_m1:.2f}")
+```
+
+在 @fig-zh-dummy-line 中，直线穿过两个空心圆，也就是两个组均值。它必然如此。回归选择截距 $\alpha$ 和斜率 $\tau$，使垂直距离的平方和尽可能小：
+
+$$
+\sum_{i:\,A_i = 0} (Y_i - \alpha)^2 \;+\; \sum_{i:\,A_i = 1} \bigl(Y_i - (\alpha + \tau)\bigr)^2 .
+$$
+
+第一个求和只涉及对照组和一个数 $\alpha$。在平方距离意义上最接近一组数值的那个数，是它们的均值，所以 $\hat\alpha = \bar Y_0$。第二个求和只涉及处理组和 $\alpha + \tau$ 这个数，所以 $\hat\alpha + \hat\tau = \bar Y_1$。两个条件可以同时满足，于是
+
+$$
+\hat\tau = \bar Y_1 - \bar Y_0 .
+$$
+
+一条直线有两个自由的数，而这里正好有两个组，所以直线能恰好穿过两个均值。这里没有假定任何线性关系，因为在 0 和 1 之间没有数据，直线无从出错。在这个例子中，对照组平均为 15，处理组为 21，斜率为 6。有一名处理组工人的收入恰好是 21，落在圆圈里面。
+
+### 一次抽签
+
+我们从变化效应总体的 1,000 名工人中，把 200 人分配到课程组，然后计算三个估计值。
+
+```{python}
+#| label: one-draw
+prior, y0, y1 = varying
+n, n1 = len(prior), 200
+a = np.zeros(n, int)
+a[rng.choice(n, n1, replace=False)] = 1
+exp = pd.DataFrame({"earnings": np.where(a == 1, y1, y0),
+                    "course": a, "prior": prior})
+exp["prior_c"] = exp["prior"] - exp["prior"].mean()
+
+unadjusted = sp.regress("earnings ~ course", exp, robust="hc2")
+additive = sp.regress("earnings ~ course + prior", exp, robust="hc2")
+interacted = sp.regress("earnings ~ course + prior_c + course:prior_c", exp,
+                        robust="hc2")
+
+one_draw = pd.DataFrame(
+    {"estimate": [m.params["course"] for m in (unadjusted, additive, interacted)],
+     "HC2 se": [m.std_errors["course"] for m in (unadjusted, additive, interacted)]},
+    index=["均值之差", "加法调整", "交互调整（Lin）"])
+print(f"真实平均效应：{np.mean(y1 - y0):.3f}")
+one_draw.round(3)
+```
+
+第一行是对一个虚拟变量的回归，所以它应当等于均值之差，并带有内曼标准误。第二行应当满足上一节的恒等式。我们手工核对这两点。
+
+```{python}
+#| label: one-draw-check
+od_t = exp[exp.course == 1]
+od_c = exp[exp.course == 0]
+od_diff = od_t["earnings"].mean() - od_c["earnings"].mean()
+od_neyman = np.sqrt(od_t["earnings"].var() / len(od_t)
+                    + od_c["earnings"].var() / len(od_c))
+od_imbalance = od_t["prior"].mean() - od_c["prior"].mean()
+od_slope = additive.params["prior"]
+
+print(f"均值之差                {od_diff:.6f}   "
+      f"对 course 的回归 {unadjusted.params['course']:.6f}")
+print(f"内曼标准误              {od_neyman:.6f}   "
+      f"HC2              {unadjusted.std_errors['course']:.6f}")
+print(f"前一年收入的不平衡 {od_imbalance:.3f}，"
+      f"共同斜率 {od_slope:.3f}")
+print(f"均值之差 - 斜率 x 不平衡 = {od_diff - od_slope * od_imbalance:.6f}   "
+      f"加法回归的系数 {additive.params['course']:.6f}")
+```
+
+对虚拟变量的回归与均值之差一直到最后一位都相同，HC2 与内曼公式也是如此。在这次抽签中，处理组前一年的收入比对照组少 0.32 千美元。加法回归给前一年收入的斜率是 0.64，所以它在均值之差上加了 $0.64 \times 0.32 = 0.21$，报告 2.05。交互回归报告 1.74。真实效应是 1.81，三个估计值分别是 1.84、2.05 和 1.74，仅凭一次抽签无法给它们排序。它们的标准误 0.44、0.63 和 0.26 暗示了一种排序，下面的模拟证实了它。
+
+### HC2 衡量的是什么
+
+标准误是对估计值在反复随机分配下的标准差的估计。均值之差的内曼公式是
+
+$$
+\widehat{\operatorname{se}} = \sqrt{\frac{s_1^2}{n_1} + \frac{s_0^2}{n_0}} ,
+$$
+
+其中 $s_1^2$ 和 $s_0^2$ 是两组结果各自的样本方差。它允许两组有不同的离散程度。经典回归标准误则不允许：它把所有残差合并成一个方差，再用到两组上。当两组的离散程度和规模都不同时，这个合并的数字由较大的那组主导，对较小的那组就是错的。
+
+稳健标准误不做合并，它使用每个单位自己的残差平方。HC2 把每个残差平方除以一减去该单位的**杠杆值**（leverage）。杠杆值是一个介于 0 和 1 之间的数，衡量该单位把拟合直线拉向自己的程度。在对一个虚拟变量的回归中，一个单位的杠杆值等于一除以它所在组的规模，HC2 公式恰好化为内曼公式：除以 $1 - 1/n_a$，把一组的平均残差平方变成它的样本方差 $s_a^2$，分母为 $n_a - 1$。HC1 是 Stata 中 `robust` 背后的默认选择，它改为把所有项乘以 $n/(n-k)$，其中 $k$ 是系数个数。在大样本中它与 HC2 很接近，但并不相同。
+
+回归中有协变量时，HC2 把同样的思路用于拟合直线的残差。这些残差比相对于组均值的离差小，标准误正是由此得知调整带来了多少精度。
+
+### 每组一条直线
+
+交互回归还有另一种解读，这在本书后面会很重要。在处理组中把收入对前一年收入做一个回归，在对照组中再做一个。用第一个回归预测每名工人参加课程时的收入，用第二个回归预测每名工人不参加课程时的收入。然后在全部 1,000 名工人上对两者之差求平均。
+
+```{python}
+#| label: imputation
+fit1 = np.polyfit(exp.loc[exp.course == 1, "prior"],
+                  exp.loc[exp.course == 1, "earnings"], 1)
+fit0 = np.polyfit(exp.loc[exp.course == 0, "prior"],
+                  exp.loc[exp.course == 0, "earnings"], 1)
+imputed = np.polyval(fit1, exp["prior"]) - np.polyval(fit0, exp["prior"])
+print(f"预测差异的平均值：          {imputed.mean():.6f}")
+print(f"交互回归中 course 的系数：  {interacted.params['course']:.6f}")
+```
+
+两个数相同。Lin 的回归是对每个人的两个潜在结果都做预测，再在实验参与者上求平均。流行病学把这称为标准化（standardization），或参数 g 公式（parametric g-formula）；[第 14 章](../chapters/14-outcome-regression.qmd)把它用于观察数据。@fig-zh-lines 画出了两条拟合直线。
+
+```{python}
+#| label: fig-zh-lines
+#| fig-cap: "对变化效应总体做的一次实验。交互调整在每组中拟合一条直线；加法调整则迫使两条直线平行。"
+#| fig-height: 3.6
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.6), sharey=True)
+grid = np.linspace(exp["prior"].min(), exp["prior"].max(), 50)
+b = additive.params
+
+for ax, title in zip(axes, ["加法调整：平行直线",
+                            "交互调整：每组一条直线"]):
+    ax.scatter(exp.loc[exp.course == 0, "prior"],
+               exp.loc[exp.course == 0, "earnings"], s=6, color=BLUE, alpha=0.25)
+    ax.scatter(exp.loc[exp.course == 1, "prior"],
+               exp.loc[exp.course == 1, "earnings"], s=6, color=ORANGE, alpha=0.45)
+    ax.set_title(title, loc="left", color=INK, fontsize=10)
+    ax.set_xlabel("前一年收入（千美元）")
+
+axes[0].plot(grid, b["Intercept"] + b["prior"] * grid, color=BLUE, lw=2)
+axes[0].plot(grid, b["Intercept"] + b["course"] + b["prior"] * grid,
+             color=ORANGE, lw=2)
+axes[1].plot(grid, np.polyval(fit0, grid), color=BLUE, lw=2)
+axes[1].plot(grid, np.polyval(fit1, grid), color=ORANGE, lw=2)
+axes[1].text(grid[-1], np.polyval(fit0, grid[-1]) + 1.5, "不参加课程",
+             color=BLUE, ha="right", fontsize=9)
+axes[1].text(grid[-1], np.polyval(fit1, grid[-1]) + 2.5, "参加课程",
+             color=ORANGE, ha="right", fontsize=9)
+axes[0].set_ylabel("之后的收入（千美元）")
+fig.tight_layout()
+plt.show()
+```
+
+在左面板中，数据显示橙色点云向下倾斜、蓝色点云向上倾斜，而回归不被允许听从数据。在右面板中，每组有自己的直线。两条直线之间的垂直距离，就是课程对具有该前一年收入的工人的预测效应。它在左侧是很大的正值，在右侧是负值。
+
+### 协变量为什么要中心化
+
+两条直线不平行时，“两条直线之间的差距”就不是一个数。交互回归中课程的系数，是协变量等于零那一点处的差距。那一点在哪里，取决于协变量如何编码。
+
+```{python}
+#| label: fig-zh-centring
+#| fig-cap: "@fig-zh-lines 中的两条拟合直线，延长到零。课程的系数是协变量等于零处两条直线之间的差距：如果协变量保持原样，这一点对应的前一年收入没有任何人；如果协变量经过中心化，这一点就是平均工人的前一年收入。"
+#| fig-alt: "两条直线，横轴为前一年收入，从 0 到 45。蓝色的不参加课程直线上升，橙色的参加课程直线下降，两者在 15 附近相交。前一年收入为零处的一条长竖线段标出约 23 的差距。前一年收入均值（约 14）处的一条短竖线段标出约 1.7 的差距。底部的小刻度显示 1,000 名工人的位置，没有人位于零处。"
+#| fig-height: 3.6
+cen_grid = np.linspace(0, exp["prior"].max(), 50)
+cen_mean = exp["prior"].mean()
+
+
+def cen_gap(x):
+    return np.polyval(fit1, x) - np.polyval(fit0, x)
+
+
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.plot(cen_grid, np.polyval(fit0, cen_grid), color=BLUE, lw=2)
+ax.plot(cen_grid, np.polyval(fit1, cen_grid), color=ORANGE, lw=2)
+ax.plot(exp["prior"], np.full(len(exp), 1.0), "|", color=MUTED, ms=5, alpha=0.3)
+for x, label, dx, ha in ((0.0, "前一年收入 = 0 处的差距", 0.7, "left"),
+                         (cen_mean, "均值处的差距", 0.7, "left")):
+    ax.plot([x, x], [np.polyval(fit0, x), np.polyval(fit1, x)], color=INK, lw=1.6,
+            marker="_", ms=8)
+    ax.text(x + dx, 18.5 if x == 0 else 28.5,
+            f"{label}\n{cen_gap(x):.2f}", color=INK, fontsize=9, ha=ha, va="center")
+ax.text(cen_grid[-1], np.polyval(fit0, cen_grid[-1]) + 1.5, "不参加课程",
+        color=BLUE, ha="right", fontsize=9)
+ax.text(cen_grid[-1], np.polyval(fit1, cen_grid[-1]) + 2.5, "参加课程",
+        color=ORANGE, ha="right", fontsize=9)
+ax.set_xlim(-1.5, cen_grid[-1] + 1)
+ax.set_ylim(0, None)
+ax.set_xlabel("前一年收入（千美元）")
+ax.set_ylabel("之后的收入（千美元）")
+fig.tight_layout()
+plt.show()
+
+uncentred = sp.regress("earnings ~ course + prior + course:prior", exp,
+                       robust="hc2")
+print(f"course 的系数，prior 未中心化：{uncentred.params['course']:.3f}"
+      f"   prior = 0 处的差距：{cen_gap(0.0):.3f}")
+print(f"course 的系数，prior 已中心化：{interacted.params['course']:.3f}"
+      f"   均值处的差距：      {cen_gap(cen_mean):.3f}")
+print(f"1,000 个差距的平均值：         {cen_gap(exp['prior']).mean():.3f}")
+```
+
+协变量保持原样时，课程的系数为 22.9。这是课程对前一年毫无收入的工人的预测效应。@fig-zh-centring 底部的刻度显示了工人们所在的位置，没有一个人在那里。协变量经过中心化后，系数为 1.74，即前一年收入均值处的差距。
+
+均值处的差距也是差距的均值。两条直线之间的差距本身是 $X$ 的一条直线，而一条直线在一组点上的平均值，就是它在这些点的平均处的取值：
+
+$$
+\frac{1}{n} \sum_i \bigl( \hat\tau + \hat\gamma\,(X_i - \bar X) \bigr) = \hat\tau .
+$$
+
+输出的最后一行证实了这一点：1,000 个预测效应（每名工人一个）的平均值是 1.74。这就是为什么中心化后的系数估计的是平均处理效应，而未中心化的系数不是。两个回归拟合的是同样的两条直线，区别只在于在哪里读取差距。
+
+### 多次抽签
+
+一次抽签无法显示哪个估计量更精确。我们在每个总体上把实验重复 3,000 次，先让一半工人接受处理，再让五分之一的工人接受处理，并记录每个估计量及其标准误。
+
+```{python}
+#| label: simulation
+def ols(X, y):
+    """系数、HC2 标准误和经典标准误。"""
+    XtX_inv = np.linalg.inv(X.T @ X)
+    beta = XtX_inv @ X.T @ y
+    resid = y - X @ beta
+    leverage = np.einsum("ij,jk,ik->i", X, XtX_inv, X)
+    hc2 = XtX_inv @ (X.T * (resid**2 / (1 - leverage))) @ X @ XtX_inv
+    classical = resid @ resid / (len(y) - X.shape[1]) * XtX_inv
+    return beta, np.sqrt(np.diag(hc2)), np.sqrt(np.diag(classical))
+
+
+def repeat(population, n1, reps=3000):
+    prior, y0, y1 = population
+    n, truth = len(prior), np.mean(y1 - y0)
+    xc, one = prior - prior.mean(), np.ones(len(prior))
+    est, se, se_classical = np.empty((reps, 3)), np.empty((reps, 3)), np.empty(reps)
+    for r in range(reps):
+        a = np.zeros(n)
+        a[rng.choice(n, n1, replace=False)] = 1
+        y = np.where(a == 1, y1, y0)
+        designs = [np.column_stack([one, a]),
+                   np.column_stack([one, a, xc]),
+                   np.column_stack([one, a, xc, a * xc])]
+        for j, X in enumerate(designs):
+            beta, hc2, classical = ols(X, y)
+            est[r, j], se[r, j] = beta[1], hc2[1]
+            if j == 1:
+                se_classical[r] = classical[1]
+    out = pd.DataFrame(
+        {"bias": est.mean(0) - truth,
+         "true SE": est.std(0),
+         "HC2 SE, average": se.mean(0),
+         "coverage, HC2": (np.abs(est - truth) <= 1.96 * se).mean(0)},
+        index=["difference in means", "additive", "interacted (Lin)"])
+    cover_classical = np.mean(np.abs(est[:, 1] - truth) <= 1.96 * se_classical)
+    return out, se_classical.mean(), cover_classical
+
+
+results = {}
+for pop_name, population in {"constant": constant, "varying": varying}.items():
+    for n1 in (500, 200):
+        results[(pop_name, n1)] = repeat(population, n1)
+```
+
+```{python}
+#| label: tbl-zh-constant
+#| tbl-cap: "恒定效应，1,000 人中 500 人接受处理：重复 3,000 次。"
+results[("constant", 500)][0].round(3)
+```
+
+效应恒定时，调整把真实标准误降到未调整值的一半以下，两种调整形式的结果相同，没有哪个估计量有偏差。人们加入协变量时，心里想的就是这种情形。
+
+收益的大小正如 $1 - R^2$ 所预测的。
+
+```{python}
+#| label: r2-check
+r2_y0 = np.corrcoef(constant[0], constant[1])[0, 1] ** 2
+r2_y1 = np.corrcoef(constant[0], constant[2])[0, 1] ** 2
+tab = results[("constant", 500)][0]
+ratio = tab.loc["interacted (Lin)", "true SE"] / tab.loc["difference in means", "true SE"]
+print(f"前一年收入的 R 方：不参加课程时 {r2_y0:.3f}，"
+      f"参加课程时 {r2_y1:.3f}")
+print(f"标准误之比的预测值 sqrt(1 - R2)："
+      f"{np.sqrt(1 - (r2_y0 + r2_y1) / 2):.3f}")
+print(f"模拟中的比值：{ratio:.3f}")
+```
+
+在这个总体中，前一年收入解释了之后收入方差的近 80%。公式预测调整后的标准误是未调整的 0.46 倍，模拟给出 0.45。
+
+八名工人的例子展示了均值之差中的噪声从何而来。在一千名工人中也能看到同样的现象。我们对恒定效应总体再做 300 次随机分配，对每一次都记下前一年收入的不平衡，以及两个估计值的误差。
+
+```{python}
+#| label: imbalance-draws
+rng_imb = np.random.default_rng(62)
+ib_x = constant[0] - constant[0].mean()
+ib_truth = np.mean(constant[2] - constant[1])
+ib = {"imb": [], "raw": [], "adj": []}
+for _ in range(300):
+    ib_a = np.zeros(len(ib_x))
+    ib_a[rng_imb.choice(len(ib_x), 500, replace=False)] = 1
+    ib_y = np.where(ib_a == 1, constant[2], constant[1])
+    ib_coef = np.linalg.lstsq(np.column_stack([np.ones(len(ib_x)), ib_a, ib_x]),
+                              ib_y, rcond=None)[0]
+    ib["imb"].append(ib_x[ib_a == 1].mean() - ib_x[ib_a == 0].mean())
+    ib["raw"].append(ib_y[ib_a == 1].mean() - ib_y[ib_a == 0].mean() - ib_truth)
+    ib["adj"].append(ib_coef[1] - ib_truth)
+ib = {k: np.round(v, 3).tolist() for k, v in ib.items()}
+ojs_define(imb_draws=ib)
+
+print(f"不平衡与均值之差误差的相关系数：  "
+      f"{np.corrcoef(ib['imb'], ib['raw'])[0, 1]:.2f}")
+print(f"不平衡与调整后估计值误差的相关系数："
+      f"{np.corrcoef(ib['imb'], ib['adj'])[0, 1]:.2f}")
+print(f"误差的标准差：{np.std(ib['raw']):.3f} 和 "
+      f"{np.std(ib['adj']):.3f}")
+```
+
+::: {.interactive}
+**动手试试：一次又一次随机分配。** 按下 ▶ 播放或拖动滑块来增加抽签次数，比较两团点云的形状。
+
+每个点是 300 次随机分配中的一次。它的横向位置是前一年收入的偶然不平衡，高度是估计值偏离真实效应的距离。最新的一次抽签在两个面板中都用圆圈标出：它在两个面板中的不平衡相同，误差不同。
+
+```{ojs}
+//| echo: false
+viewof imb_k = scrubber(d3.range(1, 301), {label: "随机分配次数", delay: 70, initial: 59, play: "▶ 播放", pause: "❚❚ 暂停"})
+```
+
+```{ojs}
+//| echo: false
+imb_rows = d3.range(imb_k).flatMap(i => [
+  {i, imb: imb_draws.imb[i], err: imb_draws.raw[i], est: "均值之差"},
+  {i, imb: imb_draws.imb[i], err: imb_draws.adj[i], est: "对前一年收入调整后"}
+])
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 320, marginLeft: 50,
+  fx: {domain: ["均值之差", "对前一年收入调整后"], label: null},
+  x: {domain: [-1.5, 1.5], label: "前一年收入的不平衡，处理组减对照组（千美元）"},
+  y: {domain: [-1.5, 1.5], label: "估计值减真实效应（千美元）", grid: true},
+  marks: [
+    Plot.frame({strokeOpacity: 0.25}),
+    Plot.ruleY([0]),
+    Plot.dot(imb_rows, {fx: "est", x: "imb", y: "err", r: 2.5, fillOpacity: 0.6,
+      fill: d => d.est === "均值之差" ? MUTED : BLUE}),
+    Plot.dot(imb_rows.slice(-2), {fx: "est", x: "imb", y: "err", r: 7, stroke: GREEN, strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+imb_stat = {
+  const raw = imb_draws.raw.slice(0, imb_k), adj = imb_draws.adj.slice(0, imb_k);
+  const fmt = v => imb_k < 3 ? "–" : v.toFixed(3);
+  return html`<div class="book-readout">
+<div><small>随机分配次数</small><b>${imb_k}</b></div>
+<div><small>误差的标准差，均值之差</small><b>${fmt(sd(raw))}</b></div>
+<div><small>误差的标准差，调整后</small><b>${fmt(sd(adj))}</b></div>
+</div>`;
+}
+```
+:::
+
+到 60 次抽签时，左面板已经呈现出一条直线。处理组碰巧前一年收入较高的那些抽签高估了效应，处理组前一年收入较低的抽签则低估了效应。在全部 300 次中，不平衡与误差的相关系数为 0.88。在右面板中，点云是平的，相关系数为 0.01，高度约为左边的一半：两个误差的标准差分别为 0.42 和 0.20，接近 3,000 次重复中的 0.426 和 0.191。
+
+调整并不能防止不平衡。每次抽签在两个面板中的不平衡都相同。调整消除的是不平衡对估计值造成的影响。
+
+```{python}
+#| label: tbl-zh-varying
+#| tbl-cap: "变化效应，1,000 人中 200 人接受处理：重复 3,000 次。"
+out, classical_se, classical_cover = results[("varying", 200)]
+print(f"加法调整，经典标准误：平均 {classical_se:.3f}，"
+      f"覆盖率 {classical_cover:.3f}")
+out.round(3)
+```
+
+当效应变化且两组规模不等时，情况就变了。
+
+- **加法调整比不调整更差。** 它的真实标准误几乎是均值之差的两倍。在两组并不平行的情况下强加平行直线，而对照组人数又是处理组的四倍，共同斜率就会接近对照组的斜率，处理组则被拟合得很差。
+- **它的经典标准误太小。** `regress` 的默认标准误（不加 `robust` 选项）覆盖真实值的频率远低于 95%。HC2 没有这个问题。
+- **交互调整至少与另外两者一样精确**，在这个总体和另一个总体中都是如此。
+- **稳健标准误从不偏小。** 对交互回归，HC2 接近真实标准误；对另外两个回归，HC2 是保守的，原因见[第 5 章](05-randomized-experiments.qmd)：它看不到个体效应的方差，而交互项吸收了这一方差中由前一年收入解释的部分。
+
+第一点最出人意料。@fig-zh-sampling-three 展示了它的样子，@fig-zh-slope-choice 说明了它发生的原因。两幅图都来自对同一总体的一组新的随机分配。
+
+```{python}
+#| label: slope-draws
+def slope_draws(population, n_treated, reps, seed):
+    """每次抽签：均值之差、不平衡、合并斜率、Lin 估计值。"""
+    gen = np.random.default_rng(seed)
+    x_all, y0_all, y1_all = population
+    xc_all = x_all - x_all.mean()
+    rows = np.empty((reps, 4))
+    for r in range(reps):
+        t = np.zeros(len(xc_all), bool)
+        t[gen.choice(len(xc_all), n_treated, replace=False)] = True
+        x1, x0, ya, yb = xc_all[t], xc_all[~t], y1_all[t], y0_all[~t]
+        s1xy = ((x1 - x1.mean()) * (ya - ya.mean())).sum()
+        s0xy = ((x0 - x0.mean()) * (yb - yb.mean())).sum()
+        s1xx, s0xx = ((x1 - x1.mean())**2).sum(), ((x0 - x0.mean())**2).sum()
+        diff = ya.mean() - yb.mean()
+        lin_est = diff - s1xy / s1xx * x1.mean() + s0xy / s0xx * x0.mean()
+        rows[r] = diff, x1.mean() - x0.mean(), (s1xy + s0xy) / (s1xx + s0xx), lin_est
+    out = pd.DataFrame(rows, columns=["diff", "imbalance", "pooled slope", "lin"])
+    out["additive"] = out["diff"] - out["pooled slope"] * out["imbalance"]
+    return out
+
+
+sd200 = slope_draws(varying, 200, 3000, seed=63)
+sd500 = slope_draws(varying, 500, 3000, seed=64)
+vary_truth = np.mean(varying[2] - varying[1])
+```
+
+```{python}
+#| label: fig-zh-sampling-three
+#| fig-cap: "变化效应，1,000 人中 200 人接受处理：3,000 次随机分配中的三个估计值。三者都以真实效应为中心。标准误就是其中一个直方图的宽度。"
+#| fig-alt: "三个上下堆叠的直方图，共用一条从 0 到 3.6 的横轴。均值之差是一个以 1.8 左右为中心的钟形，标准差约为 0.3。加法调整的中心位置相同，宽度约为两倍。交互调整最窄。每个直方图中都有一条竖直虚线标出真实效应。"
+#| fig-height: 4.4
+fig, axes = plt.subplots(3, 1, figsize=(7, 4.4), sharex=True, sharey=True)
+bins = np.linspace(0, 3.6, 73)
+for ax, column, label, colour in zip(
+        axes, ["diff", "additive", "lin"],
+        ["均值之差", "加法调整", "交互调整（Lin）"],
+        [MUTED, ORANGE, BLUE]):
+    ax.hist(sd200[column], bins=bins, color=colour, alpha=0.85)
+    ax.axvline(vary_truth, color=INK, lw=0.9, ls="--")
+    ax.text(0.01, 0.78, f"{label}\n标准差 {sd200[column].std():.2f}",
+            transform=ax.transAxes, color=colour, fontsize=9, va="center")
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+axes[0].text(vary_truth + 0.04, axes[0].get_ylim()[1] * 0.9, "真实效应",
+             color=INK, fontsize=9)
+axes[2].set_xlabel("估计值（千美元）")
+fig.tight_layout()
+plt.show()
+```
+
+在 @fig-zh-sampling-three 中，三个直方图都没有偏离中心。加法调整没有偏差，但它噪声大：与忽略协变量相比，任何一次实验得到的估计值都更可能远离真实值。
+
+原因在于斜率。这类调整都是从均值之差中减去某个斜率 $b$ 乘以不平衡。均值之差用的是 $b = 0$。加法回归用的是同时拟合两组的那条直线的斜率。既然 3,000 个均值之差和不平衡都已在手，我们可以问：换成其他任何 $b$ 会怎样。
+
+```{python}
+#| label: fig-zh-slope-choice
+#| fig-cap: "估计量“均值之差减去 b 乘以不平衡”的标准误，作为共同斜率 b 的函数。200 人接受处理时，加法回归选择的斜率远离最优斜率，比零离得还远。500 人接受处理时，它选中的就是最优斜率。"
+#| fig-alt: "两个面板，分别为 1,000 人中 200 人接受处理和 500 人接受处理。每个面板画出标准误随斜率 b（从负 1.2 到 1.2）变化的 U 形曲线。左面板中最小值在 b 约等于负 0.3 处；b 等于 0 处的灰点略高于最小值，b 约等于 0.6 处的橙点位于曲线右支的高处。右面板中最小值在 b 约等于 0.15 处，橙点就落在最小值上。"
+#| fig-height: 3.6
+slopes = np.linspace(-1.2, 1.2, 121)
+beta1 = np.polyfit(varying[0], varying[2], 1)[0]
+beta0 = np.polyfit(varying[0], varying[1], 1)[0]
+
+fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.6), sharey=True)
+slope_rows = {}
+for ax, draws, n_treated in zip(axes, [sd200, sd500], [200, 500]):
+    curve = [np.std(draws["diff"] - b_ * draws["imbalance"]) for b_ in slopes]
+    pooled = draws["pooled slope"].mean()
+    best = (1 - n_treated / 1000) * beta1 + n_treated / 1000 * beta0
+    ax.plot(slopes, curve, color=INK, lw=1.5)
+    ax.axhline(draws["lin"].std(), color=BLUE, lw=1, ls="--")
+    ax.scatter([0], [draws["diff"].std()], color=MUTED, s=45, zorder=3)
+    ax.scatter([pooled], [draws["additive"].std()], color=ORANGE, s=45, zorder=3)
+    ax.annotate("均值之差", (0, draws["diff"].std()), (0.0, 0.62),
+                color=MUTED, fontsize=9, ha="center",
+                arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.7))
+    ax.annotate("加法调整", (pooled, draws["additive"].std()), (pooled, 0.9),
+                color=ORANGE, fontsize=9, ha="center",
+                arrowprops=dict(arrowstyle="-", color=ORANGE, lw=0.7))
+    ax.text(-1.15, draws["lin"].std() - 0.045, "交互调整（Lin）", color=BLUE,
+            fontsize=9)
+    ax.set_title(f"1,000 人中 {n_treated} 人接受处理", loc="left", color=INK, fontsize=10)
+    ax.set_xlabel("共同斜率 b")
+    ax.set_ylim(0, 1.0)
+    slope_rows[f"{n_treated} 人接受处理"] = [pooled, best,
+                                         slopes[int(np.argmin(curve))]]
+axes[0].set_ylabel("标准误（千美元）")
+fig.tight_layout()
+plt.show()
+
+print(f"收入对前一年收入的斜率：参加课程时 {beta1:.2f}，"
+      f"不参加时 {beta0:.2f}")
+pd.DataFrame(slope_rows, index=["加法回归使用的斜率",
+                                "最优共同斜率（公式）",
+                                "最优共同斜率（模拟）"]).round(2)
+```
+
+在 @fig-zh-slope-choice 中，曲线给出每一个可能的共同斜率对应的标准误。200 人接受处理时，最优斜率约为 $-0.3$，零离它并不远。加法回归使用的是 0.59，离最优斜率的距离是零的三倍，它为此付出了代价。500 人接受处理时，回归的斜率和最优斜率都是 0.14，没有任何损失。
+
+最优共同斜率是两组斜率的平均，但权重是交叉的：
+
+$$
+b^{*} = \frac{n_0}{n}\,\beta_1 + \frac{n_1}{n}\,\beta_0 ,
+$$
+
+其中 $\beta_1$ 是参加课程时收入对前一年收入的斜率，$\beta_0$ 是不参加课程时的斜率。处理组的斜率以对照组所占的比例为权重。200 人接受处理时，它等于 $0.8 \times (-0.61) + 0.2 \times 0.89 = -0.31$。
+
+权重之所以交叉，是因为规模小的那组承担了大部分不平衡。如果 200 名处理组工人的前一年平均收入比全部 1,000 人的均值高 1，那么 800 名对照组工人就必然比均值低 0.25。于是处理组的收入均值偏离了 $\beta_1 \times 1$，对照组的收入均值偏离了 $\beta_0 \times (-0.25)$，用一个修正同时处理两者时，应当偏向 $\beta_1$。最小二乘却偏向另一边。它用一个斜率去拟合 1,000 个点，其中 800 个是对照组，结果落在 $0.8 \times 0.89 + 0.2 \times (-0.61) = 0.59$ 附近。两组规模相等时，两种加权方式重合，这就是加法回归在那种情形下安全的原因。
+
+交互回归无须作这种选择。它用每组自己的斜率修正该组的均值。它的标准误（虚线）在两个面板中都位于曲线的最低点。
+
+@fig-zh-precision 汇总了全部四种设定下的真实标准误。
+
+```{python}
+#| label: fig-zh-precision
+#| fig-cap: "三个估计量的真实标准误，每项实验重复 3,000 次。越低越好。"
+#| fig-height: 3.4
+settings = [("constant", 500), ("constant", 200), ("varying", 500), ("varying", 200)]
+names = ["恒定效应\n500 人接受处理", "恒定效应\n200 人接受处理",
+         "变化效应\n500 人接受处理", "变化效应\n200 人接受处理"]
+series = ["difference in means", "additive", "interacted (Lin)"]
+series_zh = ["均值之差", "加法调整", "交互调整（Lin）"]  # 图例中显示的名称
+colours = [MUTED, ORANGE, BLUE]
+
+fig, ax = plt.subplots(figsize=(8.5, 3.4))
+width = 0.25
+for j, (label, colour) in enumerate(zip(series, colours)):
+    heights = [results[s][0].loc[label, "true SE"] for s in settings]
+    bars = ax.bar(np.arange(4) + (j - 1) * width, heights, width - 0.03,
+                  color=colour, label=series_zh[j])
+    for rect, h in zip(bars, heights):
+        ax.text(rect.get_x() + rect.get_width() / 2, h + 0.01, f"{h:.2f}",
+                ha="center", fontsize=8, color=INK)
+ax.set_xticks(np.arange(4))
+ax.set_xticklabels(names)
+ax.set_ylabel("真实标准误（千美元）")
+ax.legend(frameon=False, ncol=3, loc="upper left", fontsize=9)
+ax.set_ylim(0, ax.get_ylim()[1] * 1.15)
+fig.tight_layout()
+plt.show()
+```
+
+两组规模相等时，即使效应变化，加法调整也是安全的。问题需要两个因素同时出现：两组规模不等，且效应随协变量变化。两组规模不等的情形很常见，所以交互形式是更好的默认选择。
+
+::: {.interactive}
+**动手试试：加法调整什么时候有害。** 两个滑块分别设定接受处理的工人比例，以及参加课程时收入对前一年收入的斜率。
+
+图中按本章的方法构造一个 1,000 名工人的总体，并对它随机分配 1,000 次。不参加课程时，前一年收入每多一千，收入就增加 0.9。参加课程时的斜率为 0.9 对应恒定效应；$-0.6$ 对应上文使用的变化效应。条形是三个估计值在 1,000 次抽签中的标准差。
+
+```{ojs}
+//| echo: false
+viewof lin_share = Inputs.range([0.1, 0.5], {value: 0.2, step: 0.05, label: "接受处理的比例"})
+viewof lin_slope = Inputs.range([-0.6, 0.9], {value: -0.6, step: 0.1, label: "参加课程时的斜率"})
+```
+
+```{ojs}
+//| echo: false
+lin_sim = {
+  const g = rng(2013), n = 1000, reps = 1000, n1 = Math.round(lin_share * n);
+  const prior = Array.from({length: n}, () =>
+    -3.5 * (Math.log(1 - g.uniform()) + Math.log(1 - g.uniform()) + Math.log(1 - g.uniform()) + Math.log(1 - g.uniform())));
+  const mp = mean(prior);
+  const x = prior.map(v => v - mp);
+  const y0 = prior.map(v => 6 + 0.9 * v + g.normal(0, 3));
+  const e1 = prior.map(() => g.normal(0, 1));
+  const y1 = y0.map((v, i) => v + 2 + (lin_slope - 0.9) * (prior[i] - 14) + e1[i]);
+  const sxx = d3.sum(x, v => v * v);
+  const beta0 = d3.sum(x, (v, i) => v * y0[i]) / sxx;
+  const beta1 = d3.sum(x, (v, i) => v * y1[i]) / sxx;
+  const est = [[], [], []];
+  let pooledSum = 0;
+  for (let r = 0; r < reps; r++) {
+    const a = g.choose(n, n1);
+    const s = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]];
+    for (let i = 0; i < n; i++) {
+      const y = a[i] ? y1[i] : y0[i], t = s[a[i]];
+      t[0] += 1; t[1] += x[i]; t[2] += y; t[3] += x[i] * y; t[4] += x[i] * x[i];
+    }
+    const cxy = s.map(t => t[3] - t[1] * t[2] / t[0]);
+    const cxx = s.map(t => t[4] - t[1] * t[1] / t[0]);
+    const mx = s.map(t => t[1] / t[0]);
+    const d = s[1][2] / s[1][0] - s[0][2] / s[0][0];
+    const pooled = (cxy[0] + cxy[1]) / (cxx[0] + cxx[1]);
+    pooledSum += pooled;
+    est[0].push(d);
+    est[1].push(d - pooled * (mx[1] - mx[0]));
+    est[2].push(d - cxy[1] / cxx[1] * mx[1] + cxy[0] / cxx[0] * mx[0]);
+  }
+  return {
+    rows: ["均值之差", "加法调整", "交互调整（Lin）"].map((name, j) => ({name, se: sd(est[j])})),
+    pooled: pooledSum / reps,
+    best: (1 - n1 / n) * beta1 + (n1 / n) * beta0,
+    n1
+  };
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190, marginLeft: 140, marginRight: 50,
+  x: {domain: [0, 1.15], label: "1,000 次随机分配中的标准误（千美元）"},
+  y: {domain: ["均值之差", "加法调整", "交互调整（Lin）"], label: null},
+  marks: [
+    Plot.barX(lin_sim.rows, {y: "name", x: "se",
+      fill: d => d.name === "加法调整" ? ORANGE : d.name === "交互调整（Lin）" ? BLUE : MUTED}),
+    Plot.text(lin_sim.rows, {y: "name", x: "se", text: d => d.se.toFixed(3), dx: 6, textAnchor: "start"}),
+    Plot.ruleX([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>处理组 / 对照组</small><b>${lin_sim.n1} / ${1000 - lin_sim.n1}</b></div>
+<div><small>加法回归使用的斜率</small><b>${lin_sim.pooled.toFixed(2)}</b></div>
+<div><small>最优共同斜率</small><b>${lin_sim.best.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+在默认设定下，加法调整的条形约为灰色条形的两倍长，与 @fig-zh-precision 一致。把接受处理的比例调到 0.5，无论斜率是多少，橙色和蓝色条形都一样长。把斜率调到 0.9，无论比例是多少，两者也一样长。读数把加法回归使用的斜率与最优共同斜率并排显示。两者相差越远，橙色条形就越长。
+
+有一个限制适用于所有调整。每个协变量都要耗费自由度，而上述保证针对的是相对于协变量个数而言足够大的样本。如果只有 40 个单位，就只对一两个事先选定的强预测变量做调整。
+
+## 在 StatsPAI 和 Stata 中：sp.regress 与 sp.ancova；带 vce(robust) 的 regress
+
+我们回到[第 5 章](05-randomized-experiments.qmd)中 Rumphi 的实验，对抽签之前记录的四个协变量做调整：年龄、性别、到检测结果领取中心的距离，以及 HIV 感染状况。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: thornton
+df = sp.datasets.thornton_hiv(complete_case=True)
+df["district"] = np.where(df["rumphi"] == 1, "Rumphi",
+                          np.where(df["balaka"] == 1, "Balaka", "Mchinji"))
+ru = df[df["district"] == "Rumphi"].copy()
+covs = ["age", "male", "distvct", "hiv2004"]
+
+m1 = sp.regress("got ~ any", ru, robust="hc2")
+m2 = sp.regress("got ~ any + age + male + distvct + hiv2004", ru, robust="hc2")
+print(sp.regtable(m1, m2, stats=["N", "R2"]))
+```
+
+```{python}
+#| label: thornton-lin
+lin = sp.lm_lin(ru, "got", "any", covs)
+print(f"交互调整（Lin）：{lin.estimate:.7f}   标准误 {lin.se:.7f}   "
+      f"95% 置信区间 {lin.ci[0]:.4f} 至 {lin.ci[1]:.4f}")
+```
+
+## Stata
+
+```stata
+use thornton, clear
+keep if district == "Rumphi"
+
+* 加法调整
+regress got any age male distvct hiv2004, vce(hc2)
+
+* 交互调整（Lin）：先在估计样本上把协变量中心化，再做交互
+foreach v in age male distvct hiv2004 {
+    summarize `v' if e(sample), meanonly
+    generate `v'_c = `v' - r(mean)
+}
+regress got i.any##c.(age_c male_c distvct_c hiv2004_c), vce(hc2)
+```
+
+```text
+------------------------------------------------------------------------------
+             |             Robust HC2
+         got | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         any |   .4441871   .0298783    14.87   0.000     .3855543    .5028198
+         age |    .003659   .0010591     3.45   0.001     .0015805    .0057374
+        male |  -.0146169   .0283256    -0.52   0.606    -.0702027    .0409688
+     distvct |   -.015552     .01345    -1.16   0.248    -.0419461     .010842
+     hiv2004 |  -.0277684   .0711476    -0.39   0.696    -.1673877    .1118508
+       _cons |   .2180632   .0490456     4.45   0.000     .1218166    .3143097
+------------------------------------------------------------------------------
+
+(interacted regression, first row)
+       1.any |   .4445508    .029959    14.84   0.000     .3857592    .5033423
+```
+
+:::
+
+| Rumphi，$n = 986$ | 估计值 | 标准误 |
+|---|---|---|
+| 均值之差 | 0.4479 | 0.0298 |
+| 加法调整 | 0.4442 | 0.0299 |
+| 交互调整（Lin） | 0.4446 | 0.0300 |
+
+StatsPAI 和 Stata 的每一位数字都相同。更值得注意的结果是：调整没有起任何作用。估计值的变动不到半个百分点，标准误也没有下降。原因在 $R^2$ 一栏：仅处理一项就解释了领取检测结果这一行为 19% 的变异，加入四个协变量后只升到 20%。不能预测结果的协变量，无法从结果中去除噪声。在模拟中，前一年收入预测了之后收入的大部分，因此收益很大。
+
+本章的两个公式能解释这两个数字。估计值从 0.4479 变到 0.4442，是因为两组在这四个协变量上碰巧略有差异。有多个协变量时，恒等式中每个协变量各有一个修正项：该协变量的斜率乘以它的不平衡。
+
+```{python}
+#| label: thornton-identity
+th_imbalance = ru.loc[ru["any"] == 1, covs].mean() - ru.loc[ru["any"] == 0, covs].mean()
+th = pd.DataFrame({"imbalance": th_imbalance,
+                   "slope": [m2.params[c] for c in covs]})
+th["slope x imbalance"] = th["slope"] * th["imbalance"]
+print(th.round(4))
+print(f"\n各项修正之和：          {th['slope x imbalance'].sum():.4f}")
+print(f"未调整值减调整后的值：  {m1.params['any'] - m2.params['any']:.4f}")
+
+th_X1 = np.column_stack([np.ones(len(ru)), ru["any"]])
+th_X2 = np.column_stack([th_X1, ru[covs]])
+th_y = ru["got"].to_numpy(float)
+th_rss = [np.sum((th_y - X @ np.linalg.lstsq(X, th_y, rcond=None)[0])**2)
+          for X in (th_X1, th_X2)]
+th_partial = 1 - th_rss[1] / th_rss[0]
+print(f"协变量解释的组内方差比例：              {th_partial:.3f}")
+print(f"标准误之比的预测值 sqrt(1 - 该比例)：   "
+      f"{np.sqrt(1 - th_partial):.3f}")
+```
+
+几乎所有的变动都来自年龄。处理组平均比对照组大一岁，而年龄每大一岁，领取检测结果的概率就高 0.37 个百分点。四项修正之和为 0.0037，正是两个估计值之间的全部差异。
+
+精度没有变化，是因为这四个协变量只解释了组内结果变异的 1.3%。公式预测标准误会小 0.6%，变化出现在小数点后第四位。无论调整与否，报告的标准误都是 0.030。
+
+对于人口学特征的基线调查，这是常见的情况。真正值得拥有的协变量，是在处理之前测量的结果变量本身；一项打算做调整的实验，应当计划收集它。
+
+关于这些命令，有三点说明。
+
+- **`sp.lm_lin` 会替你完成中心化和交互。** 在 Stata 中，中心化必须像上面那样手工完成。如果不做中心化就让协变量交互，`1.any` 的系数就是所有协变量都等于零的那个人的效应，而这样的人并不存在。
+- **`teffects ra` 给出相同的估计值，但标准误不同。** `teffects ra (got age male distvct hiv2004) (any)` 拟合两个回归，再对预测值求平均，正如我们手工所做的那样。它返回 0.4445508，标准误为 0.0297869，而 HC2 回归给出的是 0.029959。两种方差估计量的差别在于小样本校正，以及是否把协变量均值视为固定的。
+- **`sp.ancova` 就是加法调整**，其结果对象会写明它的估计目标：`sp.ancova(ru, "got", "any", covs, robust="hc2")` 返回上面的 0.4442。它的默认选项是 `hc1`，与 Stata 的 `vce(robust)` 相同。
+
+```{python}
+#| label: thornton-ancova
+anc = sp.ancova(ru, "got", "any", covs, robust="hc2")
+anc_default = sp.ancova(ru, "got", "any", covs)
+print(f"sp.ancova，robust='hc2'：{anc.estimate:.7f}   标准误 {anc.se:.7f}")
+print(f"sp.ancova，默认设置：    {anc_default.estimate:.7f}   标准误 {anc_default.se:.7f}")
+```
+
+估计值不取决于标准误的选择。有 986 个观测值和六个系数时，两种标准误在小数点后第五位才出现差异。
+
+对于全部三个地区（各地区的处理概率不同），`blocks=` 在每个地区内拟合交互回归，再求平均。
+
+```{python}
+#| label: thornton-blocks
+all_lin = sp.lm_lin(df.dropna(subset=covs), "got", "any", covs, blocks="district")
+print(f"三个地区，在地区内做交互调整：{all_lin.estimate:.4f}   "
+      f"标准误 {all_lin.se:.4f}")
+```
+
+[第 5 章](05-randomized-experiments.qmd)中未经调整的区组估计值为 0.441，标准误为 0.022。协变量同样没有带来任何改进。
+
+## 询问智能体，以及智能体在哪里出错：控制处理后变量
+
+让一个智能体“估计课程的效应，控制相关变量”，再交给它一份有二十列的数据集，它常常会把其中大部分列都放进回归。其中有些列是在处理开始之后测量的，而处理之后测量的协变量可能受到处理的影响。
+
+下面是最小的例子。工人有一种观测不到的特质，称之为进取心（drive）。课程提高了六个月后就业的概率，进取心也是如此。十二个月时的收入取决于课程、六个月时是否就业，以及进取心。@fig-zh-post-dag 画出了这四个变量以及它们之间的箭头。
+
+```{python}
+#| label: fig-zh-post-dag
+#| fig-cap: "模拟的实验。箭头表示“影响”。课程是随机分配的，所以没有箭头指向它。六个月时的就业受到课程和进取心的影响，而且发生在收入之前。"
+#| fig-alt: "一个有四个节点的图。课程指向六个月时就业，并通过一条弯曲的箭头指向十二个月时的收入。六个月时就业指向收入。进取心用虚线框画出，因为它观测不到；它指向六个月时就业和收入。"
+#| fig-height: 2.6
+fig, ax = plt.subplots(figsize=(7, 2.6))
+nodes = {"培训课程": (0.0, 0.0), "六个月时的\n就业状态": (1.5, 0.0),
+         "十二个月时的\n收入": (3.0, 0.0), "进取心\n（观测不到）": (2.25, 1.0)}
+for name, (x, y) in nodes.items():
+    hidden = name.startswith("进取心")
+    ax.text(x, y, name, ha="center", va="center", fontsize=9.5,
+            color=MUTED if hidden else INK,
+            bbox=dict(boxstyle="round,pad=0.45", facecolor="white",
+                      edgecolor=MUTED if hidden else INK,
+                      linestyle="--" if hidden else "-", linewidth=1))
+arrow = dict(arrowstyle="-|>", color=INK, lw=1.1, mutation_scale=12)
+for start, end, style in (((0.25, 0.0), (1.08, 0.0), "arc3"),
+                          ((1.92, 0.0), (2.56, 0.0), "arc3"),
+                          ((0.1, -0.2), (2.9, -0.27), "arc3,rad=0.28"),
+                          ((2.08, 0.76), (1.65, 0.27), "arc3"),
+                          ((2.42, 0.76), (2.85, 0.27), "arc3")):
+    ax.annotate("", xy=end, xytext=start,
+                arrowprops=dict(arrow, connectionstyle=style))
+ax.set_xlim(-0.4, 3.5)
+ax.set_ylim(-0.85, 1.3)
+ax.axis("off")
+plt.show()
+```
+
+课程通过两条途径影响收入：一条是直接的，另一条是让人们更早找到工作。课程的效应是两者之和。这才是资助方想知道的数字，也是这项实验设计时要估计的数字。
+
+```{python}
+#| label: post-treatment
+n = 200_000
+drive = rng.normal(0, 1, n)
+course = rng.binomial(1, 0.5, n)
+
+
+def employed_at_6(course):
+    return (0.2 + 1.0 * course + drive + noise_m > 0).astype(int)
+
+
+def earnings_at_12(course, employed):
+    return 10 + 1.0 * course + 3.0 * employed + 2.0 * drive + noise_y
+
+
+noise_m, noise_y = rng.normal(0, 1, n), rng.normal(0, 2, n)
+m1_, m0_ = employed_at_6(1), employed_at_6(0)
+truth = np.mean(earnings_at_12(1, m1_) - earnings_at_12(0, m0_))
+
+employed = np.where(course == 1, m1_, m0_)
+post = pd.DataFrame({"earnings": earnings_at_12(course, employed),
+                     "course": course, "employed": employed})
+
+right = sp.regress("earnings ~ course", post, robust="hc2")
+control = sp.regress("earnings ~ course + employed", post, robust="hc2")
+subset = sp.regress("earnings ~ course", post[post.employed == 1], robust="hc2")
+
+print(f"课程对收入的真实效应                 ：{truth:.3f}")
+print(f"earnings ~ course                    ：{right.params['course']:.3f}")
+print(f"earnings ~ course + employed         ：{control.params['course']:.3f}")
+print(f"earnings ~ course，仅限就业者        ：{subset.params['course']:.3f}")
+```
+
+只对课程做回归，能恢复出这个效应。加入就业变量后，得到的数字约为真实值的四分之一；只保留就业者，结果也是如此。
+
+这里出了两个问题。第一，效应有一部分是通过就业起作用的，把就业固定住，就去掉了这一部分。仅此一点，系数会停在 1.0，即效应中不经过就业的那部分。估计值之所以低于 1.0，是因为第二个问题。在六个月时就业的工人中，参加课程的人达到就业所需的进取心，比没有参加课程的人少。于是被比较的两组在进取心上不再相同，而进取心会提高收入。随机分配让进取心在两组之间平衡；以就业为条件，又让它重新失衡。[第 11 章](../chapters/11-causal-graphs.qmd)把这一点画成因果图，并把它称为对撞因子偏差（collider bias）。
+
+### 被比较的是谁
+
+模拟知道每名工人在两种分组下各自是否会就业，所以我们可以把工人分成三类，看看每一组就业者中各有哪几类人。
+
+```{python}
+#| label: post-strata
+ps = pd.DataFrame({
+    "drive": drive, "course": course, "employed": employed,
+    "kind": np.select([m0_ == 1, m1_ == 1],
+                      ["两种情况下都就业", "只在参加课程时就业"],
+                      "两种情况下都不就业")})
+arm_names = {0: "不参加课程", 1: "参加课程"}
+
+kinds = ps.groupby("kind")["drive"].agg(share="size", mean_drive="mean")
+kinds["share"] = kinds["share"] / len(ps)
+print(kinds.round(3))
+
+emp = ps[ps.employed == 1]
+print()
+print(pd.crosstab(emp["course"].map(arm_names), emp["kind"], normalize="index")
+      .round(3))
+
+drive_all = ps.groupby("course")["drive"].mean()
+drive_emp = emp.groupby("course")["drive"].mean()
+gap = drive_emp[1] - drive_emp[0]
+print(f"\n平均进取心，全部工人：参加课程 {drive_all[1]:.3f}，"
+      f"不参加课程 {drive_all[0]:.3f}")
+print(f"平均进取心，就业者：  参加课程 {drive_emp[1]:.3f}，"
+      f"不参加课程 {drive_emp[0]:.3f}，差距 {gap:.3f}")
+print(f"直接效应 1.0 + 2.0 x 差距 = {1 + 2 * gap:.3f}")
+```
+
+每 100 名工人中，有 56 人无论是否参加课程，六个月时都会就业；24 人只在参加课程时才会就业；20 人在两种情况下都不会就业。他们的进取心也按这个顺序递减。在对照组中，就业者只有第一类人。在处理组中，就业者是前两类人的合并，其中 30% 是没有课程就找不到工作的人。
+
+因此，把处理组的就业者与对照组的就业者相比较，是在拿一个混合群体与一个经过筛选的群体相比。在全样本中，两组的平均进取心相同。在就业者中，参加课程者的平均进取心为 0.24，不参加者为 0.51。每一单位进取心值 2.0 千美元，所以 $-0.26$ 的差距使比较结果移动 $-0.52$，从直接效应 1.0 降到 0.48。这正是上面回归输出的最后一行。把就业作为回归元加入，相当于把这个比较与未就业工人中的同一种比较做平均；后者的偏差方向相同，结果是 0.43。
+
+```{python}
+#| label: fig-zh-post-drive
+#| fig-cap: "按组别划分的进取心。在全部工人中，两组的分布相同，因为课程是随机分配的。在六个月时就业的工人中，两组的分布不同：课程让进取心较低的工人也进入了就业者群体。"
+#| fig-alt: "两个面板，各自叠放两组的进取心（一种标准化的特质）直方图。左面板为全部工人：参加课程和不参加课程的直方图重合，都以零为中心。右面板为六个月时就业的工人：不参加课程的直方图位于参加课程的直方图右侧，均值用竖线标出。"
+#| fig-height: 3.4
+fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.4), sharex=True, sharey=True)
+bins = np.linspace(-3.5, 3.5, 57)
+for ax, frame, means, title in ((axes[0], ps, drive_all, "全部工人"),
+                                (axes[1], emp, drive_emp, "六个月时就业的工人")):
+    for arm, colour in ((0, BLUE), (1, ORANGE)):
+        ax.hist(frame.loc[frame.course == arm, "drive"], bins=bins, density=True,
+                histtype="step", color=colour, lw=1.6)
+        ax.axvline(means[arm], color=colour, lw=1, ls="--")
+    ax.set_title(title, loc="left", color=INK, fontsize=10)
+    ax.set_xlabel("进取心")
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+axes[1].text(1.9, 0.44, "不参加课程", color=BLUE, fontsize=9)
+axes[1].text(-3.4, 0.44, "参加课程", color=ORANGE, fontsize=9)
+axes[0].text(-3.4, 0.44, "两组", color=INK, fontsize=9)
+axes[0].set_ylim(0, 0.5)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-post-drive 是值得记住的一幅图。左面板是随机分配给我们的东西。右面板是按处理所改变的某个变量切分样本之后，随机分配剩下的东西。再多的数据也解决不了这个问题：模拟中有 200,000 名工人，答案仍然错了四倍。
+
+::: {.interactive}
+**动手试试：处理后控制变量出错的两种方式。** 先把第一个滑块设为零，再把第二个设为零，看看哪些估计值恢复正常。
+
+图中按上面的模型模拟 40,000 名工人。第一个滑块设定课程对就业的影响有多强；第二个设定进取心对收入有多重要。虚线是课程的真实效应。
+
+```{ojs}
+//| echo: false
+viewof pt_m = Inputs.range([0, 2], {value: 1, step: 0.25, label: "课程 → 就业"})
+viewof pt_d = Inputs.range([0, 3], {value: 2, step: 0.5, label: "进取心 → 收入"})
+```
+
+```{ojs}
+//| echo: false
+pt_sim = {
+  const g = rng(505), n = 40000;
+  // cells[course][employed] = [人数, 收入之和, 进取心之和]
+  const cells = [[[0, 0, 0], [0, 0, 0]], [[0, 0, 0], [0, 0, 0]]];
+  let truth = 0;
+  for (let i = 0; i < n; i++) {
+    const drive = g.normal(), c = g.bernoulli(0.5), nm = g.normal(), ny = g.normal(0, 2);
+    const m1 = 0.2 + pt_m + drive + nm > 0 ? 1 : 0;
+    const m0 = 0.2 + drive + nm > 0 ? 1 : 0;
+    truth += (1 + 3 * m1 - 3 * m0) / n;
+    const m = c ? m1 : m0;
+    const y = 10 + c + 3 * m + pt_d * drive + ny;
+    const t = cells[c][m];
+    t[0] += 1; t[1] += y; t[2] += drive;
+  }
+  const arm = c => (cells[c][0][1] + cells[c][1][1]) / (cells[c][0][0] + cells[c][1][0]);
+  const within = m => cells[1][m][1] / cells[1][m][0] - cells[0][m][1] / cells[0][m][0];
+  // 对课程和一个二元控制变量做 OLS：等于该控制变量两个取值内部差异的加权平均
+  const w = m => {
+    const k1 = cells[1][m][0], k0 = cells[0][m][0];
+    return k1 * k0 / (k1 + k0);
+  };
+  return {
+    truth,
+    rows: [
+      {name: "earnings ~ course", v: arm(1) - arm(0), bad: false},
+      {name: "earnings ~ course + employed", v: (w(0) * within(0) + w(1) * within(1)) / (w(0) + w(1)), bad: true},
+      {name: "仅限就业者", v: within(1), bad: true}
+    ],
+    drive1: cells[1][1][2] / cells[1][1][0],
+    drive0: cells[0][1][2] / cells[0][1][0],
+    emp1: cells[1][1][0] / (cells[1][0][0] + cells[1][1][0]),
+    emp0: cells[0][1][0] / (cells[0][0][0] + cells[0][1][0])
+  };
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 200, marginLeft: 200, marginRight: 50,
+  x: {domain: [-1, 3], label: "课程对收入的估计效应（千美元）", grid: true},
+  y: {domain: ["earnings ~ course", "earnings ~ course + employed", "仅限就业者"], label: null},
+  marks: [
+    Plot.ruleX([pt_sim.truth], {strokeDasharray: "4,3"}),
+    Plot.dot(pt_sim.rows, {y: "name", x: "v", r: 7, fill: d => d.bad ? ORANGE : BLUE}),
+    Plot.text(pt_sim.rows, {y: "name", x: "v", text: d => d.v.toFixed(2), dx: 12, textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>真实效应</small><b>${pt_sim.truth.toFixed(2)}</b></div>
+<div><small>就业率：参加课程 / 不参加课程</small><b>${(100 * pt_sim.emp1).toFixed(0)}% / ${(100 * pt_sim.emp0).toFixed(0)}%</b></div>
+<div><small>就业者的平均进取心：参加课程 / 不参加课程</small><b>${pt_sim.drive1.toFixed(2)} / ${pt_sim.drive0.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+在默认设定下，这幅图重现了上面的模拟。把“课程 → 就业”设为零时，课程不再改变谁会就业，两组就业者的进取心相同，三个估计值一致。一个不受处理影响的变量，表现得就像一个基线协变量。把这个滑块调回 1、把“进取心 → 收入”设为零时，两个以就业为条件的估计值停在 1.0，而真实值是 1.74。此时已经不再按任何东西筛选样本，但它们仍然漏掉了效应中经过就业的那部分。两个滑块都大于零时，以就业为条件的估计值低于 1.0，它们也不是对直接效应的估计。
+
+同一种错误还有其他形式，如果不加说明，智能体就会犯：
+
+- 删掉退出研究的人，或没有依从的人；
+- 只分析某个后续结果不缺失的人；
+- 在收入的回归中控制第二个结果变量，例如工作小时数。
+
+这条规则关乎时间。一个协变量如果在分配之前就已确定，对它做调整就是安全的。在提示词中写明这一点，并在项目的 `CLAUDE.md` 或 `AGENTS.md` 中列出基线变量清单，这样智能体就不必从列名去猜。几行就够了：
+
+```markdown
+## Covariates
+- Baseline (measured before assignment; may be adjusted for): prior, age, male
+- Post-treatment (never a control, never a sample filter): employed, hours
+- Outcome: earnings
+```
+ 至于效应中有多少经过某个中间变量传导，这是合理的问题，需要[第 28 章](../chapters/28-mediation.qmd)的方法。
+
+## 它在观察数据中的再现：结果回归与遗漏变量偏差
+
+在实验中，回归里遗漏一个协变量，代价是精度。在观察数据中，代价可能是答案本身。两种情况下的代数是相同的。把 $Y$ 对 $A$ 的短回归，与加入 $X$ 的长回归相比较：
+
+$$
+\underbrace{\hat\tau_{\text{short}}}_{Y \text{ on } A}
+\;=\;
+\underbrace{\hat\tau_{\text{long}}}_{Y \text{ on } A, X}
+\;+\;
+\underbrace{\hat\beta}_{X \text{ in the long regression}}
+\times
+\underbrace{\hat\delta}_{X \text{ on } A} .
+$$
+
+这就是遗漏变量偏差公式，它在任何数据集中都是恒等式。最后一项 $\hat\delta$ 是处理组与未处理组之间 $X$ 均值的差。随机分配使它的平均值为零，自我选择则不会。
+
+它就是本章那个恒等式从右往左读。前面我们从均值之差出发，减去 $\hat\beta$ 乘以不平衡，得到调整后的估计值。这里我们从调整后的估计值出发，把同一个乘积加回去。八名工人提供了一个可以手工核对的例子。当 5 到 8 号工人接受处理时，短回归给出 10，长回归给出 2，前一年收入的斜率为 1，而处理组前一年比对照组多挣 8：$10 = 2 + 1 \times 8$。
+
+实验与观察研究的区别在于 $\hat\delta$ 从何而来。在八名工人的实验中，让 5 到 8 号工人接受处理的抽签只是 70 种之一，它的镜像出现的可能性相同。如果改为由收入最高的四个人*自己选择*参加课程，这种分配就每次都会发生，短回归也每次都给出 10。
+
+```{python}
+#| label: ovb
+prior, y0, y1 = constant
+n = len(prior)
+
+assigned = np.zeros(n, int)
+assigned[rng.choice(n, 500, replace=False)] = 1
+chose = rng.binomial(1, 0.1 + 0.8 / (1 + np.exp((prior - 12) / 3)))
+
+rows = {}
+for label, a in {"随机分配": assigned, "自我选择": chose}.items():
+    d = pd.DataFrame({"y": np.where(a == 1, y1, y0), "a": a, "prior": prior})
+    short = sp.regress("y ~ a", d).params["a"]
+    long = sp.regress("y ~ a + prior", d)
+    delta = sp.regress("prior ~ a", d).params["a"]
+    rows[label] = [short, long.params["a"], long.params["prior"], delta,
+                   long.params["prior"] * delta]
+print(f"真实平均效应：{np.mean(y1 - y0):.2f}")
+pd.DataFrame(rows, index=["短回归：y 对 a", "长回归：y 对 a、prior",
+                          "prior 的系数", "prior 对 a",
+                          "乘积"]).round(2)
+```
+
+在随机分配一栏中，两组的前一年收入只因偶然而不同，相差约 0.2 千美元。乘积很小，短回归和长回归给出的答案相近。在反复抽签中，长回归的噪声较小，这一点上面的模拟已经说明；不过在这一次抽签中，它碰巧离真实值更远。在自我选择一栏中，前一年收入低的人选择了课程，就像[第 1 章](01-causal-questions.qmd)那样。处理组之前的收入少了几千美元，短回归的偏差就等于这个数乘以 0.9。@fig-zh-ovb-balance 把 $\hat\delta$ 的两个取值画成组均值之间的距离。
+
+```{python}
+#| label: fig-zh-ovb-balance
+#| fig-cap: "在同样的 1,000 名工人中，两种分配规则下处理组与未处理组的前一年收入。两条虚线之间的距离，就是遗漏变量偏差公式中的最后一项。"
+#| fig-alt: "两个面板，各自叠放两组的前一年收入直方图。左面板为随机分配：参加课程和不参加课程的直方图形状相同，用虚线标出的均值几乎重合。右面板为自我选择：参加课程的直方图集中在前一年收入较低处，不参加课程的直方图集中在较高处，两者的均值相差几千美元。"
+#| fig-height: 3.4
+fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.4), sharex=True, sharey=True)
+bins = np.linspace(0, 45, 31)
+for ax, (label, arm_of) in zip(axes, {"随机分配": assigned,
+                                      "自我选择": chose}.items()):
+    for arm, colour in ((0, BLUE), (1, ORANGE)):
+        ax.hist(prior[arm_of == arm], bins=bins, density=True, histtype="step",
+                color=colour, lw=1.6)
+        ax.axvline(prior[arm_of == arm].mean(), color=colour, lw=1, ls="--")
+    gap_x = prior[arm_of == 1].mean() - prior[arm_of == 0].mean()
+    ax.set_title(f"{label}：处理组减未处理组 = {gap_x:.1f}", loc="left",
+                 color=INK, fontsize=10)
+    ax.set_xlabel("前一年收入（千美元）")
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+axes[1].text(27, 0.05, "不参加课程", color=BLUE, fontsize=9)
+axes[1].text(27, 0.06, "参加课程", color=ORANGE, fontsize=9)
+fig.tight_layout()
+plt.show()
+```
+
+长回归在这里能修复偏差，是因为前一年收入是驱动选择的唯一因素，而模拟是我们自己写的。面对真实的观察数据，没有这样的保证。协变量的角色已经变了：
+
+| | 随机实验 | 观察研究 |
+|---|---|---|
+| 为什么要调整 | 提高精度 | 消除混杂 |
+| 如果遗漏了一个协变量 | 区间更宽 | 估计值有偏 |
+| 如果模型是错的 | 仍然一致；交互项保护精度，稳健标准误保护推断 | 有偏 |
+| 选哪些协变量 | 事先确定的、结果的强预测变量 | 处理和结果的所有共同原因 |
+| 处理后变量 | 绝不 | 绝不 |
+
+[第 14 章](../chapters/14-outcome-regression.qmd)从右边这一栏讲起。
+
+## 检查清单
+
+用回归分析一项实验时：
+
+- **先报告未经调整的均值之差**，附上 HC2 或内曼标准误。
+- **在查看结果之前选定协变量。** 优先选择少数几个强预测变量，尤其是结果变量的基线值。
+- **用交互项做调整**：使用 `sp.lm_lin`，或在 Stata 中让中心化后的协变量与处理交互。两组规模不等时，不要依赖加法形式。
+- **使用稳健标准误**，即 `robust="hc2"` 或 `vce(hc2)`。经典的默认标准误可能偏小。
+- **只对分配之前就已确定的变量做调整。** 核对每个协变量的测量日期，并告诉智能体哪些符合条件。
+- **不要解读协变量的系数。** 设计识别的是处理的效应，别无其他。
+- **如果调整使估计值变化很大**，就去找问题：各层之间分配概率不等、样本流失，或者某个处理后控制变量。
