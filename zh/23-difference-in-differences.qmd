@@ -1,0 +1,1219 @@
+---
+lang: zh
+zh-source: "da1ed68"
+---
+
+# 第 23 章　双重差分 {#sec-zh-difference-in-differences .unnumbered}
+
+[English](../chapters/23-difference-in-differences.qmd) | **简体中文**
+
+2014 年 1 月，美国大约一半的州扩大了 Medicaid 的覆盖范围，另一半没有。Medicaid 是面向低收入人群的公共医疗保险项目。没有人抛硬币。是各州自己做的选择，而选择扩张的州早在 2014 年之前就与其他州不同。扩张之后比较两组州，测到的既有扩张带来的任何影响，也有这些原有的差异。
+
+**双重差分**（difference-in-differences，DID）并不试图让两组变得相似。它允许两组不同，转而比较它们的*变化*：结果在扩张州变动了多少，减去同一时期结果在未扩张州变动了多少。一个州身上固定不变的东西，在它自己的变化中被消掉。这些年里所有州都经历的东西，在两个变化之差中被消掉。剩下的就是效应，但有一个条件：假如没有任何州扩张，两组的变动幅度会相同。
+
+这个条件叫作平行趋势（parallel trends），本章大部分内容都围绕它展开。我们先由四个均值手工算出估计值，说明哪个回归给出同一个数字，然后花一些篇幅讨论标准误，因为标准误出错的频率比估计值更高。接着我们考察人人都做的那项检查，即政策实施之前两组趋势是否分离的检验，并说明为什么通过这项检验所能证明的，比看上去要少。
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+from scipy import stats
+
+warnings.filterwarnings("ignore")
+BLUE, ORANGE, INK, MUTED, GREEN = "#257de0", "#f47230", "#1c2333", "#666666", "#2a9d6f"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 问题：Medicaid 扩张是否改变了结果？
+
+2010 年的《平价医疗法案》（Affordable Care Act）向每个州提供联邦资金，用于把 Medicaid 扩展到收入不超过贫困线 138% 的成年人。2012 年最高法院的一项裁决使这一扩展变为可选。一些州在 2014 年 1 月扩展开始可行时就采纳了它，少数几个州在之后几年跟进，另一些州直到这十年结束都没有扩张。我们要问的是：让更多贫困成年人获得保险，是否降低了劳动年龄成年人的死亡率？
+
+数据是 Baker、Callaway、Cunningham、Goodman-Bacon 和 Sant'Anna 在《经济文献杂志》（*Journal of Economic Literature*）上发表的双重差分指南中贯穿始终的例子 [@baker2026difference]。
+
+```{python}
+#| label: medicaid
+med = sp.load_dataset("jel_medicaid", sample="2x2")
+print("模拟数据：", med.attrs["simulated"])
+print(med.attrs["source_origin"])
+
+med = med.rename(columns={"crude_rate_20_64": "rate"})
+med["expand"] = (med.treat_year == 2014).astype(int)     # 该州在 2014 年扩张则为 1
+med["post"] = (med.year >= 2014).astype(int)
+print(f"{len(med):,} 行：{med.county_code.nunique():,} 个县，{med.year.min()} 至 {med.year.max()} 年")
+med.groupby("expand").agg(states=("state", "nunique"), counties=("county_code", "nunique"),
+                          adults_2013_millions=("set_wt", lambda s: s.sum() / 11 / 1e6)).round(1)
+```
+
+这份文件是真实数据：来自美国疾病控制与预防中心（Centers for Disease Control）的县级死亡人数，由作者们整理而成。StatsPAI 在第一次使用时从作者的复现仓库下载它并缓存下来。每一行是某个县在某一年的观测。结果变量 `rate` 是每 10 万名 20 至 64 岁成年人中的死亡人数。选项 `sample="2x2"` 采用作者的清洗步骤，并保留两组县：2014 年扩张的 22 个州中的县，以及到 2019 年仍未扩张的 17 个州中的县。在两者之间扩张的州这里没有纳入，它们会在[第 24 章](24-staggered-did.qmd)回来。列 `set_wt` 是该县 2013 年 20 至 64 岁的人口。各县的成年人口从几百人到几百万人不等，所以我们沿用作者的做法，用它给每个均值加权。各县死亡率的加权均值，就是生活在这些县的成年人的死亡率（2013 年恰好如此，其他年份近似如此）。
+
+```{python}
+#| label: naive
+def wmean(g, col="rate"):
+    return np.average(g[col], weights=g.set_wt)
+
+by_year = med.groupby(["year", "expand"]).apply(wmean).unstack()
+by_year.columns = ["did not expand", "expanded in 2014"]
+after = med[med.post == 1]
+print(f"2014 至 2019 年，扩张州减未扩张州：{wmean(after[after.expand == 1]) - wmean(after[after.expand == 0]):.1f}")
+ex = med[med.expand == 1]
+print(f"扩张州，2014–19 年减 2009–13 年：{wmean(ex[ex.post == 1]) - wmean(ex[ex.post == 0]):.1f}")
+by_year.round(1).T
+```
+
+最先想到的两种比较，指向相反的方向。2014 年之后，扩张州的死亡率比其他州低大约每 10 万人 54 例。但扩张州 2014 年之后的死亡率比之前*高*出大约 20。一种比较说扩张大规模地挽救了生命，另一种说它让更多人丧生。
+
+```{python}
+#| label: fig-zh-did-raw
+#| fig-cap: "2014 年扩张 Medicaid 的州与到 2019 年仍未扩张的州中，各县每 10 万名 20 至 64 岁成年人的死亡人数，按年份列出。均值按县人口加权。"
+#| fig-alt: "2009 至 2019 年的两条线。橙线代表未扩张的州，从约 370 升到约 397。蓝线代表 2014 年扩张的州，从约 320 升到约 345。两线之间的差距始终约为 50。两条线在 2013 年之前都几乎持平，2014 至 2017 年上升。一条竖线标出 2014 年的开始。"
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.plot(by_year.index, by_year["did not expand"], color=ORANGE, lw=2.2, marker="o", ms=4)
+ax.plot(by_year.index, by_year["expanded in 2014"], color=BLUE, lw=2.2, marker="o", ms=4)
+ax.axvline(2013.5, color=INK, lw=0.9)
+ax.text(2013.6, 304, "扩张", fontsize=9, color=INK)
+ax.text(2009, 380, "未扩张", color=ORANGE, fontsize=9)
+ax.text(2009, 329, "2014 年扩张", color=BLUE, fontsize=9)
+ax.set_ylim(300, 410)
+ax.set_xticks(range(2009, 2020))
+ax.set_ylabel("每 10 万名 20 至 64 岁\n成年人的死亡人数")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-did-raw 说明了为什么两种比较都是错的。两条线之间约 50 的差距在 2009 年就已存在，那时离任何州扩张还有五年：扩张的州本来就更健康。而且 2013 年之后，*两组*的死亡率都在上升。这些年正值阿片类药物流行，全国劳动年龄人口的死亡率都在攀升。跨组比较被一切使各州不同的因素所混杂；跨时间比较被其他一切同期变化所混杂。这张图也提示了出路：两条线是一起移动的。
+
+## 目标试验：随机决定哪些州扩张
+
+按照[第 10 章](10-target-trial.qmd)的做法，我们先把实验写下来。
+
+| 组成部分 | 目标试验 | 用县级数据仿效 | 差距 |
+|---|---|---|---|
+| 入选条件 | 2014 年之前未扩张 Medicaid 的州 | 相同：剔除了五个提前扩张的州 | 2015 至 2019 年间扩张的州也被剔除 |
+| 处理策略 | 2014 年 1 月扩张；直到 2019 年都不扩张 | 相同 | |
+| 分配 | 每个州抛一次硬币 | 每个州自己的决定 | 是各州自己选的。这就是全部问题所在 |
+| 单位 | 随机分配的是州；测量的是县 | 相同 | 39 个州，而不是 2,200 个独立的县 |
+| 随访 | 从 2014 年 1 月开始 | 相同 | |
+| 结果 | 20 至 64 岁成年人的死亡率 | 相同 | 涵盖所有成年人，其中大多数从来不符合资格 |
+| 因果对比 | 扩张州的平均死亡率减去其他州的平均死亡率 | 一组的变化减去另一组的变化 | 需要平行趋势 |
+
+接下来有三行很重要。分配这一行，是 DID 必须给出交代的地方。单位这一行说明，这是[第 7 章](07-cluster-block-power.qmd)意义上的整群随机试验，有 39 个群，标准误必须尊重这一点。结果这一行提醒我们注意效应的大小：扩张只让百分之几的成年人获得了保险，所以即使对他们的效应很大，体现在一个覆盖所有人的死亡率上，也只是很小的变化。
+
+### 两条路径都已知的世界
+
+县级数据无法显示扩张州在没有扩张时会发生什么，模拟却可以。下面的函数构造一个国家，有 40 个州，每州 20 个县，时间从 2009 年到 2019 年。每个县在不扩张时的死亡率由六部分构成：该州的常规水平、该县自身的水平、每个县共有的每年 6 的上升、该州自身的缓慢漂移、冲击整个州且缓慢消退的冲击，以及噪声。一半的州在 2014 年扩张，从那时起，扩张使扩张州每个县的死亡率降低 10。
+
+```{python}
+#| label: world
+YEARS = np.arange(2009, 2020)
+
+def world(seed, assign="coin", effect=-10.0, drift=0.0, n_states=40, n_counties=20, anticipate=0.0):
+    """各州中的县，2009–2019 年。一半的州在 2014 年扩张。"""
+    r = np.random.default_rng(seed)
+    T = len(YEARS)
+    level = r.normal(420, 50, n_states)                 # 该州的常规死亡率水平
+    slope = r.normal(0, 1.0, n_states)                  # 该州自身的年度漂移
+    shock = np.zeros((n_states, T))                     # 州-年冲击，具有持续性
+    shock[:, 0] = r.normal(0, 5, n_states)
+    for t in range(1, T):
+        shock[:, t] = 0.7 * shock[:, t - 1] + r.normal(0, 5 * np.sqrt(1 - 0.7 ** 2), n_states)
+    # 谁扩张
+    noise = r.normal(0, 1, n_states)
+    if assign == "coin":
+        score = noise
+    elif assign == "levels":                            # 更健康的州扩张
+        score = -(level - 420) / 50 + 0.6 * noise
+    elif assign == "trends":                            # 处在更好路径上的州扩张
+        score = -slope / 1.0 + 0.6 * noise
+    else:
+        raise ValueError(assign)
+    expand_s = (score > np.median(score)).astype(int)
+    state = np.repeat(np.arange(n_states), n_counties)
+    n = len(state)
+    county = r.normal(0, 60, n)                         # 该县自身的水平
+    t = np.arange(T) - 4                                # 2013 年为 0
+    y0 = (level[state] + county)[:, None] + 6.0 * t[None, :] + (slope[state] + drift * expand_s[state])[:, None] * t[None, :] \
+         + shock[state] + r.normal(0, 25, (n, T))
+    post = (YEARS >= 2014)[None, :]
+    d = expand_s[state][:, None] * post
+    y1 = y0 + effect
+    y = np.where(d == 1, y1, y0)
+    if anticipate:
+        y = y + anticipate * expand_s[state][:, None] * (YEARS == 2013)[None, :]
+    return {"y": y, "y0": y0, "expand": expand_s[state], "state": state, "expand_s": expand_s, "effect": effect}
+
+sim = world(2014, assign="levels")
+E, C = sim["expand"] == 1, sim["expand"] == 0
+pre, post = YEARS < 2014, YEARS >= 2014
+pd.Series({
+    "扩张州中的县数": E.sum(),
+    "2009–13 年平均死亡率，扩张州": sim["y"][E][:, pre].mean(),
+    "2009–13 年平均死亡率，其他州": sim["y"][C][:, pre].mean(),
+    "2014 年后，扩张州减其他州": sim["y"][E][:, post].mean() - sim["y"][C][:, post].mean(),
+    "扩张州，之后减之前": sim["y"][E][:, post].mean() - sim["y"][E][:, pre].mean(),
+    "对扩张州的真实效应": (sim["y"] - sim["y0"])[E][:, post].mean(),
+}).round(1).to_frame("value")
+```
+
+参数 `assign` 决定哪些州扩张。取 `"coin"` 时由机会决定。取这里所用的 `"levels"` 时，死亡率较低的州更可能扩张，就像真实数据那样。取后面会用到的 `"trends"` 时，死亡率处在更好路径上的州更可能扩张。模拟的国家重现了上一节的两个错误答案：跨组比较过于乐观，跨时间比较的符号是错的。真实效应是 $-10$。
+
+```{python}
+#| label: fig-zh-did-paths
+#| fig-cap: "模拟的国家，其中更健康的州更可能扩张。实线是观测到的平均死亡率。虚线是扩张州在没有扩张时本会有的平均死亡率，任何数据集里都没有它。"
+#| fig-alt: "2009 至 2019 年的三条线。橙色实线代表不扩张的州，稳步上升。蓝色实线代表扩张州，位于橙线下方很远处，在 2013 年之前与橙线平行上升；2014 年在本应上升的地方略有下降，之后又平行上升，低了约 10。一条蓝色虚线在 2013 年之后延续蓝线 2014 年前的路径，与橙线平行。2019 年处虚线与蓝色实线之间有一个括号，标注为效应，负 10。"
+m = lambda a, rows: a[rows].mean(0)
+fig, ax = plt.subplots(figsize=(7, 3.5))
+ax.plot(YEARS, m(sim["y"], C), color=ORANGE, lw=2.2, marker="o", ms=4)
+ax.plot(YEARS, m(sim["y"], E), color=BLUE, lw=2.2, marker="o", ms=4)
+ax.plot(YEARS[4:], m(sim["y0"], E)[4:], color=BLUE, lw=1.6, ls="--")
+ax.axvline(2013.5, color=INK, lw=0.9)
+top, bottom = m(sim["y0"], E)[-1], m(sim["y"], E)[-1]
+ax.annotate("", xy=(2019.25, top), xytext=(2019.25, bottom), arrowprops=dict(arrowstyle="<->", color=INK, lw=1.1))
+ax.text(2019.4, (top + bottom) / 2, "效应，\n−10", fontsize=8.5, va="center")
+ax.text(2009, m(sim["y"], C)[0] + 7, "不扩张：观测值", color=ORANGE, fontsize=9)
+ax.text(2011.3, m(sim["y"], E)[2] - 9, "扩张：观测值", color=BLUE, fontsize=9)
+ax.text(2016.2, m(sim["y0"], E)[7] + 9, "扩张州假如未扩张：\n永远观测不到", color=BLUE, fontsize=8.5, ha="right")
+ax.set_xlim(2008.6, 2020.6)
+ax.set_xticks(range(2009, 2020))
+ax.set_ylabel("每 10 万人死亡人数")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-did-paths 中有一条至关重要却永远看不到的线：扩张州在没有扩张时的虚线路径。效应就是这条路径与蓝色实线之间的距离。一项拥有这条虚线的研究，根本不需要任何方法。
+
+把这张图与[第 21 章](21-regression-discontinuity.qmd)中的图对比一下。在那里，两条潜在结果曲线各自在断点的一侧被观测到，研究设计在两条曲线各有一段观测可用的那一个点上读出效应。在这里，扩张州未接受处理时的路径被观测了五年，然后就消失了。研究设计必须说明它去了哪里。
+
+### 谁的效应
+
+那条虚线属于扩张的州。DID 估计的是扩张*对它们*产生了什么作用，即[第 4 章](04-potential-outcomes.qmd)中的**处理组平均处理效应**（ATT）：
+
+$$
+\text{ATT} = E\big[\,Y_{\text{post}}(1) - Y_{\text{post}}(0) \mid D = 1\,\big].
+$$
+
+用文字来说：在接受了处理的单位中，处理之后的结果，减去同一时点上若没有处理时本会有的结果，再取平均。它对扩张在得克萨斯州或佛罗里达州会产生什么作用只字未提。在模拟中，效应处处都是 $-10$，这个区别看不出来。在真实数据中，拒绝扩张的那些州，扩张对它们的作用很可能不同，而研究设计对此保持沉默。
+
+## 用什么代替随机分配：平行趋势与无预期
+
+### 四个均值
+
+把模拟的国家压缩成两组、两期：之前和之后。
+
+```{python}
+#| label: four-means
+cells = pd.DataFrame(
+    {"2009-13": [sim["y"][E][:, pre].mean(), sim["y"][C][:, pre].mean()],
+     "2014-19": [sim["y"][E][:, post].mean(), sim["y"][C][:, post].mean()]},
+    index=["expanding states", "other states"])
+cells["change"] = cells["2014-19"] - cells["2009-13"]
+cells.loc["difference"] = cells.loc["expanding states"] - cells.loc["other states"]
+cells.round(1)
+```
+
+看右下角。扩张州的死亡率上升了，其他州上升得更多。两个变化之差，也就是双重差分，接近真实的 $-10$。第一节的两个错误答案都没有留下来：两组之间水平上的差距在每一行内部被消掉，而所有州共有的上升在两行之间被消掉。
+
+为什么这样做行得通？把组 $g$ 在时期 $t$ 未接受处理的结果的均值记为 $E[Y_t(0) \mid D = g]$。我们在扩张州观测到的变化是
+
+$$
+\underbrace{E[Y_{\text{post}}(1) - Y_{\text{post}}(0) \mid D = 1]}_{\text{ATT}}
+\;+\; \underbrace{E[Y_{\text{post}}(0) - Y_{\text{pre}}(0) \mid D = 1]}_{\text{what would have happened anyway}} ,
+$$
+
+而我们在其他州观测到的变化，只有第二类项，即它们自己的那一项。两者相减，
+
+$$
+\text{DiD} \;=\; \text{ATT} \;+\;
+\Big( E[Y_{\text{post}}(0) - Y_{\text{pre}}(0) \mid D = 1] - E[Y_{\text{post}}(0) - Y_{\text{pre}}(0) \mid D = 0] \Big).
+$$
+
+用文字来说：双重差分等于对处理组的效应，加上两组未处理结果本会如何变化的差异。这就是[第 1 章](01-causal-questions.qmd)中的选择偏差分解，只是把水平换成了变化。
+
+### 平行趋势
+
+**平行趋势假设**（parallel trends assumption）是说，括号里的项为零：
+
+$$
+E[Y_{\text{post}}(0) - Y_{\text{pre}}(0) \mid D = 1] \;=\; E[Y_{\text{post}}(0) - Y_{\text{pre}}(0) \mid D = 0] .
+$$
+
+用文字来说：在没有处理时，处理组平均结果的变化，会与对照组平均结果实际的变化一样大。@fig-zh-did-paths 中的虚线与橙线平行。
+
+说清这个假设*不*要求什么，会有所帮助。它不要求两组相似。在模拟中，扩张州的死亡率按构造就远低于其他州，而估计值并无问题。两组之间任何不随时间变化的差异都是允许的，无论是否被测量。这正是 DID 用来代替第四部分各种调整方法的东西。那些方法必须测量每一个混杂因素。DID 允许存在未测量的混杂因素，只要它们对结果的影响在研究期间不变。
+
+它所要求的，是关于一条从未走过的路径的陈述。它无法被检验，原因与可交换性无法被检验相同：能检验它的数据，就是那条虚线。
+
+::: {.callout-note title="直观理解"}
+随机实验使两组在水平上可比，所以水平上的差异就是效应。DID 要求得更少，得到的也更少。它只要求两组在变化上可比，于是变化上的差异就是效应。实验的可比性来自硬币。DID 的可比性来自一番论证：为什么两个本不相同的组，仍会一起变动。
+:::
+
+下面的图让你亲手破坏这个假设。它画出两组、两期，你来设定三样东西：两组起点相差多远，处理组无论如何会多变化多少，以及真实效应。
+
+::: {.interactive}
+**动手试一试：哪些会被消掉，哪些不会。** 对照组从 420 变到 426。先移动水平差距，观察 DID 估计值。然后移动趋势差异。
+
+```{ojs}
+//| echo: false
+viewof dd_gap = Inputs.range([-80, 80], {value: -50, step: 5, label: "水平差距，处理组减对照组"})
+viewof dd_trend = Inputs.range([-15, 15], {value: 0, step: 1, label: "处理组无论如何会多出的变化"})
+viewof dd_effect = Inputs.range([-20, 20], {value: -10, step: 1, label: "对处理组的真实效应"})
+```
+
+```{ojs}
+//| echo: false
+dd_pts = {
+  const c0 = 420, c1 = 426, t0 = 420 + dd_gap;
+  return {
+    c0, c1, t0,
+    t1: t0 + 6 + dd_trend + dd_effect,      // 处理组，之后的观测值
+    truth: t0 + 6 + dd_trend,               // 处理组，未处理时的路径（观测不到）
+    assumed: t0 + 6                         // 平行趋势所假定的值
+  };
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 320,
+  marginLeft: 50,
+  marginRight: 150,
+  x: {domain: [-0.15, 1.15], ticks: [0, 1], tickFormat: d => (d === 0 ? "之前" : "之后"), label: null},
+  y: {domain: [300, 550], label: "平均结果"},
+  marks: [
+    Plot.line([[0, dd_pts.c0], [1, dd_pts.c1]], {stroke: ORANGE, strokeWidth: 2.5}),
+    Plot.line([[0, dd_pts.t0], [1, dd_pts.t1]], {stroke: BLUE, strokeWidth: 2.5}),
+    Plot.line([[0, dd_pts.t0], [1, dd_pts.assumed]], {stroke: BLUE, strokeDasharray: "5 4"}),
+    Plot.line([[0, dd_pts.t0], [1, dd_pts.truth]], {stroke: GREEN, strokeDasharray: "2 3", strokeWidth: 2}),
+    Plot.dot([[0, dd_pts.c0], [1, dd_pts.c1]], {fill: ORANGE, r: 5}),
+    Plot.dot([[0, dd_pts.t0], [1, dd_pts.t1]], {fill: BLUE, r: 5}),
+    Plot.text([[1, dd_pts.c1]], {text: () => "对照组", dx: 10, textAnchor: "start", fill: ORANGE}),
+    Plot.text([[1, dd_pts.t1]], {text: () => "处理组，观测值", dx: 10, textAnchor: "start", fill: BLUE, dy: dd_effect <= 0 ? 10 : -10}),
+    Plot.text([[1, dd_pts.assumed]], {text: () => "假定的未处理值", dx: 10, textAnchor: "start", fill: BLUE, dy: dd_effect <= 0 ? -10 : 10, fillOpacity: 0.7}),
+    Plot.text(dd_trend === 0 ? [] : [[1, dd_pts.truth]], {text: () => "未处理时的真实路径", dx: 10, textAnchor: "start", fill: GREEN, dy: dd_trend > 0 ? -12 : 12})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>真实效应</small><b>${dd_effect}</b></div>
+  <div><small>之后：处理组减对照组</small><b>${dd_pts.t1 - dd_pts.c1}</b></div>
+  <div><small>处理组：之后减之前</small><b>${dd_pts.t1 - dd_pts.t0}</b></div>
+  <div><small>双重差分</small><b>${(dd_pts.t1 - dd_pts.t0) - (dd_pts.c1 - dd_pts.c0)}</b></div>
+  <div><small>它的误差</small><b>${dd_trend}</b></div>
+</div>`
+```
+
+蓝色虚线是 DID 假定处理组本会到达的位置：它的起点加上对照组的变化。估计值就是从那里到观测到的蓝点的距离。移动水平差距，会改变第一种比较，而 DID 保持在真值上。移动趋势差异，会把绿色点线（真实的未处理路径）从蓝色虚线拉开，而 DID 的误差恰好等于拉开的距离。
+:::
+
+### 尺度决定了哪些趋势是平行的
+
+平行趋势是关于差值的陈述，所以它取决于结果的尺度。假设没有扩张时，每个州的死亡率都会上升 5%。一个死亡率为 320 的州上升 16，一个死亡率为 370 的州上升 18.5。在每 10 万人死亡人数的尺度上，两条路径并不平行。在对数尺度上，它们完全平行。
+
+```{python}
+#| label: fig-zh-did-scale
+#| fig-cap: "两组的未处理结果都以每年 5% 的速度增长。在水平上，较高的那组越拉越远。在对数上，两条路径平行。平行趋势可能在一种尺度上成立，而在另一种尺度上不成立。"
+#| fig-alt: "两幅图，每幅都有两条在六年间上升的线。左图为每 10 万人的死亡率：橙线从 370 升到约 472，蓝线从 320 升到约 408，差距从 50 扩大到约 64。右图为死亡率的对数：同样的两条线是直线，且完全平行。"
+yrs = np.arange(6)
+hi, lo = 370 * 1.05 ** yrs, 320 * 1.05 ** yrs
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3))
+for ax, f, label in [(axes[0], lambda v: v, "每 10 万人的死亡率"), (axes[1], np.log, "死亡率的对数")]:
+    ax.plot(yrs, f(hi), color=ORANGE, lw=2.2, marker="o", ms=4)
+    ax.plot(yrs, f(lo), color=BLUE, lw=2.2, marker="o", ms=4)
+    ax.set_ylabel(label)
+    ax.set_xlabel("年")
+axes[0].set_title(f"差距从 {hi[0] - lo[0]:.0f} 扩大到 {hi[-1] - lo[-1]:.0f}", fontsize=9.5, color=INK)
+axes[1].set_title("差距不变", fontsize=9.5, color=INK)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-did-scale 说明了一点：脱离尺度，就不存在平行趋势这回事。如果两组的起点不同（几乎总是如此），那么除非什么都没在变化，水平上平行与对数上平行不可能同时成立。分析者若是哪一种给出的结果更干净就报告哪一种，就做出了一个有后果的选择。尺度应当从作用机制出发来论证：共同冲击（这里是阿片类药物流行）是会在每个州增加相同数量的每 10 万人死亡人数，还是会把每个州的死亡率乘以同一个倍数？
+
+### 无预期
+
+第二个假设涉及处理之前的时期。DID 把处理组在处理之前的结果当作它的未处理结果。只有在处理尚未开始起作用时，这才是对的。**无预期假设**（no-anticipation assumption）是说，在处理日期之前，处理组观测到的结果就是它的未处理结果：
+
+$$
+Y_{\text{pre}} = Y_{\text{pre}}(0) \quad \text{for the treated group.}
+$$
+
+用文字来说：即将到来的处理，在它到来之前没有改变任何结果。
+
+当人们根据自己知道即将发生的事情采取行动时，这个假设就不成立。扩张州的医院可能在 2013 年末、日期已经确定之后，就改变了对待无保险病人的方式。
+
+还有一个近亲，常被归在同一标题下，其实属于第一个假设。@ashenfelter1978estimating 注意到，参加培训项目的工人在参加前一年的收入异常地低。这往往正是促使他们去参加培训的原因。即将到来的培训并没有压低这些收入，所以无预期假设是成立的。不成立的是平行趋势：他们的收入无论如何都会恢复，而对照组的收入没有可供恢复的下跌；从下跌的谷底算起，这种恢复看起来就像培训的效应。无论哪种情况，处理前的最后一期都是一个糟糕的基期，下面的图展示了这会造成什么后果。
+
+```{python}
+#| label: fig-zh-did-break
+#| fig-cap: "假设不成立的两种方式，在真实效应为负 10 的模拟国家中。左：扩张州早已处在更好的路径上，每年好 1.5。右：扩张州的死亡率在 2013 年（扩张前的最后一年）被推高了 8。虚线表示比较 2013 年与 2014 年时所假定的路径。"
+#| fig-alt: "两幅图，显示扩张州与其他州平均死亡率之差随年份的变化，以 2013 年为基准。左图：各点从 2009 年的约正 6 稳步下降到 2013 年的零，然后在 2014 年跌到约负 11.8，并继续下降到 2019 年的约负 19。右图：2009 至 2012 年各点在负 8 附近，2013 年为零，2014 年起在负 18 附近。每幅图都有一条位于零的水平虚线，以及一条位于负 10、标注为真实效应的水平线。"
+def gap_by_year(w):
+    d = w["y"][w["expand"] == 1].mean(0) - w["y"][w["expand"] == 0].mean(0)
+    return d - d[4]
+
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2), sharey=True)
+panels = [("早已处在更好的路径上", [gap_by_year(world(s, drift=-1.5)) for s in range(200)]),
+          ("扩张前最后一年情况异常", [gap_by_year(world(s, anticipate=8.0)) for s in range(200)])]
+for ax, (title, gaps) in zip(axes, panels):
+    g = np.mean(gaps, axis=0)
+    ax.axhline(0, color=MUTED, lw=1, ls="--")
+    ax.axhline(-10, color=GREEN, lw=1.2)
+    ax.plot(YEARS, g, color=BLUE, lw=2, marker="o", ms=4)
+    ax.axvline(2013.5, color=INK, lw=0.9)
+    ax.set_title(title, fontsize=9.5, color=INK)
+    ax.set_xticks([2009, 2011, 2013, 2015, 2017, 2019])
+    print(f"{title}：2014 年差距 {g[5]:.1f}，2014–19 年平均差距 {g[5:].mean():.1f}")
+axes[0].text(2009, -11.5, "真实效应", color=GREEN, fontsize=8.5, va="top")
+axes[0].set_ylabel("扩张州减其他州，\n相对于 2013 年")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-did-break 对每种失效情形平均了 200 个模拟国家，于是大部分噪声消失，剩下的是偏差。左图中，扩张州的死亡率在 2014 年之前就相对于其他州不断下降，之后只是继续如此。2013 年与 2014 年的比较大约偏离了一年的漂移量，而每多加一年，误差就增大一些。右图中，扩张州糟糕的 2013 年使起点过高，之后每一年都在与它比较。两幅图有一个后面会用到的区别：第一种失效在 2014 年之前表现为一条斜线，第二种则表现为一个偏离队列的单点。
+
+### 平行趋势何时可信？
+
+这个假设关乎那条虚线，所以为它辩护必须靠论证，而不是靠统计量。有三类论证有分量。
+
+*是什么决定了处理。* 当接受处理的原因与结果的走向无关时，平行趋势最可信。一个因为 2010 年州长选举谁胜出而扩张 Medicaid 的州，比一个因为医院纷纷倒闭而扩张的州，是更好的例子。
+
+*还有什么发生了变化。* 任何在处理日期冲击处理组、却没有冲击对照组的事情，都会被归到处理头上。DID 无法分开同时到来的两项政策。《平价医疗法案》在 2014 年 1 月还在每个州开放了有补贴的保险交易市场。只要交易市场在两组中起的作用相同，这就是无害的。但实际上并不完全如此：在未扩张的州，收入在贫困线 100% 至 138% 之间的成年人可以购买有补贴的交易市场保险，所以这里的比较是扩张对比单有交易市场，而不是对比什么都没有。而一项只在扩张州、于同一个月通过的州法律，就不是无害的。
+
+*两组以前是怎样变动的。* 如果两组在处理之前多年一直同步变化，那么它们会继续同步变化就更为可信。这是证据，而且是三者中唯一能画出来的，这也是它受到如此多关注的原因。它是关于过去的证据。后面有一节会讨论它到底值多少。
+
+## 手工计算：2×2 均值表
+
+### 由县级数据算出的四个均值
+
+最简单的版本只用两年：扩张前的最后一年 2013 年，和扩张后的第一年 2014 年。
+
+```{python}
+#| label: by-hand
+two = med[med.year.isin([2013, 2014])]
+cells = two.groupby(["expand", "year"]).apply(wmean).unstack()
+cells.index = ["did not expand", "expanded in 2014"]
+cells["change"] = cells[2014] - cells[2013]
+did_hand = cells.loc["expanded in 2014", "change"] - cells.loc["did not expand", "change"]
+print(cells.round(2))
+print(f"\n双重差分：{did_hand:.3f}")
+
+plain = two.groupby(["expand", "year"]).rate.mean().unstack()
+print(f"不使用人口权重：{(plain.loc[1, 2014] - plain.loc[1, 2013]) - (plain.loc[0, 2014] - plain.loc[0, 2013]):.3f}")
+```
+
+2013 至 2014 年间，扩张州的死亡率每 10 万人上升了 3.74，其他州上升了 6.30。双重差分为 $-2.56$：扩张州死亡率的上升，比平行趋势所预测的少了每 10 万人 2.56。这就是 Baker 等人表 5 第四列中的估计值。
+
+最后一行是一个提醒。不使用人口权重时，估计值为 $+0.12$。两个数字都没有错。加权的那个关于普通成年人，不加权的那个关于普通的县，而大多数县都是人口稀少的农村县。按照[第 4 章](04-potential-outcomes.qmd)的含义，它们是不同的估计目标，应当在看哪个更大之前就在两者之间做出选择。
+
+```{python}
+#| label: fig-zh-did-2x2
+#| fig-cap: "Medicaid 扩张的 2×2 比较，2013 至 2014 年。虚线让扩张州经历其他州观测到的变化。估计值就是从虚线终点到观测到的 2014 年均值的距离。"
+#| fig-alt: "共用一条时间轴（2013 年和 2014 年）的上下两幅图。上图：一条橙线代表未扩张的州，从 376.4 升到 382.7。下图：一条蓝色实线代表扩张州，从 322.7 升到 326.5；一条蓝色虚线从 322.7 升到 329.0。2014 年处 329.0 与 326.5 之间有一个括号，标注为 DID，负 2.56。"
+c0, c1 = cells.loc["did not expand", [2013, 2014]]
+t0, t1 = cells.loc["expanded in 2014", [2013, 2014]]
+fig, (a1, a2) = plt.subplots(2, 1, figsize=(6.2, 4.2), sharex=True)
+a1.plot([2013, 2014], [c0, c1], color=ORANGE, lw=2.2, marker="o")
+a1.text(2013.02, c0 + 2.2, f"{c0:.1f}", color=ORANGE, fontsize=9)
+a1.text(2013.98, c1 + 1.2, f"{c1:.1f}", color=ORANGE, fontsize=9, ha="right")
+a1.text(2013.5, c0 - 1.5, f"未扩张：变化 {c1 - c0:+.2f}", color=ORANGE, fontsize=9, ha="center")
+a1.set_ylim(c0 - 4, c1 + 5)
+a2.plot([2013, 2014], [t0, t1], color=BLUE, lw=2.2, marker="o")
+a2.plot([2013, 2014], [t0, t0 + c1 - c0], color=BLUE, lw=1.5, ls="--")
+a2.text(2013.02, t0 + 2.2, f"{t0:.1f}", color=BLUE, fontsize=9)
+a2.text(2013.5, t0 - 1.5, f"扩张：变化 {t1 - t0:+.2f}", color=BLUE, fontsize=9, ha="center")
+a2.annotate("", xy=(2014.04, t0 + c1 - c0), xytext=(2014.04, t1), arrowprops=dict(arrowstyle="<->", color=INK, lw=1.1))
+a2.text(2014.07, (t1 + t0 + c1 - c0) / 2, f"DID\n{did_hand:.2f}", fontsize=9, va="center")
+a2.set_ylim(t0 - 4, t0 + c1 - c0 + 5)
+a2.set_xticks([2013, 2014])
+a2.set_xlim(2012.9, 2014.3)
+for a in (a1, a2):
+    a.set_ylabel("每 10 万人死亡人数")
+fig.tight_layout()
+plt.show()
+```
+
+### 用回归得到同一个数字
+
+四个均值就是一个有四个系数的回归的拟合值。把结果对扩张组的虚拟变量、后一时期的虚拟变量以及两者的乘积做回归：
+
+$$
+Y_{it} = \alpha + \beta\,\text{expand}_i + \gamma\,\text{post}_t + \tau\,(\text{expand}_i \times \text{post}_t) + \varepsilon_{it} .
+$$
+
+用文字来说：$\alpha$ 是对照组之前的均值，$\beta$ 是之前两组之间的差距，$\gamma$ 是对照组的变化，$\tau$ 是扩张组额外的变化。乘积项的系数就是双重差分。
+
+```{python}
+#| label: regression
+def wls(X, y, w):
+    Xw = X * w[:, None]
+    return np.linalg.solve(Xw.T @ X, Xw.T @ y)
+
+y, w = two.rate.to_numpy(), two.set_wt.to_numpy()
+X = np.column_stack([np.ones(len(two)), two.expand, two.post, two.expand * two.post])
+coef = wls(X, y, w)
+print(pd.Series(coef, index=["常数项", "expand", "post", "expand x post"]).round(3).to_string())
+
+wide = two.pivot(index="county_code", columns="year", values="rate")
+change = (wide[2014] - wide[2013]).to_numpy()
+first = two[two.year == 2013].set_index("county_code").loc[wide.index]
+Xd = np.column_stack([np.ones(len(first)), first.expand])
+print(f"\n各县变化对 expand 的回归：{wls(Xd, change, first.set_wt.to_numpy())[1]:.3f}")
+```
+
+四个系数就是那张表：376.40 是对照组 2013 年的均值，$-53.68$ 是那一年两组之间的差距，6.30 是对照组的变化，$-2.56$ 是估计值。第二种计算用另一种方式得到同一个数字：用每个县 2014 年的死亡率减去它 2013 年的死亡率，再比较两组的平均变化。这种形式展示了研究设计如何处理县与县之间的固定差异：每个县先与自己比较，所以在两组相比较之前，它身上任何不变的东西都已经消去了。
+
+有两期以上时，同一个回归写成为每个单位和每个时期各设一个虚拟变量，也就是[第 22 章](22-panel-data.qmd)中的双向固定效应（TWFE）回归：
+
+$$
+Y_{it} = \alpha_i + \lambda_t + \tau D_{it} + \varepsilon_{it},
+$$
+
+其中，对扩张州的县，$D_{it}$ 从 2014 年起取 1。当每个处理单位都在同一日期开始接受处理时（如这里），它的 $\tau$ 就是从之前所有年份到之后所有年份的平均变化，在一组中减去另一组中。当各单位在不同日期开始接受处理时，这个回归可能错得很离谱，[第 24 章](24-staggered-did.qmd)讨论的就是这个问题。
+
+### 标准误：有多少个独立的东西？
+
+这张表背后有 4,400 个县-年观测，人们很容易把它们当作 4,400 个独立的抽样来计算标准误。它们并不独立，而且有两个方面的原因，作用方向相反。
+
+```{python}
+#| label: three-se
+for label, kw in [("默认（稳健，不聚类）", {}),
+                  ("按县聚类", {"cluster": "county_code"}),
+                  ("按州聚类", {"cluster": "state"})]:
+    r = sp.did_2x2(two, y="rate", treat="expand", time="post", weights="set_wt", **kw)
+    print(f"{label:12s} 估计值 {r.estimate:.3f}   标准误 {r.se:6.3f}")
+```
+
+估计值始终不变，而标准误从 16.5 变到 1.5，再变到 2.0。第一个太大了。2013 年的某个县和 2014 年的同一个县几乎是同一个观测，而 DID 估计值是由它们的差构成的，在差中该县的水平被消掉了。把这两行当作互不相关的标准误，把县与县之间的全部变异都留在了噪声里。按县聚类认识到了这种配对关系，标准误缩小为原来的十一分之一。
+
+第二步的方向相反。Medicaid 是按州扩张的。同一个州的各县共享该州的经济、医院和其他政策，所以它们的变化会一起变动。上表中的试验随机分配的是 39 个州，而[第 7 章](07-cluster-block-power.qmd)表明，在这样的试验中，决定精度的是群的数量，而不是群中的人数。按州聚类使标准误增大了三分之一。
+
+这一点有多重要，取决于面板有多长。处理前后各有若干年时，任何冲击一个州的持续性事件，比如一家工厂关闭，或一场提前到来的流行病，都会出现在该州的许多行中。@bertrand2004much 说明这一点的方法是：把并不存在的法律随机分配给各州，然后数一数回归有多少次发现了效应。我们在模拟的国家里做同样的事，把真实效应设为零。函数 `twfe` 在完整的十一年数据上计算双向固定效应估计值，并为它计算三种标准误。
+
+```{python}
+#| label: placebo
+def twfe(y, expand, state, years=YEARS, first=2014):
+    """平衡面板、单一采纳日期下的 TWFE 估计值，以及三种标准误。"""
+    post = (years >= first).astype(float)
+    d = expand[:, None] * post[None, :]
+    dd = d - d.mean(1, keepdims=True) - d.mean(0, keepdims=True) + d.mean()
+    yy = y - y.mean(1, keepdims=True) - y.mean(0, keepdims=True) + y.mean()
+    sdd = (dd ** 2).sum()
+    b = (dd * yy).sum() / sdd
+    e = yy - b * dd
+    n, T = y.shape
+    se_iid = np.sqrt((e ** 2).sum() / (n * T - n - T) / sdd)
+    score_c = (dd * e).sum(1)
+    se_county = np.sqrt((score_c ** 2).sum()) / sdd
+    score_s = np.bincount(state, weights=score_c)
+    G = len(score_s)
+    se_state = np.sqrt(G / (G - 1) * (score_s ** 2).sum()) / sdd
+    return b, se_iid, se_county, se_state
+
+runs = np.array([twfe(w["y"], w["expand"], w["state"])
+                 for w in (world(s, "coin", effect=0.0) for s in range(1000))])
+placebo = pd.DataFrame({
+    "mean standard error": runs[:, 1:].mean(0),
+    "share of runs with |t| > 1.96": (np.abs(runs[:, [0]] / runs[:, 1:]) > 1.96).mean(0),
+}, index=["默认", "按县聚类", "按州聚类"])
+print(f"1,000 个估计值的标准差：{runs[:, 0].std():.2f}")
+placebo.round(3)
+```
+
+```{python}
+#| label: fig-zh-did-placebo
+#| fig-cap: "一千个扩张毫无作用的模拟国家。每幅图都是同一批双向固定效应估计值的 t 统计量直方图，但使用的标准误不同。着色的柱子是会被报告为在 5% 水平上显著的结果。"
+#| fig-alt: "三幅 t 统计量直方图，共用一条从负 8 到 8 的横轴，在负 1.96 和 1.96 处各有一条竖线。使用默认标准误时直方图很宽，39% 的面积落在两线之外。按县聚类时几乎一样宽，35% 落在外面。按州聚类时接近标准正态曲线，7% 落在外面。"
+fig, axes = plt.subplots(1, 3, figsize=(7.6, 2.7), sharey=True)
+bins = np.linspace(-8, 8, 41)
+for ax, k, label in zip(axes, [1, 2, 3], placebo.index):
+    t = np.clip(runs[:, 0] / runs[:, k], -7.9, 7.9)
+    ax.hist(t[np.abs(t) <= 1.96], bins=bins, color=MUTED, alpha=0.55)
+    ax.hist(t[np.abs(t) > 1.96], bins=bins, color=ORANGE)
+    for v in (-1.96, 1.96):
+        ax.axvline(v, color=INK, lw=0.8)
+    ax.set_title(f"{label}\n{(np.abs(t) > 1.96).mean():.0%} 显著", fontsize=9.5, color=INK)
+    ax.set_xlabel("t 统计量")
+axes[0].set_ylabel("模拟国家数")
+fig.tight_layout()
+plt.show()
+```
+
+在 @fig-zh-did-placebo 的每一幅图中，估计值都是无偏的：它们本来就是同一批估计值。不同的是量尺。在 1,000 个国家中，估计值的标准差为 2.5。默认标准误说是 1.1，按县聚类的标准误说是 1.2。用其中任何一个，一项毫无作用的扩张都会在超过三分之一的国家中被宣布为显著。按州聚类时，标准误平均为 2.4，以 1.96 为临界值时拒绝率为 7%，以软件所用的 39 个自由度的 $t$ 临界值时为 6%。这仍然略高于 5%，因为 40 个群并不算多；群更少时，通常的补救办法是[第 7 章](07-cluster-block-power.qmd)中的野聚类自助法（wild cluster bootstrap），即 `sp.feols` 中的 `vce="wild"`；`sp.did_2x2` 只在不加权时接受这个选项。
+
+规则与实验中的相同：在处理被分配的层级上聚类。[第 22 章](22-panel-data.qmd)在一个真实面板上做了同样的练习，并给出更多细节。
+
+### 每年一个估计值：事件研究
+
+十一年中只用两年，是对这份文件很单薄的利用。2013 年与 2014 年的比较可以对每一年重复，始终以 2013 年为基准：
+
+$$
+\hat\tau_t = \big(\bar Y_{1,t} - \bar Y_{1,2013}\big) - \big(\bar Y_{0,t} - \bar Y_{0,2013}\big), \qquad t = 2009, \dots, 2019 .
+$$
+
+用文字来说：对每一年，扩张州偏离自身 2013 年水平的幅度，比其他州偏离它们自身 2013 年水平的幅度多出多少。这组估计值就是**事件研究**（event study）。对 2014 年及以后，$\hat\tau_t$ 估计的是第 $t$ 年的效应，2014 年是扩张的第一年。对 2012 年及以前，没有效应可估计。这些系数比较的是两组都未接受处理的时期内的变化，在平行趋势和无预期的假设下，它们应当为零。
+
+```{python}
+#| label: event-by-hand
+def event_study(y, expand, state, w=None):
+    """由州均值得到相对于 2013 年的事件研究估计值，以及按州聚类的协方差矩阵。"""
+    w = np.ones(len(expand)) if w is None else w
+    groups = np.unique(state)
+    ys = np.vstack([np.average(y[state == s], axis=0, weights=w[state == s]) for s in groups])
+    ws = np.array([w[state == s].sum() for s in groups])
+    ex = np.array([expand[state == s][0] for s in groups])
+    ch = np.delete(ys - ys[:, [4]], 4, axis=1)                    # 相对于 2013 年的变化：十列
+    coef, V = np.zeros(10), np.zeros((10, 10))
+    for g, sign in [(1, 1), (0, -1)]:
+        a, share = ch[ex == g], ws[ex == g] / ws[ex == g].sum()
+        mean_g = share @ a
+        coef += sign * mean_g
+        dev = (a - mean_g) * share[:, None]
+        V += dev.T @ dev * len(a) / (len(a) - 1)
+    return coef, V, len(groups)
+
+Y = med.pivot(index="county_code", columns="year", values="rate")
+info = med[med.year == 2013].set_index("county_code").loc[Y.index]
+state_code = info.state.astype("category").cat.codes.to_numpy()
+es_coef, es_V, G = event_study(Y.to_numpy(), info.expand.to_numpy(), state_code, info.set_wt.to_numpy())
+es = pd.DataFrame({"estimate": es_coef, "standard error": np.sqrt(np.diag(es_V))},
+                  index=pd.Index(np.delete(YEARS, 4), name="year"))
+es["t"] = es.estimate / es["standard error"]
+es.round(2).T
+```
+
+```{python}
+#| label: fig-zh-did-event
+#| fig-cap: "Medicaid 扩张的事件研究：扩张州与其他州在死亡率相对 2013 年的变化上的差异，95% 区间来自按州聚类的标准误。2014 年的点就是 2×2 估计值。"
+#| fig-alt: "2009 至 2019 年的十一个点，带有竖直的区间线，围绕一条位于零的水平线。2014 年之前的点约为 4.1、负 0.5、2.8 和 2.8，2013 年固定为零。2014 年的点为负 2.6，之后的点在负 1.7 与正 1.8 之间。区间在 2013 年附近约为正负 4，到 2017 年扩大到约正负 15。每个区间都包含零。"
+fig, ax = plt.subplots(figsize=(7, 3.4))
+yrs = es.index.to_numpy()
+ax.axhline(0, color=MUTED, lw=1)
+ax.axvline(2013.5, color=INK, lw=0.9)
+ax.errorbar(yrs, es.estimate, yerr=1.96 * es["standard error"], fmt="o", color=BLUE, ecolor=BLUE, elinewidth=1.3, capsize=3, ms=5)
+ax.plot([2013], [0], "o", color=INK, ms=5)
+ax.text(2013, 1.2, "基准\n年份", fontsize=8, ha="center", color=INK)
+ax.set_xticks(range(2009, 2020))
+ax.set_ylabel("相对 2013 年变化的差异，\n每 10 万人死亡人数")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-did-event 是一篇 DID 论文被期望展示的图。竖线右侧是各年的效应：2014 年为 $-2.6$，2015 年为 $-1.7$，之后的估计值在零的两侧都有，区间扩大到约 $\pm 15$。离 2013 年越远，各州出于各自的原因相互偏离得越多，比较能说明的也就越少。对右半部分的诚实概括是：这份文件与每 10 万人减少几例死亡相容，与没有效应相容，也与小幅增加相容。
+
+竖线左侧是四个本应为零的估计值。它们是 4.1、$-0.5$、2.8 和 2.8。没有一个离零超过 1.5 个标准误。我们之后还会回到它们，因为“没有一个单独显著”是否是解读这四个点的正确方式，正是后面一节的主题。
+
+### 这个设计能看到多大的效应？
+
+在结束手工计算之前，还有一笔算术应当在任何 DID 之前做，却通常没人做。2×2 估计值的标准误约为每 10 万人 2 例死亡，所以按照[第 7 章](07-cluster-block-power.qmd)的规则，这个设计能可靠地检测到大约 2.8 个标准误大小的效应：每 10 万人 5.6 例，即扩张州死亡率的 1.7%。
+
+这个大小合理吗？扩张使扩张州 20 至 64 岁成年人的保险覆盖率相对于其他州提高了几个百分点。取 5 个百分点作为一个宽松的整数。如果对死亡率的全部效应都通过新获得保险的人起作用，那么每 10 万名成年人减少 5.6 例死亡，就意味着每 10 万名新参保者减少 $5.6 / 0.05 = 112$ 例，大约是 323 这一死亡率的三分之一。获得保险的人比普通成年人更穷、更多病，所以相对于他们自己的死亡率，这个降幅不到三分之一，但它仍然必须很大，而且要在一年之内出现。这个设计只能看到处于合理范围上端的效应，@fig-zh-did-event 中宽阔的区间说的也是同一件事。这里的零结果并不是保险毫无作用的证据。关于死亡率最有力的后续证据，来自把死亡记录与很可能符合资格的个人相链接，那在方案中是另一个结果行。
+
+`sp.power_did` 为一个尚未实施的设计做这种计算。它需要单位数、处理前后的时期数、结果的标准差，以及结果在相邻两期之间的相关系数。
+
+```{python}
+#| label: power
+by_state = (med.groupby(["state", "year"]).apply(wmean).unstack())
+resid = by_state.sub(by_state.mean(1), axis=0).sub(by_state.mean(0), axis=1) + by_state.to_numpy().mean()
+sigma = resid.to_numpy().std()
+rho = np.corrcoef(resid.to_numpy()[:, :-1].ravel(), resid.to_numpy()[:, 1:].ravel())[0, 1]
+print(f"州-年残差：标准差 {sigma:.1f}，与前一年的相关系数 {rho:.2f}")
+for effect in (-2.5, -5.0, -10.0):
+    p = sp.power_did(n=39, effect_size=effect, n_periods=2, n_treated_periods=1, rho=rho, sigma=sigma,
+                     prop_treat=22 / 39)
+    print(f"真实效应 {effect:6.1f}：统计功效 {p.power:.2f}")
+```
+
+这个计算给每个州相同的权重，所以它比按人口加权的估计值略微悲观一些，后者中大州的分量更重，噪声也更小。结论是一样的。在 39 个州的情况下，一个与点估计值同样大小的效应，大约每七次才能检测到一次；要达到通常的 80% 统计功效，效应需要大约三倍那么大（7.7，而按加权标准误算是 5.6）。
+
+## 用 StatsPAI 和 Stata：sp.did 与 sp.event_study；didregress
+
+### 2×2
+
+`sp.did_2x2` 运行交互项回归。`sp.did` 是 DID 设计的通用入口，下文引入协变量时会用到它。Stata 从第 17 版起就有 `didregress` 和 `xtdidregress`。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-did
+did = sp.did_2x2(two, y="rate", treat="expand", time="post", weights="set_wt", cluster="state")
+print(did.summary())
+```
+
+## Stata
+
+文件 `medicaid23.dta` 保存了这里用到的各列，是用 `med.assign(treated=med.expand * med.post, state_id=...).to_stata(...)` 写出的。`didregress` 在两组括号中分别接收结果变量和处理指示变量。处理指示变量是 `expand × post`：在某组接受处理的时期取 1，而不是一个组别虚拟变量。
+
+```stata
+use medicaid23, clear
+keep if inlist(year, 2013, 2014)
+didregress (rate) (treated) [aweight=set_wt], group(state_id) time(year)
+```
+
+```text
+Treatment and time information
+
+Time variable: year
+Control:       treated = 0
+Treatment:     treated = 1
+-----------------------------------
+             |   Control  Treatment
+-------------+---------------------
+Group        |
+    state_id |        17         22
+-------------+---------------------
+Time         |
+     Minimum |      2013       2014
+     Maximum |      2013       2014
+-----------------------------------
+
+Difference-in-differences regression                     Number of obs = 4,400
+Data type: Repeated cross-sectional
+
+                              (Std. err. adjusted for 39 clusters in state_id)
+------------------------------------------------------------------------------
+             |               Robust
+        rate | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+ATET         |
+     treated |
+   (1 vs 0)  |  -2.562875   1.989285    -1.29   0.205    -6.589972    1.464223
+------------------------------------------------------------------------------
+Note: ATET estimate adjusted for group effects and time effects.
+```
+
+:::
+
+两者都给出 $-2.5629$，也就是均值表中的那个数字。标准误分别为 1.981 和 1.989。估计值完全相同，聚类方差也是同一个求和；两个程序用不同的小样本因子对它做缩放。`didregress` 为 39 个州各拟合一个效应，并在做自由度校正时把它们计算在内：连同年份效应和处理项，共 41 个系数。`sp.feols` 加上州和年份效应拟合的是同一个模型，它与 `reghdfe` 一样，不计算嵌套在群中的效应，于是只剩 3 个。把这个因子补回去，就得到 Stata 的数字。
+
+```{python}
+#| label: sp-feols-2x2
+fe2 = sp.feols("rate ~ treated | state + year", data=two.assign(treated=two.expand * two.post),
+               weights="set_wt", vcov={"CRV1": "state"})
+n_obs, n_states = len(two), two.state.nunique()
+se_fe = fe2.std_errors["treated"]
+print(f"sp.feols：估计值 {fe2.params['treated']:.6f}，标准误 {se_fe:.6f}")
+k_stata = n_states + 2
+print(f"乘以 sqrt((N - 3) / (N - {k_stata}))：{se_fe * np.sqrt((n_obs - 3) / (n_obs - k_stata)):.6f}")
+```
+
+标准误相差 0.4%，在这里什么也改变不了。但了解它从何而来是值得的，因为当固定效应很多而每个固定效应内的观测很少时，同样的惯例会产生更大的差距。
+
+95% 区间从每 10 万人 $-6.6$ 到 $+1.4$ 例死亡。它包含零，也包含两倍于点估计值的降幅。
+
+### 全部十一年
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-twfe
+med["treated"] = med.expand * med.post
+fe = sp.feols("rate ~ treated | county_code + year", data=med, weights="set_wt", vcov={"CRV1": "state"})
+print(fe.summary())
+```
+
+## Stata
+
+```stata
+use medicaid23, clear
+xtset county_code year
+xtdidregress (rate) (treated) [aweight=set_wt], group(state_id) time(year)
+```
+
+```text
+Difference-in-differences regression                    Number of obs = 24,200
+Data type: Longitudinal
+
+                              (Std. err. adjusted for 39 clusters in state_id)
+------------------------------------------------------------------------------
+             |               Robust
+        rate | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+ATET         |
+     treated |
+   (1 vs 0)  |  -2.535779   6.757174    -0.38   0.710    -16.21496     11.1434
+------------------------------------------------------------------------------
+Note: ATET estimate adjusted for panel effects and time effects.
+```
+
+:::
+
+两个程序在显示出的最后一位上都一致：$-2.5358$，标准误为 6.757。使用全部十一年，几乎没有改变点估计值，却让标准误增大到三倍多。更多的数据给出了更不精确的答案。原因就在 @fig-zh-did-event 中。现在的估计值是 2014 至 2019 年的平均值相对于 2009 至 2013 年平均值的变化，而越往后的年份，各州相互偏离得越远。把跨越长间隔的比较平均进来，带入的噪声比平均掉的还多。DID 在靠近处理日期的地方最为精确。
+
+### 事件研究
+
+`sp.event_study` 拟合的回归，为相对于处理的每一年各设一个虚拟变量。它需要一列给出每个单位第一个接受处理的时期，对从未接受处理的单位则为缺失值。
+
+```{python}
+#| label: sp-event
+med["first_year"] = np.where(med.expand == 1, 2014.0, np.nan)
+ev = sp.event_study(med, y="rate", treat_time="first_year", time="year", unit="county_code",
+                    window=(-5, 5), cluster="state", weights="set_wt")
+table = ev.model_info["event_study"]
+table[["relative_time", "att", "se", "ci_lower", "ci_upper"]].round(2).T
+```
+
+估计值与手工计算的相同。标准误比我们的小约 1%，2014 年为 1.98 对 2.00，因为手工版本基于 39 个州的均值，而回归基于县一级的行，小样本因子也不同。相对时间 $-1$ 就是基准年 2013 年。Stata 的 `xtdidregress` 不打印这些系数，但会检验它们，下一节正是从这里开始的。
+
+### 加入协变量
+
+在彼此相似的县之间，平行趋势可能更可信。较贫穷的县，或失业率较高的县，无论其所在州对 Medicaid 做了什么，都可能处在一条不同的死亡率路径上。**条件平行趋势**（conditional parallel trends）假定：在处理前测得的协变量取值相同的县之间，未处理路径是平行的。估计量就是第四部分的那些，只是应用到变化上：把变化对协变量做回归（[第 14 章](14-outcome-regression.qmd)），用身处扩张州的倾向得分构造权重（[第 15 章](15-propensity-score.qmd)），或两者同时使用（[第 16 章](16-doubly-robust.qmd)）。
+
+```{python}
+#| label: sp-covariates
+X = ["perc_female", "perc_white", "perc_hispanic", "unemp_rate", "poverty_rate", "median_income"]
+base = two[two.year == 2013].set_index("county_code")[X]
+two13 = two.drop(columns=X).join(base, on="county_code")           # 协变量固定在 2013 年的取值
+rows = {}
+for name, est in [("结果回归", "reg"), ("逆概率加权", "ipw"), ("双重稳健", "dr")]:
+    r = sp.did(two13, y="rate", treat="expand", time="post", id="county_code", covariates=X,
+               weights="set_wt", cluster="state", estimator=est)
+    rows[name] = {"estimate": r.estimate, "standard error": r.se}
+pd.DataFrame(rows).T.round(2)
+```
+
+使用 2013 年的六个县级特征，双重稳健估计值为 $-3.76$，即 Baker 等人表 7 中的数字。我们按州聚类的标准误为 2.4；论文按县聚类，报告的是 3.6。三个估计量彼此之间相差不到一个标准误的几分之一，与未调整的 $-2.56$ 相差也在一个标准误之内。
+
+有两点需要注意。协变量是有意固定在 2013 年取值上的。一个在扩张之后测量的协变量，比如 2014 年的贫困率，可能已被扩张改变，对它做调整就是[第 12 章](12-bias.qmd)中的坏控制（bad control）问题。另外，把一个时变协变量加入双向固定效应回归，估计的并不是与上面那些估计量相同的东西。它在作者的表 5 中给出 $-1.37$，这个差异来自该回归自身关于协变量如何进入模型的假设，而不是来自数据。
+
+## 请智能体来做，以及智能体会在哪里出错：把通过的事前趋势检验当作证明
+
+请一个智能体做双重差分分析，只要它还算称职，就会检查处理之前的趋势。然后它会写出这样一句话：“事前趋势检验没有拒绝原假设（p = 0.68），这支持了平行趋势假设。”这句话出现在成千上万篇已发表的论文中。本节讨论它究竟值多少。
+
+### 两个检验，同一份文件，两种结论
+
+Stata 在 `xtdidregress` 之后提供两个检验。
+
+```stata
+estat ptrends
+estat granger
+```
+
+```text
+Parallel-trends test (pretreatment time period)
+H0: Linear trends are parallel
+
+F(1, 38) =   0.17
+Prob > F = 0.6794
+
+Granger causality test
+H0: No effect in anticipation of treatment
+
+F(4, 38) =   3.79
+Prob > F = 0.0108
+```
+
+第一个轻松通过。第二个在 5% 水平上拒绝了原假设。它们是在同一份文件的同样十一年数据上运行的。对事件研究运行 `sp.pretrends_test`，得到的是第二个。
+
+```{python}
+#| label: pretest-real
+pt = sp.pretrends_test(ev)
+print(f"{pt['stat_label']} = {pt['statistic']:.2f}, p = {pt['pvalue']:.4f}")
+
+pre_years = np.array([-4.0, -3.0, -2.0, -1.0, 0.0])               # 2009 至 2013 年；2013 年为基准
+pre_coef = np.append(es_coef[:4], 0.0)
+slope = np.polyfit(pre_years, pre_coef, 1)[0]
+print(f"穿过五个事前时期点的直线的斜率：每年 {slope:.2f}")
+```
+
+两个检验都没有错，它们问的是不同的问题。`estat ptrends` 为每一组在事前时期拟合一条直线，然后问两条直线的斜率是否不同。穿过 @fig-zh-did-event 中事前时期各点的直线，斜率约为每年 $-0.5$，与它的噪声相比很小。`estat granger` 问的是四个事前系数是否联合为零，并不要求它们落在一条直线上。它们并不在一条直线上：4.1、$-0.5$、2.8、2.8，然后是 0。没有哪个系数离零很远；最大的几个约高出 1.4 个标准误。联合检验所反对的是这种锯齿形。相邻年份的估计值高度相关，因为它们共用 2013 年这一基期，也共享缓慢变化的州级冲击，所以在原假设下它们应当一起变动。从 2009 年的 4.1 跌到 2010 年的 $-0.5$，再回到 2011 年的 2.8，这种模式是相关的噪声很少会产生的，而这三年几乎贡献了全部检验统计量。
+
+运行第一个检验的智能体会报告说假设得到了支持。运行第二个检验的智能体会报告说假设被违反了。一个被要求“检查事前趋势”的智能体会挑其中一个，而用户读到什么，取决于它挑了哪一个。所以第一条教训是实用性的：报告必须说明运行的是哪个检验，并展示图形。
+
+第二条教训是，两种结论都不能一锤定音。在只有 39 个群时拒绝原假设，值得保持一定的谨慎，原因前面已经说过：基于少数群的检验会过于频繁地拒绝原假设。而通过检验，正如下一小节所示，可能掩盖着一个偏差很大的估计值。
+
+### 通过检验值多少
+
+回到真值已知的模拟国家，让扩张州的死亡率无论扩张与否，每年都相对于其他州下降每 10 万人 1 例。这就是 @fig-zh-did-break 的左图，只是斜率更缓。平行趋势不成立。真实效应仍然是 $-10$。我们抽取 1,000 个这样的国家，在每个国家中运行联合事前趋势检验，并保留双向固定效应估计值。
+
+```{python}
+#| label: pretest-sim
+def pretest(coef, V, G, k=4):
+    """检验前 k 个（事前时期）事件研究系数联合为零。"""
+    wald = coef[:k] @ np.linalg.solve(V[:k, :k], coef[:k])
+    f = wald * (G - 1 - k) / ((G - 2) * k)                        # Hotelling 缩放
+    return stats.f.sf(f, k, G - 1 - k)
+
+def one_country(seed, drift):
+    w = world(seed, "coin", drift=drift)
+    coef, V, G = event_study(w["y"], w["expand"], w["state"])
+    b, _, _, se = twfe(w["y"], w["expand"], w["state"])
+    return pretest(coef, V, G), b, se
+
+rows = []
+for drift in (0.0, -0.5, -1.0, -1.5, -2.0):
+    out = np.array([one_country(5000 + s, drift) for s in range(1000)])
+    passed = out[:, 0] > 0.05
+    covers = np.abs(out[:, 1] + 10) < stats.t.ppf(0.975, 39) * out[:, 2]
+    rows.append({"drift per year": drift, "test passes": passed.mean(),
+                 "mean estimate, all": out[:, 1].mean(), "mean estimate, passed": out[passed, 1].mean(),
+                 "interval covers -10, passed": covers[passed].mean()})
+    if drift == -1.0:
+        kept = out
+pass_table = pd.DataFrame(rows).set_index("drift per year")
+pass_table.round(3)
+```
+
+看漂移为 $-1$ 的那一行。检验在 86% 的国家中通过。在这些国家中，平均估计值为 $-15.4$，比真值大出一半，而 95% 区间包含真值的比例为 42%。检验做了，也通过了，而估计值的误差超过了它自身的两个标准误。
+
+```{python}
+#| label: fig-zh-did-pretest
+#| fig-cap: "一千个模拟国家，其中扩张州的死亡率无论发生什么，每年都相对于其他州下降 1。真实效应为负 10。蓝色：联合事前趋势检验在 5% 水平上未拒绝原假设的国家的估计值。橙色：拒绝了原假设的国家。"
+#| fig-alt: "一幅双向固定效应估计值的堆叠直方图，范围约从负 23 到负 8。大部分质量（蓝色）集中在负 15.4 附近。较小的橙色部分是检验拒绝原假设的 14% 的国家，中心略低，在负 16.7 附近。一条绿色竖线标出位于负 10 的真实效应，处在直方图的右尾。"
+passed = kept[:, 0] > 0.05
+fig, ax = plt.subplots(figsize=(7, 3.2))
+bins = np.linspace(-24, -6, 37)
+ax.hist([kept[passed, 1], kept[~passed, 1]], bins=bins, stacked=True, color=[BLUE, ORANGE],
+        label=[f"检验通过（{passed.mean():.0%}）", f"检验拒绝（{1 - passed.mean():.0%}）"])
+ax.axvline(-10, color=GREEN, lw=2)
+ax.text(-9.8, ax.get_ylim()[1] * 0.92, "真实效应", color=GREEN, fontsize=9)
+ax.set_xlabel("双向固定效应估计值")
+ax.set_ylabel("模拟国家数")
+ax.legend(frameon=False, fontsize=9, loc="upper left")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-did-pretest 表明，这个检验几乎完全没有把国家区分开。它通过的国家和它拒绝的国家，估计值几乎相同，而且都集中在离真值很远的地方。这里有两件事在起作用，@roth2022pretest 对两者都做了阐述。
+
+第一件是统计功效。每年 1 的漂移使事前系数变为 4、3、2 和 1，而它们的标准误约为 3。检验看不出这一点。但事前时期的中点与事后时期的中点相隔五年半，所以同样的漂移给估计值带来 5.5 的偏差。这种违反小到检测不出来，却大到足以产生影响。这是常见的情形，而不是刻意构造的：事前时期很短，事前系数噪声很大，而偏差累积的时间跨度比被检验的跨度更长。
+
+第二件是选择。在具有这种漂移的国家中，通过检验的那些，恰好是噪声把事前各点压平了的。通过检验而留下来的分析是一个经过选择的样本，它们的估计值并不集中在全部样本所集中的位置。在上表中，这种偏移很小，而且恰好指向真值。@roth2022pretest 表明，偏移的方向可能是任何一方，而在常见情形中，通过检验的分析反而偏差更大；下面的浏览器版本就是这样一个例子。
+
+`sp.pretrends_power` 为一个拟合好的事件研究计算第一件事。它回答的是：如果真实的违反是一条具有这个斜率的直线，检验有多大概率会注意到？
+
+```{python}
+#| label: pretrends-power
+for s in (0.5, 1.0, 2.0):
+    pw = sp.pretrends_power(ev, slope=s)
+    print(f"真实漂移为每年 {s:.1f}：单个检验拒绝的概率为 {pw['power']:.2f}，"
+          f"联合检验为 {pw['power_joint']:.2f}")
+```
+
+在 Medicaid 文件上，每年每 10 万人 1 例死亡的漂移，会使 2×2 估计值偏差 1，使十一年估计值偏差 5.5。逐个查看事前系数，大约四次中能发现一次，而这条规则在完全没有漂移时，每九次就会误报一次；联合检验大约九次中能发现一次。这么大的漂移可能就存在于这份文件中，而检验通常会通过。
+
+下面的图在浏览器中运行这一模拟的一个简化版本。它对事后各期的系数取平均，并在没有任何一个事前系数显著时判定样本通过，所以它的数字与上表不同。设定漂移，然后逐个浏览模拟的国家。每个国家都显示分析者会看到的那张事件研究图。
+
+::: {.interactive}
+**动手试一试：你能发现它吗？** 每个样本是一个有 40 个州的国家，其中真实效应为 $-10$，扩张州按你设定的幅度漂移。这里使用的规则就是人们用肉眼使用的规则：当四个事前区间都不排除零时，检验算作“通过”。
+
+```{ojs}
+//| echo: false
+viewof pt_drift = Inputs.range([0, 2.5], {value: 1, step: 0.25, label: "扩张州每年的漂移（向下）"})
+viewof pt_i = scrubber(d3.range(1, 301), {label: "样本", delay: 350, initial: 0, play: "▶ 播放", pause: "❚❚ 暂停"})
+```
+
+```{ojs}
+//| echo: false
+pt_samples = {
+  // 州-年均值：去掉共同趋势，加上自身漂移、持续性冲击和噪声。
+  const r = rng(2323);
+  const G = 40, T = 11, ref = 4;
+  return d3.range(300).map(() => {
+    const expand = r.choose(G, G / 2);
+    const ch = [];                                   // 每个州：各年相对于 2013 年的变化
+    for (let s = 0; s < G; s++) {
+      const slope = r.normal(0, 1);
+      let shock = r.normal(0, 5);
+      const y = [];
+      for (let t = 0; t < T; t++) {
+        if (t > 0) shock = 0.7 * shock + r.normal(0, 5 * Math.sqrt(1 - 0.49));
+        y.push(slope * (t - ref) + shock + r.normal(0, 5.6));
+      }
+      ch.push(y.map(v => v - y[ref]));
+    }
+    return {expand, ch};
+  });
+}
+pt_fits = pt_samples.map(({expand, ch}) => {
+  const T = 11, ref = 4;
+  const rows = d3.range(T).filter(t => t !== ref).map(t => {
+    const val = s => ch[s][t] + (expand[s] ? -pt_drift * (t - ref) + (t > ref ? -10 : 0) : 0);
+    const a = d3.range(40).filter(s => expand[s]).map(val);
+    const b = d3.range(40).filter(s => !expand[s]).map(val);
+    const est = mean(a) - mean(b);
+    const se = Math.sqrt(sd(a) ** 2 / a.length + sd(b) ** 2 / b.length);
+    return {year: 2009 + t, est, se, pre: t < ref};
+  });
+  const pass = rows.filter(d => d.pre).every(d => Math.abs(d.est / d.se) < 1.96);
+  const post = mean(rows.filter(d => !d.pre).map(d => d.est));
+  return {rows, pass, post};
+})
+pt_now = pt_fits[pt_i - 1]
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  x: {domain: [2008.5, 2019.5], label: null, tickFormat: "d", ticks: 11},
+  y: {domain: [-50, 32], label: "相对于 2013 年的估计值"},
+  marks: [
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.ruleX([2013.5], {strokeDasharray: "4 3"}),
+    Plot.line([[2013.5, -10], [2019.5, -10]], {stroke: GREEN, strokeWidth: 2}),
+    Plot.text([[2019.4, -10]], {text: () => "真实效应", dy: -8, textAnchor: "end", fill: GREEN}),
+    Plot.ruleX(pt_now.rows, {x: "year", y1: d => d.est - 1.96 * d.se, y2: d => d.est + 1.96 * d.se, stroke: d => d.pre ? ORANGE : BLUE, strokeWidth: 1.5}),
+    Plot.dot(pt_now.rows, {x: "year", y: "est", r: 4.5, fill: d => d.pre ? ORANGE : BLUE}),
+    Plot.dot([[2013, 0]], {r: 4.5, fill: "currentColor"}),
+    Plot.text([[2009, 22]], {text: () => pt_now.pass ? "事前检查：通过" : "事前检查：未通过", textAnchor: "start", fontWeight: 600, fill: pt_now.pass ? GREEN : ORANGE})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+{
+  const passers = pt_fits.filter(f => f.pass);
+  return html`<div class="book-readout">
+    <div><small>真实效应</small><b>−10</b></div>
+    <div><small>本样本：2014–19 年估计值的均值</small><b>${pt_now.post.toFixed(1)}</b></div>
+    <div><small>300 个样本中通过的比例</small><b>${(100 * passers.length / 300).toFixed(0)}%</b></div>
+    <div><small>通过者的平均估计值</small><b>${passers.length ? mean(passers.map(f => f.post)).toFixed(1) : "–"}</b></div>
+    <div><small>漂移造成的固有偏差</small><b>${(-3.5 * pt_drift).toFixed(1)}</b></div>
+  </div>`;
+}
+```
+
+橙点是四个事前估计值，蓝点是之后的六个。没有漂移时，大约五个样本中有四个通过，因为四个各在 5% 水平上的检验合起来相当常会拒绝；估计值集中在 $-10$。漂移为 1 时，仍有大约五分之三的样本通过，而通过者的估计值集中在 $-14$ 附近，比全部样本的平均值离真值稍远一些。事前各点略高于零，并落在各自的区间内，这正是通过检查时的样子。要等到漂移达到 2（它使估计值偏差 7），才会有四分之三的样本不通过。
+:::
+
+### 界定损害，而不是检验它
+
+如果检验无法排除违反，另一种做法就是说明结论能承受多大的违反。@rambachan2023more 的做法是，限制处理之后的趋势差异与之前看到的趋势差异之间可以有怎样的关系。最简单的限制是说，趋势差异从一年到下一年弯折的幅度至多为 $M$。$M = 0$ 时，假定事前的漂移沿直线延续下去。$M$ 越大，允许它弯折得越多。`sp.honest_did` 对每个 $M$ 报告效应的一个区间。[第 24 章](24-staggered-did.qmd)会详细讨论这种方法；这里先看它对 2014 年效应说了什么。
+
+```{python}
+#| label: honest
+honest = sp.honest_did(ev, e=0)
+honest.round(2)
+```
+
+```{python}
+#| label: fig-zh-did-honest
+#| fig-cap: "Medicaid 扩张 2014 年效应对平行趋势违反的敏感性。M 是允许的、趋势差异的斜率从一年到下一年的最大变化。最左边的柱子是通常的区间，它假定趋势差异为零。"
+#| fig-alt: "七根竖直的柱子。第一根标注为平行趋势，从约负 6.6 到 1.4。其余六根对应 M 从 0 到约 6。M 为 0 时，柱子从约负 4.6 到 1.0，之后柱子稳步变宽，在最大的 M 处约为负 10 到正 10.6。每根柱子都包含零，零由一条水平线标出。"
+lo0, hi0 = ev.model_info["event_study"].set_index("relative_time").loc[0, ["ci_lower", "ci_upper"]]
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.axhline(0, color=MUTED, lw=1)
+ax.vlines(-1, lo0, hi0, color=INK, lw=3)
+ax.vlines(range(len(honest)), honest.ci_lower, honest.ci_upper, color=BLUE, lw=3)
+ax.set_xticks([-1] + list(range(len(honest))))
+ax.set_xticklabels(["平行\n趋势"] + [f"M = {m:.1f}" for m in honest.M], fontsize=8.5)
+ax.set_ylabel("2014 年效应的 95% 区间，\n每 10 万人死亡人数")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-did-honest 对这份文件给出了一个明白的答案。通常的区间已经包含零，每一个考虑了趋势差异的区间也都包含零。本来就没有什么发现可推翻。$M = 0$ 处的区间比通常的区间更窄，因为它假定趋势差异恰好是线性的，并用四个事前估计值把它去除；这是一个不同的假设，而不是一个更弱的假设。假如通常的区间排除了零，这张图就会显示结论在哪个 $M$ 值上失守，即**临界值**（breakdown value），读者便可以根据 2013 年之前可见的弯折，判断这么大的弯折是否合理。
+
+### 应当提出什么要求
+
+在智能体撰写的 DID 分析中，最常见的错误有：
+
+- **把通过的事前趋势检验报告为对研究设计的支持。** 也就是本节开头引用的那句话，却没有说明该检验本来能检测到什么。
+- **不点名的检验。** 只说“事前趋势不显著”，却不说明检验的是线性趋势还是系数联合为零。在 Medicaid 文件上，这两者的结论不一致。
+- **标准误的聚类层级低于处理层级，**或者根本没有聚类。在州级政策和县级或个人数据的情况下，几乎所有回归命令的默认输出都会错得很离谱。
+- **能用的最长窗口。** 为了“使用全部数据”而加入远离处理日期的年份，在这里这使标准误增大到三倍，并且最依赖平行趋势。
+- **处理之后测量的控制变量。** 双向固定效应回归中的时变协变量，其中一些被处理改变了。
+- **事后选择的尺度。** 一张表用水平，下一张表用对数，再把更干净的那个提到摘要里。
+- **有多个采纳日期时使用双向固定效应。** 在本章的数据中不是问题，却是[第 24 章](24-staggered-did.qmd)的主要内容。
+- **替未接受处理者发言。** 说“Medicaid 扩张降低了死亡率”，而不是“在扩张了的州中”。
+
+一段能堵住其中大多数漏洞的提示词：
+
+```text
+这是一个双重差分设计。处理在 2014 年按州分配；数据是县一级的。全程用 set_wt 加权。
+
+在估计任何效应之前：
+1. 按年份画出两组结果的加权均值。
+2. 以 2013 年为基准年估计事件研究
+   （sp.event_study，cluster="state"）。展示图和表。
+3. 报告 sp.pretrends_test（对事前系数的联合检验），并写明它的名称。然后报告
+   每年 1 的线性漂移下的 sp.pretrends_power：我想知道这个检验本来能检测到
+   什么，而不仅仅是它有没有拒绝原假设。
+停下来，把这些给我看。
+
+然后只估计一次：用 sp.did_2x2 做 2013 与 2014 年的比较，按州聚类。不要往主估计
+中添加年份。不要加入 2013 年之后测量的协变量。除非我要求，不要改用对数。
+
+然后展示 2014 年效应的 sp.honest_did。把估计值表述为对扩张了的州的效应，并说明
+这个设计本来能检测到多大的效应。
+```
+
+## 与实验基准比较：扩张先随机分配、再被选择的模拟数据
+
+[第 13 章](13-experimental-benchmark.qmd)以针对同一问题的实验为标准来评判观察方法。没有人在各州之间随机分配过 Medicaid。唯一一项关于 Medicaid 的随机研究，即 2008 年的俄勒冈抽签，是在一个州内对个人分配保险的，它回答的是一个相关但不同的问题。所以这里的基准是模拟的国家：我们可以在其中做实验，然后再把它破坏掉。
+
+我们在三种决定哪些州扩张的方式下，各生成 500 个国家：抛硬币；更健康的州更可能扩张；死亡率处在更好路径上的州更可能扩张。在每个国家中计算四个估计值。真实效应始终为 $-10$。
+
+```{python}
+#| label: benchmark
+def four_estimates(w):
+    y, ex = w["y"], w["expand"] == 1
+    cross = y[ex][:, post].mean() - y[~ex][:, post].mean()
+    before_after = y[ex][:, post].mean() - y[ex][:, pre].mean()
+    did_2x2 = (y[ex][:, 5] - y[ex][:, 4]).mean() - (y[~ex][:, 5] - y[~ex][:, 4]).mean()
+    did_all = twfe(y, w["expand"], w["state"])[0]
+    return cross, before_after, did_2x2, did_all
+
+names = ["之后：扩张州减其他州", "扩张州：之后减之前",
+         "DID，2013 至 2014 年", "DID，全部年份"]
+bench = {a: np.array([four_estimates(world(1000 + s, a)) for s in range(500)])
+         for a in ("coin", "levels", "trends")}
+summary = pd.concat(
+    {a: pd.DataFrame({"mean": v.mean(0), "sd": v.std(0)}, index=names) for a, v in bench.items()}, axis=1)
+summary.round(1)
+```
+
+```{python}
+#| label: fig-zh-did-benchmark
+#| fig-cap: "每种分配规则下 500 个模拟国家的估计值。真实效应为负 10，由竖线标出。每一行是一个估计量；前后比较没有画出，因为它在每一列中都远远超出了坐标范围。"
+#| fig-alt: "由九幅直方图组成的网格：三列分别对应按硬币、按水平和按趋势分配，三行分别对应扩张后的跨组比较、两年 DID 和全部年份 DID。在硬币分配下，三者都集中在负 10，跨组比较从约负 60 散布到正 40，两个 DID 估计量则在负 10 附近几个单位之内。在按水平分配下，跨组直方图移到约负 77，而两个 DID 直方图仍在负 10。在按趋势分配下，两年 DID 集中在负 11.4 附近，全部年份 DID 集中在负 17.5 附近。"
+fig, axes = plt.subplots(3, 3, figsize=(7.6, 4.6), sharey="row")
+titles = {"coin": "抛硬币", "levels": "更健康的州扩张", "trends": "处在更好路径上的州扩张"}
+for j, a in enumerate(bench):
+    for i, k in enumerate([0, 2, 3]):
+        ax = axes[i, j]
+        lim = (-130, 50) if k == 0 else (-26, 2)
+        ax.hist(bench[a][:, k], bins=np.linspace(*lim, 46), color=BLUE if k else MUTED, alpha=0.85)
+        ax.axvline(-10, color=GREEN, lw=1.6)
+        ax.set_xlim(*lim)
+        if i == 0:
+            ax.set_title(titles[a], fontsize=9.5, color=INK)
+        if j == 0:
+            ax.set_ylabel(["跨组比较，\n之后", "DID，\n2013 至 2014 年", "DID，\n全部年份"][i], fontsize=9)
+fig.tight_layout()
+plt.show()
+```
+
+上表和 @fig-zh-did-benchmark 都要逐列来读。
+
+**抛硬币。** 这就是实验。扩张之后的跨组比较是无偏的，正如[第 5 章](05-randomized-experiments.qmd)所保证的：它的均值为 $-10.6$。但它也几乎毫无用处，标准差为 17，因为各州的常规死亡率差异太大，二十个对二十个的比较噪声很大。两个 DID 估计值也都是无偏的，而且精确六七倍。在随机分配下，DID 对识别来说并不必要。它是一种把每个州的过去用作它自己的对照的方法，与[第 9 章](09-online-experiments.qmd)中的 CUPED 调整是同一个思路。前后比较在这一列和下一列中为 $+23$，在最后一列中为 $+19$：它测到的主要是死亡率的共同上升，而任何关于谁扩张的规则都无法去掉这一点。
+
+**更健康的州扩张。** 跨组比较崩塌到 $-77$。两个 DID 估计值都保持在 $-10$，离散程度与抛硬币时相同。这正是这种方法所针对的情形。基于任何固定特征的选择都不会造成损失。
+
+**处在更好路径上的州扩张。** 现在平行趋势不成立了，DID 无从招架。两年比较偏离了 1.4，相当于漂移差异一年的量。全部年份估计值为 $-17.5$，偏离了 7.5。它是两者中更精确的一个，也是错得更多的一个，它的直方图几乎碰不到真值。两个 DID 估计值中，在抛硬币时看起来更好的那个，在这里更糟。
+
+基准用表中的一行就给出了本章的结论。DID 把“两组可比”换成了“两组的变化可比”。当这一点成立时，它做得和实验一样好，远比横截面比较好。当它不成立时，更多的数据和更长的窗口只会让答案错得更精确，而手头的数据通常不会告诉你身处哪个世界。
+
+::: {.interactive}
+**动手试一试：同一个估计量，三种分配规则。** 选择由谁扩张，以及使用哪个估计量。直方图显示 400 个有 40 个州的模拟国家。
+
+```{ojs}
+//| echo: false
+viewof bm_assign = Inputs.radio(["抛硬币", "更健康的州扩张", "处在更好路径上的州扩张"],
+  {value: "抛硬币", label: "谁扩张"})
+viewof bm_est = Inputs.radio(["跨组比较，之后", "DID，2013 至 2014 年", "DID，全部年份"],
+  {value: "DID，2013 至 2014 年", label: "估计量"})
+```
+
+```{ojs}
+//| echo: false
+bm_draws = {
+  const G = 40, T = 11, ref = 4;
+  const out = {};
+  ["抛硬币", "更健康的州扩张", "处在更好路径上的州扩张"].forEach((rule, m) => {
+    const r = rng(700 + m);
+    out[rule] = d3.range(400).map(() => {
+      const st = d3.range(G).map(() => {
+        const level = r.normal(0, 50), slope = r.normal(0, 1);
+        let shock = r.normal(0, 5);
+        const y = [];
+        for (let t = 0; t < T; t++) {
+          if (t > 0) shock = 0.7 * shock + r.normal(0, 5 * Math.sqrt(1 - 0.49));
+          y.push(level + slope * (t - ref) + shock + r.normal(0, 5.6));
+        }
+        const noise = r.normal();
+        const score = m === 0 ? noise : m === 1 ? -level / 50 + 0.6 * noise : -slope + 0.6 * noise;
+        return {y, score};
+      });
+      const cut = d3.median(st, s => s.score);
+      const E = st.filter(s => s.score > cut), C = st.filter(s => s.score <= cut);
+      const avg = (g, f) => mean(g.map(f));
+      const postMean = s => mean(s.y.slice(5)) - 10, preMean = s => mean(s.y.slice(0, 5));
+      return {
+        "跨组比较，之后": avg(E, postMean) - avg(C, s => mean(s.y.slice(5))),
+        "DID，2013 至 2014 年": avg(E, s => s.y[5] - 10 - s.y[4]) - avg(C, s => s.y[5] - s.y[4]),
+        "DID，全部年份": avg(E, s => postMean(s) - preMean(s)) - avg(C, s => mean(s.y.slice(5)) - preMean(s))
+      };
+    });
+  });
+  return out;
+}
+bm_now = bm_draws[bm_assign].map(d => d[bm_est])
+bm_wide = bm_est === "跨组比较，之后"
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 260,
+  marginLeft: 46,
+  x: {domain: bm_wide ? [-130, 50] : [-28, 4], label: "估计值"},
+  y: {label: "模拟国家数"},
+  marks: [
+    Plot.rectY(bm_now, Plot.binX({y: "count"}, {x: d => d, thresholds: bm_wide ? d3.range(-130, 50.1, 4) : d3.range(-28, 4.1, 0.8), fill: BLUE, fillOpacity: 0.8})),
+    Plot.ruleX([-10], {stroke: GREEN, strokeWidth: 2}),
+    Plot.text([-10], {x: d => d, frameAnchor: "top", dx: 6, textAnchor: "start", fill: GREEN, text: () => "真实效应"}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>真实效应</small><b>−10</b></div>
+  <div><small>400 个估计值的均值</small><b>${mean(bm_now).toFixed(1)}</b></div>
+  <div><small>标准差</small><b>${sd(bm_now).toFixed(1)}</b></div>
+  <div><small>偏差</small><b>${(mean(bm_now) + 10).toFixed(1)}</b></div>
+</div>`
+```
+
+这个模拟使用州均值，所以数字与上表略有不同。在抛硬币下，切换不同的估计量并比较离散程度：在第一个估计量与另外两个之间，横轴的刻度会改变。然后保持全部年份 DID 不变，把分配规则从第二种切换到第三种。
+:::
+
+## 检查清单
+
+在报告一个双重差分估计值之前：
+
+- [ ] 写下了目标试验：谁接受处理，从哪个日期开始，以及处理是在哪个层级上分配的。
+- [ ] 估计值被描述为对处理组的效应。
+- [ ] 用文字论证了为什么两组本会一起变动：是什么决定了处理，以及在同一日期还有什么发生了变化。
+- [ ] 结果的尺度（水平或对数）是事先确定的，并给出了理由。
+- [ ] 为两组画出了各时期的原始均值。
+- [ ] 展示了事件研究，写明了基准时期，并包括事前系数。
+- [ ] 任何事前趋势检验都写明了名称（线性趋势或联合检验），并报告了它针对某个明确的违反的统计功效（`sp.pretrends_power`）。
+- [ ] 有一项敏感性分析说明结论能承受多大的平行趋势违反（`sp.honest_did`）。
+- [ ] 标准误在处理分配的层级上聚类，报告了群的数量，群较少时使用了野自助法。
+- [ ] 主估计值使用事先选定的、靠近处理日期的窗口。
+- [ ] 如果有协变量，它们都是在处理之前测量的。
+- [ ] 报告说明了这个设计本来能检测到多大的效应（`sp.power_did`），以及那么大的效应是否合理。
+- [ ] 如果各单位在不同日期接受处理，分析就不是双向固定效应回归（[第 24 章](24-staggered-did.qmd)）。
+
+对 2014 年的 Medicaid 扩张，结果是这样的。在扩张了的 22 个州中，20 至 64 岁成年人的死亡率在 2013 至 2014 年间的上升，比到 2019 年仍未扩张的 17 个州少每 10 万人 2.6 例，95% 区间从 $-6.6$ 到 $+1.4$。这个设计不可能检测到合理大小的效应，而事前估计值留下的余地，容得下检验无法看到的趋势差异。数据既没有显示出效应，也没有排除效应。
+
+本章中每一个接受处理的单位，都是在同一天接受处理的。下一章讨论当它们不是同一天接受处理时会发生什么。

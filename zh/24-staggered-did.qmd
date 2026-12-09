@@ -1,0 +1,1169 @@
+---
+lang: zh
+zh-source: "da1ed68"
+---
+
+# 第 24 章　交错处理与事件研究 {#sec-zh-staggered-did .unnumbered}
+
+[English](../chapters/24-staggered-did.qmd) | **简体中文**
+
+一项法律很少在同一天到达所有地方。一个州在 2005 年通过，十三个州在 2006 年通过，2007 年又有四个，另有二十九个州始终没有通过。这就是**交错处理**（staggered adoption）：各单位在不同的时点开始接受处理，并且此后一直保持。这样的数据看起来就像[第 22 章](22-panel-data.qmd)中的面板，而人人都会想到的回归，就是那一章的双向固定效应回归，只不过处理变量是 0/1 变量。
+
+事实证明，对于这种设计，这个回归是错的，而且错的方式三十年来无人察觉。在交错的时点下，它会拿晚采用者与已经接受处理的早采用者作比较；当效应随采用后的时间而变化时，这些比较会以错误的符号进入。系数可能与数据中的每一个效应都相去甚远，甚至在每个效应都为正时取负值。本章先把这个回归拆开，看清它做了哪些比较；然后构造只做干净比较的估计量；最后解读它们给出的图，即事件研究（event study），并借助一个工具来判断：结论能经受多大程度的平行趋势违背。
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+warnings.filterwarnings("ignore")      # sp 会统计一个会话中拟合过的设定数
+```
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 问题：城堡法改变了凶杀案数量吗？
+
+2005 年至 2009 年间，美国有 21 个州通过了**城堡法**（castle doctrine），这类法律放宽了个人可以合法使用致命武力自卫的情形。支持者预期这些法律能威慑入室盗窃者和抢劫者，批评者则预期会有更多人被杀。@cheng2013does 用 2000 年至 2010 年的州面板研究了这个问题。他们没有发现对入室盗窃、抢劫或严重伤害的威慑作用，但发现凶杀案增加了约 8%。
+
+[第 22 章](22-panel-data.qmd)用这个面板说明了州效应和年份效应会对回归产生什么影响，并把因果问题留到了这里。`sp.load_dataset("castle_doctrine")` 返回真实数据：50 个州，11 年。有三列记录时点。`effyear` 是一个州的法律开始生效的年份，对于截至 2010 年仍没有这类法律的 29 个州，该值缺失。`cdl` 是一年中法律有效的时间所占的比例。`post` 从 `effyear` 的下一年起取 1。结果变量 `l_homicide` 是每 10 万居民凶杀案数的对数。
+
+```{python}
+#| label: castle
+castle = sp.load_dataset("castle_doctrine")
+print(f"模拟数据：{castle.attrs['simulated']}；{castle.sid.nunique()} 个州，"
+      f"{castle.year.min()} 至 {castle.year.max()} 年")
+
+castle["g"] = castle.effyear.fillna(0).astype(int)      # 法律生效的第一年；0 = 从未生效
+castle["treated"] = ((castle.g > 0) & (castle.year >= castle.g)).astype(int)
+states = castle.drop_duplicates("sid")
+adoption = castle[castle.year == castle.g].set_index("g").cdl
+pd.DataFrame({"州数": states.groupby("g").size(),
+              "采用当年法律有效的时间比例": adoption.groupby(level=0).mean().round(2)}
+             ).rename_axis("法律生效的第一年（0 = 从未）").T
+```
+
+我们把采用年份相同的州称为一个**队列**（cohort）。共有五个队列，其中两个只有一个州：2005 年的佛罗里达州和 2009 年的蒙大拿州。第二行是关于时点的一个警示。在 10 月生效的法律，在其第一年中只有四分之一的时间有效。数据自带的 `post` 把这第一年视为未处理；我们的 `treated` 则把它视为已处理。后面会看到，这个选择比本章中任何其他选择都更重要。
+
+```{python}
+#| label: fig-zh-stag-rollout
+#| fig-cap: "各州城堡法的生效时间。每一行是一个州，每一格是一年。采用当年那一格的颜色深浅表示该年中法律有效的时间比例。截至 2010 年仍没有这类法律的 29 个州位于最下面一行。"
+#| fig-alt: "一个 22 行、11 列的网格，各列对应 2000 年至 2010 年。佛罗里达州那一行从 2005 年起变蓝，十三行从 2006 年起变蓝，四行从 2007 年起，两行从 2008 年起，蒙大拿州那一行从 2009 年起，每一行开头都是一个颜色较浅的格子。最下面一行标为“29 个没有该法律的州”，全部为灰色。"
+#| fig-height: 4.6
+order = states[states.g > 0].sort_values(["g", "state"])
+fig, ax = plt.subplots(figsize=(7, 4.6))
+for row, (_, s) in enumerate(order.iterrows()):
+    cells = castle[castle.sid == s.sid]
+    for year, share in zip(cells.year, cells.cdl):
+        ax.add_patch(plt.Rectangle((year - 0.46, row - 0.42), 0.92, 0.84, color="#e6e8ec"))
+        if share > 0:
+            ax.add_patch(plt.Rectangle((year - 0.46, row - 0.42), 0.92, 0.84, color=BLUE,
+                                       alpha=0.25 + 0.75 * share, lw=0))
+for year in range(2000, 2011):
+    ax.add_patch(plt.Rectangle((year - 0.46, len(order) + 0.2), 0.92, 0.84, color="#e6e8ec"))
+ax.set_yticks(list(range(len(order))) + [len(order) + 0.62])
+ax.set_yticklabels(list(order.state) + ["29 个没有该法律的州"], fontsize=7.5)
+ax.set_xticks(range(2000, 2011))
+ax.set_xlim(1999.5, 2010.5)
+ax.set_ylim(len(order) + 1.2, -0.6)
+ax.tick_params(length=0, labelcolor=INK)
+for side in ("left", "bottom"):
+    ax.spines[side].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-stag-rollout 就是整个设计。按列看：2004 年没有一个州接受处理，2006 年有十四个州，到 2009 年全部 21 个州都已接受处理。按行看：每个州都有自己的“之前与之后”。蓝色区域左边缘的阶梯，正是这种设计得名的由来。
+
+把这个文件交给智能体，请它估计这些法律对凶杀案的效应。它会运行[第 22 章](22-panel-data.qmd)的回归：把结果对文件中的处理变量列作回归，加入州效应和年份效应，并按州聚类。
+
+```{python}
+#| label: agent-default
+default = sp.feols("l_homicide ~ post | sid + year", castle, vcov={"CRV1": "sid"})
+lo, hi = default.conf_int().loc["post"]
+print(f"post 的系数：{default.params['post']:.4f}   标准误 {default.std_errors['post']:.4f}   "
+      f"95% 区间 {lo:.3f} 至 {hi:.3f}")
+```
+
+系数是 0.069 个对数点，约 7%，其区间从凶杀案减少 4% 到增加 18%。智能体会报告说，这些法律没有可检测到的效应。到本章结束时，同样的 550 行数据会给出 0.110，其区间不包含零；我们也将知道两者之间的差距各部分从何而来，以及这两个数字各自可信到什么程度。
+
+本章还会用到另外两个数据集。`bacon_divorce` 是关于离婚法改革与女性自杀的真实州面板，@goodmanbacon2021difference 用它来介绍他的分解方法。StatsPAI 会在首次使用时下载它。`mpdta` 是 @callaway2021difference 使用的县级面板，内容是青少年就业与最低工资。`sp.load_dataset("mpdta")` 返回的是一份结构相同的模拟副本，我们只用它来核对算术。
+
+## 目标试验：阶梯楔形试验——随机决定每个州何时采用
+
+这种设计所模仿的实验确实存在，而且有自己的名字。在**阶梯楔形试验**（stepped-wedge trial）中，每个整群一开始都未接受处理。每到一步，就有一组随机抽出的整群转入处理，并且没有一个会再转回来。医院逐个病区推行洗手规程就是标准的例子：推行本来就要逐步进行，把推行顺序随机化，就把它变成了一项实验。这样一项试验的图景，就是把 @fig-zh-stag-rollout 中各行的顺序用抛硬币打乱。
+
+| 要素 | 阶梯楔形试验 | 城堡法面板 | 差距 |
+|---|---|---|---|
+| 单位 | 在第一步之前入组的整群 | 50 个州，2000 年至 2010 年 | 有 29 个州在观察窗口内从未转入处理；在试验中，这相当于安排在研究结束之后的一批 |
+| 策略 | 在第 $g$ 步转入处理并保持；对每个 $g$ 都如此 | 法律从第 $g$ 年起生效 | 法律在一年中的某个时点开始生效 |
+| 分配 | 步次随机抽取 | 由立法机构决定是否通过以及何时通过 | 时点可能受犯罪趋势或政治影响，而这些因素也会影响凶杀案 |
+| 随访 | 从第一期到最后一期，所有单位相同 | 2000 年至 2010 年 | 晚期队列只能观察到一到两个处理年份 |
+| 结果 | 每一期都用同样的方式测量 | 凶杀率的对数 | |
+| 对比 | 对每一批和每一期，比较已处理与尚未处理 | 相同 | 在众多“批次×时期”效应中，哪一个算作“那个”效应，需要做出选择 |
+| 分析 | 在同一期内、跨批次比较 | 含州效应和年份效应的回归，或下文的估计量 | 回归会做试验不会做的比较 |
+
+这张表遵循[第 10 章](10-target-trial.qmd)的方案。第六行说明了要估计什么。记 $G_i$ 为单位 $i$ 首次接受处理的时期，从未接受处理的单位记 $G_i = \infty$。$Y_{it}(g)$ 是单位 $i$ 若在第 $g$ 期首次接受处理，在第 $t$ 期会有的结果；$Y_{it}(\infty)$ 是完全不接受处理时的结果。基本的构件是**组别-时期平均处理效应**（group-time average treatment effect）
+
+$$
+ATT(g, t) \;=\; E\big[\,Y_{it}(g) - Y_{it}(\infty) \;\big|\; G_i = g\,\big],
+\qquad t \ge g .
+$$
+
+用文字说：对于在第 $g$ 期采用的队列，第 $t$ 期实际发生的结果与若没有该法律会发生的结果之间的平均差异。城堡法面板有五个队列，每个队列有二到六个处理年份，总共 20 个这样的效应。没有理由认为它们相等。一项法律在最先通过的地方可能作用更大，其效应也可能逐渐累积或逐渐消退。
+
+把步次随机化只换来一样东西：每一批都是整群的一个随机样本，所以在任何一期，尚未转入的批次都能显示已处理批次在未处理时会是什么样子。于是，每个 $ATT(g,t)$ 都是第 $t$ 期内的一个均值之差。阶梯楔形试验有它自身的问题，观察性设计也继承了这一问题：越往后的时期，已处理的整群越多，所以任何随日历时间变化的因素都会与处理纠缠在一起，每一次比较都必须在同一期内进行。
+
+## 用什么代替随机分配：逐个队列的平行趋势与无预期
+
+[第 23 章](23-difference-in-differences.qmd)讨论的是两组、两期的情形。它的论证是：未处理组的变化可以代替处理组在没有处理时本会发生的变化，这就是平行趋势假设；并且处理在开始之前不会影响结果，这就是无预期（no anticipation）假设。在交错处理下，这两条假设对每个队列都要各成立一次。
+
+**逐个队列的平行趋势。** 对每个队列 $g$ 和每个时期 $t \ge g$，
+
+$$
+E\big[\,Y_{it}(\infty) - Y_{i,g-1}(\infty) \mid G_i = g\,\big]
+\;=\;
+E\big[\,Y_{it}(\infty) - Y_{i,g-1}(\infty) \mid G_i \in \mathcal{C}\,\big].
+$$
+
+用文字说：如果没有该法律，队列 $g$ 的结果从采用前一年到第 $t$ 年的平均变化，会与对照组的平均变化一样大。对照组 $\mathcal{C}$ 是一个选择。它可以是从未处理的单位，也可以是到第 $t$ 期时所有**尚未处理**的单位。前者要求从未通过法律的 29 个州代替通过了法律的 21 个州；后者把较晚的采用者也加入对照，这样数据更多，但要求所有队列具有共同的趋势。这里没有任何内容要求各队列的凶杀案水平相同。与[第 22 章](22-panel-data.qmd)的单位效应一样，这一假设允许水平不同，只约束变化。
+
+**无预期。** 对 $t < g$，$Y_{it}(g) = Y_{it}(\infty)$。用文字说：在法律生效之前，结果就是没有该法律时本会有的结果。正是这一点使第 $g - 1$ 期成为干净的基期。它既是关于行为的假设，也是关于编码的假设。如果所谓“前一年”实际上是法律已经生效三个月的一年，那么基期中已经包含了一部分效应，以它为基础构造的每一个估计值都会偏小。
+
+两者合在一起，就把每个效应表示为四个均值的组合：
+
+$$
+ATT(g,t) \;=\; \big(\bar Y_{g,t} - \bar Y_{g,g-1}\big) - \big(\bar Y_{\mathcal{C},t} - \bar Y_{\mathcal{C},g-1}\big).
+$$ {#eq-zh-stag-attgt}
+
+用文字说：该队列自采用前一年以来的变化，减去对照组在相同年份间的变化。这就是[第 23 章](23-difference-in-differences.qmd)的双重差分，只是对每个队列和每个时期各做一次；而且两条假设都没有说效应在不同队列之间或不同时间上相等。双向固定效应回归还需要这一条，而设计本身并不提供它。
+
+### 符号错误的回归
+
+一项模拟展示了缺少这一条时会发生什么。两百个地区被追踪十年。其中九十个在第 2 年采用一项计划，九十个在第 6 年采用，二十个从不采用。每个地区有自己的水平，所有地区共享一个趋势，所以平行趋势严格成立。对两个队列而言，该计划都在采用当年使结果提高 0.5，此后每年再额外提高 1。
+
+```{python}
+#| label: sim
+def make_panel(n=(90, 90, 20), starts=(2, 6, 0), T=10, jump=0.5, growth=(1.0, 1.0),
+               noise=0.5, seed=24):
+    """满足平行趋势的交错面板；效应 = jump + growth × 采用后的年数。"""
+    g = np.random.default_rng(seed)
+    first = np.repeat(starts, n)
+    slope = np.repeat(list(growth) + [0.0], n)
+    N, t = len(first), np.arange(1, T + 1)
+    e = t[None, :] - first[:, None]                          # 采用后的年数
+    d = ((first[:, None] > 0) & (e >= 0)).astype(int)
+    tau = d * (jump + slope[:, None] * e)
+    y = g.normal(0, 1, (N, 1)) + 0.3 * t + tau + g.normal(0, noise, (N, T))
+    return pd.DataFrame({"unit": np.repeat(np.arange(N), T), "t": np.tile(t, N),
+                         "first": np.repeat(first, T), "e": e.ravel(), "d": d.ravel(),
+                         "tau": tau.ravel(), "y": y.ravel()})
+
+panel = make_panel()
+truth = panel.tau[panel.d == 1].mean()
+twfe = sp.feols("y ~ d | unit + t", panel, vcov={"CRV1": "unit"})
+cs_sim = sp.callaway_santanna(panel, y="y", g="first", t="t", i="unit")
+print(f"所有已处理地区-年份的平均效应：{truth:.2f}")
+print(f"双向固定效应：                 {twfe.params['d']:.2f}  "
+      f"（标准误 {twfe.std_errors['d']:.2f}）")
+print(f"sp.callaway_santanna：         {cs_sim.estimate:.2f}  （标准误 {cs_sim.se:.2f}）")
+```
+
+每个已处理的地区-年份都有正的效应，介于 0.5 到 8.5 之间，平均为 3.79。回归却报告 $-0.32$：符号错误，并且离真值有四个单位之远，而在这些数据中，识别假设严格成立。Callaway 和 Sant'Anna 的估计量（本章下文将构造它）给出 3.63。
+
+```{python}
+#| label: fig-zh-stag-sim
+#| fig-cap: "模拟中各队列的平均结果。虚线表示各处理队列在没有该计划时本会如何变化。从第 6 年起，早期队列仍因该计划而持续上升；把它用作晚期队列对照的回归，会把这一上升减掉。"
+#| fig-alt: "跨越十年的折线图。橙色的从未处理线缓慢上升。蓝色的早期队列线在第 2 年离开其虚线反事实，陡峭地攀升到约 12。紫色的晚期队列线在第 6 年之前沿着其虚线反事实，之后以同样陡峭的速度攀升。竖直点线标出第 2 年和第 6 年。"
+#| fig-height: 3.4
+means = panel.groupby(["first", "t"]).agg(y=("y", "mean"), tau=("tau", "mean")).reset_index()
+fig, ax = plt.subplots(figsize=(7, 3.4))
+for first, colour, name in [(2, BLUE, "早期：第 2 年采用"), (6, PURPLE, "晚期：第 6 年采用"),
+                            (0, ORANGE, "从不采用")]:
+    m = means[means["first"] == first]
+    ax.plot(m.t, m.y, color=colour, lw=2.2)
+    if first:
+        ax.plot(m.t, m.y - m.tau, color=colour, lw=1.3, ls="--")
+        ax.axvline(first, color=MUTED, lw=0.8, ls=":")
+    ax.text(10.15, m.y.iloc[-1], name, color=colour, fontsize=8.5, va="center")
+ax.set_xlim(1, 12.9)
+ax.set_xticks(range(1, 11))
+ax.set_xlabel("年份")
+ax.set_ylabel("平均结果")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-stag-sim 说明了原因。在第 6 年到第 10 年，晚期队列刚刚采用，而回归需要一个在这些年份中处理状态没有变化的组来提供趋势。它有两个这样的组：从未处理的地区，以及在此期间一直处于处理状态的早期队列。早期队列的结果每年上升 1.3，其中 0.3 来自趋势，1 来自不断增长的效应。把它用作对照，就等于说晚期队列每年“本会”上升 1.3，于是晚期队列的实际上升与之相比显得很小。早期地区有 90 个，从未处理的只有 20 个，坏的对照占了主导。下一节计算其影响有多大。
+
+去掉噪声后，同样的算术只需要三个队列的均值，因为平衡面板像[第 22 章](22-panel-data.qmd)那样被双重去均值。下面的函数以每年增长的幅度和从未处理地区所占的比例为输入，返回回归系数和真实平均效应。
+
+```{python}
+#| label: noise-free
+def noise_free(growth, never_share, jump=0.5, starts=(2, 6), T=10):
+    """不含噪声时，由队列均值得到的 TWFE 系数与真实平均效应。"""
+    w = np.array([(1 - never_share) / 2, (1 - never_share) / 2, never_share])[:, None]
+    t = np.arange(1, T + 1)
+    D = np.array([(t >= s).astype(float) for s in starts] + [np.zeros(T)])
+    tau = np.array([D[k] * (jump + growth * (t - s)) for k, s in enumerate(starts)] + [np.zeros(T)])
+    demean = lambda z: z - z.mean(1, keepdims=True) - (w * z).sum(0) + (w * z).sum(0).mean()
+    d = demean(D)
+    return (w * d * demean(tau)).sum() / (w * d * d).sum(), (w * D * tau).sum() / (w * D).sum()
+
+pd.DataFrame({f"增长 {gr}，{int(100 * nv)}% 从未处理": noise_free(gr, nv)
+              for gr, nv in [(0, 0.1), (0.5, 0.1), (1, 0.1), (1, 0.5)]},
+             index=["双向固定效应", "真实平均效应"]).round(2)
+```
+
+没有增长时，每个人的效应都是 0.5，回归也返回 0.5。这正是它所针对的情形。增长为 1 时，它返回 $-0.29$，而真值是 3.79，这就是去掉噪声的那个模拟。当一半地区从未处理时，符号是对的，但大小仍然只有真值的一半。
+
+::: {.interactive}
+**动手试试：让效应增长。** 上图画出三个队列的均值，虚线是各处理队列在没有该计划时的路径。下图显示在每个增长率下的真实平均效应和双向固定效应系数，圆点标出当前的增长率。初始设定就是上面的模拟：每年增长 1，10% 从未处理。
+
+把增长拖到 0，两条线在 0.5 处相交。增大增长，它们就分开：真值上升，回归下降，在增长约为 0.63 时穿过零。然后增大从未处理的比例。随着干净的对照在数量上超过早期队列，回归线会朝真值倾斜回来，但始终达不到真值。只做干净比较的估计量在每一种设定下都落在绿线上，因为在这些无噪声的均值中，由 @eq-zh-stag-attgt 得到的每个 $ATT(g,t)$ 都是精确的。
+
+```{ojs}
+//| echo: false
+viewof stg_growth = Inputs.range([0, 1.5], {value: 1, step: 0.05, label: "效应每年的增长"})
+viewof stg_never = Inputs.range([0.02, 0.6], {value: 0.1, step: 0.02, label: "从未处理的比例"})
+```
+
+```{ojs}
+//| echo: false
+stg_T = 10
+stg_starts = [2, 6]
+stg_calc = (growth, never) => {
+  const w = [(1 - never) / 2, (1 - never) / 2, never];
+  const t = d3.range(1, stg_T + 1);
+  const D = [...stg_starts.map(s => t.map(x => +(x >= s))), t.map(() => 0)];
+  const tau = [...stg_starts.map((s, k) => t.map((x, j) => D[k][j] * (0.5 + growth * (x - s)))), t.map(() => 0)];
+  const demean = z => {
+    const row = z.map(r => d3.mean(r));
+    const col = t.map((_, j) => d3.sum(z, (r, k) => w[k] * r[j]));
+    const all = d3.mean(col);
+    return z.map((r, k) => r.map((v, j) => v - row[k] - col[j] + all));
+  };
+  const d = demean(D), y = demean(tau);
+  let num = 0, den = 0, tn = 0, td = 0;
+  d.forEach((r, k) => r.forEach((v, j) => {
+    num += w[k] * v * y[k][j]; den += w[k] * v * v;
+    tn += w[k] * D[k][j] * tau[k][j]; td += w[k] * D[k][j];
+  }));
+  return {twfe: num / den, truth: tn / td, tau};
+}
+stg_now = stg_calc(stg_growth, stg_never)
+stg_paths = ["早期", "晚期", "从未"].flatMap((name, k) => d3.range(1, stg_T + 1).map((t, j) => ({
+  name, t, y: [1.5, 1, 0][k] + 0.3 * t + stg_now.tau[k][j], y0: [1.5, 1, 0][k] + 0.3 * t
+})))
+stg_curve = d3.range(0, 1.501, 0.05).map(g => ({g, ...stg_calc(g, stg_never)}))
+stg_colour = ({"早期": BLUE, "晚期": "#8e5bd0", "从未": ORANGE})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 230, marginLeft: 50, marginRight: 60,
+  x: {domain: [1, 10], ticks: 10, label: "年份"},
+  y: {domain: [0, 17], label: "平均结果"},
+  marks: [
+    Plot.ruleX(stg_starts, {stroke: MUTED, strokeDasharray: "2,3"}),
+    Plot.line(stg_paths.filter(d => d.name !== "从未"), {x: "t", y: "y0", z: "name", stroke: d => stg_colour[d.name], strokeDasharray: "5,4", strokeWidth: 1.2}),
+    Plot.line(stg_paths, {x: "t", y: "y", z: "name", stroke: d => stg_colour[d.name], strokeWidth: 2.4, clip: true}),
+    Plot.text(stg_paths.filter(d => d.t === 10), {x: "t", y: d => Math.min(d.y, 16.5), text: "name", fill: d => stg_colour[d.name], dx: 8, textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 220, marginLeft: 50, marginRight: 60,
+  x: {domain: [0, 1.5], label: "效应每年的增长"},
+  y: {domain: [-3, 6], label: "估计值"},
+  marks: [
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.line(stg_curve, {x: "g", y: "truth", stroke: GREEN, strokeWidth: 2.4}),
+    Plot.line(stg_curve, {x: "g", y: "twfe", stroke: ORANGE, strokeWidth: 2.4}),
+    Plot.dot([stg_now], {x: stg_growth, y: "truth", r: 6, fill: GREEN, stroke: "white"}),
+    Plot.dot([stg_now], {x: stg_growth, y: "twfe", r: 6, fill: ORANGE, stroke: "white"}),
+    Plot.text([{y: stg_curve[30].truth, text: "真值", c: GREEN}, {y: stg_curve[30].twfe, text: "TWFE", c: ORANGE}],
+      {x: 1.5, y: "y", text: "text", fill: "c", dx: 8, textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>真实平均效应</small><b style="color:${GREEN}">${stg_now.truth.toFixed(2)}</b></div>
+<div><small>双向固定效应</small><b style="color:${ORANGE}">${stg_now.twfe.toFixed(2)}</b></div>
+<div><small>回归减真值</small><b>${(stg_now.twfe - stg_now.truth).toFixed(2)}</b></div>
+<div><small>回归的符号</small><b>${stg_now.twfe * stg_now.truth >= 0 ? "正确" : "错误"}</b></div>
+</div>`
+```
+:::
+
+## 手工计算：双向固定效应的 Goodman-Bacon 分解
+
+@goodmanbacon2021difference 精确地指出了这个回归做了哪些比较。交错处理变量的系数，是由面板中各时点组构成的所有两组、两期双重差分的加权平均。这样的比较共有四类；一个小到可以手算的面板就能把它们全部展示出来。
+
+### 三个州，六年
+
+州 A 在第 3 年采用，州 B 在第 5 年采用，州 C 从不采用。如果没有该法律，三个州每年都会上升 1。该法律使 A 的结果在其四个处理年份中分别提高 2、4、6 和 8，使 B 的结果在其两个处理年份中各提高 2。
+
+```{python}
+#| label: tiny
+tiny = pd.DataFrame({"C": [10, 11, 12, 13, 14, 15], "A": [20, 21, 24, 27, 30, 33],
+                     "B": [15, 16, 17, 18, 21, 22]}, index=pd.RangeIndex(1, 7, name="year"))
+start = {"A": 3, "B": 5}
+
+def dd(treated, control, pre, post):
+    """两个州在两组年份之间的双重差分。"""
+    change = tiny.loc[post].mean() - tiny.loc[pre].mean()
+    return change[treated] - change[control]
+
+two_by_twos = pd.DataFrame([
+    ("A 对 C，从未处理", dd("A", "C", [1, 2], [3, 4, 5, 6]), 5.0),
+    ("B 对 C，从未处理", dd("B", "C", [1, 2, 3, 4], [5, 6]), 2.0),
+    ("A 对 B，尚未处理", dd("A", "B", [1, 2], [3, 4]), 3.0),
+    ("B 对 A，已经处理", dd("B", "A", [3, 4], [5, 6]), 2.0),
+], columns=["comparison", "2x2 estimate", "true average effect in its window"]).set_index("comparison")
+tiny.T
+```
+
+```{python}
+#| label: fig-zh-stag-four
+#| fig-cap: "在一个包含早采用者（A）、晚采用者（B）和从未处理州（C）的面板中，四种两组两期比较。阴影年份是每个比较的处理后时期。在最后一幅图中，对照 A 已经接受处理，它不断增长的效应被当作趋势计入。"
+#| fig-alt: "四幅小折线图，画的都是同样三条序列在六年间的变化。每幅图突出其中两条序列并给处理后时期加阴影：A 对 C，第 3 至 6 年加阴影，估计值为 5；B 对 C，第 5 和 6 年加阴影，估计值为 2；A 对 B，覆盖第 1 至 4 年，估计值为 3；B 对 A，覆盖第 3 至 6 年，估计值为负 2。"
+#| fig-height: 4.6
+panels = [("A", "C", (1, 6), 3, "A 对 C：从未处理"), ("B", "C", (1, 6), 5, "B 对 C：从未处理"),
+          ("A", "B", (1, 4), 3, "A 对 B：尚未处理"), ("B", "A", (3, 6), 5, "B 对 A：已经处理")]
+fig, axes = plt.subplots(2, 2, figsize=(7, 4.6), sharex=True, sharey=True)
+for ax, (treated, control, (lo, hi), cut, title), est in zip(axes.ravel(), panels, two_by_twos["2x2 estimate"]):
+    for s in tiny.columns:
+        ax.plot(tiny.index, tiny[s], color="#d5d8dd", lw=1.2)
+    window = tiny.loc[lo:hi]
+    ax.plot(window.index, window[treated], color=BLUE, lw=2.4, marker="o", ms=3.5)
+    ax.plot(window.index, window[control], color=ORANGE, lw=2.4, marker="o", ms=3.5)
+    ax.axvspan(cut - 0.5, hi + 0.5, color=BLUE, alpha=0.07, lw=0)
+    ax.text(window.index[0], window[treated].iloc[0] + 1.6, treated, color=BLUE, fontsize=9)
+    ax.text(window.index[0], window[control].iloc[0] + 1.6, control, color=ORANGE, fontsize=9)
+    ax.set_title(f"{title}\n估计值 {est:+.0f}", fontsize=9, color=INK, loc="left")
+    ax.set_xticks(range(1, 7))
+    ax.set_ylim(8, 36)
+for ax in axes[1]:
+    ax.set_xlabel("年份")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-stag-four 中的前三个比较恢复了各自窗口内的平均效应：A 的四个处理年份为 5，B 为 2；A 的前两个处理年份为 3，这时 B 是有效的尚未处理对照。第四个比较把在第 5 和第 6 年新接受处理的 B，与 A 在第 3 至 6 年间作比较。B 的真实效应是 2。在这个窗口的前后两半之间，A 的结果上升了 6，其中 2 来自趋势，4 来自不断增长的效应；B 的结果上升了 4。这个比较返回 $4 - 6 = -2$。Goodman-Bacon 称之为以已处理组为对照的比较，如今它常被称为**禁止的比较**（forbidden comparison）。
+
+### 权重
+
+回归用一组权重对这四个比较取平均，权重只取决于各组的规模以及各组何时接受处理。记 $n_k$ 为组 $k$ 占全部单位的比例，$\bar D_k$ 为它处于处理状态的时期所占的比例：A 为 $4/6$，B 为 $2/6$。对于较早的组 $k$、较晚的组 $\ell$ 和从未处理组 $U$，权重分别正比于
+
+$$
+\underbrace{n_k n_U\,\bar D_k(1-\bar D_k)}_{k \text{ against never treated}},\qquad
+\underbrace{n_k n_\ell\,(\bar D_k-\bar D_\ell)(1-\bar D_k)}_{k \text{ against } \ell \text{, not yet treated}},\qquad
+\underbrace{n_k n_\ell\,\bar D_\ell(\bar D_k-\bar D_\ell)}_{\ell \text{ against } k \text{, already treated}} .
+$$
+
+用文字说：一个比较的两个组越大，其窗口在处理年份与未处理年份之间分得越均匀，它的分量就越重。在面板中段接受处理的组得到的权重最大，在两端附近接受处理的组得到的权重最小。这些都与结果无关，也都不是分析者选择的。
+
+```{python}
+#| label: tiny-weights
+n = {s: 1 / 3 for s in "ABC"}
+Dbar = {"A": 4 / 6, "B": 2 / 6}
+raw = np.array([n["A"] * n["C"] * Dbar["A"] * (1 - Dbar["A"]),
+                n["B"] * n["C"] * Dbar["B"] * (1 - Dbar["B"]),
+                n["A"] * n["B"] * (Dbar["A"] - Dbar["B"]) * (1 - Dbar["A"]),
+                n["A"] * n["B"] * Dbar["B"] * (Dbar["A"] - Dbar["B"])])
+two_by_twos["weight"] = raw / raw.sum()
+two_by_twos["weight x estimate"] = two_by_twos.weight * two_by_twos["2x2 estimate"]
+print(two_by_twos.round(4).to_string())
+
+long = tiny.reset_index().melt("year", var_name="state", value_name="y")
+long["d"] = (long.year >= long.state.map(start).fillna(99)).astype(int)
+print(f"\n权重 × 估计值之和：  {two_by_twos['weight x estimate'].sum():.6f}")
+print(f"sp.feols，含州效应和年份效应：{sp.feols('y ~ d | state + year', long).params['d']:.6f}")
+print(f"六个已处理州-年份的真实平均值：{(2 + 4 + 6 + 8 + 2 + 2) / 6:.2f}")
+```
+
+权重为 $\tfrac13, \tfrac13, \tfrac16, \tfrac16$，而 $\tfrac13(5) + \tfrac13(2) + \tfrac16(3) + \tfrac16(-2) = 2.5$，与回归系数直到最后一位都相同。真实平均值是 4。有六分之一的权重落在一个把 $+2$ 的效应报告为 $-2$ 的比较上；其余部分的平均所用的权重，对两个州的偏重都与所研究的问题毫无关系。
+
+`sp.bacon_decomposition` 可以对任何平衡面板做这件事。在模拟的地区数据上：
+
+```{python}
+#| label: bacon-sim
+bacon_sim = sp.bacon_decomposition(panel, y="y", treat="d", time="t", id="unit")
+print(bacon_sim["decomposition"].drop(columns="is_forbidden").round(3).to_string(index=False))
+print(f"\n加权和 {bacon_sim['weighted_sum']:.4f}；TWFE 系数 {bacon_sim['beta_twfe']:.4f}")
+```
+
+有 63% 的权重落在“晚期队列对已经处理的早期队列”这一比较上，而这个比较返回 $-2.0$。三个干净的比较都为正，但都太小，挽救不了平均值。`comparison_class` 一列标出了禁止的比较所在的行，结果中的 `already_treated_control_weight_share` 是它们的总权重。
+
+### 两个真实面板
+
+这一分解最初是在一个 1964 年至 1996 年、包含 49 个州的面板上提出的。处理是允许单方面离婚的改革，结果 `asmrs` 是女性的年龄调整自杀率（每百万人）。在 1969 年至 1985 年间有十二个州队列进行了改革，五个州始终没有改革，另有八个州在面板开始之前就已改革。
+
+```{python}
+#| label: bacon-real
+divorce = sp.load_dataset("bacon_divorce")
+bacon_div = sp.bacon_decomposition(divorce, y="asmrs", treat="post", time="year", id="stfips")
+bacon_castle = sp.bacon_decomposition(castle, y="l_homicide", treat="treated", time="year", id="sid")
+print(f"离婚数据是否为模拟数据：{divorce.attrs['simulated']}")
+for name, b in [("离婚改革与自杀", bacon_div), ("城堡法与凶杀", bacon_castle)]:
+    print(f"\n{name}：TWFE {b['beta_twfe']:.4f}，来自 {b['n_comparisons']} 个比较，"
+          f"{100 * b['already_treated_control_weight_share']:.0f}% 的权重落在禁止的比较上")
+    print(b["by_type"].round(3).to_string(index=False))
+```
+
+```{python}
+#| label: fig-zh-stag-bacon
+#| fig-cap: "单方面离婚对女性自杀效应的双向固定效应估计值的 Goodman-Bacon 分解。每个点是一个两组两期比较。空心点以已处理组为对照。水平线是回归系数，即全部 156 个点的加权平均。"
+#| fig-alt: "156 个点的散点图，横轴是权重，从 0 到 0.11，纵轴是两组两期估计值，从约负 30 到正 30。大多数点的权重低于 0.02，分布很分散。少数实心蓝点（处理组对从未处理组）和空心紫点（较晚者对 1964 年之前已处理的州）的权重在 0.03 到 0.11 之间，估计值在负 10 到零之间。一条水平线标出负 3.08。"
+#| fig-height: 3.6
+dec = bacon_div["decomposition"]
+fig, ax = plt.subplots(figsize=(7, 3.6))
+styles = {"Treated vs Untreated": (BLUE, True, "处理组对从未处理组"),
+          "Earlier vs Later Treated": (GREEN, True, "较早者对尚未处理者"),
+          "Later vs Earlier Treated": (ORANGE, False, "较晚者对已经处理者"),
+          "Later vs Always Treated": (PURPLE, False, "较晚者对 1964 年前已处理者")}
+for k, (kind, (colour, filled, label)) in enumerate(styles.items()):
+    rows = dec[dec.type == kind]
+    ax.scatter(rows.weight, rows.estimate, s=26, facecolors=colour if filled else "none",
+               edgecolors=colour, linewidths=1.2)
+    ax.text(0.062, 29 - 5.2 * k, label, color=colour, fontsize=8.5, va="center")
+ax.axhline(bacon_div["beta_twfe"], color=INK, lw=1)
+ax.text(0.112, bacon_div["beta_twfe"] + 1.3, "TWFE", color=INK, fontsize=8.5, ha="right")
+ax.set_xlabel("权重")
+ax.set_ylabel("2x2 估计值")
+fig.tight_layout()
+plt.show()
+```
+
+在离婚面板上，回归系数为 $-3.08$，其权重中有 65% 落在以已处理组为对照的比较上（@fig-zh-stag-bacon）。最大的一块是“较晚者对始终处理者”：在 1964 年之前就已改革的八个州在每一年都处于处理状态，所以回归把它们用作所有州的对照。$-3.08$ 是否有意义，取决于离婚改革对自杀的效应在改革后几十年中是否保持不变，而这是一个很强的要求。
+
+城堡法面板是相反的情形。有 91% 的权重落在处理组对从未处理组的比较上，只有 3% 落在禁止的比较上。有二十九个州从未采用，而采用者最多只有六个处理年份，所以早采用者几乎没有机会充当对照。在这个面板上，回归的问题不在于禁止的比较，而我们正是通过这一分解才知道这一点。还要注意系数：用我们的 `treated` 时为 0.082，用文件中的 `post` 时为 0.069。采用当年的处理方式产生了影响。
+
+### 负权重
+
+对同一个系数还有第二种解读方式：逐个格子地看。@dechaisemartin2020two 证明，该回归是已处理格子中效应的加权和，$\hat\beta \to \sum_{(g,t):\,D=1} w_{gt}\,ATT(g,t)$，其中 $w_{gt}$ 正比于该格子的处理变量在去掉单位均值和时期均值之后的值。用文字说：回归对一个已处理格子的计数，取决于它比其所在单位的平均值和所在时期的平均值所预测的“更受处理”多少。权重之和为一。如果一个格子所在的单位在大部分时间都处于处理状态，而且所在时期大多数单位都已接受处理，那么它的处理程度会*低于*预测值，其权重为负。
+
+```{python}
+#| label: fig-zh-stag-weights
+#| fig-cap: "在模拟中，双向固定效应回归对每个已处理队列-年份所赋的权重。早期队列在第 6 至 10 年的效应是数据中最大的，却以负权重进入。"
+#| fig-alt: "条形图，横轴是第 2 至 10 年。早期队列的蓝色条在第 2 至 5 年约为正 0.2，在第 6 至 10 年约为负 0.12。晚期队列的紫色条在第 6 至 10 年约为正 0.16。"
+#| fig-height: 2.8
+decomp = sp.twfe_decomposition(panel, y="y", group="unit", time="t", first_treat="first")
+cells = decomp.model_info["dcdh_weights"].merge(
+    panel[panel.d == 1].groupby(["first", "t"]).tau.mean().rename("effect"),
+    left_on=["cohort", "period"], right_index=True)
+print(f"权重之和为 {cells.dcdh_weight.sum():.3f}；负权重之和为 "
+      f"{cells.dcdh_weight[cells.dcdh_weight < 0].sum():.3f}；"
+      f"权重 × 真实效应之和 = {(cells.dcdh_weight * cells.effect).sum():.3f}")
+
+fig, ax = plt.subplots(figsize=(7, 2.8))
+for cohort, colour, shift in [(2, BLUE, -0.2), (6, PURPLE, 0.2)]:
+    c = cells[cells.cohort == cohort]
+    ax.bar(c.period + shift * (c.period >= 6), c.dcdh_weight, width=0.38, color=colour)
+ax.axhline(0, color=INK, lw=0.8)
+ax.text(3.5, 0.215, "早期队列", color=BLUE, fontsize=8.5, ha="center")
+ax.text(8.6, 0.18, "晚期队列", color=PURPLE, fontsize=8.5, ha="center")
+ax.text(7.4, -0.15, "早期队列，第 6 至 10 年", color=BLUE, fontsize=8.5, ha="center")
+ax.set_xticks(range(2, 11))
+ax.set_ylim(-0.19, 0.25)
+ax.set_xlabel("年份")
+ax.set_ylabel("格子的权重")
+fig.tight_layout()
+plt.show()
+```
+
+权重乘以真实效应之和为 $-0.29$，即无噪声的系数。在 @fig-zh-stag-weights 中，早期队列后几年的总权重为 $-0.60$，而这正是它的效应达到 4.5 到 8.5 的那些年份。把最大的效应乘以负数，一项有正面作用的计划就变成了一个负的系数。在城堡法面板上，`sp.twfe_decomposition` 没有发现负权重，这与 Goodman-Bacon 分解表的结果一致。
+
+这两种分解描述的都是回归本身，它们都不是对任何东西的估计。它们告诉我们，在一个给定的面板上，这个回归是否可信；当它不可信时，补救办法是不再要求一个系数包办一切。
+
+## 用 StatsPAI 和 Stata：sp.callaway_santanna 与 sp.sun_abraham；csdid 与 eventstudyinteract
+
+@callaway2021difference 分别估计每一个 $ATT(g,t)$，每个都来自一个干净的比较，然后才用分析者明确给出的权重对它们取平均。@sun2021estimating 通过一个回归得到同样的效应。两者最终都归结为 @eq-zh-stag-attgt。
+
+### 由四个均值得到一个组别-时期效应
+
+`mpdta` 副本有 500 个县、五年和三个队列，每个队列有 125 个县，其最低工资分别在 2004、2006 或 2007 年首次上调。结果 `lemp` 是青少年就业的对数。这些数据行是模拟的，所以下面的数字只用来核对算术，并不说明最低工资的任何作用。
+
+```{python}
+#| label: attgt-by-hand
+mp = sp.load_dataset("mpdta")
+cell = mp.groupby(["first_treat", "year"]).lemp.mean().unstack()
+print(f"模拟数据：{mp.attrs['simulated']}")
+print(cell.round(4).to_string())
+
+never = (cell.loc[2006, 2007] - cell.loc[2006, 2005]) - (cell.loc[0, 2007] - cell.loc[0, 2005])
+waiting = mp[(mp.first_treat == 0) | (mp.first_treat > 2005)].groupby("year").lemp.mean()
+not_yet = (cell.loc[2004, 2005] - cell.loc[2004, 2003]) - (waiting[2005] - waiting[2003])
+
+args = dict(y="lemp", g="first_treat", t="year", i="countyreal")
+cs_mp = sp.callaway_santanna(mp, **args)
+cs_mp_nyt = sp.callaway_santanna(mp, control_group="notyettreated", **args)
+cell_of = lambda r, g, t: r.detail.query("group == @g and time == @t").att.iloc[0]
+print(f"\nATT(2006, 2007)，从未处理对照：   手工计算 {never:.4f}   "
+      f"sp.callaway_santanna {cell_of(cs_mp, 2006, 2007):.4f}")
+print(f"ATT(2004, 2005)，尚未处理对照：   手工计算 {not_yet:.4f}   "
+      f"sp.callaway_santanna {cell_of(cs_mp_nyt, 2004, 2005):.4f}")
+```
+
+对于 2006 年队列在 2007 年的效应，基期是 2005 年。从 2005 年到 2007 年，该队列的均值下降了 0.0090，从未处理组的均值下降了 0.0001，所以 $ATT(2006, 2007) = -0.0089$。对于 2004 年队列在 2005 年的效应，尚未处理对照把从未处理的县与 2006 年和 2007 年两个队列合在一起，它们在 2005 年时都还没有接受处理。两者都与函数的结果一致。没有协变量时，这个估计量就是四个均值；它的双重稳健机制（[第 16 章](16-doubly-robust.qmd)）只有在通过 `x=` 加入协变量后才起作用。
+
+`cs_mp.detail` 对每个队列和每一年都有一行，包括采用之前的年份。这些行以同样的方式、相对于同一个基期 $g - 1$ 计算；如果平行趋势在采用之前也成立，它们估计的就是零。StatsPAI 默认使用这种固定的基期，即 `base_period="universal"`。R 的 `did` 和 Stata 的 `csdid` 默认使用移动的基期，把每个处理前时期与其前一期作比较。两种做法下，处理后时期的估计值都相同。
+
+### 城堡法，逐个队列
+
+```{python}
+#| label: cs-castle
+castle_args = dict(y="l_homicide", g="g", t="year", i="sid")
+cs = sp.callaway_santanna(castle, **castle_args)
+cs_nyt = sp.callaway_santanna(castle, control_group="notyettreated", **castle_args)
+print(f"从未处理对照：{cs.estimate:.4f}  （标准误 {cs.se:.4f}）")
+print(f"尚未处理对照：{cs_nyt.estimate:.4f}  （标准误 {cs_nyt.se:.4f}）\n")
+
+size = states[states.g > 0].groupby("g").size()
+by_cohort = sp.aggte(cs, type="group").detail.set_index("group")[["att", "se"]]
+print(by_cohort.assign(states=size).round(3).T.to_string())
+montana = cs.detail.query("group == 2009 and time == 2002").iloc[0]
+print(f"\nATT(2009, 2002)，蒙大拿州法律生效前七年：{montana.att:.3f}  （标准误 {montana.se:.3f}）")
+```
+
+总体估计值为 0.110，标准误为 0.039：凶杀率比没有这些法律时高约 11%；相比之下，回归用文件中的 `post` 得到 0.069，用我们的 `treated` 得到 0.082。五个队列平均值中有四个介于 0.09 和 0.13 之间。
+
+最后一行是关于两个单州队列的警示。在蒙大拿州有该法律之前七年，函数报告了一个 $-0.64$ 的“效应”，标准误为 0.055，离零将近十二个标准误。蒙大拿州的凶杀率逐年跳动很大，小州通常都是如此。标准误是根据一个队列内各州之间以及各对照之间的变异计算的，而只有一个州的队列，其内部各州之间没有变异。剩下的只是 29 个对照均值中的噪声。单个处理单位的标准误需要另一套论证，这正是[第 25 章](25-synthetic-control.qmd)的主题。在这里，两个单州队列在平均值中只占 95 个处理州-年中的 8 个，我们不去解读它们自己的那些行。
+
+### 从二十个效应到一个
+
+队列-年份效应可以按照回答问题所需的任何方式取平均。记 $n_g$ 为队列 $g$ 中的单位数。采用后第 $e$ 年的效应和总体效应分别为
+
+$$
+\theta(e) = \frac{\sum_{g} n_g\, ATT(g,\, g+e)}{\sum_{g} n_g},
+\qquad
+\theta = \frac{\sum_{g}\sum_{t \ge g} n_g\, ATT(g,t)}{\sum_{g}\sum_{t \ge g} n_g},
+$$
+
+其中每个求和都只对在该点上可以观测到的队列进行。用文字说：按采用后的年数把各队列对齐，在它们之间取平均，每个队列按其州的数目计权；或者对每个已处理的州-年份取平均。与回归的权重不同，这些权重是非负的，并且事先写明。
+
+```{python}
+#| label: aggregate
+at_zero = cs.detail[cs.detail.relative_time == 0].set_index("group").att
+treated_cells = cs.detail[cs.detail.relative_time >= 0]
+weight = treated_cells.group.map(size)
+es = sp.aggte(cs, type="dynamic")
+event = es.detail.set_index("relative_time")
+print(f"采用当年的效应，手工计算：{(size * at_zero).sum() / size.sum():.4f}   "
+      f"sp.aggte：{event.att[0]:.4f}")
+print(f"总体效应，手工计算：{(weight * treated_cells.att).sum() / weight.sum():.4f}   "
+      f"sp.aggte：{sp.aggte(cs, type='simple').estimate:.4f}")
+```
+
+`sp.aggte(cs, type="dynamic")` 对每个 $e$（包括负值）返回 $\theta(e)$，其标准误考虑到了同一批州出现在多个事件时间上。把它对 $e$ 作图，就得到**事件研究**。
+
+```{python}
+#| label: fig-zh-stag-event
+#| fig-cap: "城堡法与凶杀率对数的事件研究，由 sp.callaway_santanna 以从未处理组为对照得到。点是在每个事件时间上可观测到的各队列的平均值，竖线是 95% 区间，横轴上方的数字是每个点所依据的州数。采用前一年是参照期，按构造取零。"
+#| fig-alt: "点与区间图，事件时间从负 6 到 5。采用前的点介于负 0.01 和 0.06 之间，区间都包含零。负 1 处的空心点位于零。0 到 5 处的点介于 0.09 和 0.14 之间，区间下端接近零。底部的数字依次为 20、21、21、21、21、21、21、21、20、18、14、1。"
+#| fig-height: 3.4
+n_states = pd.Series({e: int(size[[g for g in size.index if 2000 <= g + e <= 2010]].sum())
+                      for e in range(-9, 6)})
+show = event.loc[-6:5]
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.axhline(0, color=INK, lw=0.8)
+ax.axvline(-0.5, color=MUTED, lw=0.8, ls=":")
+ax.errorbar(show.index, show.att, yerr=1.96 * show.se, fmt="o", color=BLUE, ms=5, lw=1.4, capsize=0)
+ax.plot(-1, 0, "o", mfc="white", mec=BLUE, ms=6)
+for e in range(-6, 6):
+    ax.text(e, -0.185, str(n_states[e]), ha="center", fontsize=8, color=MUTED)
+ax.text(-6.4, -0.155, "州数：", fontsize=8, color=MUTED, ha="left")
+ax.text(-0.6, 0.26, "法律尚未生效", ha="right", fontsize=8.5, color=MUTED)
+ax.text(-0.4, 0.26, "法律已生效", ha="left", fontsize=8.5, color=BLUE)
+ax.set_xticks(range(-6, 6))
+ax.set_ylim(-0.2, 0.29)
+ax.set_xlabel("法律生效后的年数")
+ax.set_ylabel("对凶杀率对数的效应")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-stag-event 要分三遍来读。
+
+*参照期。* 每个点都是相对于采用前一年的变化，所以那一年恰好为零，也没有区间。换一个基期，所有的点会一起上移或下移。最靠近采用的两个前导项（lead）都约为 0.06，这说明对采用州而言，采用前一年相对于再往前的两年是一个低值年份。
+
+*每个点包含谁。* 沿着横轴，州数在变化。采用后第五年的效应只来自佛罗里达州一个州；$-6$ 以外的前导项没有画出，它们分别只依据 7 个、3 个和 1 个州。一条上升或下降的曲线，可能反映的是队列构成的变化，而不是效应的变化。
+
+*处理前时期。* 如果平行趋势在采用之前也成立，前导项估计的量就是零，而它们的区间都包含零。这个证据比看上去要弱。五个区间中有四个同样包含 0.1，而那正是效应的大小，第五个则止于 0.09。[第 23 章](23-difference-in-differences.qmd)针对单个处理组阐明了这一点：一个没有拒绝的事前趋势检验，往往只是没有能力拒绝。本节最后一部分会给出一个数字。
+
+### 采用年份
+
+文件中的 `post` 从法律生效的下一年开始。用它作为采用日期，估计值就会崩塌。
+
+```{python}
+#| label: adoption-year
+castle["g_next"] = np.where(castle.g > 0, castle.g + 1, 0)
+next_args = dict(castle_args, g="g_next")
+timing = {"法律生效当年为首个处理年（本书做法）": cs,
+          "下一年为首个处理年（post）": sp.callaway_santanna(castle, **next_args),
+          "下一年，并允许一年的预期": sp.callaway_santanna(
+              castle, anticipation=1, **next_args)}
+print(pd.DataFrame({k: {"estimate": r.estimate, "se": r.se} for k, r in timing.items()}).T.round(4))
+```
+
+用较晚的日期时，估计值为 0.019。各州本身没有任何变化，变化的是基期：对于法律在 2006 年内生效的十三个州，“处理前一年”现在就是 2006 年本身，而那一年法律已经生效了大约半年（@fig-zh-stag-rollout），根据事件研究，凶杀率已经高了 0.10。之后每一年都与一个已包含效应的基期作比较，差异自然接近零。这是由编码决定造成的对无预期假设的违背。第三行在函数内部修复了它：`anticipation=1` 把基期再往前移一年，估计值回到 0.11。
+
+回归的变动要小得多，从 0.069 变为 0.082，因为它把处理年份与之前所有年份的平均值作比较，七年中被污染的一年被稀释了。干净的估计量则把一切都押在第 $g-1$ 年上。这就是只使用在假设下有效的比较所付出的代价：作为锚点的那一年必须是对的。
+
+### Sun 和 Abraham：由一个回归得到同样的效应
+
+画事件研究图的常见做法，是把结果对单位效应、时期效应以及每个事件时间的虚拟变量作回归，并略去 $e = -1$。每个事件时间只有一个系数，由所有队列共享。@sun2021estimating 证明，这又回到了静态回归的问题：当各队列的效应不同时，一个事件时间上的系数会混入其他事件时间上的效应；即使完全没有事前趋势，前导项也可能不为零。
+
+再看模拟的地区数据，这次两个队列分别在第 4 年和第 7 年采用，各有 200 个地区，另有 100 个地区从未处理。早期队列的效应每年增长 1，晚期队列的效应保持在 0.5。平行趋势严格成立。
+
+```{python}
+#| label: fig-zh-stag-contam
+#| fig-cap: "在没有事前趋势、一个队列的效应不断增长而另一个保持不变的模拟数据上，普通事件研究回归与 Sun-Abraham 估计量的比较。普通回归给出了 0.6 到 0.9 的前导项，而它们并不存在。绿线是每个事件时间上的真实平均效应。"
+#| fig-alt: "事件时间从负 6 到 6 的点图。绿色阶梯线在采用前为零，采用后上升。普通回归的橙色点在事件时间负 6 到负 4 介于 0.6 和 0.9 之间，在负 3 和负 2 降向零，在 0 处位于绿线下方。Sun-Abraham 的蓝色点始终沿着绿线。"
+#| fig-height: 3.2
+hetero = make_panel(n=(200, 200, 100), starts=(4, 7, 0), growth=(1.0, 0.0), seed=25)
+hetero["first_nan"] = hetero["first"].replace(0, np.nan)
+plain = sp.event_study(hetero, y="y", treat_time="first_nan", time="t", unit="unit",
+                       window=(-6, 6)).detail.set_index("relative_time")
+sa_sim = sp.sun_abraham(hetero, y="y", g="first", t="t", i="unit").detail.set_index("relative_time")
+true_e = hetero[hetero.d == 1].groupby("e").tau.mean().reindex(range(-6, 7), fill_value=0.0)
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.step(true_e.index, true_e, where="mid", color=GREEN, lw=1.8)
+ax.errorbar(plain.index - 0.12, plain.att, yerr=1.96 * plain.se, fmt="o", color=ORANGE, ms=4.5, lw=1.2)
+ax.errorbar(sa_sim.index + 0.12, sa_sim.att, yerr=1.96 * sa_sim.se, fmt="o", color=BLUE, ms=4.5, lw=1.2)
+ax.axvline(-0.5, color=MUTED, lw=0.8, ls=":")
+ax.text(-6.2, 1.9, "普通事件研究回归", color=ORANGE, fontsize=8.5)
+ax.text(-6.2, 2.7, "Sun-Abraham", color=BLUE, fontsize=8.5)
+ax.text(-6.2, 3.5, "真值", color=GREEN, fontsize=8.5)
+ax.set_xticks(range(-6, 7))
+ax.set_xlabel("采用后的年数")
+ax.set_ylabel("估计值")
+fig.tight_layout()
+plt.show()
+print(pd.DataFrame({"真值": true_e, "普通回归": plain.att, "Sun-Abraham": sa_sim.att}
+                   ).loc[[-6, -5, -4, -3, -2, 0, 1]].round(2).T.to_string())
+```
+
+在 @fig-zh-stag-contam 中，普通回归在采用前四到六年发现了 0.6 到 0.9 的前导项，每一个都离零有许多个标准误；而在采用当年，它给出的效应是 0.17，真值却是 0.5。读到这张图的人会断定，采用者早就走在一条不同的路径上。事实并非如此。事件时间 $-6$ 到 $-4$ 只存在于晚期队列中，而回归只有一组系数，必须同时协调效应保持不变的晚期队列与效应不断增长的早期队列。它的办法就是把前导项扭弯。
+
+补救办法是给每个队列各自的系数。**交互加权**（interaction-weighted）估计量分三步：把结果对单位效应、时期效应以及每个“队列×事件时间”格子的虚拟变量作回归，以从未处理组为参照组，并略去 $e=-1$；对每个格子读出一个系数；在每个事件时间上，以各队列所占的份额为权重，对这些格子取平均。
+
+```{python}
+#| label: sa-by-hand
+cell_names = {}
+for (g_, e_), _ in hetero[(hetero["first"] > 0) & (hetero.e != -1)].groupby(["first", "e"]):
+    name = f"c{g_}e{e_}".replace("-", "m")
+    hetero[name] = ((hetero["first"] == g_) & (hetero.e == e_)).astype(int)
+    cell_names[name] = (g_, e_)
+saturated = sp.feols("y ~ " + " + ".join(cell_names) + " | unit + t", hetero)
+by_cell = pd.Series({ge: saturated.params[nm] for nm, ge in cell_names.items()}).unstack(0)
+check = by_cell.loc[[-2, 0, 1, 2, 3]].rename(columns=lambda g_: f"队列 {g_}")
+check["平均"] = check.mean(axis=1)                    # 两个队列规模相同
+check["sp.sun_abraham"] = sa_sim.att
+check.round(3).T
+```
+
+饱和回归分别给出两个队列的效应：晚期队列在每个事件时间上都接近 0.5，早期队列的效应则不断增长；两者的平均值就是 `sp.sun_abraham` 报告的结果。一个对队列和事件时间饱和的回归拟合的是格子均值，所以每个系数都是以从未处理组为对照的 @eq-zh-stag-attgt 中的四均值表达式。在没有协变量的平衡面板上，这两个估计量给出相同的数字，只是标准误不同。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-main
+sa = sp.sun_abraham(castle, **castle_args)
+both = pd.DataFrame({"Callaway-Sant'Anna": event.att, "se": event.se,
+                     "Sun-Abraham": sa.detail.set_index("relative_time").att,
+                     "se ": sa.detail.set_index("relative_time").se}).loc[-4:5]
+print(both.round(4).to_string())
+print(f"\n总体：Callaway-Sant'Anna {cs.estimate:.4f}（标准误 {cs.se:.4f}）；"
+      f"Sun-Abraham {sa.estimate:.4f}（标准误 {sa.se:.4f}）")
+```
+
+## Stata
+
+这五条命令都是社区贡献的。`castle24.dta` 存放的是按上文方式构造了 `g` 和 `treated` 的面板，用 `to_stata()` 保存。`long2` 让 `csdid` 使用 StatsPAI 默认采用的固定基期，`quietly` 则隐藏它那张 50 行的组别-时期效应表。
+
+```stata
+use castle24, clear
+xtset sid year
+bacondecomp l_homicide treated, nograph
+quietly csdid l_homicide, ivar(sid) time(year) gvar(g) long2
+estat simple
+estat event, window(0 5)
+```
+
+```text
+. bacondecomp l_homicide treated, nograph
+Computing decomposition across 6 timing groups
+including a never-treated group
+------------------------------------------------------------------------------
+  l_homicide | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+     treated |   .0818116    .031738     2.58   0.010     .0196063    .1440169
+------------------------------------------------------------------------------
+
+Bacon Decomposition
+
++---------------------------------------------------+
+|                      |         Beta   TotalWeight |
+|----------------------+----------------------------|
+|        Timing_groups |  .0208581965   .0916614313 |
+|       Never_v_timing |  .0879624911   .9083385687 |
++---------------------------------------------------+
+
+. estat simple
+Average Treatment Effect on Treated
+------------------------------------------------------------------------------
+             | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         ATT |    .110383   .0387242     2.85   0.004     .0344849    .1862811
+------------------------------------------------------------------------------
+
+. estat event, window(0 5)
+ATT by Periods Before and After treatment
+Event Study:Dynamic effects
+------------------------------------------------------------------------------
+             | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+     Pre_avg |          0  (omitted)
+    Post_avg |   .1102807     .03667     3.01   0.003     .0384088    .1821527
+         Tp0 |   .0972154   .0396431     2.45   0.014     .0195162    .1749145
+         Tp1 |   .1115491   .0493212     2.26   0.024     .0148814    .2082168
+         Tp2 |   .1115662   .0593121     1.88   0.060    -.0046834    .2278157
+         Tp3 |   .1368254   .0572429     2.39   0.017     .0246313    .2490195
+         Tp4 |   .0925866   .0537054     1.72   0.085    -.0126741    .1978473
+         Tp5 |   .1119419    .050854     2.20   0.028     .0122698     .211614
+------------------------------------------------------------------------------
+```
+
+`eventstudyinteract` 要求手工构造事件时间虚拟变量，以及一个从未处理的指示变量。`did_multiplegt_dyn` 是 de Chaisemartin 和 D'Haultfoeuille 的估计量，它把转换者（switcher）与尚未处理的单位作比较。
+
+```stata
+generate byte never = g == 0
+generate rel = year - g if g > 0
+forvalues k = 9(-1)2 {
+    generate byte lead`k' = rel == -`k'
+}
+forvalues k = 0/5 {
+    generate byte lag`k' = rel == `k'
+}
+quietly eventstudyinteract l_homicide lead* lag*, cohort(effyear) control_cohort(never) ///
+    absorb(i.sid i.year) vce(cluster sid)
+matrix list e(b_iw)
+did_multiplegt_dyn l_homicide sid year treated, effects(5) placebo(4) cluster(sid) graph_off
+```
+
+```text
+e(b_iw)[1,14]
+         lead9       lead8       lead7       lead6       lead5       lead4
+r1  -.40396745  -.12381125    -.233131    .0453398   .03162591  -.00768526
+
+         lead3       lead2        lag0        lag1        lag2        lag3
+r1   .05681362     .057916   .09721535   .11154911   .11156615   .13682539
+
+          lag4        lag5
+r1   .09258658   .11194189
+
+             Estimation of treatment effects: Event-study effects
+
+             |  Estimate         SE      LB CI      UB CI          N
+-------------+-------------------------------------------------------
+    Effect_1 |  .1025761   .0438949   .0165437   .1886086        197
+    Effect_2 |  .1132696   .0474836   .0202034   .2063358        177
+    Effect_3 |   .099318   .0599355  -.0181535   .2167895        140
+    Effect_4 |  .1367471   .0603029   .0185556   .2549385        106
+    Effect_5 |  .0925866   .0559553  -.0170839    .202257         72
+
+               Average cumulative (total) effect per treatment unit
+
+             |  Estimate         SE      LB CI      UB CI          N
+-------------+-------------------------------------------------------
+  Av_tot_eff |  .1093274   .0406454    .029664   .1889909        299
+```
+
+:::
+
+`csdid` 给出 0.110383，标准误为 0.0387242，`sp.callaway_santanna` 在显示的每一位上都与之一致，每个事件时间上的效应也是如此。`bacondecomp` 返回上表中的权重：0.908 落在与从未处理组的比较上。`eventstudyinteract` 的交互加权估计值就是 `sp.sun_abraham` 的估计值。`did_multiplegt_dyn` 的效应从 1 开始编号，所以它的 `Effect_1` 是采用当年；它的平均值 0.109 是通向同一答案的第三条路径。三个建立在干净比较之上的估计量彼此一致，而与回归不同。
+
+### 平行趋势可能错到什么程度？sp.honest_did
+
+在每个处理后时期 $e$，事件研究估计的是效应，再加上采用州无论如何都会有的差异趋势。把这个趋势记为 $\delta_e$。平行趋势假设说采用后 $\delta_e = 0$。在采用前效应为零，前导项估计的就是 $\delta_e$。@rambachan2023more 把“采用后 $\delta$ 为零”这一假设，替换为用 $\delta$ 在采用前的表现来约束它在采用后的取值，并报告该约束所允许的效应区间。[第 23 章](23-difference-in-differences.qmd)用这一方法做过一次分析，那时的估计值的常规区间已经包含零。这里有一个需要检验的发现，有两种约束可供选择，而且要问的效应不止一个。
+
+一种约束针对**相对幅度**（relative magnitudes）：在采用后，$\delta$ 从一年到下一年的变化，至多为它在采用前表现出的最大逐年变化的 $\bar M$ 倍。在城堡法事件研究中，$e = -5, \dots, -1$ 的系数依次为 0.032、$-0.008$、0.057、0.058 和 0。相邻两项之间的最大一步是 0.064，从 $-4$ 到 $-3$。当 $\bar M = 1$ 时，采用当年的违背在任一方向上都可能高达 0.064，而估计值是 0.097。当 $\bar M = 0$ 时，平行趋势在采用后严格成立。另一种约束是[第 23 章](23-difference-in-differences.qmd)的**平滑性**（smoothness）约束：$\delta$ 的斜率每年至多变化 $M$，所以 $M = 0$ 就是把穿过前导项的直线延伸下去。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: honest
+honest_rm = sp.honest_did(es, e=0, method="relative_magnitude", window=(-5, 4),
+                          m_grid=[0, 0.25, 0.5, 0.75, 1])
+honest_sd = sp.honest_did(es, e=0, method="smoothness", window=(-5, 4),
+                          m_grid=[0, 0.01, 0.02, 0.03, 0.04])
+print("相对幅度\n" + honest_rm.round(3).to_string(index=False))
+print("\n平滑性\n" + honest_sd.round(3).to_string(index=False))
+breakdown = {(m, tgt): sp.breakdown_m(es, method=m, window=(-5, 4),
+                                      **({"e": 0} if tgt == "e = 0" else {"l_vec": "average"}))
+             for m in ("relative_magnitude", "smoothness") for tgt in ("e = 0", "e = 0 至 4 的平均")}
+print("\n临界值（breakdown value）\n" + pd.Series(breakdown).unstack().round(3).to_string())
+```
+
+## Stata
+
+`honestdid` 读取 `csdid` 存储的事件研究。存储向量的第 3 至 6 个位置是前导项 $-5$ 至 $-2$，第 7 至 11 个位置是 0 至 4 处的效应。使用 `long2` 时，`csdid` 会把处理前窗口平移一期，所以 `window(-4 4)` 返回的是前导项 `Tm5` 至 `Tm2`。
+
+```stata
+quietly csdid l_homicide, ivar(sid) time(year) gvar(g) long2
+quietly csdid_estat event, window(-4 4) estore(cs)
+estimates restore cs
+honestdid, pre(3/6) post(7/11) mvec(0(0.25)1)
+honestdid, pre(3/6) post(7/11) mvec(0(0.01)0.04) delta(sd)
+```
+
+```text
+. honestdid, pre(3/6) post(7/11) mvec(0(0.25)1)
+Warning: M = 0 with Delta^RM imposes exact parallel trends in the
+post-treatment period, even if pre-treatment parallel trends is violated
+
+|    M    |   lb   |   ub   |
+| ------- | ------ | ------ |
+|       . |  0.020 |  0.175 | (Original)
+|  0.0000 |  0.020 |  0.174 |
+|  0.2500 | -0.001 |  0.194 |
+|  0.5000 | -0.026 |  0.215 |
+|  0.7500 | -0.052 |  0.240 |
+|  1.0000 | -0.084 |  0.268 |
+(method = C-LF, Delta = DeltaRM, alpha = 0.050)
+
+. honestdid, pre(3/6) post(7/11) mvec(0(0.01)0.04) delta(sd)
+
+|    M    |   lb   |   ub   |
+| ------- | ------ | ------ |
+|       . |  0.020 |  0.175 | (Original)
+|  0.0000 |  0.045 |  0.148 |
+|  0.0100 |  0.024 |  0.177 |
+|  0.0200 |  0.006 |  0.208 |
+|  0.0300 |  0.003 |  0.238 |
+|  0.0400 | -0.009 |  0.257 |
+(method = FLCI, Delta = DeltaSD, alpha = 0.050)
+```
+
+:::
+
+平滑性区间在小数点后第三位上一致。相对幅度区间来自一个使用模拟临界值的检验，因此会相差 0.001 或 0.002。
+
+这张表就是对“平行趋势可能错到什么程度？”的回答。在 $\bar M = 0$ 时，采用当年效应的区间是 0.020 至 0.174。到 $\bar M = 0.25$ 时，区间就已经包含零。临界值（breakdown value）是区间仍然排除零时所能允许的最大约束：采用当年的效应为 0.23，前五年的平均效应为 0.14。用文字说，“凶杀案增加了”这一结论，只有在采用州采用后的趋势偏离其他州的幅度，小于采用前所见最大逐年偏离的四分之一时，才能成立。在平滑性约束下，采用当年的效应能经受每年至多 0.033 的斜率变化，而五年平均效应几乎经受不住任何变化。
+
+```{python}
+#| label: fig-zh-stag-honest
+#| fig-cap: "随着对采用后平行趋势违背的约束放宽，城堡法对采用当年凶杀率对数效应的区间。约束是采用前所见最大逐年违背的倍数。当倍数超过 0.23 时，区间包含零。"
+#| fig-alt: "在约束取 0 到 1 的十一个值处的竖直区间条。第一根条从 0.02 到 0.17。之后每一根都更宽。从 0.3 起，区间条穿过零处的水平线；在 1 处，区间条从约负 0.08 到 0.27。一条竖直点线标出 0.23 处的临界值。"
+#| fig-height: 3
+curve = sp.honest_did(es, e=0, method="relative_magnitude", window=(-5, 4),
+                      m_grid=list(np.round(np.arange(0, 1.01, 0.1), 2)))
+m_star = breakdown[("relative_magnitude", "e = 0")]
+fig, ax = plt.subplots(figsize=(7, 3))
+ax.vlines(curve.M, curve.ci_lower, curve.ci_upper, color=[BLUE if r else ORANGE for r in curve.rejects_zero],
+          lw=5)
+ax.axhline(0, color=INK, lw=0.8)
+ax.axvline(m_star, color=MUTED, lw=1, ls=":")
+ax.text(m_star + 0.015, 0.29, f"临界值 {m_star:.2f}", fontsize=8.5, color=MUTED)
+ax.text(0.03, -0.09, "排除零", color=BLUE, fontsize=8.5)
+ax.text(0.62, -0.13, "包含零", color=ORANGE, fontsize=8.5)
+ax.set_ylim(-0.16, 0.32)
+ax.set_xlabel("M̄：采用后允许的违背，以采用前最大违背的倍数计")
+ax.set_ylabel("采用当年的效应")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: ojs-honest
+#| echo: false
+lead_path = np.r_[event.att.loc[-5:-2].to_numpy(), 0.0]
+fine = sp.honest_did(es, e=0, method="relative_magnitude", window=(-5, 4),
+                     m_grid=list(np.round(np.arange(0, 1.01, 0.05), 2)))
+ojs_define(hd_es=[{"e": int(e), "att": float(r.att), "lo": float(r.att - 1.96 * r.se),
+                   "hi": float(r.att + 1.96 * r.se)} for e, r in event.loc[-5:4].iterrows()],
+           hd_step=float(np.abs(np.diff(lead_path)).max()),
+           hd_grid=[{"M": float(r.M), "lo": float(r.ci_lower), "hi": float(r.ci_upper)}
+                    for r in fine.itertuples()])
+```
+
+::: {.interactive}
+**动手试试：允许多大的违背。** 蓝点是城堡法事件研究。橙色楔形是相对幅度约束在采用后所允许的差异趋势的集合：每走一步，趋势至多移动 $\bar M$ 乘以 0.064（前导项之间的最大一步），所以楔形逐年变宽。绿色条是在该 $\bar M$ 下，`sp.honest_did` 对采用当年效应报告的区间。初始值是 $\bar M = 0.25$，即上表的第二行。
+
+把滑块拖到 0，楔形闭合：平行趋势严格成立，绿色条就是常规区间。拖到 1，即“采用后不比采用前更糟”，此时 $e = 0$ 处楔形的大小是它旁边那个估计值的三分之二。注意楔形向右增长得有多快：采用后若干年的效应，要比采用当年的效应难辩护得多。
+
+```{ojs}
+//| echo: false
+viewof hd_M = Inputs.range([0, 1], {value: 0.25, step: 0.05, label: "约束 M̄"})
+```
+
+```{ojs}
+//| echo: false
+hd_row = hd_grid.reduce((a, b) => Math.abs(b.M - hd_M) < Math.abs(a.M - hd_M) ? b : a)
+hd_wedge = d3.range(-1, 5).map(e => ({e, w: hd_M * hd_step * (e + 1)}))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 55,
+  x: {domain: [-5.5, 4.5], ticks: d3.range(-5, 5), label: "法律生效后的年数"},
+  y: {domain: [-0.35, 0.4], label: "对凶杀率对数的效应"},
+  marks: [
+    Plot.areaY(hd_wedge, {x: "e", y1: d => -d.w, y2: "w", fill: ORANGE, fillOpacity: 0.22, clip: true}),
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.ruleX(hd_es.filter(d => d.e !== -1), {x: "e", y1: "lo", y2: "hi", stroke: BLUE, strokeWidth: 1.6}),
+    Plot.dot(hd_es, {x: "e", y: "att", r: 4.5, fill: BLUE}),
+    Plot.dot([{e: -1, att: 0}], {x: "e", y: "att", r: 4.5, stroke: BLUE, fill: "white"}),
+    Plot.ruleX([hd_row], {x: 0.22, y1: "lo", y2: "hi", stroke: GREEN, strokeWidth: 6}),
+    Plot.text([{x: 4.4, y: hd_wedge[5].w, t: "允许的违背"}], {x: "x", y: d => Math.max(-d.y - 0.03, -0.33), text: "t", fill: ORANGE, textAnchor: "end"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>前导项之间的最大一步</small><b>${hd_step.toFixed(3)}</b></div>
+<div><small>e = 0 处允许的违背</small><b style="color:${ORANGE}">± ${(hd_M * hd_step).toFixed(3)}</b></div>
+<div><small>e = 4 处允许的违背</small><b style="color:${ORANGE}">± ${(5 * hd_M * hd_step).toFixed(3)}</b></div>
+<div><small>e = 0 处效应的区间</small><b style="color:${GREEN}">${hd_row.lo.toFixed(3)} 至 ${hd_row.hi.toFixed(3)}</b></div>
+<div><small>零</small><b>${hd_row.lo > 0 || hd_row.hi < 0 ? "被排除" : "被包含"}</b></div>
+</div>`
+```
+:::
+
+0.23 的临界值是小的。它并不是说这些法律没有效应，而是说：区间的下端离零太近，两组州之间只要有一种漂移，大小仅为这些州自己在处理前时期所显示的最大漂移的四分之一，就足以让区间包含零。这个估计值之所以脆弱，是因为它不精确，而不是因为所允许的漂移与效应一样大。对这项研究的诚实报告，是把估计值、事件研究和临界值放在一起给出。
+
+## 请智能体来做，以及智能体会在哪里出错：默认使用双向固定效应
+
+请智能体在一个州面板上估计“该法律的效应”，它会写出 `y ~ treated | state + year`。这个回归出现在它训练时读过的每一本教科书中；它在任何面板上运行都不会给出警告，并返回一个带聚类标准误的系数。输出中没有任何信息说明它做了哪些比较。在模拟的地区数据上，对于 3.79 的效应，它返回了 $-0.32$，没有任何提示。
+
+在城堡法面板上，我们现在可以把智能体的数字与其他数字并列起来。
+
+```{python}
+#| label: fig-zh-stag-agent
+#| fig-cap: "由同样 550 行数据得到的、城堡法对凶杀率对数效应的七个估计值，以及 95% 区间。第一个是智能体默认运行的回归。实心蓝点只做干净的比较，并以法律生效前一年为基期。"
+#| fig-alt: "有七行的水平点与区间图。智能体的默认回归位于 0.069，第二个双向固定效应回归位于 0.082，两者的区间都从零以下延伸到约 0.19。一个插补估计量位于 0.080，区间类似。三个实心蓝点，即使用两种对照组的 Callaway-Sant'Anna 和 Sun-Abraham，位于 0.110，区间约从 0.03 到 0.19。最后一行是使用文件中较晚采用年份的 Callaway-Sant'Anna，位于 0.019。"
+#| fig-height: 3.3
+treated_fe = sp.feols("l_homicide ~ treated | sid + year", castle, vcov={"CRV1": "sid"})
+imputed = sp.did_imputation(castle, y="l_homicide", group="sid", time="year", first_treat="g",
+                            cluster="sid")
+rows = [("TWFE，用文件中的 post（智能体默认）", default.params["post"], default.std_errors["post"], ORANGE),
+        ("TWFE，法律生效当年计为已处理", treated_fe.params["treated"], treated_fe.std_errors["treated"], ORANGE),
+        ("插补估计量，以之前所有年份为基期", imputed.estimate, imputed.se, PURPLE),
+        ("Callaway-Sant'Anna，从未处理对照", cs.estimate, cs.se, BLUE),
+        ("Callaway-Sant'Anna，尚未处理对照", cs_nyt.estimate, cs_nyt.se, BLUE),
+        ("Sun-Abraham", sa.estimate, sa.se, BLUE),
+        ("Callaway-Sant'Anna，用文件中较晚的日期", *[getattr(list(timing.values())[1], k)
+                                                         for k in ("estimate", "se")], MUTED)]
+fig, ax = plt.subplots(figsize=(7, 3.3))
+for y, (name, est, se, colour) in enumerate(rows[::-1]):
+    ax.plot([est - 1.96 * se, est + 1.96 * se], [y, y], color=colour, lw=1.8)
+    ax.plot(est, y, "o", color=colour, ms=6)
+ax.axvline(0, color=INK, lw=0.8)
+ax.set_yticks(range(len(rows)))
+ax.set_yticklabels([r[0] for r in rows[::-1]], fontsize=8.5)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("对凶杀率对数的效应")
+fig.tight_layout()
+plt.show()
+print(pd.DataFrame([(r[0], r[1], r[2]) for r in rows], columns=["", "estimate", "se"]
+                   ).set_index("").round(3).to_string())
+```
+
+@fig-zh-stag-agent 把 0.069 与 0.110 之间的差距拆分成几个部分。
+
+- **采用年份，从 0.069 到 0.082。** 智能体照原样使用了处理变量列。`post` 把法律生效的那一年视为未处理。
+- **基期，从 0.082 到 0.110。** 这一步不是禁止的比较造成的：分解显示，它们只占 3% 的权重。回归把每个州的处理年份与其之前所有年份的平均值作比较；干净的估计量则与法律生效前的那一年作比较，而事件研究表明，那一年是一个低值年份。`sp.did_imputation`，即 @borusyak2024revisiting 的估计量，也只做干净的比较，同样使用之前所有的年份，它的结果是 0.080，与回归相近。
+- **标准误。** 干净的估计量报告的标准误要小三分之一。它们的计算方式不同，而且正如蒙大拿州所示，只有一个州的队列对标准误的贡献过小。这一差距并不是可以依赖的精度提升。
+
+所以，在这个面板上，默认回归并没有错得很离谱；而稳健估计量彼此之间的分歧，与它们和回归之间的分歧一样大。这是关于城堡法面板的一个发现，是通过运行分解得到的。智能体没有运行它。它的 0.069 和它的 $-0.32$ 出自同一行代码，带着同样的自信，而它无从知道自己处在哪一种面板上。最常见的相关错误有：
+
+- **照单全收处理变量列**，而不去问第一个“已处理”时期是否完全处于处理状态，最后一个“未处理”时期是否完全未处理。
+- **普通的事件研究回归**，往往把远端的前导项和滞后项合并或删去，并把它当作平行趋势检验来呈现。它的前导项会像 @fig-zh-stag-contam 所示那样被污染。
+- **换用稳健估计量后报告“那个 ATT”**，却不说明用的是哪个对照组、哪个基期和哪组权重。上面七行全都是“那个 ATT”。
+- **把平坦的前导项当作证明。** 智能体报告事前趋势检验“通过了”。[第 23 章](23-difference-in-differences.qmd)讨论的正是这句话。
+- **相信由只有一个单位的队列得到的标准误。**
+
+能够防止这些错误的指令，会写明要做哪些诊断以及做的顺序。
+
+```text
+这是一个交错处理设计。在估计任何效应之前：
+1. 列出各队列：首个处理时期、单位数、从未处理的单位数。标出单位数少于
+   五个的队列。检查首个处理时期是否只有部分时间处于处理状态，并告诉我
+   你是如何编码的。
+2. 运行 sp.bacon_decomposition，报告以已处理单位为对照的比较所占的权重。
+然后用 sp.callaway_santanna（分别使用从未处理和尚未处理对照）和
+sp.sun_abraham 估计组别-时期效应。不要把双向固定效应系数作为主要结果报告。
+报告事件研究并给出每个点背后的单位数，报告总体效应并说明其加总方式，
+并报告 sp.honest_did 及其临界值。如果各估计量结果不一致，在选择其中
+一个之前先解释差异的来源。
+```
+
+## 与实验基准比较：一次时点随机化的模拟交错推行，以及 sp.honest_did
+
+城堡法并不存在阶梯楔形试验，所以这里的基准是模拟的，就像[第 13 章](13-experimental-benchmark.qmd)在手头没有实验时那样。某卫生部在九个季度里把一项计划推行到 150 家诊所。第 4、5、6、7 季度各有三十家诊所开始实施，另外三十家要等到研究结束之后。该计划使一家诊所的评分在其第一个季度提高 1，第二个季度提高 1.5，此后提高 2。诊所之间水平不同，而且每家诊所都有自己的线性趋势，所以平行趋势在单个诊所层面并不成立。
+
+在第一个版本中，由抽签决定每家诊所属于哪一批。在第二个版本中，卫生部把评分上升最慢的三十家诊所留到最后，再把其余诊所的顺序随机化。
+
+```{python}
+#| label: rollout
+def rollout(selected, seed=2024, n=150, T=9, waves=(4, 5, 6, 7, 0)):
+    g = np.random.default_rng(seed)
+    trend = g.normal(0, 0.15, n)                              # 每家诊所自己的趋势
+    order = g.permutation(n)                                  # 抽签
+    if selected:                                              # 趋势最平缓的诊所等到最后
+        last = np.argsort(trend + g.normal(0, 0.10, n))[: n // 5]
+        order = np.r_[g.permutation(np.setdiff1d(np.arange(n), last)), last]
+    first = np.empty(n, int)
+    first[order] = np.repeat(waves, n // len(waves))
+    t = np.arange(1, T + 1)
+    e = t[None, :] - first[:, None]
+    d = ((first[:, None] > 0) & (e >= 0)).astype(int)
+    tau = d * (1.0 + 0.5 * np.minimum(e, 2))
+    y = g.normal(0, 1, (n, 1)) + 0.2 * t + trend[:, None] * t + tau + g.normal(0, 0.5, (n, T))
+    return pd.DataFrame({"clinic": np.repeat(np.arange(n), T), "t": np.tile(t, n),
+                         "first": np.repeat(first, T), "e": e.ravel(), "d": d.ravel(),
+                         "tau": tau.ravel(), "y": y.ravel()})
+
+def estimates(p):
+    ro = sp.cluster_staggered_rollout(p, y="y", cluster="clinic", time="t", first_treat="first",
+                                      leads=3, lags=2)
+    cs_ = sp.callaway_santanna(p, y="y", g="first", t="t", i="clinic")
+    return cs_, ro, pd.Series({
+        "真值，所有已处理诊所-季度": p.tau[p.d == 1].mean(),
+        "双向固定效应": sp.feols("y ~ d | clinic + t", p).params["d"],
+        "sp.callaway_santanna": cs_.estimate,
+        "sp.sun_abraham": sp.sun_abraham(p, y="y", g="first", t="t", i="clinic").estimate,
+        "真值，第 0 至 2 季度的均值": 1.5,
+        "sp.cluster_staggered_rollout": ro.overall_att})
+
+lottery, chosen = rollout(False), rollout(True)
+(cs_lot, ro_lot, est_lot), (cs_cho, ro_cho, est_cho) = estimates(lottery), estimates(chosen)
+pd.DataFrame({"抽签决定时点": est_lot, "慢诊所被留到最后": est_cho}).round(3)
+```
+
+`sp.cluster_staggered_rollout` 是 StatsPAI 针对阶梯楔形试验的估计量。它把每一批与从未处理的整群作比较，在每个事件时间上以相等的权重对各批取平均，并报告所要求的各滞后期（这里是第 0 至 2 季度）的均值，标准误用整群自助法计算。它需要有一批始终未处理，这就是最后三十家诊所要等待的原因。它的目标是表中第五行，这是一个与第一行不同的平均值。
+
+在抽签设计下，干净的估计量恢复了各自的目标：1.68 对 1.67，1.43 对 1.50，都在抽样误差范围之内。双向固定效应给出 1.35。把时点随机化使每一个队列间的比较都有效，却对回归的权重毫无作用。效应在前三个季度中不断增长，所以已处理的诊所在这里同样是坏的对照。两百次抽签证实，这是偏差，而不是某一次运气不好的抽取。
+
+```{python}
+#| label: rollout-mc
+def one_draw(selected, seed):
+    p = rollout(selected, seed)
+    Y, D = (p.pivot(index="clinic", columns="t", values=v).to_numpy(float) for v in ("y", "d"))
+    demean = lambda z: z - z.mean(1, keepdims=True) - z.mean(0) + z.mean()
+    return ((demean(D) * demean(Y)).sum() / (demean(D) ** 2).sum(),
+            sp.callaway_santanna(p, y="y", g="first", t="t", i="clinic").estimate)
+
+mc = {name: np.array([one_draw(sel, s) for s in range(200)])
+      for name, sel in [("抽签决定时点", False), ("慢诊所被留到最后", True)]}
+pd.DataFrame({k: v.mean(0) for k, v in mc.items()},
+             index=["双向固定效应，200 次的均值", "sp.callaway_santanna，200 次的均值"]).round(3)
+```
+
+当卫生部把慢诊所留到最后时，在抽签设计下正确的 `sp.callaway_santanna` 和 `sp.sun_abraham`，对于 1.67 的效应报告了 2.2 到 2.3，而 `sp.cluster_staggered_rollout` 对于 1.50 的效应报告了 1.89。已处理的诊所在计划实施之前就处在更陡的路径上，之后也一直如此，而每个估计量都把路径的差异记作效应。任何估计量的选择都无法修复平行趋势的失效。
+
+```{python}
+#| label: fig-zh-stag-bench
+#| fig-cap: "在模拟推行数据上由 sp.callaway_santanna 得到的事件研究，与真实效应（绿色）对照。左图：由抽签决定每家诊所何时开始。右图：趋势最平缓的诊所被留到最后。右图中的紫色条是允许处理前趋势延续下去的 sp.honest_did 区间。"
+#| fig-alt: "两幅图，事件时间从负 3 到 2。在左图中，带区间的蓝点在采用前接近零，采用后落在取值为 1、1.5 和 2 的绿色阶梯线上。在右图中，采用前的蓝点从约负 0.4 向上倾斜到零；采用后它们位于绿线上方，约为 1.2、1.9 和 2.6，区间没有覆盖绿线。它们旁边的紫色条位置较低，覆盖了绿线。"
+#| fig-height: 3.3
+truth_e = pd.Series([0, 0, 0, 1.0, 1.5, 2.0], index=range(-3, 3))
+fig, axes = plt.subplots(1, 2, figsize=(7, 3.3), sharey=True)
+honest_rows = {}
+for ax, (name, fit) in zip(axes, [("抽签决定时点", cs_lot), ("慢诊所被留到最后", cs_cho)]):
+    dyn = sp.aggte(fit, type="dynamic")
+    ev = dyn.detail.set_index("relative_time").loc[-3:2]
+    ax.step(truth_e.index, truth_e, where="mid", color=GREEN, lw=1.8)
+    ax.errorbar(ev.index, ev.att, yerr=1.96 * ev.se, fmt="o", color=BLUE, ms=4.5, lw=1.3)
+    ax.plot(-1, 0, "o", mfc="white", mec=BLUE, ms=5.5)
+    for e in (0, 1, 2):
+        h = sp.honest_did(dyn, e=e, method="smoothness", window=(-3, 2), m_grid=[0.0]).iloc[0]
+        honest_rows[(name, e)] = (ev.att[e] - 1.96 * ev.se[e], ev.att[e] + 1.96 * ev.se[e],
+                                  h.ci_lower, h.ci_upper)
+        if name != "抽签决定时点":
+            ax.plot([e + 0.22, e + 0.22], [h.ci_lower, h.ci_upper], color=PURPLE, lw=4)
+    ax.axhline(0, color=INK, lw=0.6)
+    ax.set_title(name, fontsize=9.5, color=INK, loc="left")
+    ax.set_xlabel("诊所开始实施后的季度数")
+axes[0].set_ylabel("对评分的效应")
+axes[1].text(-3.1, 2.6, "常规区间", color=BLUE, fontsize=8.5)
+axes[1].text(-3.1, 2.25, "对趋势稳健的区间", color=PURPLE, fontsize=8.5)
+axes[1].text(-3.1, 1.9, "真值", color=GREEN, fontsize=8.5)
+fig.tight_layout()
+plt.show()
+print(pd.DataFrame(honest_rows, index=["常规，下限", "常规，上限", "honest M = 0，下限",
+                                       "honest M = 0，上限"]).round(2).T.to_string())
+```
+
+在 @fig-zh-stag-bench 的右图中，前导项向上倾斜，这正是计划开始之前就显现出来的更陡路径。采用后的常规区间在每个季度都位于真值上方。使用平滑性约束且 $M = 0$ 的 `sp.honest_did` 假定处理前的斜率会延续下去，把它减掉，并因这个斜率是估计出来的而放宽区间。这些区间覆盖了 1、1.5 和 2。在左图中，一切都没有问题，同样的区间也覆盖了真值，而且比常规区间更宽，这是不去假设抽签所保证的东西所付出的代价。
+
+这一校正之所以奏效，是因为这里的违背是线性趋势之差，而 $M = 0$ 正是为这种情形设计的。处理前时期可以提示这种形状，却无法证实它。如果选择规则是在诊所刚经历一个糟糕的季度之后就把计划给它，就像[第 22 章](22-panel-data.qmd)中培训的例子那样，那就不会产生可以外推的事前趋势。相对幅度约束不对形状做任何假设，它对平均效应给出的临界值说明了每种设计的处境：
+
+```{python}
+#| label: rollout-breakdown
+pd.Series({name: sp.breakdown_m(sp.aggte(fit, type="dynamic"), l_vec="average",
+                                method="relative_magnitude", window=(-3, 2))
+           for name, fit in [("抽签决定时点", cs_lot), ("慢诊所被留到最后", cs_cho)]}
+          ).round(2).to_frame("临界值，第 0 至 2 季度的平均")
+```
+
+在违背幅度超过各自处理前时期所见任何违背的两倍时，两个效应都仍能保持符号。但这并不等于正确：第二种设计有三分之一的偏差，临界值却是 2.5。临界值衡量的是多大的违背会抹去效应的符号，它并不衡量违背是否存在，而只有抽签才能解决后一个问题。
+
+## 检查清单
+
+在报告来自交错处理的效应之前：
+
+- [ ] 已列出各队列：首个处理时期、每个队列的单位数、从未处理的单位数。点明了只有一两个单位的队列。
+- [ ] 首个处理时期完全处于处理状态，基期完全未处理；或者已设置 `anticipation` 并报告了这一选择。
+- [ ] 已运行 `sp.bacon_decomposition`，并说明了以已处理组为对照的比较所占的权重。
+- [ ] 主要结果来自只做干净比较的估计量，并点明了其对照组、基期和加总权重。
+- [ ] 从未处理对照和尚未处理对照都已尝试过。
+- [ ] 事件研究标出了参照期和每个点背后的单位数，并且来自 `sp.callaway_santanna` 或 `sp.sun_abraham`，而不是每个事件时间只有一个系数的回归。
+- [ ] 平坦的前导项被报告为“未检测到事前趋势”，并在旁边给出 `sp.honest_did` 和临界值。
+- [ ] 当各估计量不一致时，已找出原因：禁止的比较、基期、时点还是权重。
+- [ ] 标准误按单位聚类，并且没有从只有一个单位的队列中得出推断。
+- [ ] Stata 的结果（`csdid`、`eventstudyinteract`）与之一致。
+
+| 条件 | 在阶梯楔形试验中 | 在交错处理中 |
+|---|---|---|
+| 队列可比 | 由抽签保证 | 平行趋势，对每个队列分别假定 |
+| 干净的基期 | 转入日期由方案规定 | 无预期；取决于时点如何编码 |
+| 有效的对照 | 尚未处理的批次 | 从未处理或尚未处理；绝不用已经处理的 |
+| 估计目标 | 在方案中选定 | 由加总方式选定；回归会悄无声息地替你选定 |
+| 违背的大小 | 期望为零 | 未知；用 `sp.honest_did` 相对于处理前时期加以约束 |
+
+城堡法的队列中有两个只有一个州，对于它们，本章的方法给不出任何可靠的结论。下一章讨论的正是这种情形：只有一个处理单位，通过对其他单位加权，为它构造一个对照组。

@@ -1,0 +1,168 @@
+---
+lang: zh
+zh-source: "1e09139"
+---
+
+# 第五部分　自然实验 {.unnumbered}
+
+[English](../chapters/part-natural.qmd) | **简体中文**
+
+有时，别人已经做了随机分配，或者做了与之相近的事：一次抽签、一个断点、一部法律生效的时间。这一部分的每一章都要说明该研究设计类似于哪一种实验，以及哪一条假设站在了随机分配本应站的位置上。
+
+```{ojs}
+//| echo: false
+import { rng, mean, BLUE, ORANGE, MUTED } from "../theme/widgets.js"
+```
+
+::: {.interactive}
+**动手试一试：在三个地方找到实验。** 选择一种研究设计，并设定处理的真实效应。每幅图都展示模拟数据，以及该设计所依赖的那一个比较。
+
+```{ojs}
+//| echo: false
+viewof pn_design = Inputs.radio(["抽签", "断点", "法律生效的时间"],
+  {value: "抽签", label: "研究设计"})
+viewof pn_effect = Inputs.range([0, 4], {value: 2, step: 0.1, label: "真实效应"})
+```
+
+```{ojs}
+//| echo: false
+pn_base = {
+  const r = rng(505);
+  return {
+    // 抽签：一半人中签。总是接受者无论如何都会接受处理，而且不管怎样收入都更高。
+    iv: d3.range(4000).map(i => {
+      const u = r.uniform();
+      return {z: i % 2, type: u < 0.2 ? "always" : u < 0.7 ? "complier" : "never", e: r.normal(0, 1)};
+    }),
+    rd: d3.range(240).map(() => ({r: 2 * r.uniform() - 1, e: r.normal(0, 0.6)})),
+    did: d3.range(1, 9).map(() => ({e1: r.normal(0, 0.12), e0: r.normal(0, 0.12)}))
+  };
+}
+pn_sim = {
+  const tau = pn_effect;
+  if (pn_design === "抽签") {
+    const rows = pn_base.iv.map(w => {
+      const d = w.type === "always" || (w.type === "complier" && w.z) ? 1 : 0;
+      return {z: w.z, d, y: 5 + tau * d + (w.type === "always" ? 2 : 0) + w.e};
+    });
+    const g = z => rows.filter(w => w.z === z);
+    const pts = [0, 1].map(z => ({
+      group: z ? "中签者" : "未中签者",
+      share: mean(g(z).map(w => w.d)), y: mean(g(z).map(w => w.y))
+    }));
+    const naive = mean(rows.filter(w => w.d).map(w => w.y)) - mean(rows.filter(w => !w.d).map(w => w.y));
+    return {pts, wald: (pts[1].y - pts[0].y) / (pts[1].share - pts[0].share), naive};
+  }
+  if (pn_design === "断点") {
+    const rows = pn_base.rd.map(w => ({
+      r: w.r, y: 3 + 1.5 * w.r + (w.r >= 0 ? tau : 0) + w.e,
+      side: w.r >= 0 ? "断点以上：接受处理" : "断点以下：未接受处理"
+    }));
+    const line = side => {
+      const g = rows.filter(w => (w.r >= 0) === side);
+      const mr = mean(g.map(w => w.r)), my = mean(g.map(w => w.y));
+      const b = d3.sum(g, w => (w.r - mr) * (w.y - my)) / d3.sum(g, w => (w.r - mr) ** 2);
+      return {a: my - b * mr, b};
+    };
+    const lo = line(false), hi = line(true);
+    return {rows, lo, hi, jump: hi.a - lo.a};
+  }
+  const rows = pn_base.did.flatMap((w, i) => {
+    const t = i + 1;
+    return [
+      {t, state: "通过该法律的州", y: 6 + 0.4 * t + (t >= 5 ? tau : 0) + w.e1},
+      {t, state: "对照州", y: 4 + 0.4 * t + w.e0}
+    ];
+  });
+  const m = (state, post) => mean(rows.filter(w => w.state === state && (w.t >= 5) === post).map(w => w.y));
+  const a = "通过该法律的州", b = "对照州";
+  const did = (m(a, true) - m(a, false)) - (m(b, true) - m(b, false));
+  const shift = m(a, false) - m(b, false);
+  const cf = rows.filter(w => w.state === b && w.t >= 4).map(w => ({t: w.t, y: w.y + shift}));
+  return {rows, did, cf};
+}
+```
+
+```{ojs}
+//| echo: false
+{
+  const s = pn_sim;
+  if (pn_design === "抽签") {
+    return Plot.plot({
+      height: 320, marginLeft: 50,
+      x: {domain: [0, 1], label: "接受处理的比例", tickFormat: "%"},
+      y: {domain: [4, 10], label: "结果均值"},
+      marks: [
+        Plot.line(s.pts, {x: "share", y: "y", stroke: MUTED, strokeWidth: 2}),
+        Plot.dot(s.pts, {x: "share", y: "y", r: 8, fill: d => d.group === "中签者" ? BLUE : ORANGE}),
+        Plot.text(s.pts, {x: "share", y: "y", dy: -18, text: "group", fontWeight: 600}),
+        Plot.text([s.pts], {
+          x: d => (d[0].share + d[1].share) / 2, y: d => (d[0].y + d[1].y) / 2, dy: 22, dx: 30,
+          text: () => "斜率 = 对被抽签改变行为者的效应"
+        })
+      ]
+    });
+  }
+  if (pn_design === "断点") {
+    return Plot.plot({
+      height: 320, marginLeft: 50,
+      x: {domain: [-1, 1], label: "分数（以断点为原点）"},
+      y: {domain: [0, 10.5], label: "结果"},
+      color: {domain: ["断点以下：未接受处理", "断点以上：接受处理"], range: [ORANGE, BLUE], legend: true},
+      marks: [
+        Plot.dot(s.rows, {x: "r", y: "y", fill: "side", r: 3, fillOpacity: 0.5}),
+        Plot.line([-1, 0], {x: d => d, y: d => s.lo.a + s.lo.b * d, stroke: ORANGE, strokeWidth: 2.5}),
+        Plot.line([0, 1], {x: d => d, y: d => s.hi.a + s.hi.b * d, stroke: BLUE, strokeWidth: 2.5}),
+        Plot.ruleX([0], {strokeDasharray: "4 3"}),
+        Plot.link([s], {x1: 0, x2: 0, y1: d => d.lo.a, y2: d => d.hi.a, strokeWidth: 3})
+      ]
+    });
+  }
+  return Plot.plot({
+    height: 320, marginLeft: 50,
+    x: {domain: [1, 8], label: "年份", ticks: 8, tickFormat: "d"},
+    y: {domain: [3, 14], label: "结果均值"},
+    color: {domain: ["通过该法律的州", "对照州"], range: [BLUE, ORANGE], legend: true},
+    marks: [
+      Plot.ruleX([4.5], {strokeDasharray: "4 3"}),
+      Plot.text([4.5], {x: d => d, frameAnchor: "top", dx: 6, textAnchor: "start", text: () => "法律生效"}),
+      Plot.line(s.cf, {x: "t", y: "y", stroke: BLUE, strokeDasharray: "5 4", strokeOpacity: 0.7}),
+      Plot.text(s.cf.slice(-1), {x: "t", y: "y", dy: 14, textAnchor: "end", fill: BLUE, text: () => "平行趋势给出的预测"}),
+      Plot.line(s.rows, {x: "t", y: "y", stroke: "state", strokeWidth: 2.5}),
+      Plot.dot(s.rows, {x: "t", y: "y", fill: "state", r: 4})
+    ]
+  });
+}
+```
+
+```{ojs}
+//| echo: false
+{
+  const s = pn_sim;
+  const cell = (label, value) => `<div><small>${label}</small><b>${value}</b></div>`;
+  let cells;
+  if (pn_design === "抽签") {
+    cells = cell("结果均值之差：中签者减未中签者", (s.pts[1].y - s.pts[0].y).toFixed(2)) +
+      cell("接受处理比例之差", (s.pts[1].share - s.pts[0].share).toFixed(2)) +
+      cell("两者之比（斜率）", s.wald.toFixed(2)) +
+      cell("不看抽签，直接用处理组减未处理组", s.naive.toFixed(2));
+  } else if (pn_design === "断点") {
+    cells = cell("两条拟合线在断点处的跳跃", s.jump.toFixed(2));
+  } else {
+    cells = cell("有该法律的州的变化，减去对照州的变化", s.did.toFixed(2));
+  }
+  return html`<div class="book-readout">${cell("真实效应", pn_effect.toFixed(2))}${cells}</div>`;
+}
+```
+
+**抽签**随机分配的是一个机会，而并非每个人都会接受它。中签者与未中签者的结果均值之所以不同，只是因为中签者中接受处理的人更多，所以效应等于结果之差除以接受率之差。这里直接比较接受处理者和未接受处理者是有偏的，因为有些人不管抽签结果如何都会接受处理，而他们与其他人本来就不同。**断点**让分数高于某个门槛的所有人都接受处理。刚好低于门槛和刚好高于门槛的人彼此相似，所以断点处的跳跃就是该处的效应。**法律生效的时间**在一个州给出了“之前”和“之后”，而在另一个州没有。如果没有这部法律，两个州本会平行变化，那么第一个州多出来的变化就是效应。
+:::
+
+**本部分内容**
+
+- [第 20 章](20-instrumental-variables.qmd)：像抽签一样，利用某个只通过处理影响结果的因素。
+- [第 21 章](21-regression-discontinuity.qmd)：比较刚好位于断点两侧的单位。
+- [第 22 章](22-panel-data.qmd)：跟踪同一批单位随时间的变化，让每个单位与自己比较。
+- [第 23 章](23-difference-in-differences.qmd)：比较接受处理的组与未接受处理的组在时间上的变化。
+- [第 24 章](24-staggered-did.qmd)：处理在不同时点接受处理的单位；在这种情况下，常用的双向固定效应回归可能产生误导。
+- [第 25 章](25-synthetic-control.qmd)：为单个处理单位构造一个对照单位，它是若干未处理单位的加权平均。

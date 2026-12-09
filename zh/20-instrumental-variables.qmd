@@ -1,0 +1,1227 @@
+---
+lang: zh
+zh-source: "37e829f"
+---
+
+# 第 20 章　工具变量 {#sec-zh-instrumental-variables .unnumbered}
+
+[English](../chapters/20-instrumental-variables.qmd) | **简体中文**
+
+第四部分先对混杂因素做调整，再追问一个未测得的混杂因素能造成多大的损害。本部分转而寻找世界替我们做了一部分随机化的地方。第一种这样的设计使用**工具变量**（instrument）：它能改变处理，与结果的未测得原因无关，并且不通过任何其他途径影响结果。如果存在这样的变量，那么处理中由它推动的那一部分就近似于随机分配，混杂因素也就根本不需要测量。
+
+[第 8 章](08-broken-experiments.qmd)已经用过一个工具变量。在 Thornton [-@thornton2008demand] 的实验中，现金兑换券是“得知自己 HIV 状态”的工具变量，Wald 比率把激励的效应换算成了依从者中的效应。那里的工具变量由抛硬币分配。这里没有人分配它。算术没有变，但硬币曾经保证的每一个条件，现在都变成了关于现实世界、必须加以论证的论断。本章大部分内容讨论论证单薄时会发生什么：工具变量很弱，或者排他性约束被轻微违反。
+
+```{python}
+#| label: setup
+import warnings
+from pathlib import Path
+from urllib.request import urlretrieve
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy import stats
+import statspai as sp
+
+warnings.filterwarnings("ignore")
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+```
+
+```{ojs}
+//| echo: false
+import { rng, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 问题：教育的回报是多少？
+
+[第 3 章](03-first-analysis.qmd)把 3,010 名男性的对数工资对受教育年限做回归，得到的系数是 0.074。那一章也说明了为什么这个数字不是教育的效应：在学校待得更久的人，在能力、家庭背景和进取心上都与别人不同，而这些都不在数据文件里。我们沿用同一份数据，并用上那一章搁置的两列。
+
+```{python}
+#| label: card
+card = sp.datasets.card_1995()
+controls = ["exper", "expersq", "black", "south", "smsa"]
+rhs = " + ".join(controls)
+print("是否模拟数据：", card.attrs["simulated"], "| 来源：", card.attrs["data_source"])
+
+ols = sp.regress(f"lwage ~ educ + {rhs}", card, robust="hc1")
+print(f"受教育年限的 OLS 系数：{ols.params['educ']:.4f}（标准误 {ols.std_errors['educ']:.4f}）")
+print("已发表的结果：", {k: v for k, v in card.attrs.items() if k.startswith("published")})
+```
+
+这些是 @card1995using 的真实数据行，取自美国青年男性全国纵向调查（National Longitudinal Survey of Young Men），而不是 StatsPAI 为另外一些研究提供的模拟复制品。
+
+### 一个答案已知的世界
+
+在使用真实数据之前，我们先构造一个真相已经确定的世界。每个模拟出来的男性都有一个无人记录的能力得分。能力每高一个单位，受教育年限就多两年，能力还会直接提高工资。住在大学附近（暂时由抛硬币决定）使受教育年限多一年。对每个人来说，多上一年学都使对数工资提高 0.08。
+
+```{python}
+#| label: world
+TRUE_RETURN = 0.08
+
+def school_world(rng, n, first_stage=1.0, ability_wage=0.35, direct=0.0, samples=None):
+    """能力提高受教育年限和工资；住在大学附近提高受教育年限。"""
+    shape = n if samples is None else (samples, n)
+    ability = rng.normal(size=shape)
+    near = rng.binomial(1, 0.5, shape).astype(float)
+    school = 12 + first_stage * near + 2 * ability + rng.normal(size=shape)
+    lwage = (5 + TRUE_RETURN * school + ability_wage * ability + direct * near
+             + rng.normal(0, 0.2, shape))
+    return near, school, lwage, ability
+
+def centre(x):
+    return x - x.mean(axis=-1, keepdims=True)
+
+def ols_and_wald(near, school, lwage):
+    """沿最后一个维度计算工资对受教育年限的斜率，以及 Wald 比率。"""
+    z, s, y = centre(near), centre(school), centre(lwage)
+    return (s * y).sum(-1) / (s * s).sum(-1), (z * y).sum(-1) / (z * s).sum(-1)
+
+near, school, lwage, ability = school_world(np.random.default_rng(2020), 3000)
+one = pd.DataFrame({"near": near, "school": school, "lwage": lwage, "ability": ability})
+b_ols, b_wald = ols_and_wald(near, school, lwage)
+b_long = sp.regress("lwage ~ school + ability", one).params["school"]
+gaps = one.groupby("near")[["school", "lwage"]].mean().diff().iloc[1]
+
+print(f"工资对受教育年限的 OLS    ：{b_ols:.3f}")
+print(f"把能力放进回归的 OLS      ：{b_long:.3f}   （真实数据中无法得到）")
+print(f"近处减远处：受教育年限 {gaps.school:.3f} 年，对数工资 {gaps.lwage:.4f}")
+print(f"两个差值之比              ：{b_wald:.3f}")
+```
+
+工资对受教育年限的回归给出 0.22，是真值的两倍多。[第 3 章](03-first-analysis.qmd)的遗漏变量公式说明了原因：能力强的人受教育更多、工资也更高，而后者的原因并不是教育。把能力放进回归后，系数为 0.08，但真实的数据文件里没有能力这一列。
+
+最后两行既没有用到能力，也没有做工资对受教育年限的回归。住在大学附近的人，受教育年限大约多一年，对数工资大约高 0.08。硬币使两组人在能力上相似，所以把两组区分开的只有那多出来的一年。工资差除以受教育年限差，就是一年教育的回报。@fig-zh-iv-ability 把这个练习重复了 1,000 次。
+
+```{python}
+#| label: fig-zh-iv-ability
+#| fig-cap: "1,000 个模拟样本（每个样本 3,000 名男性）中教育回报的估计值。真实回报为 0.08。回归在每个样本中都很精确，也都是错的。工具变量的估计噪声更大，但以真值为中心。"
+#| fig-alt: "同一坐标轴（0 到 0.25）上的两个直方图。工具变量估计值的蓝色直方图较宽，以 0.08 处的竖线为中心。回归估计值的橙色直方图非常窄，位于约 0.21 处，远在竖线右侧。"
+#| fig-height: 2.9
+sim_ols, sim_wald = ols_and_wald(*school_world(np.random.default_rng(1), 3000, samples=1000)[:3])
+print(f"OLS ：均值 {sim_ols.mean():.3f}，标准差 {sim_ols.std():.4f}")
+print(f"Wald：均值 {sim_wald.mean():.3f}，标准差 {sim_wald.std():.4f}")
+
+fig, ax = plt.subplots(figsize=(7, 2.9))
+bins = np.linspace(0, 0.25, 101)
+ax.hist(sim_wald, bins=bins, color=BLUE, alpha=0.8)
+ax.hist(sim_ols, bins=bins, color=ORANGE, alpha=0.8)
+ax.axvline(TRUE_RETURN, color=INK, lw=1.2)
+top = ax.get_ylim()[1]
+ax.text(TRUE_RETURN - 0.004, top * 0.93, "真值 0.08", ha="right", fontsize=9, color=INK)
+ax.text(0.118, top * 0.35, "工具变量：\n工资差 / 受教育年限差", color=BLUE, fontsize=9)
+ax.text(sim_ols.mean() - 0.006, top * 0.75, "工资对受教育年限\n的回归", color=ORANGE,
+        fontsize=9, ha="right")
+ax.set_xlabel("一年教育回报的估计值")
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+工具变量换来了对混杂因素的免疫，代价是方差：它的估计值分散程度约为回归的八倍。这种交换就是这个方法的全部。本章其余部分讨论这笔交换在什么条件下是诚实的。
+
+## 目标试验：鼓励设计——随机分配工具变量，而不是处理
+
+没有人能够分配受教育年限。但一项试验可以分配某种能改变部分人受教育年限的东西：一笔奖学金，或者在附近建一所大学。这就是[第 8 章](08-broken-experiments.qmd)的鼓励设计，上面的模拟运行的正是它。下表用[第 10 章](10-target-trial.qmd)的术语写出它的方案，并在旁边列出 Card 的数据所能提供的替代。
+
+| 组成部分 | 目标试验 | 用 Card 的数据仿效 | 差距 |
+|---|---|---|---|
+| 入选条件 | 约 14 岁、尚未做出教育决策的男孩 | 1966 年 14 至 24 岁、1976 年有工资记录的男性 | 依据十年后观测到的工资做了筛选 |
+| 策略 | 当地劳动力市场中有一所四年制大学，或者没有 | `nearc4`：成长于有四年制大学的劳动力市场 | 没有人把大学分配到各地，家庭也自己选择住在哪里 |
+| 分配 | 抛硬币 | 无；假定在给定地区、城市和种族后近似随机 | 无法检验 |
+| 结果 | 1976 年的对数小时工资 | 相同 | |
+| 对比 | 大学对工资的效应（意向处理），以及教育对那些受教育年限因此改变的人的效应 | 简约式，以及 2SLS | 后者还需要排他性约束 |
+
+在试验中，硬币使第一阶段和简约式的差异具有因果含义。在数据中，我们可以检查：在能看到的变量上，与大学的距离是否表现得像一枚硬币。
+
+```{python}
+#| label: card-balance
+by_near = card.groupby("nearc4")[["educ", "lwage", "black", "south", "smsa", "exper"]].mean()
+by_near.index = ["附近没有大学", "附近有大学"]
+by_near.assign(men=card.groupby("nearc4").size().to_numpy()).round(3)
+```
+
+并不像。在大学附近长大的人住在城市的比例高得多（82% 对 48%），住在南方的比例更低，是黑人的比例也更低。无论受教育年限多少，城市和北方的工资都更高。硬币不会产生这些差距，所以按距离所做的原始比较存在混杂，Card 的分析因此以地区、城市和种族为条件。论断于是变成：在这些方面相同的人中，谁在大学附近长大近似随机。本章最后一节把这一点与 Thornton 的硬币作比较。
+
+## 用什么取代随机化：相关性、排他性与单调性
+
+记 $Z$ 为工具变量（附近有大学），$D$ 为处理（受教育年限），$Y$ 为结果，$U$ 为未测得的因素。需要四个条件。@fig-zh-iv-dag 用[第 11 章](11-causal-graphs.qmd)的因果图把它们画了出来。
+
+```{python}
+#| label: fig-zh-iv-dag
+#| fig-cap: "左：一个有效的工具变量。Z 只通过 D 到达 Y，并且与 Y 没有共同原因。右：两种失效方式。Z 和 Y 的共同原因 W 破坏独立性；一条绕过 D、从 Z 指向 Y 的箭头破坏排他性。两者都会打开从 Z 到 Y 的第二条路径。"
+#| fig-alt: "两张因果图。左图中箭头从 Z 指向 D、从 D 指向 Y，并从虚线节点 U 同时指向 D 和 Y。右图另加了两种橙色虚线箭头：一条从 Z 弯曲着直接指向 Y，另一对从节点 W（城市与地区）分别指向 Z 和 Y。"
+#| fig-height: 2.7
+def draw_graph(ax, pos, edges, title, bad=(), bend=None):
+    for a, b in edges:
+        colour, style = (ORANGE, "--") if (a, b) in bad else (MUTED, "-")
+        ax.annotate("", xy=pos[b], xytext=pos[a], arrowprops=dict(
+            arrowstyle="-|>", color=colour, lw=1.5, ls=style, shrinkA=22, shrinkB=24,
+            connectionstyle=f"arc3,rad={(bend or {}).get((a, b), 0)}"))
+    for name, (x, y) in pos.items():
+        hidden = name.startswith("U")
+        ax.text(x, y, name, ha="center", va="center", fontsize=9, color=MUTED if hidden else INK,
+                bbox=dict(boxstyle="round,pad=0.4", fc="white", ec="#bbbbbb",
+                          ls="--" if hidden else "-"))
+    ax.set_title(title, loc="left", fontsize=10, color=INK)
+    ax.set_xlim(-0.35, 2.35)
+    ax.set_ylim(-0.75, 1.3)
+    ax.axis("off")
+
+pos = {"Z\n附近有大学": (0, 0), "D\n受教育年限": (1, 0), "Y\n工资": (2, 0),
+       "U\n能力、家庭": (1.5, 1)}
+Z, D, Y, U = pos
+edges = [(Z, D), (D, Y), (U, D), (U, Y)]
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 2.7))
+draw_graph(axes[0], pos, edges, "有效的工具变量")
+pos_bad = {**pos, "W\n城市、地区": (0.45, 1)}
+W = "W\n城市、地区"
+bad = [(Z, Y), (W, Z), (W, Y)]
+draw_graph(axes[1], pos_bad, edges + bad, "两种违背", bad=bad, bend={(Z, Y): 0.42, (W, Y): -0.1})
+fig.tight_layout()
+plt.show()
+```
+
+**相关性**（relevance）。$Z$ 改变 $D$。否则比率的分母为零。这是数据唯一能检验的条件。
+
+**独立性**（independence）。$Z$ 与 $Y$ 没有共同原因，或者在以测得的协变量为条件之后没有。在左图中，从 $Z$ 到 $Y$ 唯一开放的路径经过 $D$：经过 $U$ 的那条路径在对撞因子 $D$ 处被阻断。在[第 8 章](08-broken-experiments.qmd)中，这一点由硬币保证。这里，`nearc4` 显然与工资有共同原因，也就是右图中的 $W$，而论断是：地区、城市和种族就是这些共同原因的全部。
+
+**排他性**（exclusion）。$Z$ 只通过 $D$ 影响 $Y$。附近有一所大学，不能通过教育以外的任何途径提高工资。但它可能会：大学城有其他雇主，各级学校都更好，邻居中也有更多大学毕业生。
+
+**单调性**（monotonicity）。$Z$ 对所有人都朝同一个方向改变 $D$。没有人会因为附近有大学而少上学。
+
+独立性使按 $Z$ 所做的两个比较具有因果含义。排他性说明 $Z$ 对 $Y$ 的效应就是 $D$ 的变化带来的效应，别无其他。单调性则说明比率平均的是谁的效应。
+
+### 相关性：第一阶段
+
+```{python}
+#| label: card-first-stage
+first = sp.regress(f"educ ~ nearc4 + {rhs}", card, robust="hc1")
+reduced = sp.regress(f"lwage ~ nearc4 + {rhs}", card, robust="hc1")
+fs, rf = first.params["nearc4"], reduced.params["nearc4"]
+f_first = (fs / first.std_errors["nearc4"]) ** 2
+
+print(f"第一阶段：附近有大学使受教育年限增加 {fs:.4f} 年"
+      f"（标准误 {first.std_errors['nearc4']:.4f}），F = {f_first:.2f}")
+print(f"简约式  ：附近有大学使对数工资增加 {rf:.4f}"
+      f"（标准误 {reduced.std_errors['nearc4']:.4f}）")
+```
+
+在工作经验、种族、地区和城市都相同的人中，在大学附近长大的人受教育年限多三分之一年。这个处理对工具变量的回归就是**第一阶段**（first stage）。结果对工具变量的回归是**简约式**（reduced form）：同样这些人的收入高 4.5%。两者都是[第 3 章](03-first-analysis.qmd)那样的普通回归，在给出任何比率之前，两者都应该先摆在纸面上。**第一阶段 F**（first-stage F）是工具变量 t 统计量的平方，这里为 17.5。
+
+这些控制变量中有一个不是事先决定的。这个文件里的工作经验等于年龄减去受教育年限再减 6，所以附近有大学会提高受教育年限，也就按构造降低了工作经验。Card 把工作经验当作内生变量，并用年龄作为它的工具变量。我们保留更简单的教科书设定，它能再现他的 0.132；但要指出，它违反了本章后面陈述的一条规则：任何控制变量都不应是工具变量的结果。
+
+### 单调性：谁的回报？
+
+[第 8 章](08-broken-experiments.qmd)表明，Wald 比率是依从者的平均效应，依从者即处理状态被工具变量改变的人。总是接受者和从不接受者对它毫无贡献，比率对他们也一无所知。如果一种处理对不同的人回报不同，这一点就很重要。假设上大学是二元的：30% 的男性无论住在哪里都会上大学，20% 只有在附近有大学时才上，一半的人从来不上。依从者是那些距离构成障碍的人，我们让他们获得最大的收益。
+
+```{python}
+#| label: late-world
+rng = np.random.default_rng(1994)
+n = 60_000
+kind = rng.choice(["always-taker", "complier", "never-taker"], n, p=[0.3, 0.2, 0.5])
+gain = rng.normal(pd.Series(kind).map({"always-taker": 0.25, "complier": 0.50,
+                                       "never-taker": 0.20}).to_numpy(), 0.08)
+near = rng.binomial(1, 0.5, n)
+college = ((kind == "always-taker") | ((kind == "complier") & (near == 1))).astype(int)
+wage = 6 + 0.3 * (kind == "always-taker") + rng.normal(0, 0.3, n) + gain * college
+late = pd.DataFrame({"kind": kind, "gain": gain, "near": near, "college": college, "wage": wage})
+
+m = late.groupby("near")[["wage", "college"]].mean()
+late_wald = (m.wage[1] - m.wage[0]) / (m.college[1] - m.college[0])
+print(late.groupby("kind").gain.agg(["size", "mean"]).round(3).to_string())
+print(f"\n所有人的平均收益（ATE）：{late.gain.mean():.3f}")
+print(f"Wald 比率               ：{late_wald:.3f}")
+print(f"上大学者减未上大学者    ："
+      f"{late.wage[late.college == 1].mean() - late.wage[late.college == 0].mean():.3f}")
+```
+
+```{python}
+#| label: fig-zh-iv-late
+#| fig-cap: "600 名模拟男性按类型划分的上大学个人收益。工具变量只改变中间一组人的受教育状况，Wald 比率就是他们的平均收益。它不是所有人的平均值（虚线）。"
+#| fig-alt: "三团点，分别对应总是接受者、依从者和从不接受者，收益分别在 0.25、0.50 和 0.20 附近。0.50 处一条蓝色实线段横跨依从者那团点，标注为 Wald 比率。0.275 处一条虚线横跨三团点，标注为所有人的平均值。"
+#| fig-height: 3.1
+show = late.sample(600, random_state=3)
+order = ["always-taker", "complier", "never-taker"]
+kind_name = {"always-taker": "总是接受者", "complier": "依从者", "never-taker": "从不接受者"}
+fig, ax = plt.subplots(figsize=(7, 3.1))
+jitter = np.random.default_rng(5).uniform(-0.3, 0.3, len(show))
+for i, k in enumerate(order):
+    pick = (show.kind == k).to_numpy()
+    ax.scatter(i + jitter[pick], show.gain[pick], s=9, alpha=0.55,
+               color=BLUE if k == "complier" else MUTED, lw=0)
+    ax.text(i, 0.78, f"{kind_name[k]}\n占男性的 {(late.kind == k).mean():.0%}", ha="center", fontsize=9, color=INK)
+ax.plot([0.62, 1.38], [late_wald, late_wald], color=BLUE, lw=2.5)
+ax.text(1.42, late_wald, f"Wald 比率 {late_wald:.2f}", color=BLUE, fontsize=9, va="center")
+ax.plot([-0.4, 2.4], [late.gain.mean()] * 2, color=INK, lw=1.3, ls="--")
+ax.text(2.42, late.gain.mean(), f"所有人 {late.gain.mean():.2f}", color=INK, fontsize=9, va="center")
+ax.set_xticks([])
+ax.set_xlim(-0.5, 3.0)
+ax.set_ylim(-0.05, 0.92)
+ax.set_ylabel("上大学带来的对数工资收益")
+ax.spines["bottom"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+Wald 比率为 0.51，在抽样误差范围内等于依从者的收益 0.50，而所有人的平均值是 0.275（@fig-zh-iv-late）。经济学家把依从者的平均效应称为**局部平均处理效应**（local average treatment effect，LATE）[@imbens1994identification]。工具变量正确地估计了它，但对于一项让所有人都上大学的政策而言，它仍然是错误的数字。换一个工具变量，比如奖学金，就会有不同的依从者和不同的 LATE。
+
+单调性保证了这个比率是某一群人的平均效应。假设 30% 的男性是依从者，收益为 0.2；10% 是违抗者，收益为 0.6。简约式为 $0.3 \times 0.2 - 0.1 \times 0.6 =
+0$，第一阶段为 $0.3 - 0.1 = 0.2$。Wald 比率为零，尽管这些人中的每一个都能从上大学中获益。
+
+Card 数据中的教育以年计，因此不存在单一的依从者群体。附近的一所大学可能让一个人的受教育年限从 11 年变为 12 年，让另一个人从 12 年变为 16 年。当处理取多个值时，2SLS 对工具变量推动人们跨越的每一级台阶上的每年效应求平均，每一级的权重是被推过这一级的人所占的比例 [@angrist1995two]。这些比例可以估计：对每个 $j$，把指示变量“至少受过 $j$ 年教育”对工具变量和控制变量做回归。
+
+```{python}
+#| label: fig-zh-iv-margins
+#| fig-cap: "在 Card 的数据中，附近的大学在哪些年限上推动了教育。每根柱子是受教育年限至少达到该值的男性比例的变化（已加入控制变量）。各柱之和等于第一阶段。"
+#| fig-alt: "柱状图，横轴是 8 到 18 的受教育年限。所有柱子都为正。8 到 12 年处的柱子在 0.01 到 0.03 之间，13、14、15 年处最高，分别为 0.057、0.049 和 0.036，16 到 18 年处约为 0.025。"
+#| fig-height: 2.9
+Wc = np.column_stack([np.ones(len(card)), card[controls]])
+
+def partial_out(v):
+    """v 对控制变量回归后的残差。"""
+    return v - Wc @ np.linalg.lstsq(Wc, v, rcond=None)[0]
+
+z_res = partial_out(card.nearc4.to_numpy(float))
+years = np.arange(2, 19)
+moved = np.array([z_res @ (card.educ.to_numpy() >= j) / (z_res @ z_res) for j in years])
+print(f"各柱之和：{moved.sum():.4f}   第一阶段：{fs:.4f}")
+print(f"第一阶段中来自 13 到 16 年这几级台阶的比例：{moved[(years >= 13) & (years <= 16)].sum() / fs:.2f}")
+
+fig, ax = plt.subplots(figsize=(7, 2.9))
+ax.bar(years[6:], moved[6:], color=BLUE, width=0.7)
+ax.axhline(0, color=INK, lw=0.8)
+ax.set_xticks(years[6:])
+ax.set_xlabel("受教育年限至少达到")
+ax.set_ylabel("附近有大学时\n男性比例的变化")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-iv-margins 显示，从 9 年起的每一级都有移动，最大的在 13、14 和 15 年：开始上大学并坚持读下去。第一阶段的一半来自 13 到 16 年的四级台阶。因此，Card 的估计值偏重于大学阶段那几年的回报，而且是那些是否上大学取决于距离的人的回报。它不是一般人多上一年学的回报，一个把所有年份混在一起的回归系数也不是它天然的比较对象。
+
+### 排他性：一个小小的违背，再除以第一阶段
+
+[第 8 章](08-broken-experiments.qmd)推导过工具变量的直接效应 $\delta$ 会带来什么。简约式变为 $\pi\beta + \delta$，其中 $\pi$ 是第一阶段，$\beta$ 是效应，所以
+
+$$
+\frac{\text{reduced form}}{\text{first stage}} \;=\; \beta + \frac{\delta}{\pi} .
+$$
+
+用文字来说：比率的偏离等于直接效应乘以第一阶段的倒数。在模拟世界中，让附近的大学本身使对数工资提高 0.01，即 1%，并比较一个强的第一阶段和一个与 Card 大小相当的第一阶段。
+
+```{python}
+#| label: exclusion-sim
+for pi in (1.0, 0.34):
+    _, w = ols_and_wald(*school_world(np.random.default_rng(7), 2_000_000, first_stage=pi, direct=0.01)[:3])
+    print(f"第一阶段 {pi:.2f}：Wald 比率 {w:.4f}   真值 {TRUE_RETURN} + 0.01/{pi:.2f} = "
+          f"{TRUE_RETURN + 0.01 / pi:.4f}")
+```
+
+在两百万人的样本中，比率落在 $\beta + \delta/\pi$ 上，差距在很小的抽样误差之内。当工具变量使受教育年限变化一年时，1% 的直接效应造成 0.01 的偏差；当它只使受教育年限变化三分之一年时，偏差为 0.03。弱的第一阶段不仅让估计值噪声更大，还让整个设计在小到无法检测的违背面前变得脆弱。
+
+```{python}
+#| label: ojs-exclusion
+#| echo: false
+ojs_define(ex_card={"fs": round(float(fs), 3), "rf": round(float(rf), 4),
+                    "ols": round(float(ols.params["educ"]), 3)})
+```
+
+::: {.interactive}
+**动手试试：轻微违背排他性约束的代价。** 曲线是 Wald 比率的偏差 $\delta/\pi$ 随第一阶段 $\pi$ 变化的情况，其中直接效应 $\delta$ 由第二个滑块设定。圆点位于第一个滑块选定的第一阶段处，这个滑块的初始值是 Card 的 0.337。
+
+先把第一阶段移到 1，再移回 0.1，看同样 1% 的违背如何从 0.01 增长到 0.10，超过整个 OLS 估计值。最后两个读数把公式应用于 Card 的数字：如果距离具有这样的直接效应，他的简约式所隐含的回报是多少；以及要把他的估计值压低到 OLS 系数，需要多大的直接效应。
+
+```{ojs}
+//| echo: false
+viewof ex_fs = Inputs.range([0.05, 1.5], {value: ex_card.fs, step: 0.001, label: "第一阶段（受教育年限）"})
+viewof ex_delta = Inputs.range([-0.03, 0.03], {value: 0.01, step: 0.001, label: "对对数工资的直接效应"})
+```
+
+```{ojs}
+//| echo: false
+ex_curve = d3.range(0.05, 1.5001, 0.005).map(p => ({p, bias: ex_delta / p}))
+ex_bias = ex_delta / ex_fs
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 55,
+  x: {domain: [0, 1.5], label: "第一阶段：工具变量增加的受教育年限 →"},
+  y: {domain: [-0.3, 0.3], label: "↑ Wald 比率的偏差", grid: true},
+  marks: [
+    Plot.ruleY([0]),
+    Plot.ruleX([ex_card.fs], {stroke: MUTED, strokeDasharray: "3,3"}),
+    Plot.text([{x: ex_card.fs, y: 0.27}], {x: "x", y: "y", text: () => "Card 的第一阶段", textAnchor: "start", dx: 6, fill: MUTED}),
+    Plot.line(ex_curve, {x: "p", y: "bias", stroke: ORANGE, strokeWidth: 2.4, clip: true}),
+    Plot.dot([{p: ex_fs, bias: ex_bias}], {x: "p", y: "bias", r: 6, fill: BLUE, stroke: "white", clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>偏差 = 直接效应 / 第一阶段</small><b>${ex_bias.toFixed(3)}</b></div>
+<div><small>Card：简约式 / 第一阶段</small><b>${(ex_card.rf / ex_card.fs).toFixed(3)}</b></div>
+<div><small>Card：在此直接效应下隐含的回报</small><b>${((ex_card.rf - ex_delta) / ex_card.fs).toFixed(3)}</b></div>
+<div><small>使 Card 降至 OLS（${ex_card.ols}）所需的直接效应</small><b>${(ex_card.rf - ex_card.ols * ex_card.fs).toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+如果在大学附近长大能通过教育以外的途径使工资提高 2%，那么 Card 的工具变量估计值与 OLS 系数描述的就是同一个回报。数据中没有任何东西能把这种情形与排他性约束成立的情形区分开。论证只能来自对劳动力市场的了解，报告也必须用文字把它讲出来。
+
+## 手工计算：用 NumPy 计算 Wald 比率与两阶段最小二乘
+
+### 一张二乘二表格
+
+取 200 名男性，其中 100 人在大学附近长大，另外 100 人不是。
+
+| | 上了大学 | 没上大学 | 平均对数工资 |
+|---|---|---|---|
+| 附近有大学 | 60 | 40 | 6.32 |
+| 附近没有大学 | 40 | 60 | 6.28 |
+
+简约式是 $6.32 - 6.28 = 0.04$。第一阶段是 $0.60 - 0.40 =
+0.20$：距离改变了每 100 人中 20 人的教育。如果工具变量有效，这 0.04 完全是他们造成的，因为其余 80 人什么都没有变。每人 0.04 的收益由五分之一的人产生，相当于每个受教育状况被改变的人 $0.04 / 0.20 = 0.20$。这个除法就是 **Wald 比率**（Wald ratio）。它只需要四个数字，不需要回归。
+
+不加控制变量时，Card 的数据给出同样的计算，只是教育以年计，数字取自目标试验一节中的均值表。
+
+```{python}
+#| label: wald-card
+gap = by_near.loc["附近有大学"] - by_near.loc["附近没有大学"]
+print(f"简约式 {gap.lwage:.4f} / 第一阶段 {gap.educ:.4f} 年 = {gap.lwage / gap.educ:.4f}")
+print(f"加入控制变量：简约式 {rf:.4f} / 第一阶段 {fs:.4f} 年 = {rf / fs:.4f}")
+```
+
+原始比率为 0.188。加入控制变量后，取上一节两个回归中 `nearc4` 的系数，比率为 0.132。从 0.188 降到 0.132，正是均值表所显示的、城市、地区和种族对工具变量造成的混杂。一个经过随机分配的工具变量不需要控制变量，加入控制变量后它的比率也不会移动。
+
+### 两阶段最小二乘：两个回归，或一个公式
+
+在有控制变量、可能还有多个工具变量时，这个比率推广为**两阶段最小二乘**（two-stage least squares，2SLS）。第一阶段把受教育年限对工具变量和控制变量做回归，保留拟合值，即由距离和控制变量预测的受教育年限，能力造成的那部分则留在残差里。第二阶段把工资对这些拟合值和控制变量做回归。
+
+```{python}
+#| label: tsls-numpy
+y = card.lwage.to_numpy()
+d = card.educ.to_numpy(float)
+n = len(card)
+W = np.column_stack([np.ones(n), card[controls]])           # 常数项和控制变量
+X = np.column_stack([d, W])                                  # 关心的回归元
+Zm = np.column_stack([card.nearc4.to_numpy(float), W])       # 工具变量和控制变量
+
+d_hat = Zm @ np.linalg.lstsq(Zm, d, rcond=None)[0]           # 第一阶段
+X_hat = np.column_stack([d_hat, W])
+b_two = np.linalg.lstsq(X_hat, y, rcond=None)[0]             # 第二阶段
+b_one = np.linalg.solve(X_hat.T @ X, X_hat.T @ y)            # 一个公式
+
+iv = sp.ivreg(f"lwage ~ (educ ~ nearc4) + {rhs}", card)
+print(f"两个回归：{b_two[0]:.6f}")
+print(f"一个公式：{b_one[0]:.6f}")
+print(f"sp.ivreg：{iv.params['educ']:.6f}")
+```
+
+这个公式是
+
+$$
+\hat\beta_{\text{2SLS}} = (\hat X^\top X)^{-1} \hat X^\top y ,
+\qquad \hat X = Z (Z^\top Z)^{-1} Z^\top X .
+$$
+
+用文字来说：把回归元投影到工具变量上，再把这些投影当作回归元本身的工具变量。在一个工具变量对应一个处理的情形下，三种计算都等于简约式与第一阶段之比，即 0.132。
+
+两个回归的做法有一个陷阱。第二个回归打印出的标准误由它自己的残差 $y - \hat X\hat\beta$ 计算，这个残差衡量的是工资与一条穿过*预测的*受教育年限的直线相距多远。结构残差（structural residual）是 $y - X\hat\beta$，用的是人们实际的受教育年限。
+
+```{python}
+#| label: tsls-se
+k = X.shape[1]
+bread = np.linalg.inv(X_hat.T @ X_hat)
+e_wrong = y - X_hat @ b_one          # 手工运行的第二阶段所用的残差
+e_right = y - X @ b_one              # 结构残差
+se_wrong = np.sqrt(e_wrong @ e_wrong / (n - k) * bread[0, 0])
+se_right = np.sqrt(e_right @ e_right / (n - k) * bread[0, 0])
+meat = (X_hat * e_right[:, None] ** 2).T @ X_hat
+se_robust = np.sqrt((bread @ meat @ bread)[0, 0] * n / (n - k))
+
+print(f"手工第二阶段的标准误  ：{se_wrong:.5f}")
+print(f"用结构残差算的标准误  ：{se_right:.5f}   sp.ivreg：{iv.std_errors['educ']:.5f}")
+print(f"稳健标准误（HC1）     ：{se_robust:.5f}   sp.ivreg："
+      f"{sp.ivreg(f'lwage ~ (educ ~ nearc4) + {rhs}', card, robust='hc1').std_errors['educ']:.5f}")
+print(f"简约式标准误 / 第一阶段：{reduced.std_errors['nearc4'] / fs:.5f}")
+```
+
+这里手工计算的标准误偏大；在别的数据中它可能偏小。它从来都不是正确的那个，`sp.ivreg` 和 `ivregress` 正是为了计算正确的那个而存在的。最后一行是[第 8 章](08-broken-experiments.qmd)中的近似：简约式的标准误，再乘以第一阶段的倒数。工具变量估计值就是换了一个尺度的简约式，它不可能比简约式更有说服力。
+
+### 当第一阶段很弱时
+
+这个近似把第一阶段当作已知的数字。但它是一个估计值，当它相对于自身的标准误很小时，比率就会表现异常。[第 8 章](08-broken-experiments.qmd)展示过它的长尾。这里我们在模拟世界中看看常用的区间会怎样；在这个世界里，回报为 0.08，OLS 给出约 0.21 到 0.22。
+
+```{python}
+#| label: weak-sim
+def weak_draws(first_stage, ability_wage=0.35, samples=4000, n=1000, seed=20):
+    """2SLS、其标准误、第一阶段 F，以及在真值处的 AR t 统计量。"""
+    near, school, lwage, _ = school_world(np.random.default_rng(seed), n, first_stage,
+                                          ability_wage, samples=samples)
+    z, s, y = centre(near), centre(school), centre(lwage)
+    zz, zs, zy = (z * z).sum(1), (z * s).sum(1), (z * y).sum(1)
+    b = zy / zs
+    se = np.sqrt(((y - b[:, None] * s) ** 2).sum(1) / (n - 2) * zz) / np.abs(zs)
+    f = (zs ** 2 / zz) / (((s - (zs / zz)[:, None] * z) ** 2).sum(1) / (n - 2))
+    r = y - TRUE_RETURN * s                    # 去掉教育的真实效应后的工资
+    g = (z * r).sum(1) / zz
+    ar_t = g / np.sqrt(((r - g[:, None] * z) ** 2).sum(1) / (n - 2) / zz)
+    return pd.DataFrame({"b": b, "se": se, "f": f, "ar_t": ar_t,
+                         "ols": (s * y).sum(1) / (s * s).sum(1)})
+
+strengths = [1.5, 0.47, 0.21, 0.0]
+draws = {(a, p): weak_draws(p, a) for a in (0.35, 0.1) for p in strengths}
+weak_table = pd.DataFrame({
+    key: {"median first-stage F": g.f.median(), "mean OLS": g.ols.mean(),
+          "median 2SLS": g.b.median(),
+          "2.5th percentile": g.b.quantile(0.025), "97.5th percentile": g.b.quantile(0.975),
+          "'significant' at 5%": (np.abs(g.b / g.se) > 1.96).mean(),
+          "95% interval covers the truth": (np.abs(g.b - TRUE_RETURN) < 1.96 * g.se).mean(),
+          "AR interval covers the truth": (np.abs(g.ar_t) < 1.96).mean()}
+    for key, g in draws.items()}).T.rename_axis(["ability in wage", "first stage"])
+weak_table.iloc[:, :6].round(3)
+```
+
+```{python}
+#| label: fig-zh-iv-weak
+#| fig-cap: "在第一阶段的三种强度下，4,000 个样本（每个样本 1,000 名男性）中的 2SLS 估计值；能力在工资方程中的作用很强。真实回报为 0.08，OLS 给出 0.22。超出坐标轴范围的估计值堆积在两端的柱子里。"
+#| fig-alt: "三个直方图，共用从 −0.4 到 0.6 的坐标轴，每个都有一条位于 0.08 的竖线表示真值，一条位于 0.22 的竖线表示 OLS。第一阶段 F 约为 113 时，估计值在真值上形成一个窄尖峰。F 约为 11 时，峰更宽且偏斜。F 约为 2 时，估计值散布在整个坐标轴上，峰位于真值与 OLS 之间，两端有很高的柱子。"
+#| fig-height: 2.9
+fig, axes = plt.subplots(1, 3, figsize=(7.4, 2.9), sharex=True)
+edges = np.linspace(-0.4, 0.6, 51)
+for ax, p in zip(axes, strengths[:3]):
+    g = draws[(0.35, p)]
+    ax.hist(np.clip(g.b, -0.399, 0.599), bins=edges, color=BLUE)
+    ax.axvline(TRUE_RETURN, color=INK, lw=1.2)
+    ax.axvline(g.ols.mean(), color=ORANGE, lw=1.2, ls="--")
+    ax.set_title(f"第一阶段 {p}，F 约为 {g.f.median():.0f}", loc="left", fontsize=9.5, color=INK)
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+axes[1].set_xlabel("单个样本中的 2SLS 估计值")
+top = axes[0].get_ylim()[1]
+axes[0].text(0.06, top * 0.9, "真值", color=INK, fontsize=8.5, ha="right")
+axes[0].text(0.24, top * 0.9, "OLS", color=ORANGE, fontsize=8.5)
+fig.tight_layout()
+plt.show()
+```
+
+第一阶段 F 为 113 时，估计值是以真值为中心的一个窄钟形（@fig-zh-iv-weak）。F 为 11 时，钟形变宽，并长出了一条尾巴。F 为 2 时，中间 95% 的估计值从低于 $-1$ 延伸到高于 1，分布的中心也离开真值、移向 OLS：中位数为 0.10。当工具变量几乎什么都解释不了时，第一阶段的拟合值大部分是拟合到受教育年限上的噪声，而这些噪声携带着能力。在工具变量完全无关的极限情形下，估计值以 OLS 的答案为中心，并且没有有限的离散程度。
+
+最需要仔细阅读的一列，是估计值“显著”的样本比例（`'significant' at 5%`）。在完全没有第一阶段且混杂很强时，四分之一的样本给出大于 1.96 的 2SLS t 统计量。常用区间的覆盖率在下一张表中。它取决于混杂有多严重，而这恰恰是分析者不知道的。
+
+```{python}
+#| label: weak-coverage
+weak_table.iloc[:, [0, 6, 7]].round(3)
+```
+
+在能力影响很大的情形下，名义 95% 的区间覆盖真值的样本比例在 F 为 11 时是 94%，在 F 为 2 时是 91%，没有第一阶段时是 89%。在能力影响很小的情形下，同样的区间有 97% 到 99% 的时候覆盖真值，因为它太宽了。所以，弱工具变量下的常用区间并不总是太窄。在促使我们使用工具变量的那种情形，即混杂很强时，它不可靠；而在 OLS 本来就够用的情形下，它反倒可靠 [关于单个工具变量，参见 @angrist2024one]。第一阶段 F 的常用门槛 10 [@staiger1997instrumental] 是针对这个问题的经验法则，并不是保证：@lee2022valid 表明，只有当 F 超过 104.7 时，使用 1.96 临界值的 t 比率才能保持其名义检验水平。
+
+### 不做除法的区间：Anderson 与 Rubin
+
+表中最后一列在每一行都是 95%。它属于 @anderson1949estimation 提出的一种避免除法的检验。
+
+假设真实回报是某个值 $\beta_0$。那么 $Y - \beta_0 D$ 就是去掉了教育效应后的工资，一个有效的工具变量在其中已经没有什么可解释的了。所以，把 $Y - \beta_0 D$ 对工具变量和控制变量做回归，检验工具变量的系数是否为零。这是普通回归中的一个 t 检验。无论第一阶段如何，它都是正确的，因为第一阶段从未被估计。**Anderson–Rubin 区间**（Anderson-Rubin interval）是检验不拒绝的那些 $\beta_0$ 值的集合。只有一个工具变量时，被检验的系数是 $\text{reduced form} - \beta_0 \times \text{first stage}$，所以这个区间问的是：哪些回报与我们已经信任的两个回归相容。
+
+```{python}
+#| label: ar-by-hand
+y_res, d_res = partial_out(card.lwage.to_numpy()), partial_out(card.educ.to_numpy(float))
+crit = stats.f.ppf(0.95, 1, n - 7)
+
+def ar_curve(instrument, grid):
+    """对每个 b0，计算工具变量在 y - b0*d 的回归中的稳健 F 统计量。"""
+    z = partial_out(card[instrument].to_numpy(float))
+    r = y_res[None, :] - grid[:, None] * d_res[None, :]
+    g = r @ z / (z @ z)
+    e = r - g[:, None] * z[None, :]
+    return g ** 2 / ((e ** 2) @ (z ** 2) / (z @ z) ** 2 * n / (n - 7))
+
+def ar_edges(instrument, grid=np.linspace(-3, 3, 60001)):
+    inside = ar_curve(instrument, grid) < crit
+    return grid[1:][inside[1:] != inside[:-1]], bool(inside[0]), bool(inside[-1])
+
+for name in ("nearc4", "nearc2"):
+    cuts, left, right = ar_edges(name)
+    print(f"{name}：检验在 {np.round(cuts, 4)} 处改变结论；"
+          f"最左端是否接受：{left}；最右端是否接受：{right}")
+
+ar4 = sp.anderson_rubin_test(card, y="lwage", endog="educ", instruments=["nearc4"],
+                             exog=controls, ar_vcov="HC1")
+ar2 = sp.anderson_rubin_test(card, y="lwage", endog="educ", instruments=["nearc2"],
+                             exog=controls, ar_vcov="HC1")
+print(f"sp.anderson_rubin_test，nearc4：{np.round(ar4['ar_ci'], 4)}")
+print(f"sp.anderson_rubin_test，nearc2：{ar2['ar_ci']}，不相交：{ar2['ar_ci_disjoint']}，"
+      f"第一阶段 F {ar2['effective_F']:.2f}")
+```
+
+```{python}
+#| label: fig-zh-iv-ar
+#| fig-cap: "用 Card 的两个工具变量，对每个候选回报计算的 Anderson–Rubin 统计量。虚线以下的值不被拒绝，它们构成区间。对于四年制大学，这是一个有界区间，右端比常用区间更宽。对于第一阶段 F 为 2.8 的两年制大学，被接受的集合是两段无界的区间。"
+#| fig-alt: "两个面板，绘制 Anderson–Rubin F 统计量随候选回报（−2 到 2）的变化。左图中曲线在 0.04 到 0.26 之间降到临界线以下，两侧急剧上升；一条橙色短条标出常用区间 0.04 到 0.23。右图中曲线在 −1.39 左侧和 0.12 右侧位于临界线以下，在两者之间位于其上。"
+#| fig-height: 3
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3), sharey=True)
+grid = np.linspace(-2, 2, 2001)
+iv_hc1 = sp.ivreg(f"lwage ~ (educ ~ nearc4) + {rhs}", card, robust="hc1")
+for ax, name, title in zip(axes, ("nearc4", "nearc2"),
+                           ("附近有四年制大学，F = 17.5", "附近有两年制大学，F = 2.8")):
+    curve = ar_curve(name, grid)
+    ax.plot(grid, curve, color=MUTED, lw=1.2)
+    ax.plot(grid, np.where(curve < crit, curve, np.nan), color=BLUE, lw=3)
+    ax.axhline(crit, color=INK, lw=0.9, ls="--")
+    ax.set_title(title, loc="left", fontsize=9.5, color=INK)
+    ax.set_xlabel("候选回报 β₀")
+    ax.set_ylim(0, 12)
+lo, hi = iv_hc1.conf_int().loc["educ"]
+axes[0].plot([lo, hi], [0.5, 0.5], color=ORANGE, lw=4, solid_capstyle="butt")
+axes[0].text(hi + 0.08, 0.5, "常用的 95% 区间", color=ORANGE, fontsize=8.5, va="center")
+axes[0].text(-1.9, crit + 0.3, "5% 临界值", fontsize=8.5, color=INK)
+axes[0].text(0.4, 2.4, "未被\n拒绝", color=BLUE, fontsize=8.5)
+axes[1].text(0.7, 2.2, "未被拒绝", color=BLUE, fontsize=8.5)
+axes[1].text(-1.95, 1.7, "未被\n拒绝", color=BLUE, fontsize=8.5)
+axes[0].set_ylabel("Anderson-Rubin F 统计量")
+fig.tight_layout()
+plt.show()
+```
+
+对 `nearc4`，区间从 0.042 到 0.260。常用区间是 0.037 到 0.228，所以诚实的上端更靠外。对 `nearc2`，即文件中另一个距离变量，被接受的集合是低于 $-1.39$ 的全部值加上高于 0.117 的全部值（@fig-zh-iv-ar）。这不是检验的缺陷。一个无法与零区分开的第一阶段意味着，两种符号的巨大回报都能再现数据，而一个覆盖率正确的区间必须包含它们。`sp.anderson_rubin_test` 把这种情形报告为 $(-\infty, \infty)$，并附带 `disjoint` 标记，这是两段区间的凸包；上面的网格计算显示了中间的空缺。
+
+::: {.interactive}
+**动手试试：削弱工具变量。** 每种设定都从模拟世界中抽取同样的 300 个样本（每个样本 1,000 名男性），并在每个样本中计算 2SLS。第一个滑块是第一阶段，即附近的大学增加的受教育年限，初始值为 0.21，也就是 @fig-zh-iv-weak 中的弱情形。绿线是真实回报，橙线是 OLS 估计值的均值。
+
+把第一阶段提高到 1.5，直方图收缩到真值上，两种区间的覆盖率都约为 95%。把它降到零，常用区间的覆盖率下降，而 Anderson–Rubin 区间保持住自己的覆盖率。然后把能力的效应切换到 0.1：常用区间现在覆盖得过于频繁。由于只有 300 个样本，这些比例与表中的数字会相差一两个百分点。
+
+```{ojs}
+//| echo: false
+viewof wi_pi = Inputs.range([0, 1.5], {value: 0.21, step: 0.01, label: "第一阶段（受教育年限）"})
+viewof wi_gamma = Inputs.radio([0.35, 0.1], {value: 0.35, label: "能力对工资的效应"})
+```
+
+```{ojs}
+//| echo: false
+wi_base = {
+  const r = rng(2020), out = [];
+  for (let k = 0; k < 300; k++) {
+    const a = new Float64Array(1000), z = new Float64Array(1000), v = new Float64Array(1000), e = new Float64Array(1000);
+    for (let i = 0; i < 1000; i++) { a[i] = r.normal(); z[i] = r.bernoulli(0.5); v[i] = r.normal(); e[i] = r.normal(0, 0.2); }
+    out.push({a, z, v, e});
+  }
+  return out;
+}
+wi_est = wi_base.map(({a, z, v, e}) => {
+  const n = 1000, s = new Float64Array(n), y = new Float64Array(n);
+  let mz = 0, ms = 0, my = 0;
+  for (let i = 0; i < n; i++) {
+    s[i] = 12 + wi_pi * z[i] + 2 * a[i] + v[i];
+    y[i] = 5 + 0.08 * s[i] + wi_gamma * a[i] + e[i];
+    mz += z[i] / n; ms += s[i] / n; my += y[i] / n;
+  }
+  let zz = 0, zs = 0, zy = 0, ss = 0, sy = 0, yy = 0;
+  for (let i = 0; i < n; i++) {
+    const dz = z[i] - mz, ds = s[i] - ms, dy = y[i] - my;
+    zz += dz * dz; zs += dz * ds; zy += dz * dy; ss += ds * ds; sy += ds * dy; yy += dy * dy;
+  }
+  const b = zy / zs;
+  const se = Math.sqrt((yy - 2 * b * sy + b * b * ss) / (n - 2) * zz) / Math.abs(zs);
+  const f = (zs * zs / zz) / ((ss - zs * zs / zz) / (n - 2));
+  const rz = zy - 0.08 * zs, rr = yy - 0.16 * sy + 0.0064 * ss;
+  const t = (rz / zz) / Math.sqrt((rr - rz * rz / zz) / (n - 2) / zz);
+  return {b, f, ols: sy / ss, wald: Math.abs(b - 0.08) < 1.96 * se, ar: Math.abs(t) < 1.96,
+          sig: Math.abs(b / se) > 1.96, shown: Math.max(-0.399, Math.min(0.599, b))};
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 50,
+  x: {domain: [-0.4, 0.6], label: "单个样本中的 2SLS 估计值 →"},
+  y: {type: "sqrt", domain: [0, 300], ticks: [0, 5, 20, 50, 100, 200, 300], label: "↑ 样本数（平方根刻度）"},
+  marks: [
+    Plot.rectY(wi_est, Plot.binX({y: "count"}, {x: "shown", thresholds: d3.range(-0.4, 0.6001, 0.02), fill: BLUE, clip: true})),
+    Plot.ruleX([0.08], {stroke: GREEN, strokeWidth: 2}),
+    Plot.ruleX([d3.mean(wi_est, d => d.ols)], {stroke: ORANGE, strokeWidth: 2, strokeDasharray: "5,4"}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>第一阶段 F 中位数</small><b>${d3.median(wi_est, d => d.f).toFixed(1)}</b></div>
+<div><small>2SLS 中位数（真值 0.08）</small><b>${d3.median(wi_est, d => d.b).toFixed(3)}</b></div>
+<div><small>OLS 均值</small><b>${d3.mean(wi_est, d => d.ols).toFixed(3)}</b></div>
+<div><small>5% 水平下“显著”</small><b>${(100 * d3.mean(wi_est, d => d.sig ? 1 : 0)).toFixed(0)}%</b></div>
+<div><small>常用区间覆盖率</small><b>${(100 * d3.mean(wi_est, d => d.wald ? 1 : 0)).toFixed(0)}%</b></div>
+<div><small>Anderson-Rubin 覆盖率</small><b>${(100 * d3.mean(wi_est, d => d.ar ? 1 : 0)).toFixed(0)}%</b></div>
+</div>`
+```
+:::
+
+### 许多弱工具变量：出生季度
+
+@angrist1991does 提出了一个在随机性上比大学距离更有说服力的工具变量：一个人出生的季节。在美国大多数州，孩子在年满六岁那一年的秋季入学，并可以在法律允许他离校的那个生日（通常是十六岁生日）离开学校。一月出生的男孩入学时年龄更大，到达离校年龄时已完成的学业也比十二月出生的男孩少。
+
+StatsPAI 的 `sp.datasets.angrist_krueger_1991()` 是一个 5,000 行的模拟复制品，它的 `attrs["simulated"]` 也写明了这一点。我们使用 Angrist 和 Pischke 随《基本无害的计量经济学》（*Mostly Harmless Econometrics*）发布的真实数据：来自 1980 年人口普查的 329,509 名 1930 至 1939 年出生的男性，包含对数周工资、受教育年限，以及出生年份、出生季度和出生州。代码只下载一次，并保留一份本地副本。
+
+```{python}
+#| label: qob-data
+QOB = Path("qob20.dta")
+if not QOB.exists():                           # 只下载一次，之后离线使用
+    zipped, _ = urlretrieve("https://economics.mit.edu/sites/default/files/publications/asciiqob.zip")
+    pd.read_csv(zipped, sep=r"\s+", header=None, compression="zip",
+                names=["lwage", "educ", "yob", "qob", "pob"]).to_stata(QOB, write_index=False)
+ak = pd.read_stata(QOB)
+print(f"{len(ak):,} 名男性")
+ak.groupby("qob")[["educ", "lwage"]].mean().round(4).T
+```
+
+```{python}
+#| label: fig-zh-iv-qob
+#| fig-cap: "1930 至 1939 年出生的男性按出生季度划分的平均受教育年限和平均对数周工资。橙色方块是第一季度。第一阶段是上图中的锯齿；简约式是下图中它那噪声更大的回声。"
+#| fig-alt: "两个上下排列的折线图，横轴为 1930 到 1940 年的出生日期，各有四十个点。上图中平均受教育年限从约 12.3 年升至 13.1 年，在大多数第一季度处出现下凹，用橙色方块标出。下图中平均对数周工资在 5.88 到 5.915 之间波动，没有趋势，第一季度的点同样大多低于相邻的点。"
+#| fig-height: 4
+cell = ak.groupby(["yob", "qob"])[["educ", "lwage"]].mean().reset_index()
+cell["when"] = 1900 + cell.yob + (cell.qob - 1) / 4
+fig, axes = plt.subplots(2, 1, figsize=(7, 4), sharex=True)
+for ax, col, name in zip(axes, ("educ", "lwage"), ("受教育年限", "对数周工资")):
+    ax.plot(cell.when, cell[col], color=BLUE, lw=1.3, marker="o", ms=3.5)
+    q1 = cell[cell.qob == 1]
+    ax.plot(q1.when, q1[col], ls="", marker="s", ms=6, color=ORANGE)
+    ax.set_ylabel(name)
+axes[0].text(1930.3, 13.0, "橙色：1 月至 3 月出生", color=ORANGE, fontsize=8.5)
+axes[1].set_xlabel("出生日期")
+fig.tight_layout()
+plt.show()
+```
+
+第一季度出生的人比其余的人少受大约十分之一年的教育，收入低约 1%（@fig-zh-iv-qob）。这两个小数字的 Wald 比率，以及使用三个季度虚拟变量和出生年份控制变量的 2SLS，都把回报定在 0.10 左右，高于 0.071 的 OLS 系数。
+
+```{python}
+#| label: qob-iv
+ak["q1"] = (ak.qob == 1).astype(int)
+m = ak.groupby("q1")[["lwage", "educ"]].mean()
+print(f"第一季度减其余季度：受教育年限 {m.educ[1] - m.educ[0]:.4f}，"
+      f"对数工资 {m.lwage[1] - m.lwage[0]:.4f}，Wald {(m.lwage[1] - m.lwage[0]) / (m.educ[1] - m.educ[0]):.4f}")
+
+ols_ak = sp.regress("lwage ~ educ + C(yob)", ak, robust="hc1")
+iv3 = sp.ivreg("lwage ~ (educ ~ C(qob)) + C(yob)", ak, robust="hc1")
+iv30 = sp.ivreg("lwage ~ (educ ~ C(qob):C(yob)) + C(yob)", ak)
+liml30 = sp.iv("lwage ~ (educ ~ C(qob):C(yob)) + C(yob)", data=ak, method="liml")
+print(f"OLS                   ：{ols_ak.params['educ']:.4f}（标准误 {ols_ak.std_errors['educ']:.4f}）")
+for name, r in [("2SLS，3 个工具变量 ", iv3), ("2SLS，30 个工具变量", iv30), ("LIML，30 个工具变量", liml30)]:
+    f_stat = r.diagnostics.get("First-stage F (educ)", np.nan)
+    print(f"{name}：{r.params['educ']:.4f}（标准误 {r.std_errors['educ']:.4f}）   第一阶段 F {f_stat:.2f}")
+```
+
+出生季度使受教育年限变化十分之一年，而 30 万人的样本让这一变化清晰可见：使用三个工具变量时，第一阶段 F 为 32。在同一份文件上，Stata 的 `ivregress 2sls lwage (educ = i.qob) i.yob, vce(robust) small` 返回 .1052524，标准误为 .0201158，`estat
+firststage` 给出 32.3233。Angrist 和 Krueger 还把出生季度与出生年份交互，在另一些设定中与出生州交互，以提高精度。三十个工具变量给出更小的标准误、4.9 的第一阶段 F，以及一个已经向 OLS 移动的估计值。
+
+@bound1995problems 认为，无论工具变量是否有效，许多弱工具变量都会产生这种移动。每增加一个工具变量，第一阶段就能多拟合一点受教育年限中的噪声，而这部分噪声恰恰与工资误差相关。我们可以亲眼看到这一过程。当工具变量是一整套单元格虚拟变量时，第一阶段的拟合值就是一个人所在单元格的平均受教育年限，所以 2SLS 只需要组均值，即使有 1,500 个工具变量也能瞬间算完。然后，我们把每个人的出生季度替换为从 1 到 4 中随机抽取的数，它与任何东西都无关，再运行同样的估计量。
+
+```{python}
+#| label: qob-many
+def cells(*columns):
+    return pd.MultiIndex.from_arrays(columns).factorize()[0]
+
+def tsls_cells(y, d, instrument_cell, control_cell):
+    """当工具变量是嵌套在控制单元格中的单元格虚拟变量时，计算 2SLS 和 OLS。"""
+    y, d = pd.Series(y), pd.Series(d)
+    within = lambda v: (v - v.groupby(control_cell).transform("mean")).to_numpy()
+    yw, dw, fw = within(y), within(d), within(d.groupby(instrument_cell).transform("mean"))
+    n_c, n_z = len(np.unique(control_cell)), len(np.unique(instrument_cell))
+    b = fw @ yw / (fw @ dw)
+    e = yw - b * dw
+    return {"instruments": n_z - n_c, "2SLS": b, "se": np.sqrt(e @ e / (len(y) - n_c - 1) / (fw @ fw)),
+            "first-stage F": (fw @ fw / (n_z - n_c)) / (((dw - fw) ** 2).sum() / (len(y) - n_z)),
+            "OLS": dw @ yw / (dw @ dw)}
+
+nobody = np.zeros(len(ak), int)
+designs = {
+    "quarter": lambda q: (cells(q), nobody),
+    "quarter x year": lambda q: (cells(q, ak.yob), cells(ak.yob)),
+    "quarter x year x state": lambda q: (cells(q, ak.yob, ak.pob), cells(ak.yob, ak.pob)),
+}
+real = pd.DataFrame({k: tsls_cells(ak.lwage, ak.educ, *make(ak.qob)) for k, make in designs.items()}).T
+
+rng_q = np.random.default_rng(1991)
+fake = {k: pd.DataFrame([tsls_cells(ak.lwage, ak.educ, *make(rng_q.integers(1, 5, len(ak))))
+                         for _ in range(20)]) for k, make in designs.items()}
+random_q = pd.DataFrame({k: {"2SLS, mean of 20": f["2SLS"].mean(), "sd of the 20": f["2SLS"].std(),
+                             "min": f["2SLS"].min(), "max": f["2SLS"].max(),
+                             "mean reported se": f.se.mean(), "first-stage F": f["first-stage F"].mean(),
+                             "share 'significant'": (np.abs(f["2SLS"] / f.se) > 1.96).mean()}
+                         for k, f in fake.items()}).T
+print(real.round(4).to_string(), "\n")
+print(random_q.round(4).to_string())
+```
+
+```{python}
+#| label: fig-zh-iv-many
+#| fig-cap: "使用 3 个、30 个和 1,523 个出生季度工具变量时，2SLS 给出的教育回报。蓝色：真实的出生季度，附常用的 95% 区间。橙色：把出生季度替换为随机数的二十次运行。黑色短线标出使用相同控制变量的 OLS 系数。"
+#| fig-alt: "三行。最上一行（3 个工具变量）中，蓝色估计值位于 0.10，区间从 0.06 到 0.14，橙色点散布在坐标轴的大部分范围内。中间一行（30 个工具变量）中，蓝色估计值为 0.09，橙色点分布在 0.03 到 0.10 之间，围绕 0.07 处的 OLS 标记。最下一行（1,523 个工具变量）中，蓝色估计值位于 0.071，所有橙色点都紧密聚集在 0.067 处的 OLS 标记上。"
+#| fig-height: 2.9
+design_name = {"quarter": "季度", "quarter x year": "季度 × 年份", "quarter x year x state": "季度 × 年份 × 州"}
+fig, ax = plt.subplots(figsize=(7, 2.9))
+for row, k in enumerate(designs):
+    yy = 2 - row
+    ax.plot([real.OLS[k]] * 2, [yy - 0.3, yy + 0.3], color=INK, lw=1.6)
+    ax.scatter(fake[k]["2SLS"], np.full(20, yy - 0.14), s=14, color=ORANGE, alpha=0.75, lw=0)
+    ax.plot([real["2SLS"][k] - 1.96 * real.se[k], real["2SLS"][k] + 1.96 * real.se[k]],
+            [yy + 0.14] * 2, color=BLUE, lw=2)
+    ax.scatter(real["2SLS"][k], yy + 0.14, s=34, color=BLUE, zorder=3)
+ax.set_yticks([2, 1, 0])
+ax.set_yticklabels([f"{design_name[k]}\n{int(real.instruments[k]):,} 个工具变量" for k in designs], fontsize=8.5)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlim(-0.32, 0.5)
+ax.set_ylim(-0.5, 2.6)
+ax.text(0.16, 2.14, "真实出生季度，95% 区间", color=BLUE, fontsize=8.5, va="center")
+ax.text(0.16, -0.14, "随机季度，20 次运行", color=ORANGE, fontsize=8.5, va="center")
+ax.text(real.OLS.iloc[0] - 0.004, 2.42, "OLS", color=INK, fontsize=8.5, ha="right")
+ax.set_xlabel("一年教育回报的估计值")
+fig.tight_layout()
+plt.show()
+```
+
+从上往下读 @fig-zh-iv-many。使用三个工具变量时，随机的出生季度给出的估计值分散得很开，报告的标准误为 0.19，这是正确的失败方式：输出表明它一无所知。使用 30 个时，随机估计值聚集在 OLS 周围，20 次运行中有 9 次“显著”。使用 1,523 个工具变量（在每个出生年份和出生州之内的季度虚拟变量）时，随机季度给出 0.067，报告的标准误为 0.005，二十次运行全部“显著”。这就是 OLS 系数 0.067，由一个纯属噪声的工具变量以 13 的 t 统计量交付出来。使用同样 1,523 个工具变量的真实出生季度给出 0.071 和相同的标准误，输出中没有任何东西能把它与假的区分开。第一阶段 F 却能：真实工具变量为 1.1，随机工具变量为 1.0。
+
+更多的工具变量换来了更小的标准误，代价是把估计量推向它本来要取代的那个回归。LIML 是 2SLS 的近亲，在工具变量很多时接近中位数无偏；用 30 个工具变量时它给出 0.093，朝三个工具变量的 0.105 回退了一部分。无论用哪个估计量，排他性问题都依然存在。Bound、Jaeger 和 Baker 还指出，出生季节与健康和家庭状况有关；@buckles2013season 发现，在冬季生育的母亲在教育程度和婚姻状况上不同于在其他时间生育的母亲。在第一阶段只有十分之一年的情况下，上一节的公式会把任何这样的直接关联放大十倍。
+
+## 在 StatsPAI 和 Stata 中：sp.ivreg；ivregress 2sls 与 ivreg2
+
+`sp.ivreg` 接受把第一阶段写在括号里的公式：先写结果，然后是 `(treatment ~ instruments)`，再是控制变量。`sp.iv` 是同一个函数，多了一个 `method=` 参数，用于 LIML 等估计量，上文已经用过。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-ivreg
+iv = sp.ivreg(f"lwage ~ (educ ~ nearc4) + {rhs}", card, robust="hc1")
+ci = iv.conf_int().loc["educ"]
+print(f"教育回报       ：{iv.params['educ']:.7f}   标准误 {iv.std_errors['educ']:.7f}")
+print(f"常用的 95% 区间：{ci.iloc[0]:.7f} 到 {ci.iloc[1]:.7f}")
+for key in ("First-stage F (educ)", "Partial R² (educ)", "Olea-Pflueger effective F"):
+    print(f"{key:<26}: {iv.diagnostics[key]:.4f}")
+```
+
+## Stata
+
+```{python}
+#| label: save-dta
+#| eval: false
+card.to_stata("card20.dta", write_index=False)
+```
+
+```stata
+use card20, clear
+ivregress 2sls lwage (educ = nearc4) exper expersq black south smsa, vce(robust) small
+estat firststage
+```
+
+```text
+------------------------------------------------------------------------------
+             |               Robust
+       lwage | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+        educ |   .1322888   .0485779     2.72   0.007     .0370396    .2275381
+       exper |    .107498   .0211375     5.09   0.000     .0660525    .1489434
+     expersq |  -.0022841   .0003467    -6.59   0.000    -.0029639   -.0016042
+       black |  -.1308019   .0515112    -2.54   0.011    -.2318027   -.0298011
+       south |  -.1049005   .0229264    -4.58   0.000    -.1498535   -.0599475
+        smsa |   .1313237    .029803     4.41   0.000     .0728872    .1897601
+       _cons |   3.752781   .8177012     4.59   0.000      2.14947    5.356092
+------------------------------------------------------------------------------
+
+  First-stage regression summary statistics
+  --------------------------------------------------------------------------
+               |            Adjusted      Partial       Robust
+      Variable |   R-sq.       R-sq.        R-sq.     F(1,3003)   Prob > F
+  -------------+------------------------------------------------------------
+          educ |  0.4745      0.4734       0.0055       17.5133    0.0000
+  --------------------------------------------------------------------------
+```
+
+:::
+
+两个程序在系数 0.1322888、标准误、区间以及 17.51 的第一阶段 F 上都一致。与[第 8 章](08-broken-experiments.qmd)一样，`sp.ivreg` 采用 Stata `small` 选项的惯例；不加这个选项时，`ivregress` 报告 z 统计量和略小的标准误。估计值四舍五入后等于数据集的 `attrs` 中记录的 Card 已发表表格中的值 0.132，OLS 则为 0.075。
+
+偏 R 方（partial R-squared）说明工具变量推动的教育变异有多小：在控制变量之后，只占其变异的千分之五。整个估计都建立在这一小片之上。
+
+`sp.ivreg` 还会自己解读它的诊断结果。`summary()` 的末尾有一行结论，`report()` 以字典形式返回它。
+
+```{python}
+#| label: sp-report
+verdict = iv.report()
+print("状态    ：", verdict["status"], "| 采用的区间：", verdict["ci_method"],
+      np.round(verdict["ci"], 4))
+print("依据    ：", verdict["basis"][0])
+print("常用区间：", np.round(verdict["conventional"]["ci"], 4))
+print("tF      ：", np.round(verdict["alternatives"]["tF"]["ci"], 4),
+      "临界值为", round(verdict["alternatives"]["tF"]["critical_value"], 3))
+```
+
+由于第一阶段 F 只有 17.5，StatsPAI 用 Anderson–Rubin 区间取代了常用区间，即 0.042 到 0.260，与我们手工算出的相同。@lee2022valid 的 tF 区间保留 2SLS 的标准误，把临界值从 1.96 放宽到 2.72；它向下延伸到零。两者都是合理的报告。只报告常用区间则不是。
+
+在 Stata 中，社区命令 `ivreg2`（Baum、Schaffer 和 Stillman）和 `weakiv`（Finlay、Magnusson 和 Schaffer）做同样的工作。这里两者都已安装，下面是它们在同样数据行上的输出，其中省略了 `ivreg2` 的系数表，因为它与上面的重复。
+
+```stata
+ivreg2 lwage (educ = nearc4) exper expersq black south smsa, robust small
+weakiv
+```
+
+```text
+Underidentification test (Kleibergen-Paap rk LM statistic):             17.341
+                                                   Chi-sq(1) P-val =    0.0000
+------------------------------------------------------------------------------
+Weak identification test (Cragg-Donald Wald F statistic):               16.718
+                         (Kleibergen-Paap rk Wald F statistic):         17.513
+Stock-Yogo weak ID test critical values: 10% maximal IV size             16.38
+                                         15% maximal IV size              8.96
+                                         20% maximal IV size              6.66
+                                         25% maximal IV size              5.53
+Source: Stock-Yogo (2005).  Reproduced by permission.
+NB: Critical values are for Cragg-Donald F statistic and i.i.d. errors.
+
+Weak instrument robust tests and confidence sets for linear IV
+H0: beta[lwage:educ] = 0
+------------------------------------------------------------------------------
+ Test |       Statistic         p-value |  Conf. level        Conf. Set
+------+---------------------------------+-------------------------------------
+   AR | chi2(1)   =     7.39     0.0065 |      95%       [ .041887, .257313]
+------+---------------------------------+-------------------------------------
+ Wald | chi2(1)   =     7.42     0.0065 |      95%       [ .037078,   .2275]
+------------------------------------------------------------------------------
+Confidence sets estimated for 100 points in [-.058133, .322711].
+Number of obs N = 3010.
+Method = lagrange multiplier (LM).
+Tests robust to heteroskedasticity.  Small sample adjustments were used.
+```
+
+Kleibergen-Paap F 就是稳健的第一阶段 F，在三个程序中都是 17.513。`weakiv` 给出的 Anderson–Rubin 集合为 0.042 到 0.257，`sp.anderson_rubin_test` 给出的是 0.042 到 0.260。上端在小数点后第三位不同，原因是 `weakiv` 在间隔 0.0038 的 100 个网格点上计算检验，并报告最外侧被接受的点；精确的边界 0.260 落在其中两个网格点之间。以 `nearc2` 为工具变量时，`weakiv` 把集合打印为 `[ .117519,   ...  ]`，右端开放，这与我们手工找到的右侧那一段一致。
+
+### 当排他性受到怀疑时：sp.iv_bounds
+
+`sp.iv_bounds` 放弃了点识别。它实现了 @nevo2012identification 针对不完美工具变量（imperfect instrument）的边界：这种工具变量允许与结果的未测得原因相关，只要相关的符号与处理的相同、且程度不比处理的更大。对 Card 而言，这意味着：无论是什么让在大学附近长大的人在教育之外收入更高，它与工资之间关系的方向，都与让受教育更多的人收入更高的那些因素相同，而且更弱。在这一假设下，$\sigma_z D - \sigma_d Z$ 是第二个工具变量，其偏差的符号已知，两个工具变量合在一起就给出一个边界。
+
+```{python}
+#| label: iv-bounds
+sign_name = {"positive": "正", "negative": "负"}
+for sign in ("positive", "negative"):
+    nr = sp.iv_bounds(card, y="lwage", treatment="educ", instrument="nearc4",
+                      controls=controls, xu_sign=sign, n_boot=200, random_state=20)
+    print(f"教育与误差项的相关为{sign_name[sign]}：回报位于 [{nr.lower:.4f}, {nr.upper:.4f}]")
+
+v1 = card.nearc4.std() * card.educ - card.educ.std() * card.nearc4      # 第二个工具变量
+print(f"手工计算，用第二个工具变量的 2SLS："
+      f"{partial_out(v1.to_numpy()) @ y_res / (partial_out(v1.to_numpy()) @ d_res):.4f}")
+
+r = np.random.default_rng(12)                  # 一个距离与能力相关的世界
+a = r.normal(size=20_000)
+zbad = (r.normal(size=a.size) + 0.3 * a > 0).astype(float)
+sbad = 12 + 0.5 * zbad + 2 * a + r.normal(size=a.size)
+world_bad = pd.DataFrame({"z": zbad, "s": sbad,
+                          "w": 5 + TRUE_RETURN * sbad + 0.35 * a + r.normal(0, 0.2, a.size)})
+nr_sim = sp.iv_bounds(world_bad, y="w", treatment="s", instrument="z", n_boot=50)
+print(f"模拟世界，真值 {TRUE_RETURN}：2SLS {nr_sim.model_info['beta_iv_z']:.3f}，"
+      f"边界 [{nr_sim.lower:.3f}, {nr_sim.upper:.3f}]")
+```
+
+答案取决于一个数据无法提供的符号。如果教育与工资误差正相关（能力偏差意味着正是如此），而距离是同一问题的较轻版本，那么回报至多为 0.068：低于 OLS，只有 2SLS 估计值的一半。反过来，如果 OLS 低估了回报（例如受教育年限存在误报时就会如此），回报至少等于 2SLS 估计值 0.132。Card 本人的讨论倾向于第二类解释。边界并不在这两种解读之间做选择。使与 OLS 的比较反转的，是假定的教育自身内生性的符号，而不是对距离让步了多少：如果 OLS 向上偏，那么无论工具变量怎么说，回报都低于 0.074，边界再把它收紧到 0.068。距离的一个小的直接效应本身只会让 0.132 降低该效应除以第一阶段的大小。在模拟世界中，距离按构造与能力相关，2SLS 对真值 0.08 给出 0.19，而边界正确地只说出“至多 0.19”。诚实的边界可能很宽。
+
+[第 19 章](19-sensitivity.qmd)的边界放弃了可交换性；这里的边界保留了一个弱化的排他性约束。在工具变量有效时关于所有人平均效应的边界，将在最后一节出现。
+
+### 以基因为工具变量：sp.mendelian_randomization
+
+流行病学以**孟德尔随机化**（Mendelian randomization）之名使用同样的设计。孩子从父母一方继承一个基因的哪个变体，近乎由抛硬币决定；一个会提高（比如说）体重指数的变体，可以作为体重指数对某种疾病之效应的工具变量。研究通常有许多变体，但只有汇总数据：对每个变体 $j$，有它与暴露的估计关联 $\hat\gamma_j$，以及它与结果的估计关联 $\hat\Gamma_j$，两者来自两个不同的样本。每个比值 $\hat\Gamma_j / \hat\gamma_j$ 都是一个 Wald 比率，**逆方差加权**（inverse-variance weighted，IVW）估计值对它们求平均。
+
+本书中没有真实的遗传数据，所以这里的检验是一个模拟：已知效应为 0.3，三十个变体，两个各有 20,000 人的样本。在第二个版本中，每个变体还直接影响结果，平均而言影响为正：这是一种排他性约束的违背，遗传学家称之为定向多效性（directional pleiotropy）。
+
+```{python}
+#| label: mr
+def gene_summaries(seed, direct_mean=0.0, direct_sd=0.0, n=20_000, variants=30, effect=0.3):
+    r = np.random.default_rng(seed)
+    freq, gamma = r.uniform(0.1, 0.5, variants), r.uniform(0.05, 0.15, variants)
+    direct = r.normal(direct_mean, direct_sd, variants) if direct_sd else np.zeros(variants)
+
+    def sample():
+        g, u = r.binomial(2, freq, (n, variants)).astype(float), r.normal(size=n)
+        x = g @ gamma + u + r.normal(size=n)
+        return g, x, effect * x + g @ direct + u + r.normal(size=n)
+
+    def slopes(g, v):
+        gc, vc = g - g.mean(0), v - v.mean()
+        b = (gc * vc[:, None]).sum(0) / (gc ** 2).sum(0)
+        return b, np.sqrt(((vc[:, None] - gc * b) ** 2).sum(0) / (n - 2) / (gc ** 2).sum(0))
+
+    (g1, x1, _), (g2, _, y2) = sample(), sample()
+    return pd.DataFrame(dict(zip(["bx", "sx", "by", "sy"], [*slopes(g1, x1), *slopes(g2, y2)])))
+
+for label, kw in [("有效变体", {}), ("定向多效性", dict(direct_mean=0.03, direct_sd=0.02))]:
+    snp = gene_summaries(7, **kw)
+    mr = sp.mendelian_randomization(snp, beta_exposure="bx", beta_outcome="by",
+                                    se_exposure="sx", se_outcome="sy", seed=1)
+    w = 1 / snp.sy ** 2
+    est = mr.estimates.set_index(mr.estimates.columns[0]).iloc[:, :2].round(3)
+    print(f"{label}：手工计算的 IVW {(w * snp.bx * snp.by).sum() / (w * snp.bx ** 2).sum():.4f}")
+    print(est.to_string(), "\n")
+```
+
+变体有效时，三个估计量都在 0.3 的一个标准误之内。IVW 略低于 0.3：在双样本设计中，暴露关联的估计误差把它拉向零。存在定向多效性时，IVW 和加权中位数（weighted median）都报告约 0.55，标准误很小。MR-Egger 加入一个截距来吸收平均的直接效应，它回到约 0.3，标准误则大了三倍。它在这里有效，是因为我们构造的违背正是它所假设的那种：直接效应与变体的强度无关。加权中位数失败，是因为它需要一半的权重落在有效变体上，而这里没有一个变体有效。每个估计量都用一个不同的、无法检验的假设取代了排他性约束，它们之间的一致，只有在这些假设彼此不同的程度上才令人放心。我们就此打住：真实的应用取决于连锁（linkage）、群体结构和样本重叠，而这个模拟里都没有这些。
+
+## 询问智能体，以及智能体在哪里出错：弱工具变量和无人检验的排他性论证
+
+把 Card 的文件交给一个智能体，请它“以大学距离为工具变量，估计教育的因果回报”。文件中有两个距离变量，而请求没有点明用哪一个，于是由智能体来选。下面是它可能做出的四种选择，每种都只有一行代码。@fig-zh-iv-reports 画出了它们的区间。
+
+```{python}
+#| label: four-reports
+specs = {
+    "nearc4 and nearc2, controls": (["nearc4", "nearc2"], controls),
+    "nearc4, no controls": (["nearc4"], []),
+    "nearc2, controls": (["nearc2"], controls),
+    "nearc4, controls": (["nearc4"], controls),
+}
+rows = {}
+for name, (zs, ws) in specs.items():
+    formula = f"lwage ~ (educ ~ {' + '.join(zs)})" + "".join(f" + {w}" for w in ws)
+    fit = sp.ivreg(formula, card, robust="hc1")
+    ar = sp.anderson_rubin_test(card, y="lwage", endog="educ", instruments=zs,
+                                exog=ws or None, ar_vcov="HC1")
+    lo, hi = fit.conf_int().loc["educ"]
+    rows[name] = {"2SLS": fit.params["educ"], "se": fit.std_errors["educ"], "p": fit.pvalues["educ"],
+                  "usual low": lo, "usual high": hi, "first-stage F": ar["effective_F"],
+                  "AR low": ar["ar_ci"][0], "AR high": ar["ar_ci"][1], "AR in pieces": ar["ar_ci_disjoint"]}
+reports = pd.DataFrame(rows).T
+both = sp.ivreg(f"lwage ~ (educ ~ nearc4 + nearc2) + {rhs}", card, robust="hc1")
+print(f"第一行：Hansen J 的 p 值 {both.diagnostics['Hansen J p-value']:.3f}")
+print("第一行，summary() 的最后几行：", both.summary().split("Report:")[1].split("(result")[0].rstrip())
+reports.astype({c: float for c in reports.columns[:-1]}).round(3)
+```
+
+```{python}
+#| label: fig-zh-iv-reports
+#| fig-cap: "智能体可能对 Card 的数据做的四种工具变量分析。橙色：常用的 95% 区间。蓝色：Anderson–Rubin 集合。只用两年制大学时，集合是两段无界的区间：一段用箭头表示，另一段在坐标轴左侧之外。点线是 OLS 系数。"
+#| fig-alt: "四行成对的水平区间，坐标轴从 −0.6 到 1。两个工具变量：橙色 0.07 到 0.26，蓝色 0.08 到 0.31。四年制大学、无控制变量：两个区间都很短，约在 0.14 到 0.24。两年制大学：橙色 −0.05 到 0.75；蓝色一段从 0.12 延伸出右边界，带箭头；左边界处的注释说明，集合还包括低于 −1.39 的全部值。四年制大学、有控制变量：橙色 0.04 到 0.23，蓝色 0.04 到 0.26。0.074 处的竖直点线标出 OLS。"
+#| fig-height: 2.9
+spec_name = {"nearc4 and nearc2, controls": "nearc4 与 nearc2，有控制变量",
+             "nearc4, no controls": "nearc4，无控制变量",
+             "nearc2, controls": "nearc2，有控制变量",
+             "nearc4, controls": "nearc4，有控制变量"}
+fig, ax = plt.subplots(figsize=(7, 2.9))
+left_edge, right_edge = -0.6, 1.0
+for row, (name, r) in enumerate(reports.iterrows()):
+    yy = len(reports) - 1 - row
+    ax.plot([r["usual low"], r["usual high"]], [yy + 0.13] * 2, color=ORANGE, lw=3, solid_capstyle="butt")
+    ax.scatter(r["2SLS"], yy + 0.13, color=ORANGE, s=22, zorder=3)
+    if r["AR in pieces"]:
+        cuts, _, _ = ar_edges("nearc2")
+        ax.annotate("", xy=(right_edge - 0.02, yy - 0.13), xytext=(cuts[1], yy - 0.13),
+                    arrowprops=dict(arrowstyle="->", color=BLUE, lw=3))
+        ax.text(left_edge + 0.02, yy - 0.13, f"← 以及低于 {cuts[0]:.2f} 的全部值".replace("-", "−"),
+                color=BLUE, fontsize=8.5, va="center")
+    else:
+        ax.plot([r["AR low"], r["AR high"]], [yy - 0.13] * 2, color=BLUE, lw=3, solid_capstyle="butt")
+ax.axvline(ols.params["educ"], color=INK, lw=1, ls=":")
+ax.text(ols.params["educ"] - 0.015, 3.45, "OLS", fontsize=8.5, color=INK, ha="right")
+ax.text(0.3, 3.13, "常用区间", color=ORANGE, fontsize=8.5, va="center")
+ax.text(0.36, 2.87, "Anderson-Rubin", color=BLUE, fontsize=8.5, va="center")
+ax.set_yticks(range(len(reports)))
+ax.set_yticklabels([spec_name[k] for k in reports.index[::-1]], fontsize=8.5)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlim(left_edge, right_edge)
+ax.set_ylim(-0.5, 3.65)
+ax.set_xlabel("一年教育的回报")
+fig.tight_layout()
+plt.show()
+```
+
+第一行是一个想要强结果的智能体最可能交回的结果，而且可以用一句自信的话写出来：
+
+```text
+以与两年制和四年制大学的距离作为工具变量，一年教育的因果回报为 16.1%
+（标准误 4.9，p = 0.001）。工具变量在第一阶段联合显著，并通过了过度识别
+检验（Hansen J，p = 0.10）。
+```
+
+其中每个数字都是正确的输出。联合第一阶段 F 为 9.6，而这段话没有提到。第二个工具变量单独的 F 为 2.8，并把 @fig-zh-iv-ar 中的两段式集合带进了分析。过度识别检验比较的是两个工具变量，如果大学城的工资更高，它们会朝同一个方向出错；而在 F 为 9.6 时，这个检验对任何备择假设都几乎没有功效。这句话没有说明为什么距离只应通过教育影响工资，也没有说明估计值描述的是谁。
+
+第二行更糟，看起来却更好：标准误最小，第一阶段 F 为 60，两个区间彼此一致。这是不加控制变量的设定，其中距离只是“住在北方城市”的替身。没有哪个弱工具变量诊断会对此提出异议，因为第一阶段很强。强度关乎相关性，它不携带任何关于独立性或排他性的信息。
+
+诚实的报告是第四行，它更长：
+
+```text
+工具变量：成长于有四年制大学的劳动力市场（nearc4）。
+控制变量：工作经验及其平方、黑人、南方、大都市区。
+第一阶段：受教育年限 +0.337 年（标准误 0.081），稳健 F = 17.5，
+  偏 R 方 0.0055。
+简约式：对数工资 +0.045（标准误 0.016）。
+2SLS：0.132。Anderson-Rubin 95% 区间 0.042 到 0.260（常用区间
+  0.037 到 0.228；tF 区间 0.000 到 0.264）。OLS：0.074。
+独立性：没有保证。nearc4 与城市、地区和种族密切相关；不加控制变量时
+  估计值为 0.188。大学城与其他地方之间仍可能存在未测得的差异。
+排他性：经过论证，未经检验。距离对对数工资每有 0.01 的直接效应，
+  估计值就移动 0.03。
+估计目标：受教育年限取决于距离的男性，其中一半在 13 到 16 年之间；
+  不是平均回报。
+未使用：nearc2（第一阶段 F = 2.8；Anderson-Rubin 集合无界）。
+```
+
+StatsPAI 能帮上其中一部分。上面每个拟合的 `summary()` 末尾都有一行报告。四个中有三个换上了 Anderson–Rubin 区间；对于第一行，它还把点估计换成了 LIML。唯独对 `nearc2`，它拒绝给出区间。打印 `summary()` 的智能体会看到它。从结果中取出 `params` 和 `std_errors` 自己拼表格的智能体（智能体通常就是这么做的）则永远看不到。没有任何函数会替你写出关于独立性和排他性的段落。最常见的错误有：
+
+- **根据结果挑选工具变量。** 尝试 `nearc2`、`nearc4`、两者都用、加或不加控制变量，然后报告最整齐的那个。上面四行就是一座小小的岔路花园（[第 31 章](../chapters/31-forking-paths.qmd)）。
+- **只报告第二阶段。** 没有第一阶段，也没有简约式。如果简约式里没有效应，效应就不存在。
+- **把 F 大于 10 当作通行证**，并认为一旦过了这个门槛，常用区间就有效。
+- **为了缩小标准误而增加工具变量。** 出生季度的练习说明了这样做换来的是什么。
+- **把过度识别检验当作排他性检验。** 它检验的是工具变量之间是否彼此一致。
+- **手工运行两个阶段**并报告第二阶段的标准误，或者把 probit 第一阶段的拟合值放进线性的第二阶段。
+- **把估计值称为“教育的效应”。** 它是被工具变量推动的那些人中的效应。
+- **控制由工具变量引起的变量。** 加入控制变量的职业或成年后的居住地，属于工具变量之后的变量，也就是[第 12 章](12-bias.qmd)所说的坏控制变量。
+
+补救办法是按顺序索要各个部分，并在计算比率之前停下来。
+
+```text
+我们将以 nearc4 作为唯一的工具变量来估计教育回报。不要使用 nearc2，
+也不要尝试其他工具变量组合。
+
+首先，在不运行任何 lwage 对 educ 的回归的前提下：(1) 展示 nearc4 与文件中
+每个预先确定的协变量之间的关系；(2) 报告第一阶段及其稳健 F 和偏 R 方；
+(3) 报告简约式。停下来，把这些给我看。
+
+然后用文字写出针对这个工具变量的排他性和独立性的最有力反驳，并说明
+nearc4 对工资需要有多大的直接效应，才能把 IV 估计值压低到 OLS 的水平。
+
+只有在这之后，才用稳健标准误运行 sp.ivreg，完整打印 summary()，并把
+sp.anderson_rubin_test(ar_vcov="HC1") 给出的 Anderson-Rubin 区间与常用区间
+并列报告。说明这个估计值描述的是哪些人。
+```
+
+## 与实验基准对照：第 8 章的不依从实验，那里的工具变量经过随机分配
+
+[第 13 章](13-experimental-benchmark.qmd)把观察数据的估计值与针对同一问题的实验作了比较。没有哪项实验随机分配过大学距离，所以这里比较的是设计：同一个估计量，分别用在工具变量由硬币分配和无人分配的场合。实验是 Thornton 在 Rumphi 做的那一项，使用[第 8 章](08-broken-experiments.qmd)中的文件和 753 个人。
+
+```{python}
+#| label: thornton
+TH = Path("thornton_hiv.dta")
+if not TH.exists():                            # 第 8 章下载的那个文件
+    urlretrieve("https://github.com/scunning1975/mixtape/raw/master/thornton_hiv.dta", TH)
+th = pd.read_stata(TH)
+th = th[th.site == 3].dropna(subset=["got", "any", "numcond"]).copy()
+th_covs = ["age", "male", "mar", "educ2004", "distvct"]
+th_c = th.dropna(subset=th_covs)
+
+def std_diff(data, column, by):
+    a, b = data.loc[data[by] == 1, column], data.loc[data[by] == 0, column]
+    return (a.mean() - b.mean()) / np.sqrt((a.var() + b.var()) / 2)
+
+balance = {"Thornton：现金激励（随机分配）": pd.Series({c: std_diff(th_c, c, "any") for c in th_covs}),
+           "Card：附近有大学（非随机分配）": pd.Series(
+               {c: std_diff(card, c, "nearc4") for c in ["exper", "black", "south", "smsa"]})}
+
+moves = pd.DataFrame({
+    "instrument alone": [sp.ivreg("numcond ~ (got ~ any)", th_c, robust="hc1").params["got"],
+                         sp.ivreg("lwage ~ (educ ~ nearc4)", card, robust="hc1").params["educ"]],
+    "with covariates": [sp.ivreg("numcond ~ (got ~ any) + " + " + ".join(th_covs), th_c,
+                                 robust="hc1").params["got"], iv.params["educ"]],
+    "standard error": [sp.ivreg("numcond ~ (got ~ any)", th_c, robust="hc1").std_errors["got"],
+                       iv.std_errors["educ"]],
+}, index=[f"Thornton，{len(th_c)} 名有协变量的人", "Card，3,010 名男性"])
+moves.round(3)
+```
+
+```{python}
+#| label: fig-zh-iv-balance
+#| fig-cap: "工具变量两种取值之间基线协变量的标准化差异。当工具变量是随机分配的现金激励时，差异接近零。当工具变量是大学距离时，差异高达四分之三个标准差。"
+#| fig-alt: "两个点图面板，共用从 −0.8 到 0.8 的坐标轴，零处有一条竖线。左图（Thornton 的现金激励）中，五个协变量都在零附近约 0.1 的范围内。右图（Card 的大学距离）中，大都市区约为 0.77，南方约为 −0.48，黑人为 −0.16，工作经验为 −0.13。"
+#| fig-height: 2.6
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 2.6), sharex=True)
+labels = {"age": "年龄", "male": "男性", "mar": "已婚", "educ2004": "受教育年限",
+          "distvct": "到检测中心的距离", "exper": "工作经验（年龄 − 受教育年限 − 6）", "black": "黑人",
+          "south": "南方", "smsa": "大都市区"}
+for ax, (title, sdiff), colour in zip(axes, balance.items(), (BLUE, ORANGE)):
+    ax.scatter(sdiff, range(len(sdiff)), color=colour, s=45, zorder=3)
+    ax.hlines(range(len(sdiff)), 0, sdiff, color=colour, lw=1.5)
+    ax.axvline(0, color=INK, lw=0.8)
+    ax.set_yticks(range(len(sdiff)))
+    ax.set_yticklabels([labels[c] for c in sdiff.index], fontsize=8.5)
+    ax.tick_params(axis="y", length=0, labelcolor=INK)
+    ax.spines["left"].set_visible(False)
+    ax.set_ylim(-0.6, len(sdiff) - 0.4)
+    ax.set_title(title, loc="left", fontsize=9.5, color=INK)
+    ax.set_xlim(-0.85, 0.85)
+fig.supxlabel("标准化差异：工具变量取 1 的组减去取 0 的组", fontsize=9, color=INK)
+fig.tight_layout()
+plt.show()
+print(pd.concat(balance).round(3).to_string())
+```
+
+在实验中，得到和没得到现金激励的人在测得的变量上相似，按照[第 5 章](05-randomized-experiments.qmd)的逻辑，在未测得的变量上也相似（@fig-zh-iv-balance）。加入协变量使估计值从 $-0.39$ 变为 $-0.40$，只有其标准误的 4%。在 Card 的数据中，工具变量在城市居住上失衡达四分之三个标准差，加入四个协变量使估计值从 0.188 变为 0.132，变动超过一个标准误。一个在加入测得的协变量时就移动这么多的估计值，让人没有理由相信未测得的协变量不会让它移动。
+
+即使是实验，也只识别依从者的效应。对于二元结果，这里是一个人是否买了任何避孕套，@balke1997bounds 推导出了一个有效的工具变量对整个总体的平均效应能说明什么，而且不需要单调性假设。
+
+```{python}
+#| label: balke-pearl
+th["bought_any"] = (th.numcond > 0).astype(int)
+bp = sp.balke_pearl(th, y="bought_any", treat="got", instrument="any")
+late_any = sp.ivreg("bought_any ~ (got ~ any)", th, robust="hc1")
+print(f"依从者（占人群的 {bp.detail['first_stage']:.3f}）：{late_any.params['got']:.3f}"
+      f"（标准误 {late_any.std_errors['got']:.3f}）")
+print(f"所有人：介于 {bp.lower:.3f} 和 {bp.upper:.3f} 之间，宽度 {bp.width:.3f}；"
+      f"加上单调性假设：{bp.lower_monotone:.3f} 到 {bp.upper_monotone:.3f}")
+```
+
+对于占 43% 的依从者，有一个点估计。对于所有人，得知自身感染状况对购买避孕套概率的效应，位于一个宽 0.57 的区间内的某处，这个宽度等于 1 减去依从者的比例：实验对其余 57% 的人一无所知，边界也如实说明了这一点。在这里，假设单调性并不能使边界变窄。
+
+| 条件 | Thornton 的现金激励 | Card 的大学距离 |
+|---|---|---|
+| 相关性 | 已检验：第一阶段 F 为 147（[第 8 章](08-broken-experiments.qmd)） | 已检验：第一阶段 F 为 17.5 |
+| 独立性 | 由硬币保证 | 在给定四个协变量时假定成立；不加协变量时明显不成立 |
+| 排他性 | 需论证：到手的现金可能被用来买避孕套 | 需论证：大学城的工资可能更高 |
+| 单调性 | 需论证，且容易令人相信 | 需论证，且容易令人相信 |
+| 协变量 | 可选，用于提高精度 | 必需，估计值依赖于它们 |
+| 简约式 | 现金激励的因果效应 | 只有在独立性成立时才是因果效应 |
+| 描述的是谁 | 只有在得到报酬时才去领取结果的人 | 受教育年限取决于距离的男性 |
+
+硬币消除了四行疑问中的一行。在实验中，排他性和单调性同样是假设。自然实验在此之外又加上了独立性这一行，而这正是读者容易忘记追问的一行，因为“工具变量”这个词听起来像是某种被分配的东西。
+
+## 检查清单
+
+在报告工具变量估计值之前：
+
+- [ ] 工具变量在运行任何第二阶段之前就已选定，报告中列出了考虑过但放弃的那些。
+- [ ] 目标试验已经写下：随机分配的会是什么，针对的是谁。
+- [ ] 独立性用文字作了论证，展示了工具变量与每个预先确定的协变量之间的关系，并报告了加入和不加控制变量时的估计值。
+- [ ] 排他性用文字作了论证，指出了最可信的直接路径，并对它应用了偏差公式，即直接效应除以第一阶段。
+- [ ] 报告了第一阶段：系数、稳健 F、偏 R 方。
+- [ ] 报告了简约式，并且能清楚看出估计值就是它与第一阶段之比。
+- [ ] 区间对弱工具变量稳健（Anderson–Rubin 或 tF），除非第一阶段 F 达到数百。
+- [ ] 工具变量数量很少。如果很多，就把第一阶段 F 与 1 比较，并在 2SLS 旁边报告 LIML。
+- [ ] 标准误来自工具变量程序，而不是来自手工运行的第二阶段。
+- [ ] 指明了估计目标：工具变量改变了谁的处理，在哪个边际上。
+- [ ] 没有任何控制变量是工具变量的结果。
+- [ ] 如果对排他性或独立性确有怀疑，在点估计旁边报告边界。
+
+| 估计量或检验 | StatsPAI | Stata |
+|---|---|---|
+| 2SLS | `sp.ivreg` | `ivregress 2sls`、`ivreg2` |
+| LIML 及其他 | `sp.iv(method=...)` | `ivregress liml`、`ivreg2, liml` |
+| 第一阶段强度 | `result.diagnostics` | `estat firststage` |
+| 对弱工具变量稳健的区间 | `sp.anderson_rubin_test`、`result.report()` | `weakiv` |
+| 不完美工具变量 | `sp.iv_bounds` | 无内置命令 |
+| 平均效应的边界 | `sp.balke_pearl` | 无内置命令 |
+| 汇总数据孟德尔随机化 | `sp.mendelian_randomization` | 无内置命令 |
+
+工具变量按处理之外的某种东西给人分类。下一章使用一种完全已知的分类规则：一个门槛，门槛一侧接受处理，另一侧不接受。

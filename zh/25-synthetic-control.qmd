@@ -1,0 +1,1249 @@
+---
+lang: zh
+zh-source: "da1ed68"
+---
+
+# 第 25 章　合成控制 {#sec-zh-synthetic-control .unnumbered}
+
+[English](../chapters/25-synthetic-control.qmd) | **简体中文**
+
+有些政策只发生一次，只发生在一个地方。一个州通过一项烟草法，一个国家加入货币联盟，一座城市举办奥运会。受到处理的单位只有一个，未受处理的单位有几十个，此外还有处理前后的一段年份。[第 22 章](22-panel-data.qmd)和[第 23 章](23-difference-in-differences.qmd)的方法拿处理单位与其他单位的平均值比较，并要求这个平均值与处理单位平行变动。当它显然没有平行变动时，还有另一个选择：不去接受现成的平均值，而是构造一个比较单位。
+
+**合成控制**（synthetic control）是未处理单位的加权平均，其权重的选择要使这个平均值在处理之前的各年里紧跟处理单位 [@abadie2003economic; @abadie2010synthetic]。它在处理之后的路径，就是对“处理单位若未受处理会怎样”的估计。本章先手工构造一个合成控制，说明对权重施加的约束带来了什么，然后用大部分篇幅讨论决定是否相信结果的两个问题：处理前的拟合要好到什么程度才有意义，以及在样本量为一的情况下如何做推断。
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy.optimize import minimize, nnls
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+
+def rmspe(gap):
+    """一组差距的均方根预测误差。"""
+    return float(np.sqrt(np.mean(np.asarray(gap) ** 2)))
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 问题：第 99 号提案对吸烟有何影响？
+
+1988 年 11 月，加利福尼亚州（下称加州）选民通过了第 99 号提案（Proposition 99）。从 1989 年 1 月起，它把州香烟税每包提高 25 美分，并把这笔收入投入控烟项目。@abadie2010synthetic 追问：因为这项法律，加州人少买了多少香烟？他们的回答让这一方法和这套数据都成了标准。
+
+```{python}
+#| label: data
+prop = sp.load_dataset("california_prop99")
+prop["year"] = prop["year"].astype(int)
+print("模拟数据：", prop.attrs["simulated"], "|", prop.attrs["source_origin"])
+
+Y = prop.pivot(index="year", columns="state", values="cigsale")
+donors = Y.columns.drop("California")
+years = Y.index.to_numpy()
+pre, post = years < 1989, years >= 1989
+print(f"{Y.shape[1]} 个州，{years.min()} 至 {years.max()} 年："
+      f"法律之前 {pre.sum()} 年，1989 年起 {post.sum()} 年")
+prop.groupby("year")[["cigsale", "retprice", "lnincome", "age15to24", "beer"]].count().T[
+    [1970, 1972, 1984, 1990, 1997, 2000]]
+```
+
+这些是真实的数据行，也就是 Abadie、Diamond 和 Hainmueller 发表的那个面板。结果变量 `cigsale` 是每人每年购买的香烟包数。加州是 39 个州之一。其余 38 个州构成**供体池**（donor pool），即可以用来构造合成控制的未处理单位。另有 11 个州不在其中，是作者剔除的：它们在这一时期自己推行了大型控烟项目，或者把香烟税提高了 50 美分或更多。一个本身受到处理的供体，无法展示没有处理时会发生什么。上表统计了六个年份中有取值的州数。四个协变量是香烟的平均零售价格（`retprice`）、人均收入的对数（`lnincome`）、15 至 24 岁人口所占的比例（`age15to24`）和人均啤酒消费量（`beer`），其中只有价格每年都有记录。
+
+本章用到的数据并不都是真实的，而且 StatsPAI 以这套数据的名义提供了两样东西。
+
+```{python}
+#| label: data-simulated
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    for name in ["basque_terrorism", "german_reunification"]:
+        print(f"sp.load_dataset('{name}')：模拟数据 = {sp.load_dataset(name).attrs['simulated']}")
+    replica = sp.california_prop99()
+print(f"sp.california_prop99()：模拟数据 = {replica.attrs['simulated']}，列为 {list(replica.columns)}")
+```
+
+巴斯克地区和德国统一这两个面板，是另外两项著名研究的模拟复制品。我们会用一次后者，并注明它是模拟数据，用来展示拟合失败的情形。顶层函数 `sp.california_prop99()` 返回的也是模拟数字，其结果变量名为 `packspercapita`。真实的面板来自 `sp.load_dataset("california_prop99")`。两者很容易混淆，而 `sp.synth` 文档中的示例用的是模拟的那一个。
+
+@fig-zh-sc-raw 展示了这一方法要解决的问题。
+
+```{python}
+#| label: fig-zh-sc-raw
+#| fig-cap: "加州与 38 个供体州的人均香烟销量。每条灰线代表一个州，橙线是它们的平均值。加州自 1971 年起就低于平均值，而且早在 1989 年之前就下降得更快。"
+#| fig-alt: "1970 至 2000 年人均包数的折线图。38 个州的细灰线从约 40 往上分布；坐标轴截断在 180，最高的几个州超出了绘图范围。代表加州的蓝线从 123 出发，略高于从 120 出发的橙色平均线，自 1971 年起位于平均线之下，到 2000 年降至 42，而平均线降至 92。一条竖直点线标出 1989 年。"
+#| fig-height: 3.6
+fig, ax = plt.subplots(figsize=(7.2, 3.6))
+ax.plot(years, Y[donors], color="#d6d8dc", lw=0.6)
+ax.plot(years, Y[donors].mean(axis=1), color=ORANGE, lw=2.2)
+ax.plot(years, Y["California"], color=BLUE, lw=2.2)
+ax.axvline(1988.5, color=INK, lw=0.9, ls=":")
+ax.text(1988.2, 172, "第 99 号提案", ha="right", fontsize=8.5, color=INK)
+ax.text(2000.3, Y[donors].mean(axis=1).iloc[-1], "38 个州\n的平均", color=ORANGE, fontsize=8.5, va="center")
+ax.text(2000.3, Y["California"].iloc[-1], "加州", color=BLUE, fontsize=8.5, va="center")
+ax.set_xlim(1970, 2005.5)
+ax.set_ylim(30, 180)
+ax.set_xticks(range(1970, 2001, 5))
+ax.set_ylabel("人均包数")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: naive
+means = pd.DataFrame({"California": Y["California"], "38 donors": Y[donors].mean(axis=1)})
+table = pd.concat([means.loc[[1970, 1980, 1988, 2000]],
+                   means[pre].mean().to_frame("1970-1988 平均").T,
+                   means[post].mean().to_frame("1989-2000 平均").T])
+table["difference"] = table["California"] - table["38 donors"]
+did_hand = table.difference.iloc[-1] - table.difference.iloc[-2]
+print(table.round(1).to_string())
+print(f"\n两个时期之间差值的变化：{did_hand:.2f}")
+```
+
+1989 年之后，加州的人均销量比平均的供体州少 42 包。其中大部分并不是这项法律造成的：1988 年时差距就已经是 24 包。减去更早年份的平均差距 14 包，剩下 −27.3。这就是[第 23 章](23-difference-in-differences.qmd)的双重差分估计值。如果没有这项法律时，加州与 38 个州的平均值会平行变动，这个估计值就是对的。上图和上表表明，法律之前两者并没有平行变动。差距从 1970 年的 +3 包变为 1980 年的 −18 包和 1988 年的 −24 包，所以答案取决于拿后来的年份与哪些更早的年份比较；而一个每年扩大一包多的差距，很可能会继续扩大。
+
+## 目标试验：随机决定由哪一个州通过法律
+
+这个问题背后的实验形状不同寻常。把 39 个州的名字各写在一张卡片上，抽出一张，让这个州在 1989 年实施这项法律。然后追踪全部 39 个州直到 2000 年。
+
+| 组成部分 | 目标试验 | 用州面板仿效 | 差距 |
+|---|---|---|---|
+| 单位 | 39 个州，都没有类似的项目 | 加州和 38 个供体州，此前剔除了 11 个州 | 供体池由分析者选定；换一个供体池就是另一项研究 |
+| 策略 | 自 1989 年 1 月起实施税收和控烟项目；或两者都不实施 | 相同 | 38 个州必须不受加州法律的影响：没有跨州购买，广告也没有转移到别处 |
+| 分配 | 随机抽出一个州 | 由加州选民选择 | 通过法律的州可能正是吸烟本已在减少的那个州 |
+| 零时点 | 每个州都是 1989 年 1 月 | 同一年 | 在 1988 年的竞选期间，行为可能就已改变 |
+| 结果 | 每年的人均销售包数，直到 2000 年 | 相同 | 一个州的销量并不等于其居民的消费量 |
+| 对比 | 对被抽中的州逐年的效应 | 对加州的效应 | 只有一个单位：没有平均可取 |
+| 分析 | 处理州减去由其他 38 个州得出的预测；对 39 种可能的抽签做随机化检验 | 合成控制；同样的检验，但没有抽签 | 检验的有效性依赖于抽签 |
+
+第六行中的对比就是估计目标。记 $Y_{1t}(1)$ 为加州在第 $t$ 年有这项法律时的销量，$Y_{1t}(0)$ 为没有这项法律时的销量。对 1989 年起的每一年，
+
+$$
+\tau_{1t} = Y_{1t}(1) - Y_{1t}(0) .
+$$
+
+用文字表述：第 $t$ 年的效应，是加州的实际销量减去它本来会有的销量。第一项在数据中。第二项是一个州的反事实，而整个方法就是预测它的一种方式。这是对处理单位的效应，就像[第 4 章](04-potential-outcomes.qmd)中处理组只有一个单位时的处理组效应。它并没有说明这项法律在肯塔基州会有什么作用。
+
+即便是这项试验，也是一项别扭的实验。只有一个处理单位时，[第 5 章](05-randomized-experiments.qmd)的均值之差就是一个州的销量减去 38 个州的平均值，而 @fig-zh-sc-raw 显示，单个州之间相差有多远：抽签可能抽到一个每人销售 60 包的州，也可能抽到一个销售 200 包的州。试验者不会使用原始差值。他们会根据每个州自身的历史和其他州来预测它的销量，再把被抽中的州与对它的预测相比较。这样，随机分配只承担一项任务：让被抽中的州的预测误差与其他任何州的预测误差表现相同。最后一节会回到这一点。
+
+## 用什么代替随机分配：良好的处理前拟合代替反事实
+
+### 手工计算四个镇
+
+取一个处理镇和三个供体镇，各有法律之前两年和法律之后一年的销量。
+
+| | 第 1 年 | 第 2 年 | 第 3 年，法律之后 |
+|---|---|---|---|
+| 供体 A | 14 | 10 | 16 |
+| 供体 B | 6 | 10 | 8 |
+| 供体 C | 10 | 18 | 20 |
+| 处理镇 | 11 | 12 | 12 |
+
+我们要找权重 $w_A, w_B, w_C$，它们非负、和为一，并在前两年都能重现处理镇。先看第 2 年：A 和 B 都卖了 10，所以加权平均为 $10(w_A + w_B) + 18 w_C = 10 + 8 w_C$，令它等于 12，得到 $w_C = 1/4$。于是 $w_A + w_B = 3/4$，而第 1 年要求 $14 w_A + 6 w_B + 10/4 = 11$，由此得到 $w_A = 1/2$ 和 $w_B = 1/4$。验算：$7 + 1.5 + 2.5 = 11$，$5 + 2.5 + 4.5 = 12$。
+
+合成镇由一半的 A、各四分之一的 B 和 C 构成。第 3 年它的销量是 $8 + 2 + 5 = 15$。处理镇卖了 12，所以这项法律的估计效应为 $12 - 15 = -3$。
+
+```{python}
+#| label: towns
+towns = pd.DataFrame({"A": [14, 10, 16], "B": [6, 10, 8], "C": [10, 18, 20]},
+                     index=["第 1 年", "第 2 年", "第 3 年"], dtype=float)
+treated_town = np.array([11.0, 12.0, 12.0])
+
+def exact_weights(target):
+    """和为一、能精确重现两个处理前取值的权重。"""
+    return np.linalg.solve(np.vstack([towns.iloc[:2].to_numpy(), np.ones(3)]), np.r_[target, 1.0])
+
+w_town = exact_weights(treated_town[:2])
+print("权重：", w_town, "| 第 3 年的合成值：", towns.iloc[2].to_numpy() @ w_town,
+      "| 差距：", treated_town[2] - towns.iloc[2].to_numpy() @ w_town)
+print("一个销量为 16 和 12 的镇的权重：", exact_weights([16.0, 12.0]))
+```
+
+三个方程、三个未知数，只有一个解；对这个镇来说，这个解恰好满足约束。最后一行对另一个镇提出同样的要求，这个镇第 1 年卖了 16。没有哪个供体在第 1 年卖得这么多、第 2 年又卖得这么少，于是只有给 B 赋予 −0.375 的权重、给 A 赋予大于一的权重，方程才能成立。
+
+### 一般问题
+
+设有 $J$ 个供体，处理前年份为 $t = 1, \dots, T_0$，合成控制的权重是下面问题的解：
+
+$$
+\hat w = \arg\min_{w} \sum_{t=1}^{T_0} \Big( Y_{1t} - \sum_{j=2}^{J+1} w_j Y_{jt} \Big)^2
+\quad \text{subject to} \quad w_j \ge 0, \;\; \sum_{j} w_j = 1 ,
+$$
+
+而对之后某一年的估计值为 $\hat\tau_{1t} = Y_{1t} - \sum_j \hat w_j Y_{jt}$。用文字表述：找出在处理之前最接近处理单位的供体混合，然后在处理之后用处理单位减去同一个混合。处理之前平均平方偏离的平方根，就是处理前的 **RMSPE**，即均方根预测误差（root mean squared prediction error）。
+
+这两个约束界定了一个区域。权重非负且和为一的所有供体混合，构成了供体的**凸包**（convex hull）：对三个镇和两年而言，就是 @fig-zh-sc-tiny 中的三角形。位于三角形内部的处理单位可以被精确匹配。位于三角形外部的处理单位，只能由边上最近的点来匹配，拟合不再完美。
+
+```{python}
+#| label: fig-zh-sc-tiny
+#| fig-cap: "三个供体镇表示为点，横轴为第 1 年的销量，纵轴为第 2 年的销量。每一个合成控制都是三角形中的一个点。处理镇在三角形内部，被精确匹配。一个销量为 16 和 12 的镇在三角形外部：受约束的权重只能到达边上最近的点，要精确匹配它，就需要给 B 一个负权重。"
+#| fig-alt: "一个以浅橙色填充的三角形，顶点 A 在 14 和 10，B 在 6 和 10，C 在 10 和 18。三角形内部 11 和 12 处的蓝色实心点标为处理镇，权重为二分之一、四分之一、四分之一。三角形外部 16 和 12 处的蓝色空心点，由一条短线连到 A 与 C 之间那条边上 13.6 和 10.8 处的一个点。"
+#| fig-height: 3.6
+def simplex_ls(y1, Y0):
+    """非负、和为一并使 y1 - Y0 @ w 的平方和最小的权重 w。"""
+    J = Y0.shape[1]
+    scale = Y0.std()
+    a, b = Y0 / scale, y1 / scale
+    fit = minimize(lambda w: ((b - a @ w) ** 2).sum(), np.full(J, 1 / J),
+                   jac=lambda w: -2 * a.T @ (b - a @ w), method="SLSQP",
+                   bounds=[(0, 1)] * J,
+                   constraints={"type": "eq", "fun": lambda w: w.sum() - 1},
+                   options={"maxiter": 2000, "ftol": 1e-14})
+    return fit.x
+
+corners = towns.iloc[:2].to_numpy().T                       # 每个供体一行：（第 1 年，第 2 年）
+outside = np.array([16.0, 12.0])
+w_out = simplex_ls(outside, towns.iloc[:2].to_numpy())
+nearest = w_out @ corners
+
+fig, ax = plt.subplots(figsize=(7.2, 3.6))
+ax.fill(corners[:, 0], corners[:, 1], color=ORANGE, alpha=0.12, zorder=1)
+ax.plot(np.r_[corners[:, 0], corners[0, 0]], np.r_[corners[:, 1], corners[0, 1]], color=ORANGE, lw=1.4, zorder=2)
+ax.scatter(corners[:, 0], corners[:, 1], color=ORANGE, s=55, zorder=3)
+for name, (x, y), dx, dy in zip("ABC", corners, [0.25, -0.25, 0.25], [-0.75, -0.75, 0.2]):
+    ax.text(x + dx, y + dy, f"供体 {name}", color=ORANGE, fontsize=9, ha="left" if dx > 0 else "right")
+ax.scatter(*treated_town[:2], color=BLUE, s=60, zorder=4)
+ax.text(treated_town[0] - 0.25, treated_town[1] + 0.45, "处理镇\n权重 ½、¼、¼", color=BLUE,
+        fontsize=8.5, ha="right")
+ax.plot([outside[0], nearest[0]], [outside[1], nearest[1]], color=BLUE, lw=1.2, ls="--", zorder=3)
+ax.scatter(*outside, facecolor="white", edgecolor=BLUE, s=60, lw=1.6, zorder=4)
+ax.scatter(*nearest, color=BLUE, s=22, zorder=4)
+ax.text(outside[0] + 0.3, outside[1] + 0.1, "凸包之外的镇：\n最近的混合为 "
+        f"{w_out[0]:.1f} A + {w_out[2]:.1f} C", color=BLUE, fontsize=8.5, va="center")
+ax.set_xlim(4, 22)
+ax.set_ylim(8, 19.5)
+ax.set_xlabel("第 1 年的销量")
+ax.set_ylabel("第 2 年的销量")
+fig.tight_layout()
+plt.show()
+print("凸包外那个镇的受约束权重：", w_out.round(3), "| 剩余距离：",
+      round(float(np.linalg.norm(outside - nearest)), 2))
+```
+
+函数 `simplex_ls` 就是整个估计量：最小二乘，加上让每个权重保持在 0 和 1 之间的边界和一个等式约束，交给 scipy 的序列二次规划程序求解。对三角形外的那个镇，它给出 0.9 的 A 和 0.1 的 C，剩下 2.68 的距离。
+
+这些约束是一条禁止外推的规则。去掉非负约束，外面那个镇就会以 B 上 −0.375 的权重被精确匹配，然后它后来的销量就要用一个与任何真实城镇都不相像的组合来预测。受约束的版本拒绝这样做，它报告一个较差的拟合，让分析者得出结论：这些供体无法代表这个镇。一个模拟面板以完整的规模展示了同样的事情。
+
+```{python}
+#| label: luxembourg
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    oecd = sp.load_dataset("german_reunification")          # 模拟复制品，不是真实数据
+    fits = {u: sp.synth(oecd, outcome="gdppc", unit="country", time="year", treated_unit=u,
+                        treatment_time=1990, placebo=False) for u in ["West Germany", "Luxembourg"]}
+for u, f in fits.items():
+    top = f.model_info["weights"].iloc[0]
+    print(f"{u:13s} 处理前 RMSPE {f.model_info['pre_treatment_rmse']:8.1f}   "
+          f"最大权重：{top['unit']} {top['weight']:.2f}   "
+          f"占 1989 年人均 GDP 的比例：{f.model_info['pre_treatment_rmse'] / oecd.query('country == @u and year == 1989').gdppc.iloc[0]:.1%}")
+```
+
+StatsPAI 的这个模拟面板有 17 个国家，按 @abadie2015comparative 中的面板构建。其中卢森堡（Luxembourg）从 1963 年起的每一年都是最富裕的国家。要求构造一个合成卢森堡时，`sp.synth` 把全部权重放在一个供体上，即美国（United States），而它在处理日期之前的典型偏离达到卢森堡收入的 11.6%。处于上半区的西德（West Germany）则被拟合到 0.2% 以内。位于供体池边缘的单位没有合成控制，处理前 RMSPE 就是这一方法说出这一点的方式。
+
+### 为什么处理前拟合好，处理后也应拟合好
+
+匹配过去并不是目标。真正的主张是：一个在 19 年里一直紧跟加州的混合，本来会继续紧跟下去。这需要一个关于各州如何不同的模型，标准的模型是**因子模型**（factor model）：
+
+$$
+Y_{jt}(0) = \delta_t + \lambda_t \, \mu_j + \varepsilon_{jt} .
+$$
+
+用文字表述：一个州在没有这项法律时的销量，等于一个共同的年份效应 $\delta_t$，加上该州自身固定特征 $\mu_j$ 乘以一个年份特定的“价格” $\lambda_t$（它说明这些特征在那一年有多重要），再加上噪声。$\mu_j$ 可以同时代表好几样东西：年龄结构、对吸烟的态度、收入。它们都没有被观测到。
+
+假设权重重现了加州的特征，即 $\sum_j w_j \mu_j = \mu_1$。权重之和为一，所以 $\delta_t$ 也被重现了；于是在每一年，包括 1989 年之后的各年，合成控制与加州未受处理的路径只相差若干噪声项的平均。这一方法无法检验上面那个等式，因为 $\mu$ 未被观测到。它转而检验结果。@abadie2010synthetic 的论证是：在足够长的处理前时期里，两者归结为同一回事。一个 $\mu$ 不对的混合，每当 $\lambda_t$ 变动时就会偏离加州，只有噪声中的运气才能掩盖这一点，而这种掩盖可以维持几年，却维持不了很多年。
+
+每个条件都承担着一项具体的任务。
+
+- **相对于噪声而言，处理前年份要多。** 正是这一点使得匹配结果意味着匹配 $\mu$。年份少时，一个混合可能拟合的是噪声。
+- **处理单位位于凸包之内。** 否则就不存在 $\mu$ 正确的混合，卢森堡就是如此。
+- **供体不受处理影响，也没有自身的冲击。** 混合必须展示未受处理的路径。一个在 1993 年通过了自己的法律的供体，或者一个吸收了跨州而来的加州烟民的供体，做不到这一点。
+- **没有预期效应。** 如果加州人因为法律即将实施而在 1988 年就改变了行为，那么对 1988 年的拟合会吸收一部分效应。
+- **处理前后是同一个模型。** 1989 年之后，混合的 $\mu$ 只通过同样的 $\lambda_t \mu_j$ 形式起作用。
+
+双重差分是 $\lambda_t$ 在每一年都相同的特例。此时 $\lambda \mu_j$ 是一个固定的水平，也就是[第 22 章](22-panel-data.qmd)中的州效应，而无论权重是什么，减去每个州更早时期的平均值都会把它消掉。合成控制放弃了对 $\lambda_t$ 的限制，代价是上面这些条件。
+
+::: {.callout-note title="直观理解"}
+裁缝要给一位不能到店的顾客做西装，于是请一些尺寸已知的人来充当替身。单独一个替身很少合身。混合起来却可以：取这个人的肩宽，取那个人的身高。如果这种混合在二十个尺寸上都与顾客吻合，那么西装在第二十一个尺寸上很可能也合身。如果只核对了两个尺寸，那就说明不了什么，因为能吻合两个数字的混合有很多。如果顾客比每一个替身都高，那么任何混合都不行。
+:::
+
+## 手工计算：用约束最小二乘求供体权重
+
+### 用 38 个州合成加州
+
+还是同一个函数，这次给它 19 年和 38 个供体。
+
+```{python}
+#| label: hand-weights
+y1_pre = Y.loc[pre, "California"].to_numpy()
+Y0_pre = Y.loc[pre, donors].to_numpy()
+
+w_hand = pd.Series(simplex_ls(y1_pre, Y0_pre), index=donors)
+synthetic = Y[donors] @ w_hand
+gap = Y["California"] - synthetic
+
+print(w_hand[w_hand > 0.001].sort_values(ascending=False).round(3).to_string())
+print(f"\n权重大于 0.001 的州：{(w_hand > 0.001).sum()} 个，共 {len(donors)} 个")
+print(f"处理前 RMSPE：{rmspe(gap[pre]):.3f} 包")
+print(f"1989 至 2000 年的平均差距：{gap[post].mean():.2f} 包；2000 年的差距：{gap[2000]:.1f}")
+```
+
+合成加州由 39% 的犹他州（Utah）、23% 的蒙大拿州（Montana）、20% 的内华达州（Nevada）和 11% 的康涅狄格州（Connecticut）构成，另有少量新罕布什尔州（New Hampshire）和科罗拉多州（Colorado）。1989 年之前，在每人 90 到 128 包的销量上，它对加州的典型偏离是每年 1.66 包。1989 年之后，加州的销量平均比它少 19.5 包，到 2000 年少 27 包。@fig-zh-sc-fit 展示了两条路径。
+
+```{python}
+#| label: fig-zh-sc-fit
+#| fig-cap: "加州及其合成控制。合成控制是六个州的加权平均，权重只根据 1970 至 1988 年选定。两者在 19 年里相差不过几包，在法律实施后分开。细线是第一幅图中 38 个供体州的未加权平均。"
+#| fig-alt: "1970 至 2000 年的折线图。代表加州的蓝线和代表合成加州的橙线一起，从 1970 年约 120 包下降到 1988 年约 90 包。在 1989 年的竖直点线之后，蓝线到 2000 年降至 42，而橙线只降至 68。代表供体平均的细灰线始终远在两者之上。"
+#| fig-height: 3.6
+fig, ax = plt.subplots(figsize=(7.2, 3.6))
+ax.plot(years, Y[donors].mean(axis=1), color="#b9bcc2", lw=1.2)
+ax.plot(years, synthetic, color=ORANGE, lw=2.2)
+ax.plot(years, Y["California"], color=BLUE, lw=2.2)
+ax.axvline(1988.5, color=INK, lw=0.9, ls=":")
+ax.fill_between(years[post], Y.loc[post, "California"], synthetic[post], color=BLUE, alpha=0.08)
+ax.text(2000.3, synthetic.iloc[-1], "合成加州", color=ORANGE, fontsize=8.5, va="center")
+ax.text(2000.3, Y["California"].iloc[-1], "加州", color=BLUE, fontsize=8.5, va="center")
+ax.text(2000.3, Y[donors].mean(axis=1).iloc[-1], "供体平均", color=MUTED, fontsize=8.5, va="center")
+ax.text(1996.6, 62, f"平均差距\n{gap[post].mean():.1f} 包", color=BLUE, fontsize=8.5, ha="center", va="center")
+ax.set_xlim(1970, 2005.5)
+ax.set_ylim(30, 145)
+ax.set_xticks(range(1970, 2001, 5))
+ax.set_ylabel("人均包数")
+fig.tight_layout()
+plt.show()
+```
+
+### 为什么大多数权重为零
+
+38 个州中有 32 个州的权重为零。代码中并没有任何地方要求这样做。它源于 @fig-zh-sc-tiny 的几何结构。加州的 19 个处理前取值是 19 维空间中的一个点，它位于供体凸包之外：拟合很接近，但并不精确。凸包上离外部某点最近的点位于边界上，而边界上的点是张成那个面的少数几个供体的混合。因此，合成控制只会点出少数几个州，熟悉这些州的读者可以判断这一比较是否合理：在这里，主要是三个西部州。
+
+```{python}
+#| label: ojs-weights
+#| echo: false
+trio = ["Utah", "Montana", "Nevada"]
+w3 = np.round(simplex_ls(y1_pre, Y.loc[pre, trio].to_numpy()), 2)
+gap3 = Y["California"] - Y[trio] @ w3
+ojs_define(sw_d={"year": years.tolist(), "ca": Y["California"].round(2).tolist(), "names": trio,
+                 "donor": [Y[s].round(2).tolist() for s in trio], "best": w3.tolist(),
+                 "all": f"RMSPE {rmspe(gap[pre]):.2f}，差距 {gap[post].mean():.1f}"})
+print("最优混合：", "，".join(f"{s} {w:.2f}" for s, w in zip(trio, w3)))
+print(f"处理前 RMSPE {rmspe(gap3[pre]):.2f}，1989 年后的平均差距 {gap3[post].mean():.1f}")
+```
+
+::: {.interactive}
+**动手试试：用三个州构造一个合成加州。** 滑块设定犹他州和蒙大拿州的权重，内华达州取剩下的部分，所以三者之和始终为一。橙线是混合，蓝线是加州。组件打开时处于这三个州的最优混合：0.33、0.42 和 0.25。它在处理前时期每年偏离 2.01 包，隐含的平均差距为 −20.0。
+
+把全部权重放在犹他州：混合在整个处理前时期都远低于加州，1989 年之后的“效应”变成正值。把全部权重放在内华达州（两个滑块都设为零），混合则远高于加州。只有很窄的一组权重能在 1989 年之前紧跟蓝线。离开这组权重，1989 年之后的差距几乎可以被弄成任何数。约束估计值的，正是处理前的拟合。
+
+```{ojs}
+//| echo: false
+viewof sw_a = Inputs.range([0, 1], {value: sw_d.best[0], step: 0.01, label: `${sw_d.names[0]} 的权重`})
+viewof sw_b = Inputs.range([0, 1], {value: sw_d.best[1], step: 0.01, label: `${sw_d.names[1]} 的权重`})
+```
+
+```{ojs}
+//| echo: false
+sw_w = {
+  const b = Math.min(sw_b, 1 - sw_a);
+  return [sw_a, b, Math.max(0, 1 - sw_a - b)];
+}
+sw_rows = sw_d.year.map((year, i) => {
+  const synth = sw_w[0] * sw_d.donor[0][i] + sw_w[1] * sw_d.donor[1][i] + sw_w[2] * sw_d.donor[2][i];
+  return {year, ca: sw_d.ca[i], synth, gap: sw_d.ca[i] - synth};
+})
+sw_fit = Math.sqrt(d3.mean(sw_rows.filter(d => d.year < 1989), d => d.gap ** 2))
+sw_gap = d3.mean(sw_rows.filter(d => d.year >= 1989), d => d.gap)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 320,
+  marginLeft: 50,
+  marginRight: 110,
+  x: {domain: [1970, 2000], tickFormat: "d", label: null},
+  y: {domain: [30, 200], label: "人均包数"},
+  marks: [
+    Plot.ruleX([1988.5], {stroke: MUTED, strokeDasharray: "3,3"}),
+    Plot.areaY(sw_rows.filter(d => d.year >= 1989), {x: "year", y1: "ca", y2: "synth", fill: BLUE, fillOpacity: 0.1}),
+    Plot.line(sw_rows, {x: "year", y: "synth", stroke: ORANGE, strokeWidth: 2.4, clip: true}),
+    Plot.line(sw_rows, {x: "year", y: "ca", stroke: BLUE, strokeWidth: 2.4}),
+    Plot.text([sw_rows[30]], {x: "year", y: "synth", text: () => "混合", fill: ORANGE, textAnchor: "start", dx: 8, clip: false}),
+    Plot.text([sw_rows[30]], {x: "year", y: "ca", text: () => "加州", fill: BLUE, textAnchor: "start", dx: 8})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>${sw_d.names[0]} / ${sw_d.names[1]} / ${sw_d.names[2]}</small><b>${sw_w[0].toFixed(2)} / ${sw_w[1].toFixed(2)} / ${sw_w[2].toFixed(2)}</b></div>
+<div><small>处理前 RMSPE（包）</small><b style="color:${ORANGE}">${sw_fit.toFixed(2)}</b></div>
+<div><small>1989 至 2000 年的平均差距</small><b style="color:${BLUE}">${sw_gap.toFixed(1)}</b></div>
+<div><small>全部 38 个供体州，最优权重</small><b>${sw_d.all}</b></div>
+</div>`
+```
+:::
+
+### 约束防止了什么
+
+去掉这两个约束，问题就变成用 38 个供体州在 19 年上对加州做回归。系数比观测多，所以拟合是完美的，而且实现完美拟合的方式有无穷多种。任意 19 个供体都可以：19 个方程，19 个未知数。我们随机抽取 200 组、每组 19 个供体，逐一求解；@fig-zh-sc-ols 展示了结果。
+
+```{python}
+#| label: unconstrained
+rng = np.random.default_rng(25)
+free = []
+for _ in range(200):
+    pick = rng.choice(donors, size=19, replace=False)
+    b = np.linalg.solve(Y.loc[pre, pick].to_numpy(), y1_pre)
+    g = Y["California"] - Y[pick] @ b
+    free.append({"处理前最大偏离": np.abs(g[pre]).max(), "1989 年后平均差距": g[post].mean(),
+                 "最小权重": b.min(), "最大权重": b.max(), "权重之和": b.sum(), "path": g})
+free = pd.DataFrame(free)
+print(free.drop(columns="path").describe().loc[["min", "25%", "50%", "75%", "max"]].round(2).to_string())
+```
+
+```{python}
+#| label: fig-zh-sc-ols
+#| fig-cap: "加州与 200 个无约束回归之间的差距（灰色），每个回归随机选用 19 个供体；以及合成控制给出的差距（蓝色）。每条灰线都精确拟合了 1970 至 1988 年，所以它们在这一段都落在零上。1989 年之后，它们在任何事情上都不一致。纵轴截断在正负 150 包，有些线超出了这个范围。"
+#| fig-alt: "1970 至 2000 年差距的折线图。1989 年之前，两百条灰线恰好落在零上，一条蓝线保持在零上下六包以内。1989 年之后，灰线向两个方向散开，超出正负 150，而蓝线平滑地下降到约负 27。"
+#| fig-height: 3.4
+fig, ax = plt.subplots(figsize=(7.2, 3.4))
+for g in free.path:
+    ax.plot(years, g, color="#b9bcc2", lw=0.5, alpha=0.7)
+ax.plot(years, gap, color=BLUE, lw=2.4)
+ax.axhline(0, color=INK, lw=0.8)
+ax.axvline(1988.5, color=INK, lw=0.9, ls=":")
+ax.text(1971, 60, "200 个回归，每个都完美拟合\n19 个处理前年份", color=MUTED, fontsize=8.5)
+ax.text(2000.3, gap.iloc[-1], "合成控制", color=BLUE, fontsize=8.5, va="center")
+ax.set_xlim(1970, 2004.5)
+ax.set_ylim(-150, 150)
+ax.set_xticks(range(1970, 2001, 5))
+ax.set_ylabel("加州减去预测值（包）")
+fig.tight_layout()
+plt.show()
+```
+
+这 200 个回归中的每一个，都在 19 年里把加州重现到最后一位小数。它们的权重从 −222 到 +213 不等，对法律效应给出的答案从 −823 包到 +303 包不等，中位数为 −16。处理前拟合为零，并没有告诉我们任何东西，因为有 19 个自由系数时，无论供体是谁，对 19 个数字的完美拟合都是必然的。在 1989 年之前几乎相互抵消的大正权重和大负权重，一旦各州的走势分开，就不再相互抵消。
+
+受约束的拟合使用同样的数据，其 RMSPE 为 1.66，而不是零。这种不完美本身就提供了信息：六个州按平均值的方式加权，在 19 年里与加州相差不到两包，而它们并不能凭算术上的自由做到这一点。在这两个极端之间，还有一些方法允许一定程度的外推并对其施加惩罚，下文的 `sp.augsynth` 就是其中之一。
+
+### 一个效应已知的世界
+
+这一方法能否找回真实值，无法在加州身上检验。但可以在我们自己构造的因子模型上检验。39 个单位，在处理之前追踪 50 年，处理之后追踪 12 年。每个单位有一个水平，以及在一个趋势上的载荷 $\mu_j$：各地销量每年都下降半包，此外再下降 $1.5\mu_j$ 包。供体的载荷均匀分布在 0 到 1 之间。处理单位的载荷为 0.85，所以它的销量比大多数单位下降得都快，这正是 @fig-zh-sc-raw 中的情形。噪声的标准差为 3 包，而处理恰好使销量降低 10 包。
+
+要做成千上万次拟合，我们需要比 `simplex_ls` 更快的东西。非负系数的最小二乘是一个标准程序，而和为一的约束可以作为一个权重极大的额外观测加进去。
+
+```{python}
+#| label: fast-solver
+def sc_weights(y1, Y0, big=1e4):
+    """用非负最小二乘求解 simplex_ls 的问题；最后一行强制权重之和为一。"""
+    s = np.abs(Y0).max()
+    w, _ = nnls(np.vstack([Y0 / s, np.full(Y0.shape[1], big)]), np.r_[y1 / s, big], maxiter=20000)
+    return w / w.sum()
+
+print("与 SLSQP 权重的最大差异：", f"{np.abs(sc_weights(y1_pre, Y0_pre) - w_hand).max():.1e}")
+```
+
+```{python}
+#| label: simulation
+T0_MAX, T1, TAU, NOISE = 50, 12, -10.0, 3.0
+s_axis = np.arange(-T0_MAX, T1)                    # 相对于处理的年份
+after = s_axis >= 0
+
+def factor_panel(rng, J=38, treated=(110.0, 0.85)):
+    """J + 1 个单位的未处理结果。第 0 行是将要接受处理的单位。"""
+    level, mu = rng.uniform(90, 130, J + 1), rng.uniform(0, 1, J + 1)
+    if treated is not None:
+        level[0], mu[0] = treated
+    y0 = level[:, None] - 0.5 * s_axis - 1.5 * mu[:, None] * s_axis + rng.normal(0, NOISE, (J + 1, len(s_axis)))
+    return y0, mu
+
+def sc_gap(y, T0, unit=0):
+    """一个单位的合成控制，用其处理前的最后 T0 年拟合。"""
+    fit_years = (s_axis >= -T0) & ~after
+    others = np.delete(np.arange(len(y)), unit)
+    w = sc_weights(y[unit, fit_years], y[others][:, fit_years].T)
+    return w, y[unit] - w @ y[others], fit_years
+
+grid = [2, 3, 5, 8, 12, 19, 30, 50]
+rng = np.random.default_rng(2025)
+runs = []
+for rep in range(500):
+    y0, mu = factor_panel(rng)
+    y = y0.copy()
+    y[0, after] += TAU
+    for T0 in grid:
+        w, g, fit_years = sc_gap(y, T0)
+        did = (y[0, after].mean() - y[0, fit_years].mean()) - (y[1:, after].mean() - y[1:, fit_years].mean())
+        runs.append({"pre-period years": T0, "synthetic control": g[after].mean(), "diff-in-diff": did,
+                     "pre-period RMSPE": rmspe(g[fit_years]), "loading of the mixture": w @ mu[1:]})
+runs = pd.DataFrame(runs)
+sim = runs.groupby("pre-period years").mean()
+sim["SD of synthetic control"] = runs.groupby("pre-period years")["synthetic control"].std()
+print(f"真实效应 {TAU}；处理单位的载荷 0.85")
+sim.loc[[30]].round(2)
+```
+
+有 30 个处理前年份时，在 500 个模拟面板上，合成控制的平均估计值为 −11.3，而真实值为 −10；它的供体混合的平均载荷为 0.81，接近处理单位的 0.85。没有人把载荷告诉它。它找到了趋势正确的供体，因为 30 年的结果数据让它没有别的办法来拟合。在同样的面板上，双重差分的平均值为 −21：它拿处理单位与载荷为 0.5 的平均供体相比，把更快的下降也算成了效应的一部分。
+
+合成控制剩下的偏差略大于一包，值得再看一眼。处理前 RMSPE 为 2.6，略低于噪声水平 3，所以即便在这里，也有一部分拟合的是噪声。下文关于智能体的一节会逐步减少处理前年份，观察这一偏差如何增大。
+
+## 在 StatsPAI 和 Stata 中：sp.synth 与 sp.sdid；synth 与 sdid
+
+### 合成控制
+
+不带预测变量调用时，`sp.synth` 求解的就是我们手工求解的问题。带预测变量时，它求解的是 2010 年那篇论文中的问题，这也是 Stata 社区命令 `synth` 所做的。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-synth
+kw = dict(outcome="cigsale", unit="state", time="year", treated_unit="California", treatment_time=1989)
+sc = sp.synth(prop, **kw)
+w_sp = sc.model_info["weights"].set_index("unit").weight.reindex(donors).fillna(0)
+print(f"只用结果：  估计值 {sc.estimate:.3f}，处理前 RMSPE {sc.model_info['pre_treatment_rmse']:.4f}，"
+      f"与手工权重的最大差异 {np.abs(w_sp - w_hand).max():.1e}")
+
+adh = [("beer", slice(1984, 1988), "mean"), ("lnincome", slice(1980, 1988), "mean"),
+       ("retprice", slice(1980, 1988), "mean"), ("age15to24", slice(1980, 1988), "mean"),
+       ("cigsale", 1988, "mean"), ("cigsale", 1980, "mean"), ("cigsale", 1975, "mean")]
+sc_x = sp.synth(prop, **kw, special_predictors=adh, v_method="regression")
+print(f"七个预测变量：估计值 {sc_x.estimate:.3f}，处理前 RMSPE {sc_x.model_info['pre_treatment_rmse']:.5f}")
+print(sc_x.model_info["weights"].round(3).to_string(index=False))
+```
+
+## Stata
+
+`synth` 是一个社区命令（Abadie、Diamond 和 Hainmueller）。文件 `prop99.dta` 就是上面的面板，用 `to_stata()` 保存。`encode` 按字母顺序给各州编号，因此加州是 3 号单位。
+
+```stata
+use prop99, clear
+encode state, generate(sid)
+tsset sid year
+quietly synth cigsale beer(1984(1)1988) lnincome retprice age15to24 ///
+    cigsale(1988) cigsale(1980) cigsale(1975), ///
+    trunit(3) trperiod(1989) xperiod(1980(1)1988) keep(synthout, replace)
+display "pre-period RMSPE " %7.5f el(e(RMSPE), 1, 1)
+use synthout, clear
+list _Co_Number _W_Weight if _W_Weight > 0 & !missing(_W_Weight), noobs
+generate gap = _Y_treated - _Y_synthetic
+summarize gap if _time >= 1989
+```
+
+```text
+pre-period RMSPE 2.03785
+
+  +------------------------+
+  |  _Co_Number   _W_Wei~t |
+  |------------------------|
+  |    Colorado       .356 |
+  | Connecticut       .083 |
+  |      Nevada       .217 |
+  |        Utah       .344 |
+  +------------------------+
+
+    Variable |        Obs        Mean    Std. dev.       Min        Max
+-------------+---------------------------------------------------------
+         gap |         12   -17.96439    5.800408   -24.8777  -7.094898
+```
+
+:::
+
+StatsPAI 标签页的第一行重现了手工计算，权重一致到小数点后七位。第二个设定则性质不同。它不匹配 19 个处理前结果，而是匹配七个**预测变量**（predictor）：20 世纪 80 年代啤酒消费、收入、价格和年轻人口比例的平均值，以及三个选定年份的香烟销量。这些预测变量的单位各不相同，所以它们需要各自的权重，即一个对角矩阵 $V$，它说明在每个预测变量上偏离一点要付出多大代价。Stata 的 `synth` 默认从处理前结果对预测变量的回归中得到 $V$，`v_method="regression"` 的做法与此相同。在这一选择下，两个程序结果一致：RMSPE 都是 2.03785，四个州相同，权重在 Stata 保存的三位小数上也相同；平均差距分别为 −17.969 和 −17.964，之所以有差异，只是因为 Stata 保存的是四舍五入后的权重。
+
+两个设定分别给出 −19.5 和 −18.0，而且它们点出的州并不相同：蒙大拿州在一个设定中占 23%，在另一个中为零；科罗拉多州则从 1% 变为 36%。两者都是合理的合成控制。已发表的分析之间有三处不同，每一处都应当说明。
+
+- **匹配什么。** 是全部处理前结果，还是一份简短的预测变量清单。当所有处理前结果都被纳入时，协变量得不到任何权重 [@kaul2022standard]，所以只能在两者之间选择。
+- **如何选择 $V$。** 通过回归，或者通过嵌套搜索，找出其对应权重最能拟合处理前结果的那个 $V$。这就是 `synth` 的 `nested` 选项和 `sp.synth` 中的 `v_method="nested"`。它要慢得多，而且在不同的程序中，它的优化器可能停在不同的权重上。
+- **预测变量使用哪些年份。** 1975、1980 和 1988 年的销量是作者的选择。换用其他年份，就会得到其他权重。
+
+### 逐一剔除供体，以及把日期前移
+
+有两项检查要回答：估计值在多大程度上依赖于那些本可以做出别样选择的决定。`sp.synth_loo` 依次剔除每个供体并重新拟合。`sp.synth_time_placebo` 假装法律实施得更早，用假定日期之前的年份拟合，并报告从那个日期到 1988 年之间的平均差距，而那时什么都还没有发生。两个函数还会返回一个标准误和一个 p 值，它们的文档称之为描述性的、不是有效的检验，我们把这两列略去。
+
+```{python}
+#| label: loo-backdate
+loo = sp.synth_loo(prop, **kw).set_index("dropped_unit")
+moved = loo[np.abs(loo.att - sc.estimate) > 0.01].sort_values("att")
+print(moved[["att", "pre_rmse"]].round(2).T.to_string())
+
+backdated = sp.synth_time_placebo(prop, **kw).set_index("placebo_time")
+print()
+print(backdated[["att"]].T.round(1).rename(index={"att": "1989 年之前的差距"}).to_string())
+```
+
+只有剔除一个有权重的州才会改变答案，所以有六行发生了变化。估计值保持在 −20.5 和 −18.0 之间。没有哪一个供体单独撑起了这个结果。
+
+第二张表就不那么令人安心了。如果这一方法有效，那么用假定日期之前的年份拟合出的合成控制，应当一直紧跟加州直到 1989 年。事实并非如此：每一项都是负的，对于 1977 年及以后的日期，负 3 到 7 包；对于更早的日期，负 11 到 13 包。@fig-zh-sc-backdate 展示了把日期前移到 1980 年时的拟合。
+
+```{python}
+#| label: fig-zh-sc-backdate
+#| fig-cap: "只用 1970 至 1979 年拟合的合成加州。在没有数据帮助的情况下，它仍紧跟加州五年。从 1985 年起，加州落到它下方，到法律实施前的最后一年 1988 年，差距达到 9 包。"
+#| fig-alt: "1970 至 2000 年的折线图，1980 至 1988 年有一条阴影带，标为未用于拟合。代表加州的蓝线与代表合成控制的橙线在 1984 年之前重合，之后蓝线落到橙线下方，1985 年约低 4 包，1988 年约低 9 包。1989 年之后，差距扩大到约 28 包。"
+#| fig-height: 3.4
+early = years < 1980
+w_80 = pd.Series(sc_weights(Y.loc[early, "California"].to_numpy(), Y.loc[early, donors].to_numpy()), index=donors)
+gap_80 = Y["California"] - Y[donors] @ w_80
+held = (years >= 1980) & pre
+
+fig, ax = plt.subplots(figsize=(7.2, 3.4))
+ax.axvspan(1979.5, 1988.5, color="#eef0f3", zorder=0)
+ax.plot(years, Y[donors] @ w_80, color=ORANGE, lw=2.2)
+ax.plot(years, Y["California"], color=BLUE, lw=2.2)
+ax.axvline(1988.5, color=INK, lw=0.9, ls=":")
+ax.text(1984, 137, "未用于拟合，\n尚无法律", ha="center", fontsize=8.5, color=MUTED)
+ax.text(2000.3, (Y[donors] @ w_80).iloc[-1], "合成控制，用\n1970-1979 拟合", color=ORANGE, fontsize=8.5, va="center")
+ax.text(2000.3, Y["California"].iloc[-1], "加州", color=BLUE, fontsize=8.5, va="center")
+ax.set_xlim(1970, 2006)
+ax.set_ylim(30, 145)
+ax.set_xticks(range(1970, 2001, 5))
+ax.set_ylabel("人均包数")
+fig.tight_layout()
+plt.show()
+print("1980 至 1988 年的差距：", gap_80[held].round(1).to_numpy())
+print(f"平均 {gap_80[held].mean():.1f}；用这组权重得到的 1989 至 2000 年平均差距 {gap_80[post].mean():.1f}")
+```
+
+从 1980 年到 1984 年，前移日期后的合成控制与加州相差不到 1.6 包，这正是一个有效的方法应有的样子。从 1985 年起，差距拉开，到 1988 年达到 −9.4。要么是在 80 年代后期有什么东西降低了加州的销量，却没有影响犹他、内华达和康涅狄格三州；要么是主分析归于这项法律的效应中，有一部分是早已开始的分化。主拟合无法显示这一点，因为它用 1985 至 1988 年来选择权重，因而在构造上就拟合了这几年。法律实施前 9 包的差距并不能抵消 2000 年 27 包的差距，但它相当于后者的三分之一，诚实的报告应当把它包括进去。
+
+### 合成双重差分
+
+**合成双重差分**（synthetic difference-in-differences，SDID）[@arkhangelsky2021synthetic] 把这两种思路结合起来。一个公式就可以涵盖它、合成控制和普通的双重差分：
+
+$$
+\hat\tau = \Big( \bar Y_{1,\text{post}} - \sum_{t \le T_0} \lambda_t Y_{1t} \Big)
+ - \sum_{j} \omega_j \Big( \bar Y_{j,\text{post}} - \sum_{t \le T_0} \lambda_t Y_{jt} \Big) .
+$$
+
+用文字表述：对每个州，取其法律实施后的平均值减去其实施前各年的加权平均，再把加州的变化与供体变化的加权平均相比较。单位权重 $\omega_j$ 和时间权重 $\lambda_t$ 是区分这三种估计量的地方。
+
+| | 单位权重 $\omega_j$ | 时间权重 $\lambda_t$ | 水平 |
+|---|---|---|---|
+| 双重差分 | 每个供体都是 $1/J$ | 每年都是 $1/T_0$ | 被差分掉 |
+| 合成控制 | 选择以匹配处理单位的水平 | 无：$\lambda_t = 0$，不与之前比较 | 必须由权重来匹配 |
+| SDID | 选择以匹配处理单位的*趋势* | 选择使供体的处理前加权值与其处理后的值相匹配 | 被差分掉 |
+
+```{python}
+#| label: sdid-by-hand
+def double_difference(omega, lam):
+    """上式：单位权重 omega（供体）和时间权重 lam（处理前年份）。"""
+    change = Y[post].mean() - Y[pre].mul(lam, axis=0).sum()
+    return change["California"] - change[donors] @ omega
+
+sdid = sp.sdid(prop, **kw, method="sdid", seed=1)
+omega = sdid.model_info["unit_weights"].set_index("unit").weight.reindex(donors).fillna(0)
+lam = sdid.model_info["time_weights"]
+uniform_units = pd.Series(1 / len(donors), index=donors)
+uniform_years = pd.Series(1 / pre.sum(), index=years[pre])
+
+print(f"时间权重：{lam[lam > 0.001].round(3).to_dict()}")
+print(f"单位权重大于 0.001 的供体：{(omega > 0.001).sum()} 个；最大的几个："
+      f"{omega.sort_values(ascending=False).head(4).round(3).to_dict()}")
+pd.DataFrame({"等权年份": [double_difference(uniform_units, uniform_years), double_difference(omega, uniform_years)],
+              "SDID 时间权重": [double_difference(uniform_units, lam), double_difference(omega, lam)]},
+             index=["等权单位", "SDID 单位权重"]).round(2)
+```
+
+表的两个对角是双重差分 −27.35 和 SDID −15.60。每一种权重都承担了一部分工作。只对供体重新加权，估计值从 −27.3 变为 −16.1。只对年份重新加权，估计值变为 −19.8。
+
+时间权重落在 1986、1987 和 1988 年，别处都没有。优化器发现，供体在 1989 年之后的销量，最好由它们在此前最后三年的销量来预测，所以“之前”就在这几年里衡量。普通的双重差分则对全部 19 年取平均，其中包括加州高于供体平均的 1970 年。单位权重分布在比合成控制的六个州多得多的州上，一是因为 SDID 加了一个抑制权重集中的岭惩罚，二是因为它的权重任务更轻松。它们不必重现加州的水平，只需重现它的变动，如 @fig-zh-sc-sdid 所示。
+
+```{python}
+#| label: fig-zh-sc-sdid
+#| fig-cap: "SDID 单位权重的作用。加权后的供体（橙色）在 1971 至 1988 年间都比加州多卖约 25 包，而且每年多出的量几乎相同（1970 年为 19 包）。把它们向下平移这个常数（虚线），在 1988 年之前它们就落在加州上。阴影年份是时间权重为正的年份，也就是衡量这个常数的年份。"
+#| fig-alt: "1970 至 2000 年的折线图。一条橙色实线在 1971 至 1988 年间比蓝色的加州线高出约 25 包，与之平行。一条橙色虚线是同一序列向下平移的结果，在 1988 年之前与蓝线重合，之后保持在蓝线之上，1989 年高出约 5 包，2000 年高出约 25 包。一条灰色带覆盖 1986 至 1988 年。"
+#| fig-height: 3.4
+weighted = Y[donors] @ omega
+shift = (weighted[pre] * lam).sum() - (Y.loc[pre, "California"] * lam).sum()
+
+fig, ax = plt.subplots(figsize=(7.2, 3.4))
+ax.axvspan(1985.5, 1988.5, color="#eef0f3", zorder=0)
+ax.plot(years, weighted, color=ORANGE, lw=2.2)
+ax.plot(years, weighted - shift, color=ORANGE, lw=1.6, ls="--")
+ax.plot(years, Y["California"], color=BLUE, lw=2.2)
+ax.axvline(1988.5, color=INK, lw=0.9, ls=":")
+ax.text(2000.3, weighted.iloc[-1], "按 SDID 权重\n加权的供体", color=ORANGE, fontsize=8.5, va="center")
+ax.text(2000.3, (weighted - shift).iloc[-1], f"同上，\n减去 {shift:.1f}", color=ORANGE, fontsize=8.5, va="center")
+ax.text(2000.3, Y["California"].iloc[-1], "加州", color=BLUE, fontsize=8.5, va="center")
+ax.set_xlim(1970, 2006)
+ax.set_ylim(30, 160)
+ax.set_xticks(range(1970, 2001, 5))
+ax.set_ylabel("人均包数")
+fig.tight_layout()
+plt.show()
+print(f"常数：{shift:.1f} 包；1971 至 1988 年处理前差距围绕它的离散程度："
+      f"{(weighted - Y['California'])[pre][1:].std():.1f}")
+```
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-sdid
+rows = {}
+for method in ["did", "sc", "sdid"]:
+    r = sp.sdid(prop, **kw, method=method, seed=1)
+    rows[method] = {"估计值": r.estimate, "安慰剂标准误": r.se, "下限": r.ci[0], "上限": r.ci[1]}
+print(pd.DataFrame(rows).T.round(3).to_string())
+```
+
+## Stata
+
+`sdid` 是一个社区命令（Pailañir 和 Clarke）。它的第四个参数是一个 0/1 处理变量，这里对加州自 1989 年起取 1。
+
+```stata
+use prop99, clear
+egen id = group(state)
+foreach m in did sc sdid {
+    quietly sdid cigsale id year treated, vce(placebo) reps(200) seed(1) method(`m')
+    display "`m'" _col(8) %9.5f e(ATT) "   placebo se " %8.5f e(se)
+}
+```
+
+```text
+did    -27.34911   placebo se 19.11490
+sc     -19.61966   placebo se 10.14377
+sdid   -15.60383   placebo se  9.36147
+```
+
+:::
+
+点估计值在 Stata 打印的五位小数上一致，而且它们正是 Arkhangelsky 等人对这套数据报告的三个数字。标准误并不一致，也不应指望它们一致。只有一个处理单位时，唯一可用的方法是安慰剂方法：假装一个随机选中的供体受到了处理，重新估计，然后取 200 次重复的离散程度。两个程序抽到的供体不同。两者说的是同一件事：按这把尺子衡量，标准误为 9 到 11 的 −15.6 的效应与零无法区分。（这个命令的合成控制给出 −19.62，与 `sp.synth` 的 −19.51 不完全相同：和它所仿照的 R 包一样，它用一个迭代求解器寻找权重，而求解器在离精确最小值还差一点的地方就停下了。）
+
+对同一批数据行上的同一个问题，三个估计量给出 −27.3、−19.6 和 −15.6。它们的不同在于假定什么会延续下去。双重差分假定，与平均供体之间的差距会保持在其 19 年的均值上。合成控制假定，一个匹配了加州水平的混合会继续匹配它。SDID 假定，一个与加州平行变动的混合会继续平行变动，而平行是从 1986 至 1988 年衡量的。前移日期的那幅图，是在这里认真对待第三种估计的理由：恰恰在那几年里，加州正在偏离与其水平匹配的混合，而 SDID 短短的基期吸收了其中一部分。
+
+### 增广合成控制
+
+当处理前拟合不完美时，这一偏离可以加以利用。**增广合成控制**（augmented synthetic control）[@benmichael2021augmented] 通过供体后期结果对其早期结果的岭回归，来估计处理前一包的偏离通常会在处理日期之后变成多少，并按这个量修正合成控制。预测值等于合成控制的预测，加上回归根据加州历史中合成控制未能匹配的那部分所做的预测。如果拟合是完美的，那部分就是零，什么也不会改变。
+
+```{python}
+#| label: augsynth
+aug = sp.augsynth(prop, **kw)
+w_aug = pd.Series(aug.model_info["weights_dict"])
+print(f"估计值 {aug.estimate:.2f}；处理前 RMSPE {aug.model_info['pre_treatment_rmse']:.2f} "
+      f"（合成控制：{aug.model_info['scm_pre_treatment_rmse']:.2f}）；岭惩罚 {aug.model_info['ridge_lambda']:.0f}")
+print(f"权重：{(w_aug < -1e-6).sum()} 个为负，最小 {w_aug.min():.3f}（{w_aug.idxmin()}），"
+      f"总和 {w_aug.sum():.3f}，负权重之和 {w_aug[w_aug < 0].sum():.3f}")
+```
+
+这一修正等价于改变权重，而新的权重允许为负。这里有 19 个权重为负，没有一个低于 −0.043，合计为 −0.28。这是一次受控地走出凸包的步骤：处理前 RMSPE 从 1.66 降到 0.73，估计值从 −19.5 变为 −16.0。通过交叉验证选定的岭惩罚，使它不至于变成 @fig-zh-sc-ols 中的无约束回归。
+
+## 请智能体来做，以及智能体会在哪里出错：过度拟合处理前时期，以及事后选择供体
+
+请智能体做合成控制，它会返回一幅图：两条线在处理之前重合，在处理之后分开。这两半都可以人为制造出来：前一半靠过度拟合，后一半靠对供体的选择。
+
+### 对短处理前时期的完美拟合
+
+回到效应为 −10 的模拟世界，让这一方法用更少的年份来拟合。@fig-zh-sc-sim 把平均估计值和平均处理前拟合画成所用年数的函数。
+
+```{python}
+#| label: fig-zh-sc-sim
+#| fig-cap: "五百个真实效应为 −10 的模拟面板，分别用处理前最后 2 到 50 年拟合。左：平均估计值。右：平均处理前 RMSPE。处理前时期越短，拟合越好，估计值却越差。拟合远低于数据中的噪声（点线），说明被拟合的正是噪声。"
+#| fig-alt: "两幅共用横轴的图，横轴为处理前年数，从 2 到 50，采用对数刻度。左图：一条蓝色的平均估计值曲线，从 2 到 5 年时约负 13.7 上升到 50 年时的负 10.7，逐渐接近真实值负 10 处的点线。右图：一条橙色的处理前 RMSPE 曲线，从 2 年时的 0.09 上升到 50 年时的 2.8，逐渐接近噪声水平 3 处的点线。"
+#| fig-height: 3.2
+fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.2), sharex=True)
+axes[0].plot(sim.index, sim["synthetic control"], color=BLUE, lw=2.2, marker="o", ms=4)
+axes[0].axhline(TAU, color=INK, lw=0.9, ls=":")
+axes[0].text(2, TAU + 0.15, "真实值", fontsize=8.5, color=INK)
+axes[0].set_ylabel("平均估计值")
+axes[0].set_ylim(-14.5, -9.3)
+axes[1].plot(sim.index, sim["pre-period RMSPE"], color=ORANGE, lw=2.2, marker="o", ms=4)
+axes[1].axhline(NOISE, color=INK, lw=0.9, ls=":")
+axes[1].text(2, NOISE + 0.08, "数据中的噪声", fontsize=8.5, color=INK)
+axes[1].set_ylabel("平均处理前 RMSPE")
+axes[1].set_ylim(0, 3.4)
+for ax in axes:
+    ax.set_xscale("log")
+    ax.set_xticks(grid)
+    ax.set_xticklabels(grid)
+    ax.minorticks_off()
+    ax.set_xlabel("所用的处理前年数")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: sim-table
+sim[["synthetic control", "pre-period RMSPE", "loading of the mixture"]].round(2).T
+```
+
+只有两个处理前年份时，合成控制对它们的拟合误差在 0.09 包以内，而数据的噪声是 3。估计值为 −13.7，偏大三分之一以上；混合的平均载荷为 0.49，即一个典型供体的载荷，与处理单位的 0.85 相去甚远。有 38 个供体而只需匹配两个数字时，能做到匹配的混合有很多，优化器挑中的那一个，只是因为它与两次噪声抽取恰好吻合。它对趋势一无所知。结果的偏差方向与双重差分相同，原因也相同，看上去却好得多。随着年份增加，RMSPE 向噪声水平上升，载荷向 0.85 上升，估计值向 −10 靠拢。
+
+```{python}
+#| label: ojs-overfit
+#| echo: false
+y0_demo, _ = factor_panel(np.random.default_rng(11))
+y_demo = y0_demo.copy()
+y_demo[0, after] += TAU
+of_cases = {}
+for T0 in grid:
+    w, g, fit_years = sc_gap(y_demo, T0)
+    of_cases[str(T0)] = {"synth": np.round(y_demo[0] - g, 2).tolist(), "rmspe": round(rmspe(g[fit_years]), 2),
+                         "est": round(float(g[after].mean()), 1),
+                         "avg": round(float(sim.loc[T0, "synthetic control"]), 1),
+                         "mu": round(float(sim.loc[T0, "loading of the mixture"]), 2)}
+ojs_define(of_d={"s": s_axis.tolist(), "y": np.round(y_demo[0], 2).tolist(),
+                 "y0": np.round(y0_demo[0], 2).tolist(), "cases": of_cases, "grid": grid})
+```
+
+::: {.interactive}
+**动手试试：缩短处理前时期。** 这是一个模拟面板，在组件的每种状态下都是同一个。蓝线是处理单位。虚线是它在没有处理时本来会怎样，这只有模拟才能展示。橙线是用第 0 年之前未加阴影的年份拟合出的合成控制。组件打开时为 19 年，即加州处理前时期的长度。
+
+选择 2 或 3。在拟合窗口之内，橙线现在穿过蓝色的点；而在窗口左侧，即没有给它看过的那些年份里，橙线与蓝线相去甚远。这些更早的年份是对权重的一次免费检验，而这次检验没有通过。第 0 年之后，橙线位于虚线上方，所以估计值偏大。然后选择 50，再比较一下橙线和虚线。
+
+```{ojs}
+//| echo: false
+viewof of_T0 = Inputs.radio(of_d.grid, {value: 19, label: "所用的处理前年数"})
+```
+
+```{ojs}
+//| echo: false
+of_c = of_d.cases[String(of_T0)]
+of_rows = of_d.s.map((s, i) => ({s, y: of_d.y[i], y0: of_d.y0[i], synth: of_c.synth[i]}))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 330,
+  marginLeft: 50,
+  marginRight: 20,
+  x: {domain: [-50, 11], label: "距处理的年数"},
+  y: {domain: [60, 240], label: "结果"},
+  marks: [
+    Plot.rectY([{x1: -50, x2: -of_T0 - 0.5}], {x1: "x1", x2: "x2", y1: 60, y2: 240, fill: MUTED, fillOpacity: 0.13}),
+    Plot.ruleX([-0.5], {stroke: MUTED, strokeDasharray: "3,3"}),
+    Plot.line(of_rows.filter(d => d.s >= -1), {x: "s", y: "y0", stroke: BLUE, strokeDasharray: "5,4", strokeWidth: 1.6}),
+    Plot.line(of_rows, {x: "s", y: "synth", stroke: ORANGE, strokeWidth: 2.2, clip: true}),
+    Plot.line(of_rows, {x: "s", y: "y", stroke: BLUE, strokeWidth: 2.2}),
+    Plot.text([{x: -49, y: 232}], {x: "x", y: "y", text: () => of_T0 < 50 ? "未用于拟合" : "", fill: MUTED, textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>处理前 RMSPE，本面板（噪声：3）</small><b style="color:${ORANGE}">${of_c.rmspe.toFixed(2)}</b></div>
+<div><small>估计值，本面板</small><b>${of_c.est.toFixed(1)}</b></div>
+<div><small>平均估计值，500 个面板</small><b>${of_c.avg.toFixed(1)}</b></div>
+<div><small>真实值</small><b>−10.0</b></div>
+<div><small>混合的载荷（处理单位：0.85）</small><b>${of_c.mu.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+真实数据的表现与此相同。我们只用加州最初几年的数据拟合合成加州，再看这组权重在处理前时期其余年份（那时还没有法律）的表现。
+
+```{python}
+#| label: short-window
+rows = {}
+for k in [3, 5, 10, 15]:
+    window = years < 1970 + k
+    w = pd.Series(sc_weights(Y.loc[window, "California"].to_numpy(), Y.loc[window, donors].to_numpy()), index=donors)
+    g = Y["California"] - Y[donors] @ w
+    rows[f"1970 至 {1969 + k}"] = {"拟合年份的 RMSPE": rmspe(g[window]),
+                                   "1970-1988 其余年份的 RMSPE": rmspe(g[pre & ~window]),
+                                   "1989 至 2000 年平均差距": g[post].mean()}
+pd.DataFrame(rows).T.round(2)
+```
+
+用五年拟合时，合成控制精确到小数点后两位，然后在接下来的十四年里（尚无任何法律）每年偏离 11 包。它给出的法律“效应”是 −29 包，其中大部分是同样的偏离在延续。五年拟合的输出中没有任何东西对此发出警告。只有留出的年份才会。
+
+所以，拟合也可能好过头。把处理前 RMSPE 与序列中逐年的噪声相比较：远低于噪声的拟合，是靠太少的时期或太多的自由选择换来的。再留出处理前时期的最后一段，像 @fig-zh-sc-backdate 那样，报告那里的差距。
+
+### 看过答案之后才选定的供体
+
+供体池由分析者选择，预测变量清单也是如此。一个被要求“检查结果对供体池是否稳健”的智能体会尝试好几种供体池；一个被要求“清理供体池”的智能体会剔除一些州。无论哪种情况，都是先看到了估计值，再确定供体池。为了看清这留下了多大的余地，我们有意地去搜索：每一步都剔除那个能把估计值朝选定方向推得最远的供体。@fig-zh-sc-donors 展示了两条路径。
+
+```{python}
+#| label: donor-search
+def synth_fit(pool):
+    w = pd.Series(sc_weights(y1_pre, Y.loc[pre, pool].to_numpy()), index=pool)
+    g = Y["California"] - Y[pool] @ w
+    return w, g[post].mean(), rmspe(g[pre])
+
+def search(direction, steps=10):
+    """每次剔除一个供体，选的是剔除后能把估计值朝某一方向推得最远的那个。"""
+    pool, path = list(donors), []
+    for _ in range(steps):
+        w, _, _ = synth_fit(pool)
+        trials = {d: synth_fit([p for p in pool if p != d]) for d in w[w > 1e-6].index}
+        drop = max(trials, key=lambda d: direction * trials[d][1])
+        pool.remove(drop)
+        path.append({"dropped": drop, "estimate": trials[drop][1], "pre-period RMSPE": trials[drop][2]})
+    return pd.DataFrame(path, index=range(1, steps + 1))
+
+smaller, larger = search(+1), search(-1)
+rng = np.random.default_rng(6)
+at_random = np.array([synth_fit(list(rng.choice(donors, size=len(donors) - 6, replace=False)))[1]
+                      for _ in range(500)])
+print(pd.concat({"趋向零": smaller, "远离零": larger}, axis=1).round(2).to_string())
+print(f"\n随机剔除六个供体，重复 500 次：估计值的第 5 至第 95 百分位数为 "
+      f"{np.percentile(at_random, 5):.1f} 至 {np.percentile(at_random, 95):.1f}")
+```
+
+```{python}
+#| label: fig-zh-sc-donors
+#| fig-cap: "逐个剔除供体时的估计值，每次剔除的供体都是为了把估计值推向零（橙色）或推离零（蓝色）而选的。灰色带是随机剔除六个供体时十次中有九次落入的范围。线上的数字是处理前 RMSPE，它会上升，但在好几步之内都小到足以被当作良好的拟合。"
+#| fig-alt: "一幅折线图，横轴为剔除的供体数，从 0 到 10，纵轴为估计效应，从负 34 到负 14。两条线都从负 19.5 出发。橙线缓慢上升，剔除八个后约为负 17，然后回落。蓝线在剔除三个后降到约负 21，第四个时跳到负 26，第十个时达到约负 32。一条窄灰带位于负 20 附近。线旁的小数字给出 1.8 到 4.2 的 RMSPE 值。"
+#| fig-height: 3.4
+fig, ax = plt.subplots(figsize=(7.2, 3.4))
+ax.axhspan(np.percentile(at_random, 5), np.percentile(at_random, 95), color="#e3e5e9", zorder=0)
+for path, colour, va, dy in [(smaller, ORANGE, "bottom", 0.5), (larger, BLUE, "top", -0.6)]:
+    steps = np.r_[0, path.index]
+    ax.plot(steps, np.r_[gap[post].mean(), path.estimate], color=colour, lw=2.2, marker="o", ms=4)
+    for k in [2, 4, 6, 8]:
+        ax.text(k, path.estimate[k] + dy, f"{path['pre-period RMSPE'][k]:.1f}", color=colour, fontsize=8,
+                ha="center", va=va)
+ax.text(10.25, smaller.estimate[10], "为缩小效应\n而选", color=ORANGE, fontsize=8.5, va="center")
+ax.text(10.25, larger.estimate[10], "为放大效应\n而选", color=BLUE, fontsize=8.5, va="center")
+ax.text(5, np.percentile(at_random, 5) + 0.35, "随机剔除六个", color=MUTED, fontsize=8.5, ha="center")
+ax.set_xlim(-0.3, 12.6)
+ax.set_ylim(-35, -13.5)
+ax.set_xticks(range(0, 11))
+ax.set_xlabel("剔除的供体数")
+ax.set_ylabel("1989 至 2000 年平均差距")
+fig.tight_layout()
+plt.show()
+```
+
+从 −19.5 出发（上文的 `sp.synth_loo` 每次剔除一个供体，并报告了每个结果）。剔除四个精心挑选的供体，即康涅狄格、科罗拉多、新罕布什尔和内华达，得到 −26.1，处理前 RMSPE 为 3.25，画在图上仍然像是良好的拟合。剔除六个则得到 −28.8。在另一个方向上，这一方法有所抵抗：搜索最多只能在剔除八个之后达到 −16.9。随机剔除六个供体，估计值只变动一两包。一次有动机的、或者仅仅是出于整洁癖好的搜索，却能让它变动九包，而且每一步都可以给出理由（“内华达的销量被游客抬高了”）。这些理由甚至可能是好的理由。它们之所以不可靠，在于它们是在估计值已经出现在屏幕上之后才找到的，这正是[第 31 章](../chapters/31-forking-paths.qmd)的主题。
+
+### 应该提出什么要求
+
+最常见的错误有：
+
+- **把拟合当作证据。** 处理前拟合得好是必要的，但它本身证明不了多少。处理前年份少或预测变量多时，好的拟合是必然的。
+- **没有留出年份。** 每个处理前年份都进入了拟合，所以没有任何东西检验它。
+- **在得到第一个估计值之后修改了供体池**，或者通过多次尝试来选定预测变量及其年份。
+- **供体也受到了处理**，或者处理溢出到了它们身上。智能体很少询问供体州发生过什么。
+- **p 值低于其下限。** 只有 16 个供体时，任何安慰剂 p 值都不可能低于 1/17，但根据安慰剂分布的正态近似报告“p < 0.05”的情形却很常见。
+- **用错了文件。** `sp.california_prop99()` 以及巴斯克和德国的面板都是模拟数据。照抄文档示例的智能体会把一次模拟当作一次复现来报告。
+
+```text
+用合成控制估计第 99 号提案对 cigsale 的效应。
+使用 sp.load_dataset("california_prop99")，并先打印它的 attrs。
+
+在拟合之前，写下并给我看：供体池，以及每个被排除的州为什么被排除；
+你是匹配全部处理前结果还是匹配预测变量，如果是预测变量，是哪些；
+哪些年份留出、不用于拟合。在看到任何处理后差距之后，不要改动其中任何一项。
+
+然后报告：权重；处理前 RMSPE，并与 cigsale 逐年变化的标准差并列；
+留出年份中的差距；全部 39 个州的空间安慰剂比值，以及基于排序的 p 值
+及其可能的最小值；对每个供体运行 sp.synth_loo 的结果。
+报告 sp.sdid 作为第二个估计值。如果你认为应当剔除某个供体，
+请说明，并给出剔除与不剔除两种情况下的估计值。
+```
+
+## 与实验基准比较：作为随机化检验的空间安慰剂
+
+### 三十九项可能的实验
+
+加州只有一个，谈不上什么抽样分布，所以前面各章的标准误在这里无所依凭。目标试验提供了另一样东西。在那项试验中，法律通过抽签落到 39 个州中的一个。假设这项法律对任何州、在任何年份都没有作用，即[第 5 章](05-randomized-experiments.qmd)中费希尔的尖锐原假设。那么，无论法律落在哪里，每个州的销量路径都是它本来的样子，我们就可以计算出，对 39 种可能的抽签结果中的每一种，我们的程序会报告什么。如果加州的结果在其中并不突出，就没有证据表明存在效应。在那一章中，我们保留结果，把标签在十二个村民之间重新分配，共有 495 种方式。这里有 39 种方式，对每一种所施加的程序都是一次完整的合成控制。这就是**空间安慰剂**（placebo-in-space）。
+
+```{python}
+#| label: placebo
+placebo = {}
+for s in Y.columns:
+    pool = Y.columns.drop(s)                               # 其他所有州，包括加州
+    w = sc_weights(Y.loc[pre, s].to_numpy(), Y.loc[pre, pool].to_numpy())
+    placebo[s] = Y[s] - Y[pool].to_numpy() @ w
+placebo = pd.DataFrame(placebo)
+
+ranks = pd.DataFrame({"pre RMSPE": placebo[pre].apply(rmspe), "post RMSPE": placebo[post].apply(rmspe),
+                      "average gap": placebo[post].mean()})
+ranks["ratio"] = ranks["post RMSPE"] / ranks["pre RMSPE"]
+ranks = ranks.sort_values("ratio", ascending=False)
+print(ranks.head(5).round(2).to_string())
+print("...")
+print(ranks.tail(3).round(2).to_string())
+```
+
+```{python}
+#| label: fig-zh-sc-placebo
+#| fig-cap: "全部 39 个州中，每个州与其自身合成控制之间的差距。加州为蓝色。1989 年之后，它的差距位于最负的那一批之中。两个没有通过任何法律的州，肯塔基州（Kentucky）和罗得岛州（Rhode Island），显示出至少同样大的处理后差距，而它们在 1989 年之前的拟合都不如加州好。"
+#| fig-alt: "1970 至 2000 年差距的折线图，有 38 条细灰线和一条蓝线。1989 年之前，大多数灰线保持在零上下 10 包以内，其中一条，即新罕布什尔州，在 20 世纪 70 年代初远远高出负 60 到正 60 的绘图范围。代表加州的蓝线在 1988 年之前保持在零上下 6 包以内，之后稳步下降到 2000 年的约负 27，接近灰线的下缘。"
+#| fig-height: 3.6
+fig, ax = plt.subplots(figsize=(7.2, 3.6))
+ax.plot(years, placebo.drop(columns="California"), color="#b9bcc2", lw=0.7)
+ax.plot(years, placebo["California"], color=BLUE, lw=2.4)
+ax.axhline(0, color=INK, lw=0.8)
+ax.axvline(1988.5, color=INK, lw=0.9, ls=":")
+ax.text(2000.3, placebo["California"].iloc[-1], "加州", color=BLUE, fontsize=8.5, va="center")
+ax.text(1971, 47, "38 个没有通过此类法律的州", color=MUTED, fontsize=8.5)
+ax.set_xlim(1970, 2004.5)
+ax.set_ylim(-60, 60)
+ax.set_xticks(range(1970, 2001, 5))
+ax.set_ylabel("州减去其合成控制（包）")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-sc-placebo 说明了为什么原始差距是一个糟糕的检验统计量。有些州没有好的合成控制：新罕布什尔州有邻州居民前来购买，它的销量远高于其他州的任何混合，它在 1989 年之前的差距为 15 到 107 包，比它之后显示出的任何差距都大。1989 年之后的大差距，只有相对于之前的小差距才有意义。Abadie、Diamond 和 Hainmueller 的统计量是两者之比：
+
+$$
+r_j = \frac{\text{RMSPE}_j^{\text{post}}}{\text{RMSPE}_j^{\text{pre}}} ,
+\qquad
+p = \frac{\#\{\, j : r_j \ge r_1 \,\}}{J + 1} .
+$$
+
+用文字表述：对每个州，看它的典型偏离在 1989 年之后变大了多少倍；而 p 值是全部 39 个州（包括加州）中比值不小于加州的州所占的比例。@fig-zh-sc-ratio 把这 39 个比值排在一条直线上。
+
+```{python}
+#| label: fig-zh-sc-ratio
+#| fig-cap: "39 个州中每个州的处理后 RMSPE 与处理前 RMSPE 之比，其中每个州都轮流被当作通过了这项法律。加州的比值排第三。密苏里州和弗吉尼亚州排名更靠前，是因为它们在 1989 年之前的拟合比加州更紧密；它们之后的偏离比加州的小。"
+#| fig-alt: "一条水平的点带，39 个点分布在从 0 到 26 的坐标轴上。大多数灰点集中在 1 到 8 之间。有标注的点：Missouri 在 23.9，Virginia 在 19.8，蓝色的 California 在 12.4，Nebraska 在 10.1。"
+#| fig-height: 2.2
+p_hand = (ranks.ratio >= ranks.ratio["California"]).mean()
+fig, ax = plt.subplots(figsize=(7.2, 2.2))
+others = ranks.drop(index="California")
+ax.scatter(others.ratio, np.zeros(len(others)), color="#9a9ea6", s=36, alpha=0.75, zorder=2)
+ax.scatter(ranks.ratio["California"], 0, color=BLUE, s=70, zorder=3)
+for name in ranks.index[:4]:
+    ax.text(ranks.ratio[name], 0.28, name, ha="center", fontsize=8.5, color=BLUE if name == "California" else MUTED)
+ax.set_ylim(-0.5, 0.7)
+ax.set_xlim(0, 26)
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("处理后 RMSPE 除以处理前 RMSPE")
+fig.tight_layout()
+plt.show()
+print(f"加州：比值 {ranks.ratio['California']:.2f}，在 {len(ranks)} 个州中排第 "
+      f"{int((ranks.ratio >= ranks.ratio['California']).sum())}，p = {p_hand:.4f}；可能的最小 p = 1/{len(ranks)} = {1 / len(ranks):.4f}")
+```
+
+加州的典型偏离扩大到原来的 12.4 倍。有两个没有通过任何法律的州比值更大，所以 p 值为 3/39，即 0.077。看看是哪两个州。密苏里州（Missouri）的处理后 RMSPE 为 10.5 包，只有加州 20.6 包的一半。它排第一，是因为它的处理前 RMSPE 为 0.44：分母很小。比值统计量奖励处理前的紧密拟合，而我们刚刚看到，紧密的拟合可能只是权重的偶然产物。
+
+这个 p 值能取到的最小值是 $1/(J+1)$，这里是 $1/39 = 0.026$，在处理单位的比值是所有单位中最大时取到。无论效应多大，都不可能比这更小，因为随机化检验返回的 p 值不可能小于实际发生的那次分配的概率。在巴斯克和德国研究中只有 16 个供体，下限为 $1/17 = 0.059$，任何结果都不可能“在 5% 的水平上显著”。这是关于研究设计的事实，是只有一个处理单位、可比较单位又很少所付出的代价。
+
+### 在 StatsPAI 和 Stata 中
+
+`sp.synth` 默认运行这个循环，并保存结果表。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-placebo
+table = sc.model_info["placebo_table"]
+print(f"只用结果：    p = {sc.pvalue:.4f}；与手工比值的最大差异 "
+      f"{np.abs(np.sqrt(table.ratio) - ranks.ratio.reindex(table.index)).max():.1e}")
+
+table_x = sc_x.model_info["placebo_table"].assign(ratio=lambda d: np.sqrt(d.ratio),
+                                                  pre_rmspe=lambda d: np.sqrt(d.pre_mspe),
+                                                  post_rmspe=lambda d: np.sqrt(d.post_mspe))
+print(f"七个预测变量：p = {sc_x.pvalue:.4f}")
+print(table_x.sort_values("ratio", ascending=False)[["pre_rmspe", "post_rmspe", "ratio"]].head(5).round(3).to_string())
+print(f"\nsummary() 打印的内容：标准误 {sc.se:.2f}，区间 {sc.ci[0]:.1f} 至 {sc.ci[1]:.1f}（{sc.model_info['ci_method']}）")
+```
+
+## Stata
+
+`synth_runner`（Galiani 和 Quistorff）把 `synth` 包装在安慰剂循环中。`gen_vars` 把每个州的 RMSPE 加入数据。
+
+```stata
+use prop99, clear
+encode state, generate(sid)
+tsset sid year
+quietly synth_runner cigsale beer(1984(1)1988) lnincome retprice age15to24 ///
+    cigsale(1988) cigsale(1980) cigsale(1975), ///
+    trunit(3) trperiod(1989) xperiod(1980(1)1988) gen_vars
+display "placebos: " e(n_pl)
+display "share with a post/pre RMSPE ratio at least California's: " %6.4f e(pval_joint_post_std)
+display "share with a post-period RMSPE at least California's:    " %6.4f e(pval_joint_post)
+keep if year == 1989
+generate ratio = post_rmspe / pre_rmspe
+gsort -ratio
+list state pre_rmspe post_rmspe ratio in 1/5, noobs
+```
+
+```text
+placebos: 38
+share with a post/pre RMSPE ratio at least California's: 0.0000
+share with a post-period RMSPE at least California's:    0.1053
+
+  +------------------------------------------------+
+  |         state   pre_rm~e   post_r~e      ratio |
+  |------------------------------------------------|
+  |    California    2.03785    19.6393   9.637264 |
+  |       Georgia   1.388123   11.54706   8.318475 |
+  |       Indiana   6.370059   37.31128   5.857289 |
+  | West Virginia   3.211402   17.75547   5.528884 |
+  |     Tennessee   2.657546   13.27261   4.994312 |
+  +------------------------------------------------+
+```
+
+:::
+
+在匹配全部处理前结果时，`sp.synth` 返回的比值与我们手工算出的相同，p 值也同为 3/39。在使用七个预测变量时，加州的比值在 39 个州中最大，p 值为 1/39，即其下限。数据是同一份。变化的是设定，而 0.077 对 0.026 就是这一选择的分量。这一选择必须在看到安慰剂表之前做出。
+
+Stata 列出的是同样的五个州，顺序相同，处理前 RMSPE 在两位小数上一致。它的处理后 RMSPE 比 StatsPAI 的大约 4%，加州为 19.64 对 18.81，因为 `synth_runner` 调用的辅助程序把差距平方和除以处理后年数减一，即 11，而我们除以 12。每个比值都乘以几乎相同的因子，这些州之间的排名没有任何变化。
+
+两者的 p 值在约定上不同。`synth_runner` 报告的是 38 个安慰剂中比值不小于加州的比例，即 0/38。随机化检验则把加州算作 39 种可能抽签结果中的一种，给出 1/39。一个只有 39 种可能分配的检验不可能得出为零的 p 值，所以对 `synth_runner` 打印的任何结果，都要在分子和分母上各加一。它的第二行以原始的处理后 RMSPE 作为统计量，得到 4/38，这提醒我们，排名在多大程度上取决于是否除以处理前拟合。
+
+StatsPAI 标签页的最后一行，是 `summary()` 在估计值旁边打印的内容。标准误 10.8 是 38 个安慰剂差距的标准差。区间 −58.6 至 19.6，是秩检验在 5% 水平上不会拒绝的常数效应的集合。两者都不是前面各章意义上的抽样标准误或置信区间，而这个区间包含零，与 3/39 大于 0.05 是同一个原因。
+
+```{python}
+#| label: ojs-placebo
+#| echo: false
+order = ["California"] + sorted(donors)
+ojs_define(pl_d={"year": years.tolist(), "state": order,
+                 "gap": [placebo[s].round(1).tolist() for s in order],
+                 "pre": [round(float(ranks.loc[s, "pre RMSPE"]), 2) for s in order],
+                 "post": [round(float(ranks.loc[s, "post RMSPE"]), 2) for s in order],
+                 "ratio": [round(float(ranks.loc[s, "ratio"]), 2) for s in order]})
+```
+
+::: {.interactive}
+**动手试试：把法律依次交给每个州。** 第 1 步是加州。之后的每一步都假装按字母顺序的下一个州在 1989 年通过了这项法律，用其他 38 个州构造它的合成控制，并把它的差距以橙色加到上图中。之前的州保留为灰色。下图收集各州的比值，加州的比值用蓝线标出。组件打开时已经走过了十二个州。
+
+一直运行到最后。注意新罕布什尔州（New Hampshire），它的差距一开始就高于 100 包，超出了绘图范围的上方；再注意犹他州（Utah），它的线在整个处理前时期都位于零下方约 25 包处。它们的比值是最小的两个：一个从来无法被匹配的州，不可能看起来受到了影响。注意密苏里州（Missouri），它的线在 1989 年之前紧贴零，比值却落在很靠右的地方。读数中的 p 值，是迄今为止落在蓝线上或蓝线右侧的州所占的比例，到第 39 步时，它就是上面算出的 3/39。
+
+```{ojs}
+//| echo: false
+viewof pl_k = scrubber(d3.range(1, 40), {label: "州数", delay: 450, initial: 11, format: d => `${d} / 39`, play: "▶ 播放", pause: "❚❚ 暂停"})
+```
+
+```{ojs}
+//| echo: false
+pl_lines = d3.range(pl_k).flatMap(i => pl_d.year.map((year, t) => ({i, year, gap: pl_d.gap[i][t]})))
+pl_dots = d3.range(pl_k).map(i => ({i, state: pl_d.state[i], ratio: pl_d.ratio[i]}))
+pl_cur = pl_k - 1
+pl_count = pl_dots.filter(d => d.ratio >= pl_d.ratio[0]).length
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  marginRight: 20,
+  x: {domain: [1970, 2000], tickFormat: "d", label: null},
+  y: {domain: [-60, 60], label: "州减去其合成控制（包）"},
+  marks: [
+    Plot.ruleY([0]),
+    Plot.ruleX([1988.5], {stroke: MUTED, strokeDasharray: "3,3"}),
+    Plot.line(pl_lines.filter(d => d.i > 0 && d.i < pl_cur), {x: "year", y: "gap", z: "i", stroke: MUTED, strokeOpacity: 0.45, strokeWidth: 1, clip: true}),
+    Plot.line(pl_lines.filter(d => d.i === 0), {x: "year", y: "gap", stroke: BLUE, strokeWidth: 2.6}),
+    pl_cur > 0 ? Plot.line(pl_lines.filter(d => d.i === pl_cur), {x: "year", y: "gap", stroke: ORANGE, strokeWidth: 2.6, clip: true}) : null
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 90,
+  marginLeft: 50,
+  marginRight: 20,
+  x: {domain: [0, 26], label: "处理后 RMSPE 除以处理前 RMSPE"},
+  y: {axis: null, domain: [-1, 1]},
+  marks: [
+    Plot.ruleX([pl_d.ratio[0]], {stroke: BLUE, strokeWidth: 2}),
+    Plot.dot(pl_dots.filter(d => d.i > 0 && d.i < pl_cur), {x: "ratio", y: 0, r: 4, fill: MUTED, fillOpacity: 0.6}),
+    pl_cur > 0 ? Plot.dot([pl_dots[pl_cur]], {x: "ratio", y: 0, r: 6, fill: ORANGE, stroke: "white"}) : null
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>当作通过了法律的州</small><b style="color:${pl_cur > 0 ? ORANGE : BLUE}">${pl_d.state[pl_cur]}</b></div>
+<div><small>1989 年之前 / 之后的 RMSPE</small><b>${pl_d.pre[pl_cur].toFixed(2)} / ${pl_d.post[pl_cur].toFixed(2)}</b></div>
+<div><small>比值（加州：${pl_d.ratio[0].toFixed(2)}）</small><b>${pl_d.ratio[pl_cur].toFixed(2)}</b></div>
+<div><small>迄今不低于加州的州</small><b>${pl_count} / ${pl_k}</b></div>
+<div><small>迄今的 p 值</small><b>${(pl_count / pl_k).toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+### 这一基准不能担保什么
+
+在目标试验中，安慰剂 p 值是精确的：法律是随机发下去的，在尖锐原假设下，每个州拥有最大比值的可能性都相同。但加州的法律并不是随机发给它的。模拟世界让我们看到这要付出什么代价。我们把效应设为零，在三种情形下各用 1,000 个面板运行完整的安慰剂检验：处理单位是一次普通的抽取；处理单位的载荷为 0.85，位于供体的范围之内；处理单位的载荷为 1.1，下降速度比任何供体都快。
+
+```{python}
+#| label: size
+def placebo_p(y, T0=19):
+    """单位 0 在所有单位中基于排序的 p 值，每个单位都用处理前的最后 T0 年拟合。"""
+    ratio = []
+    for u in range(len(y)):
+        _, g, fit_years = sc_gap(y, T0, unit=u)
+        ratio.append(rmspe(g[after]) / rmspe(g[fit_years]))
+    return np.mean(np.array(ratio) >= ratio[0])
+
+situations = {"处理单位随机抽取": None,
+              "载荷 0.85，在供体范围之内": (110.0, 0.85),
+              "载荷 1.1，在供体范围之外": (110.0, 1.1)}
+size = {}
+for name, treated in situations.items():
+    rng = np.random.default_rng(39)
+    p = np.array([placebo_p(factor_panel(rng, treated=treated)[0]) for _ in range(1000)])
+    size[name] = {"p <= 2/39 的比例": np.mean(p <= 2 / 39 + 1e-9), "p <= 4/39 的比例": np.mean(p <= 4 / 39 + 1e-9)}
+print(f"所有面板中都没有效应；名义比率为 {2 / 39:.3f} 和 {4 / 39:.3f}")
+pd.DataFrame(size).T.round(3)
+```
+
+当处理单位是一次普通的抽取时，这一检验做到了随机化检验必须做到的事：在没有效应时，它在 4.4% 的面板中给出 $p \le 2/39$，在 10.3% 的面板中给出 $p \le 4/39$，而名义比率为 5.1% 和 10.3%。当处理单位是销量比大多数单位下降得都快的那个时，同一检验在 7.1% 和 13.9% 的面板中拒绝原假设；而当它位于供体范围之外时，这两个比例为 8.9% 和 20.7%。在这些面板中，没有任何东西受到任何影响。位于供体池边缘的单位，恰恰在要紧之处，也就是趋势上，拟合得最差；它的合成控制在处理日期之后以它原本就在分化的速度偏离它。比值统计量把这种偏离当成了效应。
+
+所以，安慰剂 p 值回答的是一个条件性的问题。如果处理单位与供体是可交换的，那么像加州这样的结果会在 39 次中偶然出现 3 次。加州与犹他州和密苏里州是否可交换，是整章的假设，而前移日期的检查是我们关于这一点所掌握的证据。
+
+### 如果可以选择由哪个州接受处理
+
+StatsPAI 中有一个函数从试验者的角度看待这个问题。在任何法律出台之前，如果预算只够让一个州接受处理，应当选哪个州？`sp.synth_experimental_design` 按照其他州在处理前时期重现候选州的好坏来给候选州排序。这是一种启发式方法，它自己的摘要也把它与 Abadie 和 Zhao 基于优化的设计区分开来。
+
+```{python}
+#| label: design
+design = sp.synth_experimental_design(prop[prop.year < 1989], unit="state", time="year",
+                                      outcome="cigsale", k=1, random_state=0)
+ranking = design.ranking.reset_index(drop=True)
+print(design.summary().splitlines()[0])
+print(ranking[["unit", "pre_rmse", "effective_donors"]].head(4).round(2).to_string())
+where = ranking.index[ranking.unit == "California"][0]
+print(f"...\n加州在 {len(ranking)} 个州中排第 {where + 1}，pre_rmse 为 {ranking.pre_rmse[where]:.2f}")
+```
+
+这个排名就是从另一端读安慰剂表中的处理前 RMSPE 一列。密苏里州是其他州重现得最好的州，加州在 39 个州中排第十三。试验者可以从这份名单的前列中抽签决定处理州，这样既保留了使安慰剂检验精确的随机分配，又通过设计获得了良好的拟合。
+
+安慰剂表也显示了这种启发式方法的局限。密苏里州在 1989 年之前拟合得最紧密，而在根本没有任何法律的情况下，它在 1989 年之后的典型偏离为 10.5 包。容易拟合并不等于容易预测，而对实验来说，只有后者才重要。
+
+## 检查清单
+
+在报告一个合成控制之前：
+
+- [ ] 数据是真实的面板，而不是模拟复制品，并且已经打印了 `attrs`。
+- [ ] 供体池是在看到任何处理后差距之前确定的，每一项排除都有理由。自身受到处理的供体，或者受到处理单位溢出效应影响的供体，都已排除。
+- [ ] 报告说明了匹配的是什么（全部处理前结果，或者哪些预测变量、在哪些年份上），以及预测变量的权重是如何选择的。
+- [ ] 按名称列出了权重。如果权重为负，或者分散在供体池的大部分单位上，那么这一方法就不是经典的合成控制，应当如实称呼。
+- [ ] 处理前 RMSPE 与序列中的噪声并列报告。拟合很差，意味着不存在合成控制。拟合远低于噪声，或者完美拟合，意味着过度拟合。
+- [ ] 留出了一些处理前年份不用于拟合，或者把处理日期前移了，并报告了这些年份中的差距。
+- [ ] 每个供体都已依次被剔除，并给出了估计值的范围。
+- [ ] 推断采用以 RMSPE 比值为统计量的空间安慰剂。说明了排名、单位数和可能的最小 p 值。没有在低于 $1/(J+1)$ 的水平上称任何结果显著。
+- [ ] 把安慰剂 p 值描述为：假如处理单位是抽签选出的，随机化检验会给出的值，而事实上它并不是抽签选出的。
+- [ ] 在第一个估计量旁边，报告了依赖于不同假设的第二个估计量，即 SDID 或增广合成控制。
+
+| 要素 | 在单一单位试验中 | 在合成控制中 |
+|---|---|---|
+| 谁接受处理 | 抽签决定 | 自己选择；可能位于供体池的边缘 |
+| 反事实路径 | 由其他单位预测；按设计，各单位的误差相似 | 拟合处理前时期的混合；只有当匹配结果也匹配了驱动结果的因素时才正确 |
+| p 值 | 精确：在可能的抽签结果中的排名，至少为 $1/(J+1)$ | 同样的算术，但背后没有抽签 |
+| 分析者的自由 | 由方案固定 | 供体池、预测变量、年份：每一项都必须事先确定 |
+
+本章是“自然实验”这一部分的最后一章。在这一部分中，处理只到来一次，并且一直持续。下一部分讨论那些随着事态发展而被启动、停止和调整的处理，对这类处理来说，拿什么作比较本身就是首要的问题。

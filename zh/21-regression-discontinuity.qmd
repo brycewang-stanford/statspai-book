@@ -1,0 +1,1282 @@
+---
+lang: zh
+zh-source: "37e829f"
+---
+
+# 第 21 章　断点回归 {#sec-zh-regression-discontinuity .unnumbered}
+
+[English](../chapters/21-regression-discontinuity.qmd) | **简体中文**
+
+有些处理是按照一条带门槛的规则发放的。考试得分至少 70 分的申请者获得奖学金。血压超过 140 时医生开药。在两党得票中拿到过半数的候选人赢得议席。这里没有人做过随机分配，远在门槛之上的人与远在门槛之下的人，在每一个要紧的方面都不相同。但规则本身是确切知道的，而关于处理是如何分配的，第四部分的任何一章都说不出这么多。
+
+**断点回归**（regression discontinuity，RD）设计利用的正是这条规则。它比较刚好位于门槛之上的单位与刚好位于门槛之下的单位，理由是：以几百票之差获胜的候选人和以几百票之差落败的候选人，除了选举结果之外，在其他一切方面都相似。这一设计可以追溯到 @thistlethwaite1960regression，而 @lee2008randomized 借助势均力敌的选举，给这一论证赋予了现代形式。
+
+本章说明为什么门槛处的比较就像一项小型实验，先把估计量手工构造为两条直线之间的差距，然后使用 `sp.rdrobust` 和 Stata 的 `rdrobust`。本章用同样多的篇幅讨论这一设计如何失效：一是单位能够选择自己落在门槛的哪一侧，二是分析者能够反复挑选带宽和多项式，直到差距看起来合意为止。
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+from scipy import stats
+
+BLUE, ORANGE, INK, MUTED, GREEN = "#257de0", "#f47230", "#1c2333", "#666666", "#2a9d6f"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+```
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 问题：在任者身份有助于赢得下一次选举吗？
+
+一个政党在占有某个议席之后，通常能保住它。这可能是因为占有议席本身有帮助：在任者有办公室、有幕僚、有政绩记录，名字也为选民所熟知。也可能是因为该党当初赢得这个议席的原因并没有消失。一个六年前选出民主党人的州，是一个民主党选民众多的州；无论下一次由谁占有这个议席，那里的民主党选民仍然众多。
+
+数据是美国参议院的选举。
+
+```{python}
+#| label: senate
+senate = sp.load_dataset("lee_2008_senate")
+print("是否为模拟数据：", senate.attrs["simulated"])
+print(senate.attrs["source_origin"])
+print(f"共 {len(senate):,} 次选举，其中 {int(senate.y.isna().sum())} 次没有结果")
+
+sen = senate.dropna().reset_index(drop=True)
+sen["won"] = (sen.x >= 0).astype(int)
+sen.groupby("won").agg(elections=("y", "size"), mean_margin=("x", "mean"),
+                       mean_vote_next=("y", "mean")).round(2)
+```
+
+这份文件是真实数据，而不是 StatsPAI 为一些著名研究附带的模拟复制品。尽管名字如此，它并不是 Lee 的众议院选举样本，而是随 `rdrobust` 软件包一起发布的参议院数据摘录 `rdrobust_RDsenate`，来自 @cattaneo2015randomization，共有两列。该软件包的文档对这两列的描述如下。**驱动变量**（running variable）`x` 是民主党候选人在一次参议院选举中的胜选差距，以百分点计：民主党人获胜时为正，落败时为负。结果 `y` 是六年后同一议席下一次选举中民主党的得票率。处理是获胜，即 `x >= 0`。我们删去 93 次没有记录结果的选举，使用剩下的 1,297 次。
+
+在民主党人获胜的地方，该党下一次的得票率平均为 62.6%；在民主党人落败的地方，平均为 40.9%。两者相差 21.7 个百分点，而这并不是占有议席的效应。表中第二列说明了原因：获胜者平均以 30 个百分点的优势获胜，落败者平均以 18 个百分点之差落败。这是两类不同的州。
+
+```{python}
+#| label: fig-zh-rd-senate
+#| fig-cap: "参议院选举：民主党的胜选差距，以及同一议席下一次选举中民主党的得票率。每个点是一次选举。零右侧的点是民主党人赢得的议席。"
+#| fig-alt: "一幅含 1,297 个点的散点图。横轴是民主党的胜选差距，从负 100 到 100；纵轴是下一次选举中民主党的得票率，从 0 到 100。点云从左下向右上升高。零处竖线左侧的点为橙色，右侧的点为蓝色。两条水平线标出两组的均值，左侧约为 41，右侧约为 63。"
+fig, ax = plt.subplots(figsize=(7, 3.4))
+for won, colour in [(0, ORANGE), (1, BLUE)]:
+    g = sen[sen.won == won]
+    ax.scatter(g.x, g.y, s=7, color=colour, alpha=0.35, linewidths=0)
+    ax.hlines(g.y.mean(), g.x.min(), g.x.max(), color=colour, lw=1.6)
+ax.axvline(0, color=INK, lw=0.9)
+ax.text(-98, 97, "民主党人落败", color=ORANGE, fontsize=9, va="top")
+ax.text(98, 4, "民主党人获胜", color=BLUE, fontsize=9, ha="right")
+ax.set_xlabel("民主党的胜选差距（百分点）")
+ax.set_ylabel("下一次选举中\n民主党的得票率")
+ax.set_ylim(0, 100)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-rd-senate 画出了每一次选举。两条水平线是表中的两个均值。点云在零的两侧都向上倾斜：这一次民主党的胜选差距越大，下一次民主党的得票率就越高。这一斜率就是混杂。即使占有议席毫无作用，它也会存在。本章要问的是：在这一斜率之外，点云在越过零的时候是否向上跳了一级。
+
+## 目标试验：在断点处的单位中随机分配处理
+
+按照[第 10 章](10-target-trial.qmd)的做法，我们在估计任何东西之前先写下这项实验。没有人能够随机决定谁赢得压倒性胜利。能够设想的是这样一项实验：取出所有以完全平局结束的选举，每一次都用抛硬币来决定胜负。
+
+| 组成部分 | 目标试验 | 用参议院数据仿效 | 差距 |
+|---|---|---|---|
+| 入选条件 | 以平局结束、差距为零的参议院选举 | 差距接近零的选举 | 没有一次选举恰好为零；“接近”需要人为选定 |
+| 策略 | 民主党人就任；民主党人不就任 | 相同 | |
+| 分配 | 抛硬币 | 计票结果 | 只有在没有人能精确控制差距时，才与抛硬币一样好 |
+| 随访 | 从选举日到该议席的下一次选举 | 相同 | 93 次选举没有结果 |
+| 结果 | 那次选举中民主党的得票率 | 相同 | |
+| 对比 | 在平局选举中，就任的平均效应 | 相同，取差距趋于零时的极限 | 对安全议席无从置喙 |
+| 分析 | 均值之差 | 两条拟合直线在零点处的差距 | 需要选定带宽 |
+
+有两行撑起了整章。“分配”一行是识别假设，下一节会把它写出来。“对比”一行是任何分析都消除不了的局限。用符号表示：记 $X$ 为驱动变量，$c$ 为**断点**（cutoff），当 $X \ge c$ 时处理 $D = 1$，则估计目标为
+
+$$
+\tau = E\big[\,Y(1) - Y(0) \mid X = c\,\big] .
+$$
+
+用文字说：在驱动变量恰好位于断点处的单位中，处理的平均效应。像这里一样，当断点及以上的每个单位都接受处理、断点以下的单位都不接受时，这一设计是**精确**（sharp）断点回归。
+
+### 两条曲线都已知的世界
+
+参议院数据无法显示一次平局选举在另一种结果下会是什么样子，模拟却可以。学生参加入学考试，得分达到或超过及格线的人获得奖学金。结果是第一学年末的成绩。我们把考试分数记为高出及格线的分数，因此断点为零。
+
+```{python}
+#| label: world
+def world(n, seed, share=0.0, reach=4.0):
+    """学生、一场及格线为 0 的考试，以及发给及格者的奖学金。"""
+    r = np.random.default_rng(seed)
+    score = np.clip(r.normal(0, 20, n), -50, 50)          # 考试分数：与及格线的分差
+    u = r.normal(0, 1, n)                                 # 坚持性：未测得
+    grit = u + r.normal(0, 1, n)                          # 考试前填写的一份问卷
+    y0 = 50 + 12 * np.tanh(score / 8) + 5 * u + r.normal(0, 6, n)   # 没有奖学金时的成绩
+    y1 = y0 + 5 - 0.1 * score                                       # 有奖学金时的成绩
+    # 后面会用到：刚好没及格的人中，最有坚持性的那些人的分数会被改高
+    keen = pd.Series(u + r.normal(0, 0.5, n)).rank(pct=True).to_numpy()
+    bump = r.uniform(0, reach, n)
+    moved = (score < 0) & (score >= -reach) & (keen > 1 - share)
+    x = np.where(moved, bump, score)                      # 记录在案的分数
+    d = (x >= 0).astype(int)
+    return pd.DataFrame({"x": x, "d": d, "y": np.where(d == 1, y1, y0), "y0": y0, "y1": y1,
+                         "grit": grit, "moved": moved.astype(int), "score": score, "keen": keen, "bump": bump})
+
+sch = world(4000, seed=2021)
+effect = sch.y1 - sch.y0
+pd.Series({
+    "difference in means, holders minus the rest": sch.y[sch.d == 1].mean() - sch.y[sch.d == 0].mean(),
+    "true effect at the pass mark": 5.0,
+    "true average effect among holders": effect[sch.d == 1].mean(),
+    "true average effect among the rest": effect[sch.d == 0].mean(),
+}).round(2).to_frame("points")
+```
+
+每个学生都有两个潜在成绩。没有奖学金时的成绩随考试分数上升，在及格线附近上升得很陡。奖学金使成绩增加 $5 - 0.1 \times$ 分数：对恰好在及格线上的学生是五分，对更强的学生少一些，对更弱的学生多一些。`share` 参数目前为零，因此没有人的分数被改动。
+
+```{python}
+#| label: fig-zh-rd-potential
+#| fig-cap: "模拟奖学金中的两条潜在结果曲线。实线部分是观测到的：及格线以下是没有奖学金时的成绩，及格线以上是有奖学金时的成绩。虚线部分永远观测不到。只有在及格线处，每条曲线都有一个观测到的点可用。"
+#| fig-alt: "两条 S 形曲线，横轴为考试分数，从负 50 到 50。橙色曲线是没有奖学金时的平均成绩，在零左侧为实线，右侧为虚线。蓝色曲线是有奖学金时的平均成绩，位于橙色曲线上方，在零左侧为虚线，右侧为实线。两条曲线之间的差距在负 50 处为 10，在零处为 5，在 50 处为 0。零处有一个竖直括号，标注为及格线处的效应 5。淡色的点表示散布在实线部分周围的 500 名学生。"
+grid = np.linspace(-50, 50, 401)
+m0 = 50 + 12 * np.tanh(grid / 8)
+m1 = m0 + 5 - 0.1 * grid
+some = sch.sample(500, random_state=1)
+
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.scatter(some.x, some.y, s=6, color=np.where(some.d == 1, BLUE, ORANGE), alpha=0.25, linewidths=0)
+ax.plot(grid[grid < 0], m0[grid < 0], color=ORANGE, lw=2.4)
+ax.plot(grid[grid >= 0], m0[grid >= 0], color=ORANGE, lw=1.6, ls="--")
+ax.plot(grid[grid >= 0], m1[grid >= 0], color=BLUE, lw=2.4)
+ax.plot(grid[grid < 0], m1[grid < 0], color=BLUE, lw=1.6, ls="--")
+ax.axvline(0, color=INK, lw=0.8)
+ax.annotate("", xy=(0, 55), xytext=(0, 50), arrowprops=dict(arrowstyle="<->", color=INK, lw=1.2))
+ax.annotate("及格线处的\n效应：5", xy=(0.3, 52.5), xytext=(6, 43.5), fontsize=8.5, color=INK,
+            arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.7))
+ax.text(-49, 50, "有奖学金，\n未观测到", color=BLUE, fontsize=8.5)
+ax.text(-49, 32.5, "无奖学金，观测到", color=ORANGE, fontsize=8.5)
+ax.text(49, 68.5, "有奖学金，观测到", color=BLUE, fontsize=8.5, ha="right")
+ax.text(49, 55.5, "无奖学金，未观测到", color=ORANGE, fontsize=8.5, ha="right")
+ax.set_xlabel("考试分数（与及格线的分差）")
+ax.set_ylabel("第一学年成绩")
+ax.set_ylim(25, 75)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-rd-potential 画出了两条平均曲线。先看图中能观测到的部分有多少。在零的左侧我们只看到橙色曲线，在右侧只看到蓝色曲线。在任何一个考试分数上，我们都看不到两者同时出现。[第 10 章](10-target-trial.qmd)把正值性列为每一种调整方法的条件，而它在这里处处不成立：给定分数，接受处理的概率不是零就是一。通过匹配或加权来调整分数是不可能的，因为没有任何两个分数相同的学生在处理上有差别。
+
+现在看零点。实线的橙色曲线从左边抵达及格线，实线的蓝色曲线从这里向右延伸。如果橙色曲线在零处没有断开，那么它最后一个观测到的点就告诉我们它的虚线延续从哪里开始。于是，一条实线曲线的终点与另一条实线曲线的起点之间的竖直距离，就是恰好在及格线上的学生所获得的效应：5 分。
+
+### 估计值是局部于何处的
+
+随模拟打印出来的表有四个数字。奖学金获得者在学年末比其他人高出 22.2 分，这主要来自向上的斜率。及格线处的效应是 5。全体奖学金获得者的平均效应是 3.4，而在没及格的学生中，平均效应本应是 6.6。断点回归设计能还原其中第一个，对另外两个则无话可说。@fig-zh-rd-potential 中的虚线曲线从未被看到，数据中没有任何信息能说明，在远离零的地方，两条曲线之间的差距是收窄、变宽还是保持不变。
+
+对参议院而言，这意味着估计值说的是那些几乎靠零票差决定归属的议席，而不是一个政党以 30 个百分点优势赢下的州。这是否算作弱点，取决于要做的决策。一位考虑把及格线移动两分的规则制定者，想知道的正是及格线附近学生所受的效应，而这恰好是断点回归给出的数字。
+
+## 用什么代替随机分配：断点处的连续性，或断点附近的局部随机化
+
+### 手工划定窄窗口
+
+最古老的想法是丢掉所有远离断点的人，在剩下的人中比较均值。在模拟中，我们可以看清这一比较包含了什么，因为两个潜在成绩都在数据里。
+
+```{python}
+#| label: windows
+rows = []
+for w in [50, 20, 10, 5, 2, 1]:
+    g = sch[sch.x.abs() < w]
+    a, b = g[g.d == 1], g[g.d == 0]
+    rows.append({"window": f"within {w} point{'s' * (w > 1)}", "students": len(g),
+                 "difference in means": a.y.mean() - b.y.mean(),
+                 "gap in Y(0)": a.y0.mean() - b.y0.mean(),
+                 "gap in grit": a.grit.mean() - b.grit.mean(),
+                 "standard error": np.sqrt(a.y.var() / len(a) + b.y.var() / len(b))})
+pd.DataFrame(rows).set_index("window").round(2)
+```
+
+“gap in Y(0)”这一列是两组学生在没有奖学金时本应得到的成绩之差。在实验中，它平均为零。这里，当比较所有人时它为 18.7 分，因为及格的学生本来就是更强的学生，而 22.2 的均值之差主要就是由此而来。随着窗口收窄，$Y(0)$ 的差距下降：在 10 分以内为 12.3，在 2 分以内为 3.1。这一比较正在变成一项实验。代价体现在最后一列。在 2 分以内只有 334 名学生，标准误从 0.26 增大到 0.79。
+
+这张表中的两件事，成为为断点回归设计提供正当性的两种方式。随着窗口缩小，$Y(0)$ 的差距向零收缩，却从未恰好为零：这就是连续性。而在足够小的窗口内，与噪声相比，这一差距可以忽略不计，因此可以把这个窗口当作在其中抛过一次硬币来分析：这就是局部随机化。
+
+### 连续性
+
+**连续性假设**说的是：作为驱动变量的函数，平均潜在结果在断点处不发生跳跃：
+
+$$
+\lim_{x \uparrow c} E[Y(0) \mid X = x] \;=\; \lim_{x \downarrow c} E[Y(0) \mid X = x],
+$$
+
+对 $Y(1)$ 也一样。用文字说：如果都不接受处理，那么断点下方一丝之遥的单位与断点上方一丝之遥的单位，本应有相同的平均结果。@hahn2001identification 证明了只需要这一条。在断点下方我们观测到 $Y(0)$，在断点上方观测到 $Y(1)$，于是
+
+$$
+\tau \;=\; \lim_{x \downarrow c} E[Y \mid X = x] \;-\; \lim_{x \uparrow c} E[Y \mid X = x] .
+$$
+
+用文字说：断点处的效应，等于观测结果从右侧抵达断点时的高度，减去从左侧抵达时的高度。
+
+这一假设换来的，是 @fig-zh-rd-potential 中虚线曲线的起点，仅此而已，换不来沿虚线更远处的任何东西。它所取代的是可交换性。在第四部分中，我们假设在固定测得的协变量之后，处理单位与未处理单位是可比的，并且必须为那份协变量清单辩护。这里，决定处理的唯一变量是驱动变量，我们把它（几乎）固定住，所假设的是：在同一点上，没有别的东西发生突变。
+
+::: {.callout-note title="直观理解"}
+Lee 关于势均力敌的选举的论证，核心在于控制。候选人能做很多事来提高得票：筹款、走访、投放广告。他们做不到的，是决定自己最终得到 50.1% 还是 49.9%。天气、投票率和计票都会给每个总数掺入一些运气。如果每个单位的驱动变量中都有一个无人能控制的随机成分，那么在最终落到断点旁边的单位中，落在哪一侧就是由这份运气决定的。一场抽签就这样举行了，却没有任何人组织它。
+:::
+
+这一直观理解也说明了连续性如何失效：当有人*能够*决定自己落在哪一侧的时候。
+
+### 什么会破坏它：跨断点的分选
+
+假设考试委员会允许申诉。差几分不到四分而没有及格的学生可以申请复核，申诉成功会使记录分数略高于及格线。有坚持性的学生会去申诉。坚持性也会提高第一学年的成绩，而它不在数据中。`world` 的 `share` 参数大致设定及格线以下四分之内的学生中，有多大比例的人分数被改动，坚持性最强的人优先。学生、他们的考试和潜在成绩都与之前相同；改变的只是那些被改动者的记录分数。
+
+```{python}
+#| label: sorting
+sorted_world = world(4000, seed=2021, share=0.3)
+print(f"记录分数被改动的学生：{sorted_world.moved.sum()} 人（共 {len(sorted_world):,} 人）")
+
+def just(g, lo, hi):
+    return g[(g.x >= lo) & (g.x < hi)]
+
+pd.DataFrame({
+    name: {"students, 2 points below": len(just(g, -2, 0)), "students, 2 points above": len(just(g, 0, 2)),
+           "mean Y(0), 2 points below": just(g, -2, 0).y0.mean(), "mean Y(0), 2 points above": just(g, 0, 2).y0.mean(),
+           "mean grit, 2 points below": just(g, -2, 0).grit.mean(), "mean grit, 2 points above": just(g, 0, 2).grit.mean()}
+    for name, g in [("no sorting", sch), ("30 per cent sort", sorted_world)]}).round(2)
+```
+
+```{python}
+#| label: fig-zh-rd-sorting
+#| fig-cap: "分选的作用。左图：当及格线以下四分之内的学生中有 30% 被移到及格线以上时，按记录分数统计的学生人数，每一分为一个分箱；轮廓线是同一届学生在没有分选时的情况。右图：每个分箱中的学生在没有奖学金时本应得到的平均成绩，实心点为有分选，空心点为无分选。"
+#| fig-alt: "两幅图，横轴为记录分数，从负 12 到 12。左图：一幅直方图，每个一分宽的分箱中约有 55 到 95 名学生，只是零以下的四个分箱各约有 50 名，零以上的四个分箱各有 100 到 117 名；一条细轮廓线显示未分选时的人数，在零两侧持平。右图：未处理成绩的分箱均值，从约 39 升到 61。空心点平滑地穿过零点。在零以下的四个分箱中，实心点比空心点低一到三分，在零处留下一个明显的台阶。"
+edges = np.arange(-12, 13, 1)
+mids = edges[:-1] + 0.5
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.3))
+
+ax = axes[0]
+base, _ = np.histogram(sch.x, bins=edges)
+now, _ = np.histogram(sorted_world.x, bins=edges)
+ax.bar(mids, now, width=0.92, color=np.where(mids > 0, BLUE, ORANGE), alpha=0.75)
+ax.step(edges, np.r_[base, base[-1]], where="post", color=INK, lw=0.9)
+ax.axvline(0, color=INK, lw=0.8)
+ax.text(-11.8, 118, "未及格", color=ORANGE, fontsize=9)
+ax.text(11.8, 118, "及格", color=BLUE, fontsize=9, ha="right")
+ax.set_ylim(0, 128)
+ax.set_xlabel("记录分数")
+ax.set_ylabel("每一分的学生人数")
+
+ax = axes[1]
+for g, filled in [(sch, False), (sorted_world, True)]:
+    means = g.groupby(pd.cut(g.x, edges, right=False), observed=True).y0.mean().to_numpy()
+    ax.scatter(mids, means, s=26, zorder=3 if filled else 2,
+               facecolors=np.where(mids > 0, BLUE, ORANGE) if filled else "none",
+               edgecolors=np.where(mids > 0, BLUE, ORANGE) if filled else MUTED, linewidths=0.9)
+ax.axvline(0, color=INK, lw=0.8)
+ax.text(-11.8, 63, "空心：无分选\n实心：有分选", fontsize=8.5, color=INK, va="top")
+ax.set_ylim(37, 63.5)
+ax.set_xlabel("记录分数")
+ax.set_ylabel("没有奖学金时的平均成绩")
+fig.tight_layout()
+plt.show()
+```
+
+4,000 名学生中只有 94 人被移动，@fig-zh-rd-sorting 显示了两个后果。在左图中，学生人数在及格线下方骤降，在上方堆积。在右图中，代表无分选的空心点平滑地穿过零点，没有断开。实心点则向上跳了一级。刚好在及格线以上的学生，现在包括了那些提出申诉的有坚持性的人，而刚好在及格线以下的学生失去了他们。在及格线两分以内，当没有人分选时，跨断点的未处理平均成绩相差 3.1 分，这是斜率造成的；当 30% 的人分选时，相差 4.8 分。多出来的台阶在 $Y(0)$ 中。它与奖学金毫无关系，而断点回归的估计值会把它加到效应上。
+
+表中在一个我们能够观测的变量上显示了同样的事情。`grit` 是考试前填写的问卷得分，没有分选时它在及格线两侧持平，有分选时上方比下方高 0.54。人数和考前协变量是分选会留下痕迹的两个地方，本章最后一节把它们各自变成一项检验。
+
+### 局部随机化
+
+第二种正当性理由更强，也更简单。**局部随机化**假设存在一个窗口 $W = [c - w, c + w]$，在窗口内驱动变量与潜在结果无关，因此窗口内哪些单位落在断点上方，就像从袋子里抽签一样 [@cattaneo2015randomization]。于是在窗口内，这一设计就是[第 5 章](05-randomized-experiments.qmd)中的完全随机实验，那一章的一切都适用：均值之差，以及 Fisher 随机化检验及其精确的 p 值。
+
+| | 连续性 | 局部随机化 |
+|---|---|---|
+| 假设 | 平均潜在结果在断点处不跳跃 | 在一个窗口内，单位落在哪一侧与其潜在结果无关 |
+| 窗口内的斜率 | 允许存在，并用直线建模 | 假设不存在 |
+| 估计量 | 两条拟合直线在断点处的差距 | 窗口内的均值之差 |
+| 推断 | 大样本推断，并对偏差做纠正 | 随机化检验，在小样本中是精确的 |
+| 分析者需要做的选择 | 带宽 | 窗口 |
+| 驱动变量取值很少或为离散值时 | 效果差 | 适用 |
+
+上面关于窗口的表显示了局部随机化放弃了什么。在及格线两分以内，$Y(0)$ 的差距是 3.1 而不是零，因为未处理成绩在窗口内仍然有斜率。连续性允许我们为这一斜率建模；局部随机化则要求我们选一个小到足以忽略它的窗口。我们用连续性得出主要估计值，用局部随机化作为对照实验分析的检查。
+
+## 手工计算：断点处的局部线性回归
+
+### 六名学生
+
+取六名学生，及格线两侧各三名。
+
+| 考试分数 | −3 | −2 | −1 | 1 | 2 | 3 |
+|---|---|---|---|---|---|---|
+| 第一学年成绩 | 44 | 46 | 48 | 56 | 57 | 58 |
+
+均值之差为 $57 - 46 = 11$。但成绩在两侧都随分数上升，11 中有一部分就是这种上升。在及格线以下，分数每高一分，成绩高 2 分，因此穿过这些点的直线在分数为零处达到 $48 + 2 = 50$。在及格线以上，每高一分成绩高 1 分，穿过这些点的直线往回延伸到零，起点为 $56 - 1 = 55$。两条直线在及格线处的差距为 $55 - 50 = 5$。均值之差中另外的 6 分，来自把平均分数为 2 的学生与平均分数为 −2 的学生相比较。
+
+### 公式
+
+对真实数据还需要两处改进。只用断点**带宽**（bandwidth）$h$ 以内的单位来拟合直线，因为直线只有在一小段范围内才能很好地描述一条曲线。并且，离断点越近的单位权重越大。**三角核**（triangular kernel）给距离为 $|X_i - c|$ 的单位赋予权重
+
+$$
+K_i = \max\!\Big(0,\; 1 - \frac{|X_i - c|}{h}\Big),
+$$
+
+它在断点处为 1，沿直线下降，到带宽边缘处降为 0。在每一侧，我们求解一个加权最小二乘问题，
+
+$$
+(\hat\alpha_+, \hat\beta_+) = \arg\min_{a,\,b} \sum_{X_i \ge c} K_i \,\big(Y_i - a - b\,(X_i - c)\big)^2 ,
+$$
+
+对 $X_i < c$ 同样求出 $(\hat\alpha_-, \hat\beta_-)$。由于驱动变量以断点为中心，每个截距就是该侧直线在断点处的高度，于是**局部线性**（local linear）估计值为
+
+$$
+\hat\tau = \hat\alpha_+ - \hat\alpha_- .
+$$
+
+用文字说：用刚好位于断点上方的单位拟合一条加权直线，得到它在断点处的预测结果，再减去用刚好位于断点下方的单位得到的同一预测值。之所以用直线而不用均值，是因为在斜坡一侧的单位的均值，会高于或低于边缘处的值，正如六名学生的例子所示。
+
+### 用 NumPy 计算参议院数据
+
+```{python}
+#| label: by-hand
+def side_fit(x, y, h, p=1, kernel="triangular"):
+    """在一侧拟合 p 阶加权多项式：返回系数和截距的方差。"""
+    w = 1 - np.abs(x) / h if kernel == "triangular" else np.ones(len(x))
+    scale = np.abs(x).max()                        # 对 x 重新缩放不改变截距
+    X = np.vander(x / scale, p + 1, increasing=True)
+    A = X.T @ (w[:, None] * X)
+    beta = np.linalg.solve(A, X.T @ (w * y))
+    resid = y - X @ beta
+    meat = X.T @ ((w * resid)[:, None] ** 2 * X) * len(y) / (len(y) - p - 1)      # HC1
+    V = np.linalg.solve(A, np.linalg.solve(A, meat).T)
+    return beta / scale ** np.arange(p + 1), V[0, 0]
+
+def rd_by_hand(x, y, h=np.inf, p=1, kernel="triangular"):
+    """两条多项式拟合在零点处的差距及其标准误。"""
+    below, above = (x < 0) & (x > -h), (x >= 0) & (x < h)
+    (b0, v0), (b1, v1) = side_fit(x[below], y[below], h, p, kernel), side_fit(x[above], y[above], h, p, kernel)
+    return b1[0] - b0[0], np.sqrt(v0 + v1)
+
+xs, ys = sen.x.to_numpy(), sen.y.to_numpy()
+h_mse = float(sp.rdbwselect(sen, y="y", x="x")["h_left"].iloc[0])
+
+left, _ = side_fit(xs[(xs < 0) & (xs > -h_mse)], ys[(xs < 0) & (xs > -h_mse)], h_mse)
+right, _ = side_fit(xs[(xs >= 0) & (xs < h_mse)], ys[(xs >= 0) & (xs < h_mse)], h_mse)
+tau_hand, se_hand = rd_by_hand(xs, ys, h_mse)
+print(f"带宽 {h_mse:.3f}：断点以下 {((xs < 0) & (xs > -h_mse)).sum()} 次选举，"
+      f"以上 {((xs >= 0) & (xs < h_mse)).sum()} 次")
+print(f"下方直线：{left[0]:.3f} + {left[1]:.3f} x      上方直线：{right[0]:.3f} + {right[1]:.3f} x")
+print(f"零点处的差距：{tau_hand:.4f}   标准误：{se_hand:.4f}")
+
+fit = sp.rdrobust(sen, y="y", x="x", h=h_mse, vce="hc1")
+print(f"sp.rdrobust，conventional 行：{fit.model_info['conventional']['estimate']:.4f}   "
+      f"标准误：{fit.model_info['conventional']['se']:.4f}")
+```
+
+带宽 17.754 个百分点是我们从 `sp.rdbwselect` 借来的；下一小节会说明它从何而来。带宽以内有 360 次民主党人落败的选举和 323 次民主党人获胜的选举。穿过落败选举的直线在差距为零处达到 45.17%，穿过获胜选举的直线从 52.59 起步。差距为 7.41 个百分点的得票率，与 `sp.rdrobust` 的 conventional 估计值每一位数字都相同；只要让 `sp.rdrobust` 使用与上面函数相同的异方差稳健方差（每侧分别计算的 HC1），标准误也完全一致。
+
+```{python}
+#| label: fig-zh-rd-local-linear
+#| fig-cap: "手工计算的估计值。点是宽度为两个百分点的分箱内结果的均值。两条直线是带宽内的两个加权拟合，阴影三角形表示每次选举获得的权重。估计值是两条直线在零点处的差距。"
+#| fig-alt: "下一次选举得票率的分箱均值，横轴为胜选差距，从负 40 到 40，均值从约 38 升到 62。一条阴影带覆盖距零 17.75 以内的差距。带内一条橙色直线上升，在零处达到 45.2；一条蓝色直线在零处从 52.6 起步。两线之间有一个括号，标注为 7.41。底部两个灰色三角形在零处达到峰值，在阴影带边缘降为零。"
+edges = np.arange(-40, 41, 2)
+binned = sen.groupby(pd.cut(sen.x, edges, right=False), observed=True).agg(x=("x", "mean"), y=("y", "mean"))
+
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.axvspan(-h_mse, h_mse, color="#eef1f5", zorder=0)
+ax.scatter(binned.x, binned.y, s=22, color=np.where(binned.x >= 0, BLUE, ORANGE), zorder=3)
+ax.plot([-h_mse, 0], [left[0] - left[1] * h_mse, left[0]], color=ORANGE, lw=2.2)
+ax.plot([0, h_mse], [right[0], right[0] + right[1] * h_mse], color=BLUE, lw=2.2)
+ax.fill([-h_mse, 0, h_mse], [30, 35, 30], color="#b9bec7", zorder=1, lw=0)
+ax.text(0, 35.6, "核权重", fontsize=8, color=MUTED, ha="center")
+ax.annotate("", xy=(0, right[0]), xytext=(0, left[0]), arrowprops=dict(arrowstyle="<->", color=INK, lw=1.2))
+ax.text(-1.2, (left[0] + right[0]) / 2 + 1.6, f"{tau_hand:.2f}", fontsize=9.5, color=INK, ha="right")
+ax.text(-h_mse, 67.5, f" 带宽：两侧各 {h_mse:.2f} 个百分点", fontsize=8.5, color=MUTED, va="top")
+ax.set_xlim(-40, 40)
+ax.set_ylim(30, 68)
+ax.set_xlabel("民主党的胜选差距（百分点）")
+ax.set_ylabel("下一次选举中\n民主党的得票率")
+fig.tight_layout()
+plt.show()
+```
+
+在 @fig-zh-rd-local-linear 中，看两条直线在零处的端点。险胜者的政党在六年后得到约 52.6% 的选票，险败者的政党约为 45.2%。第一节中的均值之差是 21.7 个百分点，其中大部分来自斜率。
+
+### 带宽在偏差与方差之间取舍
+
+以上一切都取决于 $h$。下面是五个带宽下的估计值：
+
+```{python}
+#| label: bandwidths
+table = pd.DataFrame([{"bandwidth": h, "elections used": int((np.abs(xs) < h).sum()),
+                       **dict(zip(["estimate", "standard error"], rd_by_hand(xs, ys, h)))}
+                      for h in [5, 10, h_mse, 40, 100]])
+table["lower"] = table.estimate - 1.96 * table["standard error"]
+table["upper"] = table.estimate + 1.96 * table["standard error"]
+table.round(2)
+```
+
+```{python}
+#| label: ojs-bandwidth
+#| echo: false
+wide = np.arange(-100, 101, 4)
+bw_binned = sen.groupby(pd.cut(sen.x, wide, right=False), observed=True).agg(x=("x", "mean"), y=("y", "mean"))
+ojs_define(bw_sen={"x": sen.x.round(4).tolist(), "y": sen.y.round(4).tolist()},
+           bw_bins=[{"x": round(float(a), 3), "y": round(float(b), 3)} for a, b in zip(bw_binned.x, bw_binned.y)],
+           bw_opt=round(h_mse, 3))
+```
+
+::: {.interactive}
+**动手试试：选择带宽。** 上图显示按四个百分点分箱的参议院选举、带阴影的带宽，以及在带宽内拟合的两条加权直线。下图描出从 3 到 100 的每个带宽下的估计值及其常规 95% 区间，圆点标出当前带宽，绿线标出 `sp.rdbwselect` 选定的带宽。滑块从那里开始，对应上面手工算出的估计值。
+
+把滑块拉到 5：两条直线是用 245 次选举拟合的，区间宽了约 1.7 倍。把它推到 100：区间很窄，而每条直线现在都要描述从势均力敌到无人竞争的每一次选举。
+
+```{ojs}
+//| echo: false
+viewof bw_h = Inputs.range([3, 100], {value: 17.75, step: 0.25, label: "带宽（百分点）"})
+```
+
+```{ojs}
+//| echo: false
+bw_ll = (xs, ys, h, right) => {
+  let S0 = 0, S1 = 0, S2 = 0, T0 = 0, T1 = 0;
+  const idx = [];
+  xs.forEach((x, i) => {
+    if ((right ? x >= 0 : x < 0) && Math.abs(x) < h) {
+      const w = 1 - Math.abs(x) / h;
+      S0 += w; S1 += w * x; S2 += w * x * x; T0 += w * ys[i]; T1 += w * x * ys[i];
+      idx.push(i);
+    }
+  });
+  const det = S0 * S2 - S1 * S1, a = (S2 * T0 - S1 * T1) / det, b = (S0 * T1 - S1 * T0) / det;
+  let v = 0;
+  for (const i of idx) {
+    const w = 1 - Math.abs(xs[i]) / h;
+    v += (w * (ys[i] - a - b * xs[i]) * (S2 - S1 * xs[i]) / det) ** 2;
+  }
+  return {a, b, v: v * idx.length / (idx.length - 2), n: idx.length};
+}
+bw_at = h => {
+  const L = bw_ll(bw_sen.x, bw_sen.y, h, false), R = bw_ll(bw_sen.x, bw_sen.y, h, true);
+  const est = R.a - L.a, se = Math.sqrt(L.v + R.v);
+  return {h, L, R, est, se, lo: est - 1.96 * se, hi: est + 1.96 * se};
+}
+bw_now = bw_at(bw_h)
+bw_path = d3.range(3, 100.01, 1).map(bw_at)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290,
+  marginLeft: 50,
+  x: {domain: [-100, 100], label: "民主党的胜选差距（百分点）"},
+  y: {domain: [20, 95], label: "下一次选举中民主党的得票率"},
+  marks: [
+    Plot.rect([{x1: -bw_h, x2: bw_h}], {x1: "x1", x2: "x2", y1: 20, y2: 95, fill: MUTED, fillOpacity: 0.12}),
+    Plot.ruleX([0], {stroke: MUTED}),
+    Plot.dot(bw_bins, {x: "x", y: "y", r: 3, fill: d => d.x >= 0 ? BLUE : ORANGE, clip: true}),
+    Plot.line([{x: -bw_h, y: bw_now.L.a - bw_now.L.b * bw_h}, {x: 0, y: bw_now.L.a}], {x: "x", y: "y", stroke: ORANGE, strokeWidth: 2.6, clip: true}),
+    Plot.line([{x: 0, y: bw_now.R.a}, {x: bw_h, y: bw_now.R.a + bw_now.R.b * bw_h}], {x: "x", y: "y", stroke: BLUE, strokeWidth: 2.6, clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 210,
+  marginLeft: 50,
+  x: {domain: [0, 100], label: "带宽（百分点）"},
+  y: {domain: [-2, 22], label: "估计值与 95% 区间"},
+  marks: [
+    Plot.areaY(bw_path, {x: "h", y1: "lo", y2: "hi", fill: BLUE, fillOpacity: 0.15, clip: true}),
+    Plot.line(bw_path, {x: "h", y: "est", stroke: BLUE, strokeWidth: 2}),
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.ruleX([bw_opt], {stroke: GREEN, strokeWidth: 2}),
+    Plot.text([{x: bw_opt, y: 20.5}], {x: "x", y: "y", text: () => "sp.rdbwselect 选定", fill: GREEN, textAnchor: "start", dx: 6}),
+    Plot.ruleX([bw_now], {x: "h", y1: "lo", y2: "hi", stroke: ORANGE, strokeWidth: 2.5, clip: true}),
+    Plot.dot([bw_now], {x: "h", y: "est", r: 6, fill: ORANGE, stroke: "white"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>使用的选举：下方 / 上方</small><b>${bw_now.L.n} / ${bw_now.R.n}</b></div>
+<div><small>下方直线抵达</small><b style="color:${ORANGE}">${bw_now.L.a.toFixed(2)}</b></div>
+<div><small>上方直线起点</small><b style="color:${BLUE}">${bw_now.R.a.toFixed(2)}</b></div>
+<div><small>估计值</small><b>${bw_now.est.toFixed(2)}</b></div>
+<div><small>标准误</small><b>${bw_now.se.toFixed(2)}</b></div>
+<div><small>95% 区间</small><b>${bw_now.lo.toFixed(2)} 至 ${bw_now.hi.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+在参议院数据中，估计值从带宽为 5 时的 12.3，降到带宽为 40 时的 6.9 和带宽为 100 时的 5.6。这些都是诚实的计算。哪一个是对的，无法从参议院数据中读出来，因为真值不在其中。模拟则有真值。我们取 500 届学生，每届 1,000 人，以 `y0`（没有奖学金时的成绩）作为结果。在这个世界里奖学金毫无作用，及格线处的真实跳跃为零。
+
+```{python}
+#| label: bias-variance
+null_worlds = [world(1000, seed=s) for s in range(500)]
+hs = np.array([3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30])
+jumps = np.array([[rd_by_hand(g.x.to_numpy(), g.y0.to_numpy(), h)[0] for h in hs] for g in null_worlds])
+bv = pd.DataFrame({"bias": jumps.mean(0), "sd": jumps.std(0)}, index=pd.Index(hs, name="bandwidth"))
+bv["rmse"] = np.sqrt(bv.bias ** 2 + bv.sd ** 2)
+bv.loc[[3, 5, 8, 10, 12, 20, 25]].round(2).T
+```
+
+```{python}
+#| label: fig-zh-rd-bias-variance
+#| fig-cap: "在真实跳跃为零的 500 届模拟学生中，偏差与方差的取舍。左图：三个带宽下的估计值。右图：按带宽画出的偏差平方、方差，以及两者之和，即均方误差。"
+#| fig-alt: "两幅图。左图：估计跳跃的三幅直方图。带宽为 4 时，直方图以零为中心，从约负 9 散布到 9。带宽为 8 时，中心在 0.5 附近，从约负 6 散布到 6。带宽为 25 时，直方图很窄，从约 2 到 9，中心在 5.4 附近，远离零处的竖线。右图：横轴为带宽，从 3 到 30；方差曲线从约 12 降到 1，偏差平方曲线从零上升，在带宽 20 时超过 16，两者之和呈 U 形，在带宽 10 附近达到约 4 的最小值。"
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.3))
+ax = axes[0]
+for h, colour in [(4, MUTED), (8, GREEN), (25, ORANGE)]:
+    col = jumps[:, list(hs).index(h)]
+    ax.hist(col, bins=np.arange(-10, 12.01, 0.5), color=colour, alpha=0.55)
+    ax.text({4: -7.5, 8: -2.6, 25: 5.6}[h], {4: 22, 8: 60, 25: 96}[h], f"h = {h}", color=colour, fontsize=9, ha="center")
+ax.axvline(0, color=INK, lw=1)
+ax.text(-0.3, 104, "真值", fontsize=8.5, color=INK, ha="right")
+ax.set_ylim(0, 110)
+ax.set_xlabel("估计的跳跃")
+ax.set_ylabel("届数")
+
+ax = axes[1]
+ax.plot(hs, bv.sd ** 2, color=BLUE, lw=2)
+ax.plot(hs, bv.bias ** 2, color=ORANGE, lw=2)
+ax.plot(hs, bv.rmse ** 2, color=INK, lw=2.4)
+ax.text(23, 2.1, "方差", color=BLUE, fontsize=9)
+ax.text(20.5, 10, "偏差²", color=ORANGE, fontsize=9)
+ax.text(10, 10, "均方\n误差", color=INK, fontsize=9, ha="center")
+ax.set_ylim(0, 16)
+ax.set_xlabel("带宽")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-rd-bias-variance 显示了这一取舍。带宽为 4 时，估计值以真值为中心，散布在十几分的范围内：每个估计值大约只用到 160 名学生。带宽为 25 时，估计值紧紧聚集在 5.4 附近，而这是错的。未处理成绩呈 S 形，在每一侧用一条直线拟合 25 分的范围，会把 S 拦腰截断；尽管曲线没有断开，两条直线却在不同的高度上与及格线相遇。宽带宽并不是一种只牺牲一点局部性的稳妥选择。它会凭空制造出一个跳跃。
+
+右图把两种误差加了起来。随着带宽变宽，方差下降，偏差平方上升，两者之和有一个最低点，这里在 8 到 10 分之间。**MSE 最优带宽**（MSE-optimal bandwidth）[@imbens2012optimal; @calonico2014robust] 从数据中估计这个最低点在哪里：它估计每一侧的曲率和断点附近的噪声，再求出使估计的均方误差最小的 $h$。`sp.rdbwselect` 做的就是这件事，参议院数据的 17.754 也正是由此而来。这个带宽不由分析者选择，这一点在下面关于智能体的一节中很重要。
+
+### 为什么区间需要纠正
+
+MSE 最优带宽在偏差与噪声之间求取平衡，因此在这个带宽下，偏差按构造与标准误同阶：理论上约为标准误的一半，与之相比不可忽略。估计值加减 1.96 个标准误的区间，其中心偏离正确位置的程度，相对于区间宽度并不会缩小。我们在 500 届学生上验证这一点，让 `sp.rdrobust` 在每一届中自行选择带宽。
+
+```{python}
+#| label: coverage
+rows = []
+warnings.simplefilter("ignore")          # 当密度检验拒绝时，sp.rdrobust 会发出警告；见最后一节
+for g in null_worlds:
+    r = sp.rdrobust(g, y="y0", x="x")
+    conv = r.model_info["conventional"]
+    rows.append({"h": r.model_info["bandwidth_h"], "conventional": conv["estimate"],
+                 "conventional covers 0": conv["ci"][0] < 0 < conv["ci"][1], "conventional width": conv["ci"][1] - conv["ci"][0],
+                 "robust": r.estimate, "robust covers 0": r.ci[0] < 0 < r.ci[1], "robust width": r.ci[1] - r.ci[0],
+                 "density warning": r.model_info["mccrary"]["pvalue"] < 0.05})
+cover = pd.DataFrame(rows)
+print(f"选定的带宽：均值 {cover.h.mean():.1f}，范围从 {cover.h.min():.1f} 到 {cover.h.max():.1f}")
+cover.drop(columns="h").mean().round(3).to_frame("mean over 500 cohorts").T
+```
+
+常规估计值平均高出 0.52，其 95% 区间在 89.4% 的届次中包含真值。@calonico2014robust 的**稳健偏差纠正**（robust bias-corrected）区间分两步修复这一问题。第一步估计偏差：在第二个更宽的带宽 $b$ 上拟合一条二次曲线，以度量直线忽略掉的曲率，再把偏差减去。第二步放大标准误，以反映纠正项本身也是一个估计值这一事实。它的区间宽了 12%，在 93.6% 的届次中覆盖真值。这就是每一张 `rdrobust` 表格中的“Robust”行，也是应当报告的区间。
+
+### 为什么不用一条多项式拟合全部数据
+
+在局部线性回归成为标准之前，常见的断点回归分析使用全部数据和一条灵活的曲线：在每一侧对驱动变量拟合三阶、四阶或五阶多项式。这看起来像是一种既能得到窄带宽的低偏差、又能得到宽带宽的高精度的办法。我们在没有跳跃的世界中取一届学生，分别拟合一阶到六阶多项式。
+
+```{python}
+#| label: fig-zh-rd-polynomials
+#| fig-cap: "在真实跳跃为零的一届模拟学生中，用全部 1,000 名学生拟合的一阶到六阶全局多项式。点是宽度为四分的分箱内的均值。每幅小图报告该拟合在及格线处发现的跳跃及其标准误。"
+#| fig-alt: "六幅小图，每个多项式阶数一幅，每幅都显示同一个从负 50 到 50 的 S 形分箱均值点云，并在零的两侧各拟合一条曲线。一阶：两条直线没有跟上弯曲，在零处留下 11.9 的差距。二阶：差距为 6.2。三阶：差距为 3.0。四阶到六阶：曲线更贴近各点，在两端摆动，差距分别为 1.9、0.3 和负 1.7，标准误从 1.8 增大到 2.7。"
+one = null_worlds[3]
+x1, y1 = one.x.to_numpy(), one.y0.to_numpy()
+edges = np.arange(-50, 51, 4)
+b1 = one.groupby(pd.cut(one.x, edges, right=False), observed=True).agg(x=("x", "mean"), y=("y0", "mean"))
+
+fig, axes = plt.subplots(2, 3, figsize=(7.4, 4.6), sharex=True, sharey=True)
+poly_one = {}
+for p, ax in zip(range(1, 7), axes.ravel()):
+    ax.scatter(b1.x, b1.y, s=10, color=MUTED, alpha=0.7)
+    for mask, colour in [(x1 < 0, ORANGE), (x1 >= 0, BLUE)]:
+        beta, _ = side_fit(x1[mask], y1[mask], np.inf, p, "uniform")
+        gx = np.linspace(x1[mask].min(), x1[mask].max(), 200)
+        ax.plot(gx, np.vander(gx, p + 1, increasing=True) @ beta, color=colour, lw=1.8)
+    poly_one[p] = rd_by_hand(x1, y1, np.inf, p, "uniform")
+    ax.axvline(0, color=INK, lw=0.6)
+    ax.set_title(f"{p} 阶：跳跃 {poly_one[p][0]:+.1f}（{poly_one[p][1]:.1f}）", fontsize=9, color=INK, loc="left")
+    ax.set_ylim(30, 70)
+for ax in axes[1]:
+    ax.set_xlabel("考试分数")
+for ax in axes[:, 0]:
+    ax.set_ylabel("无奖学金时的成绩")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-rd-polynomials 中的真相是：零处什么也没有发生。读一读各幅小图的标题。每一个都是由一个使用了全部学生的回归“发现”的跳跃，附带一个看上去令人放心的标准误。低阶多项式弯曲得不够，跟不上 S 形，两条僵硬的曲线无法相接，于是留下一个缺口。高阶多项式能够跟上，但多项式在其数据边缘处的取值受远处的点支配，标题中的标准误也随阶数逐级增大。六个答案彼此不一致，而一个可以自由选择阶数的分析者，也就可以在它们之间自由挑选。在 500 届学生上：
+
+```{python}
+#| label: polynomials-sim
+poly = np.array([[rd_by_hand(g.x.to_numpy(), g.y0.to_numpy(), np.inf, p, "uniform") for p in range(1, 7)]
+                 for g in null_worlds])
+summary = pd.DataFrame({"mean jump": poly[:, :, 0].mean(0), "sd of jump": poly[:, :, 0].std(0),
+                        "share significant at 5%": (np.abs(poly[:, :, 0] / poly[:, :, 1]) > 1.96).mean(0)},
+                       index=[f"global, order {p}" for p in range(1, 7)])
+summary.loc["local linear, sp.rdrobust, robust"] = [cover.robust.mean(), cover.robust.std(), 1 - cover["robust covers 0"].mean()]
+summary.round(3)
+```
+
+一阶到三阶多项式发现了一个并不存在的跳跃，平均分别为 12.2、6.0 和 1.7 分，并在 100%、100% 和 22% 的届次中判定它显著。在这个世界里，四阶到六阶多项式平均而言接近正确，但阶数每高一级就更嘈杂一些：六阶估计值的离散程度为 2.7，而偏差纠正后的局部拟合为 2.2，尽管多项式用了全部 1,000 名学生，局部拟合只用了其中约三分之一。四阶恰好适合这条曲线。三阶拟合的输出中没有任何信息表明三阶太少，而多少阶才够，取决于一条没有人知道的曲线。@gelman2019why 给出了避免这种做法的更多理由，其中之一是：全局拟合会给远离断点的观测赋予很大且不稳定的权重。用事先说明的规则选定带宽的局部直线，没有上述任何一种自由度。
+
+## 用 StatsPAI 和 Stata：sp.rdrobust；rdrobust
+
+`sp.rdrobust` 在一次调用中完成上一节的三个步骤：选择带宽，拟合两条局部直线，计算稳健偏差纠正区间。Stata 的 `rdrobust` 是这一方法的作者（Calonico、Cattaneo、Farrell 和 Titiunik）编写的社区命令，`sp.rdrobust` 就是为复现它而编写的。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-rdrobust
+rd = sp.rdrobust(sen, y="y", x="x", c=0)
+print(rd.summary())
+```
+
+## Stata
+
+`rdrobust` 不属于官方 Stata，需要从作者的代码仓库安装，或者用 `ssc install rdrobust` 安装。文件 `senate21.dta` 保存了同样的 1,297 行，是用 `sen[["x", "y"]].to_stata("senate21.dta",
+write_index=False)` 写出的。
+
+```stata
+use senate21, clear
+rdrobust y x, c(0) all
+```
+
+```text
+Sharp RD estimates using local polynomial regression.
+
+      Cutoff c = 0 | Left of c  Right of c            Number of obs =       1297
+-------------------+----------------------            BW type       =      mserd
+     Number of obs |       595         702            Kernel        = Triangular
+Eff. Number of obs |       360         323            VCE method    =         NN
+    Order est. (p) |         1           1
+    Order bias (q) |         2           2
+       BW est. (h) |    17.754      17.754
+       BW bias (b) |    28.028      28.028
+         rho (h/b) |     0.633       0.633
+
+Outcome: y. Running variable: x.
+--------------------------------------------------------------------------------
+            Method |   Coef.    Std. Err.    z     P>|z|    [95% Conf. Interval]
+-------------------+------------------------------------------------------------
+      Conventional |  7.4141     1.4587   5.0826   0.000     4.5551      10.2732
+    Bias-corrected |  7.5065     1.4587   5.1460   0.000    4.64747      10.3655
+            Robust |  7.5065     1.7413   4.3110   0.000     4.0937      10.9193
+--------------------------------------------------------------------------------
+```
+
+:::
+
+两个程序在显示出来的每一位数字上都一致：带宽、带宽内的 360 次和 323 次选举，以及两行估计值。下面解读这张表：
+
+- **Conventional**（常规）是两条局部直线之间的差距，也就是我们手工算出的 7.41。这里它的标准误是默认的最近邻标准误 1.4587，而我们算的是 HC1。
+- **Bias-corrected**（偏差纠正，Stata 加 `all` 选项时显示的中间一行）减去估计的偏差，使估计值移到 7.51，但沿用旧的标准误。列出它只是为了完整，不应使用。
+- **Robust**（稳健）采用纠正后的估计值和放大后的标准误。它的区间为 4.09 到 10.92，这类区间在模拟中有 93.6% 的时候覆盖真值，而常规区间为 89.4%。
+
+两者在呈现方式上有一处差异，可能导致报告中出现错误的数字。`rd.estimate` 是偏差纠正后的 7.51，而 Stata 的默认输出（不加 `all`）把常规估计值 7.41 与稳健区间并排打印。两种惯例都有人使用。常规估计值保存在 `rd.model_info["conventional"]` 中。要说明你报告的是哪一个。
+
+这一估计值表明：在同一议席的下一次选举中，险胜参议院议席的政党比险败的政党多得约 7.4 个百分点的选票，稳健区间为 4.1 到 10.9。把全部获胜者与全部落败者相比较，得到的是 21.7。
+
+### 图示：sp.rdplot
+
+断点回归分析应当把数据展示出来。惯例是画分箱散点图：按驱动变量分箱，画出每个分箱内结果的均值，并在每一侧画一条平滑曲线。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: fig-zh-rd-rdplot
+#| fig-cap: "参议院数据上的 sp.rdplot：等距分箱内结果的均值，以及在每一侧用全部数据拟合的四阶多项式。分箱数的选择使分箱均值的波动程度与原始数据大致相当。"
+#| fig-alt: "下一次选举中民主党得票率的分箱均值，横轴为民主党的胜选差距，从负 100 到 100。左侧十五个较宽的分箱从约 30 升到 45，最左端较为分散；右侧三十五个较窄的分箱从约 53 升到 90。一条平滑的橙色曲线穿过左侧，一条蓝色曲线穿过右侧。在零处，右侧曲线的起点比左侧曲线的终点高约九个百分点。"
+fig, ax = plt.subplots(figsize=(7, 3.6))
+sp.rdplot(sen, y="y", x="x", c=0, ax=ax, hide_ci=True, title="",
+          x_label="民主党的胜选差距（百分点）",
+          y_label="下一次选举中\n民主党的得票率")
+for line in ax.lines:                            # 本书的配色：处理组为蓝色，未处理组为橙色
+    if len(line.get_xdata()) > 2:
+        line.set_color(BLUE if np.mean(line.get_xdata()) > 0 else ORANGE)
+ax.set_title("")
+ax.set_ylim(0, 100)
+fig.tight_layout()
+plt.show()
+
+info = fig.rdplot_data
+print(f"分箱数：断点以下 {info['J'][0]} 个，以上 {info['J'][1]} 个；多项式阶数：{info['p']}")
+print(f"两条多项式在零点处的差距：{info['coef'][0, 1] - info['coef'][0, 0]:.2f}")
+```
+
+## Stata
+
+```stata
+rdplot y x, c(0) hide
+```
+
+```text
+RD Plot with evenly spaced mimicking variance number of bins using spacings estimators.
+
+         Cutoff c = 0 | Left of c  Right of c        Number of obs  =       1297
+----------------------+----------------------        Kernel         =    Uniform
+        Number of obs |       595         702
+   Eff. Number of obs |       595         702
+  Order poly. fit (p) |         4           4
+     BW poly. fit (h) |   100.000     100.000
+ Number of bins scale |     1.000       1.000
+
+Outcome: y. Running variable: x.
+---------------------------------------------
+                      | Left of c  Right of c
+----------------------+----------------------
+        Bins selected |        15          35
+   Average bin length |     6.667       2.857
+    Median bin length |     6.667       2.857
+----------------------+----------------------
+    IMSE-optimal bins |         8           9
+  Mimicking Var. bins |        15          35
+```
+
+:::
+
+两者都在零以下选了 15 个分箱，在零以上选了 35 个。在 @fig-zh-rd-rdplot 中，要看零两侧的两三个分箱，而不要看曲线。这两条曲线是全局四阶多项式，正是上一节所警告的那种拟合，它们在零处的差距是 9.41 而不是 7.41。它们的作用是引导视线扫过整个取值范围。估计值来自 `sp.rdrobust`。
+
+### 模糊设计：断点处的工具变量
+
+有时越过断点并不能决定是否接受处理，只是让接受处理的可能性更大。假设奖学金提供给每一个及格的人，其中 80% 的人接受；而没及格的人中有 10% 通过其他途径获得了奖学金。接受处理的概率在及格线处从 0.1 跳到 0.8，而不是从 0 跳到 1。这是一个**模糊**（fuzzy）断点回归设计，它就是[第 8 章](08-broken-experiments.qmd)中的鼓励设计被固定在一个点上：及格是随机分配的提供，持有奖学金是实际接受的处理，而[第 20 章](20-instrumental-variables.qmd)给出了一般理论。估计值是两个跳跃之比，
+
+$$
+\hat\tau_{\text{fuzzy}} = \frac{\text{jump in the outcome at the cutoff}}{\text{jump in the share treated at the cutoff}} ,
+$$
+
+用文字说：越过断点对结果的效应，除以越过断点改变了其处理状态的单位所占的比例。与所有工具变量估计值一样，它是依从者中的平均效应：在这里，就是那些恰好在及格线上、当且仅当及格才持有奖学金的学生。
+
+```{python}
+#| label: fuzzy
+r = np.random.default_rng(7)
+fz = sch[["x", "y0"]].copy()
+fz["took"] = np.where(fz.x >= 0, r.random(len(fz)) < 0.8, r.random(len(fz)) < 0.1).astype(int)
+fz["y"] = fz.y0 + 5 * fz.took                                   # 奖学金对每个人都增加 5 分
+
+fuzzy = sp.rdrobust(fz, y="y", x="x", fuzzy="took")
+h_f = fuzzy.model_info["bandwidth_h"]
+jump_y, _ = rd_by_hand(fz.x.to_numpy(), fz.y.to_numpy(), h_f)
+jump_d, _ = rd_by_hand(fz.x.to_numpy(), fz.took.to_numpy(float), h_f)
+print(f"手工计算：成绩的跳跃 {jump_y:.3f} / 领取率的跳跃 {jump_d:.3f} = {jump_y / jump_d:.3f}")
+print(f"sp.rdrobust(fuzzy=)：conventional {fuzzy.model_info['conventional']['estimate']:.3f}，"
+      f"稳健区间 {fuzzy.ci[0]:.2f} 到 {fuzzy.ci[1]:.2f}")
+```
+
+成绩在及格线处跳跃 4.52，领取率跳跃 0.70。两者之比 6.45，就是 `sp.rdrobust` 在 `fuzzy="took"` 下的常规估计值。它比精确设计的估计值更嘈杂，因为除以 0.7 也会把误差放大；稳健区间为 1.87 到 6.91，包含真实效应 5。这个区间以偏差纠正后的估计值（约 4.4）为中心，而不是以 6.45 为中心。在 Stata 中，相应的调用是 `rdrobust y x, fuzzy(took)`。除了连续性之外，还需要工具变量的全部假设，包括及格只通过奖学金影响成绩。
+
+## 请智能体来做，以及智能体会在哪里出错：挑选带宽与高阶多项式
+
+让智能体“估计这个断点，并检查它是否稳健”。一个能干的智能体可以在你读完这句话的时间里跑完五十个设定：十个带宽下的局部拟合、两种核函数、直线和二次曲线，以及每一个阶数的全局多项式。每一个都是正当的回归。如果指令本身，或者智能体对用户期望的揣摩，会奖励显著的结果，那么报告就会把得到显著结果的那些设定放在最前面。
+
+我们在真实跳跃为零的世界里做这样一次搜索。对 500 届学生中的每一届，我们估计 46 个设定，并用任何回归程序都会打印的那种标准误，记录哪些设定在 5% 的水平上显著。
+
+```{python}
+#| label: shopping
+specs = ([("local", h, kernel, p) for h in (6, 8, 10, 12, 15, 20, 25, 30, 40, 50)
+          for kernel in ("triangular", "uniform") for p in (1, 2)]
+         + [("global", np.inf, "uniform", p) for p in range(1, 7)])
+
+z = np.array([[np.divide(*rd_by_hand(g.x.to_numpy(), g.y0.to_numpy(), h, p, kernel))
+               for _, h, kernel, p in specs] for g in null_worlds])
+sig = np.abs(z) > 1.96
+narrow = np.array([kind == "local" and h <= 8 for kind, h, _, _ in specs])
+print(f"设定总数：{len(specs)}，其中带宽不超过 8 的局部设定：{narrow.sum()}")
+print(f"  这 {narrow.sum()} 个设定的拒绝率：{sig[:, narrow].mean(0).min():.3f} 到 {sig[:, narrow].mean(0).max():.3f}")
+print(f"所有“届次-设定”组合中显著的比例：{sig.mean():.3f}")
+print(f"每届平均的显著设定个数：{sig.sum(1).mean():.1f}")
+print(f"至少有一个显著设定的届次比例：{sig.any(1).mean():.3f}")
+print(f"  同上，但只在 {narrow.sum()} 个窄带宽局部设定中搜索：{sig[:, narrow].any(1).mean():.3f}")
+print(f"sp.rdrobust 默认调用，稳健区间不包含零的比例：{1 - cover['robust covers 0'].mean():.3f}")
+```
+
+```{python}
+#| label: fig-zh-rd-shopping
+#| fig-cap: "在 500 届不存在真实跳跃的学生中，每个设定报告在 5% 水平上显著的跳跃的届次比例。线条是按带宽画出的局部拟合；右侧的点是按阶数画出的全局多项式。点线表示 5%。"
+#| fig-alt: "左半部分：四条线，横轴为带宽，从 6 到 50。两条局部线性的线（均匀核与三角核）在带宽 6 和 8 处约为 6% 到 10%，在 12 处分别达到 47% 和 18%，到 20 时为 100% 和 89%。两条局部二次的线在带宽 20 以内一直低于 10%，在 50 处升至 100% 和 88%。右半部分：全局多项式一阶到六阶的六个点，一阶到三阶分别为 100%、100% 和 22%，四阶到六阶约为 5% 到 6%。"
+rate = pd.DataFrame(specs, columns=["kind", "h", "kernel", "p"]).assign(share=sig.mean(0))
+fig, (ax, ax2) = plt.subplots(1, 2, figsize=(7.4, 3.4), sharey=True, gridspec_kw={"width_ratios": [3, 1.3]})
+for (kernel, p), colour, style in [(("uniform", 1), ORANGE, "-"), (("triangular", 1), ORANGE, "--"),
+                                   (("uniform", 2), BLUE, "-"), (("triangular", 2), BLUE, "--")]:
+    g = rate[(rate.kind == "local") & (rate.kernel == kernel) & (rate.p == p)]
+    ax.plot(g.h, g.share, color=colour, ls=style, lw=2, marker="o", ms=3.5)
+ax.text(6, 0.95, "局部线性", color=ORANGE, fontsize=9)
+ax.text(29, 0.58, "局部\n二次", color=BLUE, fontsize=9, ha="right")
+ax.text(50.5, 0.2, "实线：均匀核\n虚线：三角核", color=MUTED, fontsize=8.5, ha="right")
+g = rate[rate.kind == "global"]
+ax2.scatter(g.p, g.share, color=INK, s=28, zorder=3)
+for a in (ax, ax2):
+    a.axhline(0.05, color=MUTED, lw=1, ls=":")
+ax.set_xlabel("局部拟合的带宽")
+ax.set_ylabel("出现“显著”跳跃的\n届次比例")
+ax2.set_xlabel("全局多项式的阶数")
+ax2.set_xticks(range(1, 7))
+ax.set_ylim(0, 1.04)
+fig.tight_layout()
+plt.show()
+```
+
+真实跳跃为零，而所有跑过的回归中有 43% 报告了跳跃。一个在 46 个设定中搜索的智能体，在每一届中都能找到显著的跳跃：平均而言，46 个设定中有 20 个显著。@fig-zh-rd-shopping 显示了它们在哪里。局部线性拟合在带宽为 6 或 8 时的拒绝率为 6% 到 10%；在带宽为 12 时，有五分之一到一半的届次被拒绝；从 20 起，拒绝率达到九成或更高。原因已在 @fig-zh-rd-bias-variance 中说明：宽直线的偏差被当成了断点。一阶和二阶全局多项式每次都拒绝。这一切都不需要恶意。“为了精度，我试了一个更宽的带宽”和“我用全部数据拟合了一个灵活的多项式”，听起来都像是勤勉。
+
+坚持稳妥的选择也救不了这样的搜索。如果只在 8 个带宽不超过 8 的局部设定中搜索，其中没有一个的拒绝率超过 10%，智能体仍然会在 20% 的届次中找到至少一个显著结果。`sp.rdrobust` 的默认调用不做任何选择，拒绝率为 6.4%。[第 31 章](../chapters/31-forking-paths.qmd)讨论这一普遍问题；断点回归版本的诱惑格外大，因为每一个设定都能找到辩护的理由。
+
+### 诚实的展示：sp.rdbwsensitivity
+
+补救办法与应对任何搜索时一样：按规则固定设定，并把其他设定全部展示出来，不加挑选。`sp.rdbwsensitivity` 在从 MSE 最优带宽的一半到两倍的一组带宽上重新估计，并返回每一行。
+
+```{python}
+#| label: fig-zh-rd-bwsens
+#| fig-cap: "参议院数据上的 sp.rdbwsensitivity：在从 MSE 最优带宽的一半到两倍的十五个带宽上，偏差纠正后的估计值和稳健 95% 区间；竖线标出 MSE 最优带宽。"
+#| fig-alt: "十五个带竖直区间条的点，横轴为带宽，从约 9 到 35.5。估计值在最小带宽处约为 13，到带宽 18 时降到约 8，此后保持在 7.3 到 8.3 之间。区间从左端的约 7 到 19 收窄到右端的约 4.4 到 10.6。每个区间都位于零处水平线的上方。一条竖直虚线标出 17.75。"
+fig, ax = plt.subplots(figsize=(7, 3.3))
+sens = sp.rdbwsensitivity(sen, y="y", x="x", ax=ax)
+ax.set_title("")
+ax.set_xlabel("带宽（百分点）")
+ax.set_ylabel("得票率的估计跳跃")
+ax.set_ylim(-1, 20)
+fig.tight_layout()
+plt.show()
+
+check = sp.rdrobust(sen, y="y", x="x", h=sens.bandwidth[0], p=2).model_info["conventional"]["estimate"]
+print(f"第一行：带宽 {sens.bandwidth[0]:.2f}，估计值 {sens.estimate[0]:.3f}；"
+      f"该带宽下的局部二次拟合：{check:.3f}")
+print(f"估计值从 {sens.estimate.min():.2f} 到 {sens.estimate.max():.2f}；"
+      f"不包含零的区间：{(sens.ci_lower > 0).sum()} 个（共 {len(sens)} 个）")
+```
+
+关于这个函数，有两点需要说明。它在每个带宽下报告的是 `sp.rdrobust` 的稳健行；而当带宽是手工给定时，偏差带宽 $b$ 默认取同一个值。在同一窗口上用二次曲线做偏差纠正的局部直线，就是一个局部二次拟合，对第一行的核对证实了这一点。因此，@fig-zh-rd-bwsens 中的点并不是上面交互图中的常规估计值；在 MSE 最优带宽处，图中显示的约为 8.4，而不是主表中的 7.51，因为主表中 $b$ 为 28。
+
+明白了这一点，这一展示就是诚实的。估计值在最优带宽的一半处为 13.0，从最优带宽往上，稳定在 7.3 到 8.3 之间。十五个区间都不包含零。读者能看到，符号和大致的大小并不取决于带宽；同时也能看到，“7.4”所带的精度超出了这一设计所能支撑的程度。
+
+### 应当提出什么要求
+
+智能体撰写的断点回归分析中最常见的错误：
+
+- **由分析者选定的带宽。** 主要估计中出现任何不是来自选择器的 `h=`，或者一张“稳健性”表格从不知试过多少个带宽中列出三个。
+- **全局多项式。** 在全样本上做 `y ~ treated + x + x² + ...`。最朴素的 `y ~ treated + x` 是一阶的情形，即 @fig-zh-rd-shopping 中最糟的那一格。
+- **常规区间。** 报告表格的第一行及其自身的标准误，忽略稳健行。
+- **为挽救估计值而加入的控制变量。** 协变量修复不了断点回归设计。如果加入协变量会改变估计值，那就说明断点处有某种不该不连续的东西不连续了。
+- **在估计之后才做的检验，** 而且只有通过时才报告。
+- **替远离断点的单位说话。** 只说“在任者身份带来七个百分点”，却不说“在以毫厘之差决出胜负的选举中”。
+
+一条能堵住其中大部分漏洞的提示词：
+
+```text
+这是一个精确断点回归：处理为 x >= 0。
+
+在估计效应之前，并且不要查看结果变量：
+1. 画出 x 的密度并运行 sp.rddensity。报告统计量。
+2. 对每一个处理前协变量，用 sp.rdrobust 估计它在断点处的跳跃。全部报告。
+停下来，先把这些给我看。
+
+然后只估计一次：使用 sp.rdrobust 的默认设置（局部线性、三角核、
+MSE 最优带宽）。报告常规估计值、稳健偏差纠正区间、带宽以及带宽内的
+观测数。不要传入 h=。不要拟合全局多项式。
+
+然后完整展示 sp.rdbwsensitivity 和安慰剂断点的结果，无论它们看起来如何。
+说明该估计值只适用于位于断点处的单位。
+```
+
+## 与实验基准比较：窗口内的随机化推断，以及作为平衡性检验的密度检验与协变量检验
+
+在[第 13 章](13-experimental-benchmark.qmd)中，我们用针对同一问题开展的实验来评判一种观察数据方法。没有人随机分配过参议院议席。断点回归设计所提供的，是一个在小窗口内*本身就是*一项实验的主张；而这一主张可以用检查任何实验的两种方式来检验：把它当作实验来分析，并检查各组看起来是否像抛硬币的产物。
+
+### 把窗口当作实验
+
+取胜负差距不到四分之三个百分点的选举。如果局部随机化在这个窗口内成立，那么这些议席中哪些由民主党人赢得，就如同随机决定，[第 5 章](05-randomized-experiments.qmd)的 Fisher 检验便适用。在“获胜不改变任何政党之后的得票率”这一尖锐原假设下，每次选举的结果都与另一种选举结果下本应得到的相同，于是我们可以把“获胜”标签重新发一遍牌，看看单凭机会把两组拉开到与数据一样大的差距的频率有多高。
+
+```{python}
+#| label: window-by-hand
+def window_test(w, draws=10_000, seed=21):
+    g = sen[sen.x.abs() <= w]
+    yw, won = g.y.to_numpy(), (g.x >= 0).to_numpy()
+    n1, n0 = int(won.sum()), int((~won).sum())
+    observed = yw[won].mean() - yw[~won].mean()
+    # 每一行在窗口内的选举中随机发出 n1 个“获胜”标签
+    deal = np.argsort(np.random.default_rng(seed).random((draws, len(yw))), axis=1) < n1
+    dealt = (deal * yw).sum(1) / n1 - (~deal * yw).sum(1) / n0
+    extreme = int((np.abs(dealt) >= abs(observed) - 1e-12).sum())
+    return {"w": w, "lost": n0, "won": n1, "mean_lost": yw[~won].mean(), "mean_won": yw[won].mean(),
+            "diff": observed, "extreme": extreme, "p": extreme / draws,
+            "p_count": stats.binomtest(n0, n0 + n1, 0.5).pvalue}, dealt
+
+res, dealt = window_test(0.75)
+print(f"险败的选举 {res['lost']} 次，险胜的选举 {res['won']} 次")
+print(f"下一次的平均得票率：{res['mean_lost']:.2f} 和 {res['mean_won']:.2f}；差值 {res['diff']:.2f}")
+print(f"至少同样极端的发牌：{res['extreme']} 次（共 {len(dealt):,} 次）；发出的最大 |差值|：{np.abs(dealt).max():.2f}")
+print(f"二项检验，{res['lost'] + res['won']} 次选举中落败 {res['lost']} 次：p = {res['p_count']:.3f}")
+```
+
+```{python}
+#| label: fig-zh-rd-randinf
+#| fig-cap: "在胜负差距不到 0.75 个百分点的选举窗口内的 Fisher 随机化检验。直方图是在 37 次选举中把“获胜”标签随机重发 10,000 次后，下一次选举平均得票率的差值。竖线是观测到的差值。"
+#| fig-alt: "一幅钟形直方图，包含 10,000 个均值之差，以零为中心，从约负 9 散布到 9。一条橙色竖线位于 9.69，处在直方图的最右边缘，只有两次发牌超过它。"
+fig, ax = plt.subplots(figsize=(7, 2.9))
+ax.hist(dealt, bins=50, color=BLUE, alpha=0.8)
+ax.axvline(res["diff"], color=ORANGE, lw=2.2)
+ax.text(res["diff"] - 0.25, ax.get_ylim()[1] * 0.9, f"观测值：{res['diff']:.2f}", ha="right", color=INK, fontsize=9)
+ax.set_xlabel("尖锐原假设下的均值之差（百分点）")
+ax.set_ylabel("发牌次数")
+fig.tight_layout()
+plt.show()
+```
+
+窗口内有 37 次选举：15 次民主党人险败，22 次民主党人险胜。险胜者的政党下一次得到 52.5% 的选票，险败者的政党得到 42.8%，相差 9.69 个百分点。从 37 次选举中选出哪 22 次为获胜，大约有九十亿种方式，多到无法像[第 5 章](05-randomized-experiments.qmd)中列出一个村子的 495 种发牌那样逐一列出，所以我们抽取 10,000 次。在 @fig-zh-rd-randinf 中，只有 2 次达到了观测到的差值。p 值约为 0.0002。这是对两次发牌的计数，再抽 10,000 次不会精确重现它；它不依赖于任何带宽、任何直线或任何大样本近似，只依赖于一个主张：在这个窗口内，选举结果就是一次抛硬币。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-rdrandinf
+ri = sp.rdrandinf(sen, y="y", x="x", c=0, wl=-0.75, wr=0.75, n_perms=10_000, seed=21)
+print(ri.summary())
+```
+
+## Stata
+
+`rdrandinf` 属于社区软件包 `rdlocrand`。
+
+```stata
+rdrandinf y x, cutoff(0) wl(-0.75) wr(0.75) reps(10000) seed(21)
+```
+
+```text
+Selected window = [-.75 ; .75]
+
+Inference for sharp design
+
+Cutoff c = 0.00   |  Left of c  Right of c        Number of obs =           1297
+------------------+-----------------------        Order of poly =              0
+     Number of obs|        595         702        Kernel type   =        uniform
+Eff. Number of obs|         15          22        Reps          =          10000
+   Mean of outcome|     42.808      52.497        Window        =    set by user
+   S.D. of outcome|      7.042       7.742        H0:       tau =          0.000
+            Window|     -0.750       0.750        Randomization =  fixed margins
+
+Outcome: y. Running variable: x.
+--------------------------------------------------------------------------------
+                  |              Finite sample             Large sample
+                  |             ---------------  -------------------------------
+         Statistic|      T           P>|T|         P>|T|   Power vs d =     3.52
+------------------+-------------------------------------------------------------
+    Diff. in means|      9.689       0.001          0.000                  0.300
+--------------------------------------------------------------------------------
+```
+
+:::
+
+三者在 15 次和 22 次选举、两个均值以及 9.69 的差值上都一致。随机化 p 值分别为：手工计算 0.0002，`sp.rdrandinf` 0.0007，Stata 0.001。它们之所以不同，是因为每一方各自抽取了自己的 10,000 次发牌，而这么小的 p 值只是寥寥几次发牌的计数。`sp.rdrandinf` 还给出一个区间，4.78 到 14.60，它是通过找出同一检验不拒绝的每一个常数效应得到的。
+
+窗口估计值 9.7 大于局部线性估计值 7.4。差异的一部分来自窗口所忽略的斜率，一部分来自 37 次选举中的噪声；区间宽到足以同时容纳两者。0.75 个百分点是我们自己选的，而这正是上一节所警告的那种自由。有原则的做法是根据处理前协变量选择窗口，取协变量保持平衡的最大窗口；`sp.rdwinselect` 和 Stata 的 `rdwinselect` 做的就是这件事。这份数据摘录没有协变量，所以我们改为展示每一个窗口。
+
+```{python}
+#| label: ojs-window
+#| echo: false
+wn_rows = [window_test(w)[0] for w in np.arange(0.25, 5.01, 0.25)]
+near = sen[sen.x.abs() <= 6]
+ojs_define(wn_grid=[{k: (round(float(v), 4) if isinstance(v, float) else int(v)) for k, v in row.items()} for row in wn_rows],
+           wn_pts=[{"x": round(float(a), 3), "y": round(float(b), 2)} for a, b in zip(near.x, near.y)],
+           wn_ll=round(float(rd.model_info["conventional"]["estimate"]), 2))
+```
+
+::: {.interactive}
+**动手试试：放宽窗口。** 上图中每个点是一次胜负差距不到六个百分点的参议院选举。阴影带是窗口，两条水平线是窗口内两侧选举的平均结果。下图显示每个窗口下这两个均值之差，绿线是局部线性估计值。滑块从上面用过的 0.75 个百分点开始，读数重复了手工计算的结果：同一个函数，同样的 10,000 次发牌。
+
+在 0.25 个百分点处，窗口内有 9 次选举，10,000 次发牌中有 333 次与真实结果一样极端。放宽窗口会加入更多选举；从 1.5 个百分点起，10,000 次发牌中没有一次达到观测到的差值。超过 2.25 个百分点后，均值之差从 10 以上逐渐降向局部线性估计值。最后一个读数是下一小节的二项检验。
+
+```{ojs}
+//| echo: false
+viewof wn_w = Inputs.range([0.25, 5], {value: 0.75, step: 0.25, label: "窗口：两侧各多少个百分点"})
+```
+
+```{ojs}
+//| echo: false
+wn_now = wn_grid[Math.round(wn_w / 0.25) - 1]
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 280,
+  marginLeft: 50,
+  x: {domain: [-6, 6], label: "民主党的胜选差距（百分点）"},
+  y: {domain: [20, 80], label: "下一次选举中民主党的得票率"},
+  marks: [
+    Plot.rect([wn_now], {x1: d => -d.w, x2: "w", y1: 20, y2: 80, fill: MUTED, fillOpacity: 0.12}),
+    Plot.ruleX([0], {stroke: MUTED}),
+    Plot.dot(wn_pts, {x: "x", y: "y", r: 3, fill: d => d.x >= 0 ? BLUE : ORANGE, fillOpacity: d => Math.abs(d.x) <= wn_now.w ? 0.9 : 0.25, clip: true}),
+    Plot.ruleY([wn_now], {x1: d => -d.w, x2: 0, y: "mean_lost", stroke: ORANGE, strokeWidth: 3}),
+    Plot.ruleY([wn_now], {x1: 0, x2: "w", y: "mean_won", stroke: BLUE, strokeWidth: 3})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190,
+  marginLeft: 50,
+  x: {domain: [0, 5], label: "窗口：零两侧各多少个百分点"},
+  y: {domain: [0, 16], label: "均值之差"},
+  marks: [
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.ruleY([wn_ll], {stroke: GREEN, strokeWidth: 2}),
+    Plot.text([{x: 5, y: wn_ll}], {x: "x", y: "y", text: () => `局部线性：${wn_ll}`, fill: GREEN, textAnchor: "end", dy: 10}),
+    Plot.line(wn_grid, {x: "w", y: "diff", stroke: BLUE, strokeWidth: 2}),
+    Plot.dot([wn_now], {x: "w", y: "diff", r: 6, fill: ORANGE, stroke: "white"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>选举：险败 / 险胜</small><b>${wn_now.lost} / ${wn_now.won}</b></div>
+<div><small>平均结果：落败 / 获胜</small><b>${wn_now.mean_lost.toFixed(2)} / ${wn_now.mean_won.toFixed(2)}</b></div>
+<div><small>均值之差</small><b>${wn_now.diff.toFixed(2)}</b></div>
+<div><small>至少同样极端的发牌</small><b>${wn_now.extreme} 次（共 10,000 次）</b></div>
+<div><small>两个计数的二项检验</small><b>p = ${wn_now.p_count.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+### 密度检验是针对人数的平衡性检验
+
+在实验中，第一项检查是各组的规模是否符合设计的意图。如果是由抛硬币决定了 37 次势均力敌的选举，那么落败的次数服从概率为二分之一的二项分布。我们看到 15 次落败和 22 次获胜，上面手工计算输出的最后一行给出了检验结果：p = 0.32。
+
+对 37 次抛硬币而言，15 比 22 的分布并不稀奇。正如 @fig-zh-rd-sorting 所示，让它变得稀奇的是分选：单位跨过断点移动，会在一侧留下过少的单位，在另一侧留下过多的单位。**密度检验**（density test）把同样的思路用于不预先固定窗口的情形。它由 @mccrary2008manipulation 提出；`sp.rddensity` 中采用的是 @cattaneo2020simple 的版本，它用局部多项式分别估计驱动变量在断点下方和上方的密度，并检验两者是否相等。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-rddensity
+dens = sp.rddensity(sen, x="x", c=0)
+m = dens.model_info
+print(f"T = {dens.estimate:.4f}, p = {dens.pvalue:.4f}")
+print(f"断点下方的密度 {m['density_left']:.4f}，上方 {m['density_right']:.4f}；"
+      f"带宽 {m['bandwidth_left']:.3f} 和 {m['bandwidth_right']:.3f}")
+print(m["binomial_tests"].round(4).to_string(index=False))
+```
+
+## Stata
+
+```stata
+rddensity x, c(0)
+```
+
+```text
+RD Manipulation test using local polynomial density estimation.
+
+     c =     0.000 | Left of c  Right of c          Number of obs =         1297
+-------------------+----------------------          Model         = unrestricted
+     Number of obs |       595         702          BW method     =         comb
+Eff. Number of obs |       375         376          Kernel        =   triangular
+    Order est. (p) |         2           2          VCE method    =    jackknife
+    Order bias (q) |         3           3
+       BW est. (h) |    18.439      22.774
+
+Running variable: x.
+------------------------------------------
+            Method |      T          P>|T|
+-------------------+----------------------
+            Robust |   -0.7600      0.4473
+------------------------------------------
+```
+
+:::
+
+两个程序给出相同的统计量 −0.76、p 值 0.447，以及相同的带宽。Stata 还打印了十个二项检验，人数和 p 值都与上面相同，我们这里略去。没有迹象表明参议院选举的胜负差距在零的某一侧堆积。这与制度所提示的一致：投下的选票数以百万计，没有哪位候选人能把总票数控制在一个百分点的零头之内。
+
+### 协变量与安慰剂断点就是平衡表
+
+对实验的第二项检查是[第 5 章](05-randomized-experiments.qmd)的平衡表：在处理之前就已确定的变量，在各组之间的差异不应超出机会所能解释的范围。断点回归中的对应做法，是把每一个处理前协变量当作结果，估计它在断点处的跳跃。在驱动变量确定之前测得的协变量不可能受处理影响，因此它出现跳跃，就意味着两侧的单位因为别的原因而不同。
+
+奖学金模拟中有这样一个协变量 `grit`，还有一个控制分选的旋钮。对旋钮的每一个设定，我们计算分析者会看到的东西：及格线两分以内的人数及其二项检验、grit 的跳跃，以及用固定带宽 8 的局部线性公式得到的估计效应。
+
+```{python}
+#| label: sorting-checks
+def sorting_report(share):
+    g = world(4000, seed=2021, share=share)
+    gx = g.x.to_numpy()
+    below, above = int(((gx < 0) & (gx >= -2)).sum()), int(((gx >= 0) & (gx < 2)).sum())
+    est, se = rd_by_hand(gx, g.y.to_numpy(), 8)
+    return {"share sorting": share, "moved": int(g.moved.sum()), "2 points below": below, "2 points above": above,
+            "binomial p": stats.binomtest(below, below + above, 0.5).pvalue,
+            "jump in grit": rd_by_hand(gx, g.grit.to_numpy(), 8)[0], "estimated effect": est, "se": se}
+
+pd.DataFrame([sorting_report(s) for s in [0, 0.1, 0.2, 0.3, 0.5]]).set_index("share sorting").round(3)
+```
+
+```{python}
+#| label: sp-sorting
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    rd_sorted = sp.rdrobust(sorted_world, y="y", x="x")
+print("sp.rdrobust 发出的警告：", caught[0].message if caught else "无")
+print(f"\nsp.rdrobust，30% 的学生分选：{rd_sorted.model_info['conventional']['estimate']:.2f}，"
+      f"稳健区间 {rd_sorted.ci[0]:.2f} 到 {rd_sorted.ci[1]:.2f}   （真值为 5）")
+for name, g in [("无分选", sch), ("30% 的学生分选", sorted_world)]:
+    d_test = sp.rddensity(g, x="x")
+    print(f"{name:>10}：sp.rddensity T = {d_test.estimate:5.2f}, p = {d_test.pvalue:.4f}")
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    balance = sp.rdbalance(sorted_world, x="x", covs=["grit"])
+balance.round(4)
+```
+
+在第一张表的每一行中，及格线处的真实效应都是 5。没有分选时，固定带宽的估计值为 5.44。当 30% 的险些及格者被移动，即 4,000 名学生中的 94 人时，估计值为 7.49。`sp.rdrobust` 的稳健区间为 4.79 到 9.07，刚好勉强包含真值，而回归输出中没有任何信息表明哪里出了问题。检验则不然。两分以内的人数从 161 和 173 变为 108 和 221，`sp.rddensity` 返回的 p 值为 0.0002，`sp.rdbalance` 发现 grit 有 0.83 的跳跃，`sp.rdrobust` 本身也运行了密度检验并发出警告。即使在 10% 的设定下，也就是 34 名学生，估计值为 6.9，比真值高出将近两分，比没有分选时的估计值高出一分半，而此时人数检验仍然会提出异议。更狡猾的分选者留下的痕迹会更少：这些检验能发现分选，却不能排除分选。它们也会误报：在覆盖率检验的 500 届学生中没有人分选，而警告在其中 4.4% 的届次中被触发，这正是 5% 水平的检验应有的表现。
+
+```{python}
+#| label: ojs-sorting
+#| echo: false
+so_near = sch[sch.score.abs() <= 12]
+ojs_define(so_data={k: so_near[k].round(5).tolist() for k in ["score", "y0", "grit", "keen", "bump"]})
+```
+
+::: {.interactive}
+**动手试试：让学生分选。** 滑块设定在及格线以下四分之内的学生中，记录分数被移到及格线以上的人所占的比例，坚持性最强的人优先。上图按记录分数统计学生人数，被移动的学生用绿色表示。下图显示按分数计算的第一学年平均成绩，以及用带宽 8 拟合的两条局部直线。在每一个设定下，真实效应都是 5。读数是上表中对应该比例的那一行；滑块从 30% 开始。
+
+把滑块设为零：人数在及格线两侧持平，估计值接近 5。一次提高一档，比较估计值偏离了多远，以及每项检验的异议有多强烈。
+
+```{ojs}
+//| echo: false
+viewof so_share = Inputs.range([0, 0.6], {value: 0.3, step: 0.05, label: "分选者所占比例"})
+```
+
+```{ojs}
+//| echo: false
+so_units = so_data.score.map((s, i) => {
+  const moved = s < 0 && s >= -4 && so_data.keen[i] > 1 - so_share;
+  const x = moved ? so_data.bump[i] : s;
+  return {x, moved, grit: so_data.grit[i], y: so_data.y0[i] + (x >= 0 ? 5 - 0.1 * s : 0)};
+})
+so_bins = d3.range(-12, 12).map(b => {
+  const g = so_units.filter(d => d.x >= b && d.x < b + 1);
+  return {b, n: g.length, stay: g.filter(d => !d.moved).length, y: d3.mean(g, d => d.y)};
+})
+so_binom = (k, n) => {
+  const lf = [0];
+  for (let j = 1; j <= n; j++) lf.push(lf[j - 1] + Math.log(j));
+  const pm = j => Math.exp(lf[n] - lf[j] - lf[n - j] - n * Math.LN2);
+  let p = 0;
+  for (let j = 0; j <= n; j++) if (pm(j) <= pm(k) * (1 + 1e-7)) p += pm(j);
+  return Math.min(1, p);
+}
+so_res = {
+  const xs = so_units.map(d => d.x), ys = so_units.map(d => d.y), gs = so_units.map(d => d.grit);
+  const L = bw_ll(xs, ys, 8, false), R = bw_ll(xs, ys, 8, true);
+  const below = xs.filter(x => x < 0 && x >= -2).length, above = xs.filter(x => x >= 0 && x < 2).length;
+  return {L, R, est: R.a - L.a, se: Math.sqrt(L.v + R.v), below, above,
+          grit: bw_ll(xs, gs, 8, true).a - bw_ll(xs, gs, 8, false).a,
+          moved: so_units.filter(d => d.moved).length, p: so_binom(below, below + above)};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 200,
+  marginLeft: 50,
+  x: {domain: [-12, 12], label: "记录分数（与及格线的分差）"},
+  y: {domain: [0, 150], label: "每一分的学生人数"},
+  marks: [
+    Plot.rect(so_bins, {x1: d => d.b + 0.05, x2: d => d.b + 0.95, y1: 0, y2: "stay", fill: d => d.b >= 0 ? BLUE : ORANGE, fillOpacity: 0.75}),
+    Plot.rect(so_bins, {x1: d => d.b + 0.05, x2: d => d.b + 0.95, y1: "stay", y2: "n", fill: GREEN}),
+    Plot.ruleX([0], {stroke: MUTED}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 240,
+  marginLeft: 50,
+  x: {domain: [-12, 12], label: "记录分数（与及格线的分差）"},
+  y: {domain: [30, 75], label: "第一学年平均成绩"},
+  marks: [
+    Plot.ruleX([0], {stroke: MUTED}),
+    Plot.dot(so_bins, {x: d => d.b + 0.5, y: "y", r: 3.5, fill: d => d.b >= 0 ? BLUE : ORANGE}),
+    Plot.line([{x: -8, y: so_res.L.a - 8 * so_res.L.b}, {x: 0, y: so_res.L.a}], {x: "x", y: "y", stroke: ORANGE, strokeWidth: 2.6}),
+    Plot.line([{x: 0, y: so_res.R.a}, {x: 8, y: so_res.R.a + 8 * so_res.R.b}], {x: "x", y: "y", stroke: BLUE, strokeWidth: 2.6})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>被移动的学生</small><b style="color:${GREEN}">${so_res.moved}</b></div>
+<div><small>两分以内：下方 / 上方</small><b>${so_res.below} / ${so_res.above}</b></div>
+<div><small>二项检验</small><b>p = ${so_res.p < 0.001 ? so_res.p.toExponential(1) : so_res.p.toFixed(3)}</b></div>
+<div><small>grit 的跳跃</small><b>${so_res.grit.toFixed(3)}</b></div>
+<div><small>估计效应（真值 5）</small><b>${so_res.est.toFixed(3)}</b></div>
+<div><small>标准误</small><b>${so_res.se.toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+参议院数据摘录没有协变量，因此无法在其上做协变量检验，基于这份数据的报告应当说明这一点。还剩下一项证伪检验。如果零处的跳跃是获胜的效应，那么在什么也没有发生的差距处就不应有跳跃。**安慰剂断点**（placebo cutoffs）把断点移到这样的差距处再估计一次，并且只使用真实断点一侧的选举，以免真实的跳跃混进来。
+
+```{python}
+#| label: placebo
+rows = []
+for c in [-30, -20, -10, -5, 0, 5, 10, 20, 30]:
+    side = sen if c == 0 else sen[sen.x < 0] if c < 0 else sen[sen.x >= 0]
+    r = sp.rdrobust(side, y="y", x="x", c=c)
+    rows.append({"cutoff": c, "estimate": r.estimate, "lower": r.ci[0], "upper": r.ci[1], "p": r.pvalue,
+                 "bandwidth": r.model_info["bandwidth_h"],
+                 "elections used": r.model_info["n_effective_left"] + r.model_info["n_effective_right"]})
+placebo = pd.DataFrame(rows).set_index("cutoff")
+auto = sp.rdplacebo(sen, y="y", x="x", placebo_cutoffs=[-10], ax=plt.figure().gca())
+plt.close("all")
+print(f"sp.rdplacebo 在 -10 处：{auto.estimate[0]:.3f}")
+placebo.round(3)
+```
+
+在真实断点处，估计值为 7.51，来自 683 次选举。八个安慰剂断点中有七个给出的区间包含零。−10 处的那个则不然：它报告了 −25 个百分点的跳跃。看看它是怎么来的。带宽选择器在那里选了 1.67 个百分点，估计值只依赖 59 次选举；而在以 11 个百分点之差落败的议席与以 9 个百分点之差落败的议席之间，得票率下降 25 个百分点，这不是关于美国政治的可信事实。在 5% 水平上做八次检验，有三分之一的时候至少会出现一次误报；而在几百个观测上由数据驱动选出的带宽，偶尔会非常小。我们仍然报告它，因为这张表只有完整展示才有价值。`sp.rdplacebo` 运行同样的循环，返回同样的数字，只是不含带宽。无论如何，安慰剂断点都是比协变量更弱的检验：它问的是结果在别处是否平滑，而这只能通过类比来支持零处的连续性。
+
+| 在随机实验中 | 在断点回归中 |
+|---|---|
+| 硬币是公平的：各组规模符合设计 | 密度检验；窗口内的二项检验 |
+| 基线协变量的平衡表 | 每个处理前协变量在断点处的跳跃 |
+| 处理不可能影响的安慰剂结果 | 同样适用，另加安慰剂断点 |
+| 均值之差，随机化检验 | 在窗口内同样适用（`sp.rdrandinf`） |
+| 在看到结果之前固定方案 | 按规则确定带宽；展示所有带宽 |
+
+实验有一样东西是这张表提供不了的：它的硬币已知是一枚硬币。在断点回归设计中，“断点处没有别的东西发生变化”这一主张，是关于一项制度的论证：谁设定驱动变量，他们知道什么，以及他们能多精确地采取行动。检验可以反驳这一论证，却无法证明它。
+
+## 检查清单
+
+在报告断点回归估计值之前：
+
+- [ ] 规则已经写下来：驱动变量、断点，以及越过断点是决定处理（精确设计），还是只改变接受处理的概率（模糊设计）。
+- [ ] 有人追问过：谁可能事先知道断点并移动驱动变量，以及能移动得多精确。
+- [ ] 在分析结果之前，已经画出驱动变量的密度并做了检验（`sp.rddensity`）。
+- [ ] 已经估计每一个处理前协变量的跳跃，并全部报告。如果没有协变量，报告中说明了这一点。
+- [ ] 展示了分箱散点图（`sp.rdplot`），而且在断点旁边的分箱中能看到跳跃。
+- [ ] 主要估计采用局部线性回归，带宽由事先说明的规则选定（`sp.rdrobust` 的默认设置），区间为稳健偏差纠正区间。正文说明了与该区间并列的是哪一个点估计值。
+- [ ] 没有用全局多项式做估计。
+- [ ] 完整展示了其他带宽下（`sp.rdbwsensitivity`）和安慰剂断点处的估计值。
+- [ ] 如果驱动变量是离散的，或者断点附近的单位很少，给出了局部随机化分析（`sp.rdrandinf`），窗口根据协变量选定，或者展示了许多窗口下的结果。
+- [ ] 对于模糊设计，报告了处理的跳跃，并把估计值描述为断点处依从者中的效应。
+- [ ] 结论只针对断点处的单位，不及其他。
+
+断点给出的是一个变量在一个取值处的实验。下一章转向追踪同一批单位随时间变化的数据，在那里，比较的是每个单位与它自己。
