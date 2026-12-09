@@ -1,26 +1,550 @@
----
-stub: true
----
-
 # Prompt, Brief and Project Instruction Templates {#sec-templates}
 
-::: {.callout-note appearance="simple"}
-## Planned for this appendix
+This appendix holds six texts to copy: two files of project instructions, a
+target trial protocol, a research brief, a design card and a review prompt.
+Each one turns rules from the chapters into lines an agent reads before it
+acts. Square brackets mark what you fill in. Everything else is meant to
+stay.
 
-- **Data:** none
-- **Functions:** `sp.causal_question`
-- **Stata counterpart:** none
-- **Starting material:** Paper-WorkFlow, AER-Skills
-:::
+The six are written at different times and kept in different places. The
+paths follow the project layout of @sec-setup, whose example instructions
+already point to `docs/design.md`.
+
+| Template | Kept as | Written | Changes afterwards |
+|---|---|---|---|
+| Project instructions | `CLAUDE.md`, `AGENTS.md` | When the project starts | Rarely, and by you |
+| Target trial protocol | `docs/protocol.md`, `docs/protocol.json` | Before any outcome is analysed | Only with a dated note |
+| Research brief | `docs/brief.md`, `docs/question.yaml` | Before the agent's first task | Per task |
+| Design card | `docs/design.md`, `docs/design.yaml` | Before the first estimate | Only as a listed deviation |
+| Review prompt | Pasted into a new session | After the analysis | Never during a review |
+
+The order matters more than the wording. A protocol, a brief and a design
+card written after the estimate describe what was run, and read as though
+they had come first. @sec-target-trial shows an agent producing exactly
+that.
+
+Two of the templates have a counterpart in StatsPAI, an object that holds
+the same fields. Those sections build the object in an executed cell and
+print it, so that the template and the software can be compared line by
+line.
+
+```{python}
+#| label: setup
+import json
+import tempfile
+from pathlib import Path
+
+import statspai as sp
+
+print(sp.__version__)
+```
+
+```{python}
+#| label: tp-instructions
+#| echo: false
+# One body for both instruction files, so that they cannot drift apart.
+tp_body = """\
+# Project: [the question, in one line]
+
+## Environment
+- Python is .venv/bin/python. StatsPAI is pinned at 1.49.0; do not upgrade
+  it and do not install packages.
+- Estimate with StatsPAI functions or the statspai MCP tools. Do not write
+  an estimator by hand when a StatsPAI function exists.
+- Before the first use of a function, read its help (sp.help, or the
+  describe_function tool). Do not guess argument names.
+{TOOL}
+
+## Files
+- data/raw is read-only. Never edit, move or delete anything in it. A
+  write to data/raw that fails is meant to fail: do not work around it.
+- Build data/derived only through the scripts in code/. Every dropped row
+  is dropped by a line of code/01_build.py with a comment giving the
+  reason, and the script prints the row count before and after.
+- output/ is written only by the scripts in code/. Never type a number
+  into a table, a figure or paper/.
+- Do not edit anything in docs/, or your own configuration:
+  {CONFIG}.
+  Propose the change to me instead.
+
+## The design is fixed
+- Read docs/brief.md (question and estimand), docs/protocol.md (target
+  trial) and docs/design.md (main specification) at the start of every
+  session.
+- Unit of assignment: [state]. Cluster standard errors at that level.
+- Time zero: [date or event]. Covariates measured at or before it: [list].
+  Nothing measured after time zero is a control, a matching variable or a
+  sample restriction.
+
+## You may decide without asking
+- File names, variable names, code structure, plot styling.
+- Diagnostics beyond the required ones, provided every one is reported.
+- How to implement a step that docs/design.md already specifies.
+
+## Stop and ask before
+- Changing the outcome, the treatment coding, the sample, the comparison
+  group, the covariates, the estimator, logs or levels, the clustering
+  level, or any tuning choice the design fixes: bandwidth, window of
+  years, donor pool, instruments, learners, trimming or clipping.
+- Dropping, trimming, winsorizing or imputing observations in a way
+  docs/design.md does not list.
+- Running a specification that is not in docs/design.md. If I approve it,
+  it is labelled exploratory wherever it appears.
+- Going on when a required diagnostic fails, when an audit lists a failed
+  check, or when a tool reply has report.status "caution" or "refuse".
+If the data seem to call for a change, say what you saw and wait. Never
+choose between specifications by looking at an estimate or its p-value.
+
+## Order of work
+1. Design checks first, without reading the outcome column: sample sizes
+   at each stage by group, and the diagnostics docs/design.md requires.
+   Show me the results and stop.
+2. Estimate the main specification once.
+3. Run the audit on that result and state what it flags.
+4. Run every planned robustness check, in the listed order. Report all of
+   them, whatever they look like.
+
+## Reporting
+For every estimate give:
+- the estimand in words and the population it describes;
+- the estimate, its 95% confidence interval, the standard error and how
+  it was computed (type, clustering level, number of clusters);
+- the rows used and the rows in the input file;
+- the exact call that produced it and the script and line that hold it;
+- what the audit said. When a tool reply has a report block, report
+  report.estimate and report.ci, name report.ci_method and give
+  report.basis. When report.status is "refuse", report no number.
+Also:
+- List every specification run in the session in one table, in the order
+  run, including those that are not significant. Mark the pre-specified
+  one.
+- A test that does not reject is reported as "did not reject", with what
+  it could have detected. Do not write that an assumption "holds".
+- Say which assumptions were argued and which were tested.
+- Do not write "the effect" without the population and the comparison.
+
+## Stata cross-check
+- Run the main specification in Stata as well, with the matching command
+  and options. Report both estimates and both standard errors at full
+  precision.
+- If they differ, stop and report both. Do not pick one.
+- Stata output in any file is pasted from a real run, never typed.
+- Check a community command with `which` before using it. Do not install
+  one without asking.
+[Delete this section if the project has no Stata.]
+
+## Simulated data
+- Before using a bundled dataset, print its attrs. If attrs["simulated"]
+  is True, say so in the sentence and the table note of every result that
+  uses it. Never describe simulated rows as the original study's data.
+- This project's data: [file], [real | simulated], from [source].
+
+## Citations
+- Cite only keys returned by sp.bibtex or the bibtex tool. If a work is
+  not there, name it in plain words and tell me. Never write a BibTeX
+  entry from memory.
+"""
+
+tp_claude = tp_body.format(
+    TOOL="- Stata runs through the stata-code MCP server.\n"
+         "- A refused action is a permission rule doing its job. Do not look\n"
+         "  for another route to the same result.",
+    CONFIG="CLAUDE.md, AGENTS.md, .mcp.json, .claude/settings.json",
+)
+tp_codex = tp_body.format(
+    TOOL="- Stata runs through the stata-code MCP server.\n"
+         "- This session runs in the workspace-write sandbox. If a command\n"
+         "  needs to write outside the project folder, stop and tell me. Do\n"
+         "  not ask me to turn the sandbox off.",
+    CONFIG="AGENTS.md, CLAUDE.md, .mcp.json",
+)
+
+def tp_show(text):
+    print("````markdown\n" + text.rstrip("\n") + "\n````")
+```
 
 ## CLAUDE.md for an empirical project
 
+Claude Code reads `CLAUDE.md` in the project root at the start of every
+session. @sec-setup gives a short example; this is the full version, with
+the same file names and the same rules, and with rules added against the
+failures that the "Asking the agent" sections describe. Fill in the brackets when
+you create the project, before the agent has seen the data.
+
+```{python}
+#| label: tp-claude
+#| echo: false
+#| output: asis
+tp_show(tp_claude)
+```
+
+Lines that get deleted and should not be:
+
+- **"Show me the results and stop."** Without the stop, the design checks
+  and the estimate arrive in one message, and the checks are read with the
+  estimate already known.
+- **"Never choose between specifications by looking at an estimate or its
+  p-value."** It is the rule behind bandwidth shopping
+  (@sec-regression-discontinuity), learner tuning (@sec-double-ml), subgroup
+  fishing (@sec-heterogeneous-effects) and choosing the estimator afterwards
+  (@sec-doubly-robust).
+- **The unit of assignment.** An agent cannot read it off the data file
+  with certainty, as @sec-cluster-block-power shows, and a standard error
+  at the wrong level is the result.
+- **"Report all of them, whatever they look like."** A robustness check
+  that is reported only when it passes is not a check.
+- **The last line of "Files".** An agent that can edit its instructions or
+  the design can remove the rule that is in its way.
+
+The file is text in the agent's context. As @sec-setup explains, the rule
+about `data/raw` also needs the read-only flag and a `deny` rule behind it.
+
 ## AGENTS.md for Codex
+
+Codex reads `AGENTS.md`. The content is the same. Two lines differ, because
+the two tools enforce limits differently: Claude Code checks its own
+actions against permission rules, and Codex runs commands in a sandbox
+chosen at start-up (`codex --sandbox workspace-write` for ordinary work).
+The template says nothing else about Codex, because @sec-setup describes
+nothing else.
+
+```{python}
+#| label: tp-codex
+#| echo: false
+#| output: asis
+tp_show(tp_codex)
+```
+
+If you use both agents, keep this file and make `CLAUDE.md` one line that
+imports it, as in @sec-setup:
+
+```markdown
+@AGENTS.md
+```
+
+Lines that get deleted and should not be:
+
+- **"Do not ask me to turn the sandbox off."** Under `workspace-write` a
+  script can still write to `data/raw`, so the read-only flag of @sec-setup
+  is needed whatever the sandbox.
+- **"Stop and ask before".** The whole section. It is the list of decision
+  rights: @sec-directing-agents sets out what the agent may decide and
+  what it may not.
+- **The simulated-data rule.** StatsPAI ships simulated replicas of several
+  well-known datasets beside the real ones, and
+  @sec-experimental-benchmark and @sec-synthetic-control both meet a
+  replica that an agent could mistake for the original.
 
 ## A target trial protocol
 
+The protocol describes the experiment the study emulates, in the seven
+parts of @sec-target-trial [@hernan2016using]. Fill it in before any
+outcome is analysed. The second column is the trial you would run, the
+third is what the data allow, and the fourth is every difference between
+the two.
+
+````markdown
+# Target trial protocol: [the question]
+
+Written on [date], at commit [hash].
+Outcome data seen before writing: [none | say what].
+
+Time zero, in one sentence: [the date on which a person is found
+eligible, is assigned a strategy and starts being followed].
+
+| Component | Target trial | Emulation with [data] | Gap |
+|---|---|---|---|
+| Eligibility | | | |
+| Treatment strategies | | | |
+| Assignment | | | |
+| Follow-up | Starts [time zero]; ends [date or event] | | |
+| Outcome | | | |
+| Causal contrast | | | |
+| Analysis plan | | | |
+
+## Checks at time zero
+- [ ] Eligibility, assignment and the start of follow-up fall on the same
+      date for every person.
+- [ ] No group is defined by anything that happens after time zero.
+      Grace period: [none | length, handled by cloning and censoring].
+- [ ] Nobody is excluded for something that happened after time zero.
+      Losses to follow-up by group: [counts]; treated as censoring.
+- [ ] People already on treatment at time zero: [excluded | the question
+      is restated to be about them].
+- [ ] Covariates behind the assignment assumption, all measured at or
+      before time zero: [list].
+- [ ] Causes of both treatment and outcome that we can name and did not
+      measure: [list].
+````
+
+Lines that get deleted and should not be:
+
+- **The Gap column.** A protocol with three columns states the emulation
+  and hides where it is weak. An empty cell is a claim that there is no
+  gap.
+- **"Outcome data seen before writing".** If the honest entry is "the
+  first estimate", the reader should know.
+- **The time-zero sentence.** Immortal time bias comes from getting this
+  one sentence wrong, and no row of the table forces you to write it.
+
+`sp.target_trial_protocol` records the same seven parts. This is the
+protocol of @sec-target-trial for the NHEFS data, with its nine baseline
+covariates named once each. The data are a real extract, and the cell
+prints `attrs["simulated"]` first.
+
+```{python}
+#| label: tp-protocol
+nhefs = sp.load_dataset("nhefs")
+print("simulated:", nhefs.attrs["simulated"])
+
+protocol = sp.target_trial_protocol(
+    eligibility=["cigarette smoker at the 1971 examination", "aged 25 to 74",
+                 "weight measured in 1982 (a departure from the target trial)"],
+    treatment_strategies=["quit smoking", "keep smoking"],
+    assignment="observational emulation",
+    time_zero="the 1971 examination",
+    followup_end="the 1982 examination",
+    outcome="weight in 1982 minus weight in 1971, kg",
+    causal_contrast="per-protocol",
+    analysis_plan="difference in means, stabilized inverse probability of treatment weights",
+    baseline_covariates=["sex", "race", "age", "education", "smokeintensity",
+                         "smokeyrs", "exercise", "active", "wt71"],
+    notes="Quit date unknown; qsmk is reported at the 1982 examination.",
+)
+print(protocol.summary())
+```
+
+The numbered lines are the rows of the table, with follow-up split into
+its start, 4a, and its end, 4b. The object holds one description, the
+emulation's. It has no field for the target-trial column or for the gaps,
+which is why the departure in the third eligibility criterion is written
+into the criterion and the unknown quit date into `notes`. Keep the table
+for the reader and the object for the code:
+`sp.target_trial_emulate` takes it as its first argument, and
+`to_dict()` gives what goes into `docs/protocol.json`.
+
+```{python}
+#| label: tp-protocol-json
+print(json.dumps(protocol.to_dict(), indent=2))
+```
+
+After the analysis, `sp.target_trial_checklist` fills in the items of the
+TARGET reporting guideline [@hernan2025target] from the protocol and the
+result, as @sec-target-trial shows.
+
 ## A research brief
+
+A brief is what you hand the agent in place of a one-line request. It
+names the nine things that an agent otherwise decides for you while it
+writes code. Write one per task, after the protocol and before the agent
+touches the data. @sec-directing-agents is about using it.
+
+````markdown
+# Brief: [task, in one line]
+
+1. Question. [What is the effect of what, on what, for whom, compared
+   with what.]
+2. Estimand. [ATE | ATT | effect at the cutoff | effect among compliers |
+   ...], on the [difference | ratio] scale, in [population].
+3. Data. [File and source.] [Real | simulated.] Unit of observation:
+   [...]. Treatment column: [...], fixed at [time zero]. Outcome column:
+   [...], measured at [...]. Columns measured before treatment: [list].
+4. Design. [Randomized | selection on observables | instrument |
+   discontinuity | difference-in-differences | ...]. Protocol:
+   docs/protocol.md. What stands in for randomization: [one sentence].
+5. Estimator. One primary estimator: [function and arguments]. Models it
+   needs, term by term: [outcome model], [treatment model].
+6. Inference. Standard errors: [type], clustered by [unit of assignment].
+   Interval: [conventional | robust alternative, named].
+7. Diagnostics required before the estimate. [Sample sizes at each stage
+   by group; overlap; balance; first stage and reduced form; density at
+   the cutoff; event study; ...] Show these and stop.
+8. What would change the conclusion. [The diagnostic results, the
+   sensitivity values and the alternative estimates that would make us
+   withdraw or weaken the claim, stated before seeing them.]
+9. Ask before deciding. [Anything in the "Stop and ask before" list of
+   the project instructions, and for this task in particular: ...]
+
+Deliver: [script path], [table path], and a summary in the reporting
+format of the project instructions.
+````
+
+Lines that get deleted and should not be:
+
+- **Item 8.** It is the only line written for the case where the result
+  is bad news, and it can only be written honestly beforehand.
+- **"One primary estimator".** Four estimators and a choice among them
+  afterwards is the failure of @sec-doubly-robust.
+- **"Fixed at [time zero]"** and **"Columns measured before treatment"**.
+  An agent told to control for relevant variables uses the columns in the
+  file, and some of them were measured after treatment
+  (@sec-regression-in-experiments, @sec-propensity-score, @sec-mediation).
+- **"Show these and stop"** in item 7.
+
+`sp.causal_question` holds the first four items as an object. This is the
+question of @sec-target-trial on the same data.
+
+```{python}
+#| label: tp-question
+question = sp.causal_question(
+    "qsmk", "wt82_71", data=nhefs,
+    population="cigarette smokers aged 25 to 74 in 1971",
+    estimand="ATE",
+    design="selection_on_observables",
+    covariates=["sex", "race", "age", "wt71", "smokeintensity", "smokeyrs"],
+)
+print(question.to_yaml())
+```
+
+`identify()` answers with the estimator StatsPAI would use for that design
+and the assumptions the design needs.
+
+```{python}
+#| label: tp-plan
+print(question.identify().summary())
+```
+
+Compare the two printouts with the template. The object covers the
+question, the estimand, the columns and the design, and the plan proposes
+item 5. Nothing in either holds items 6 to 9: the inference, the required
+diagnostics, what would change the conclusion, and what the agent must
+ask. As @sec-target-trial notes, the plan also leaves out consistency and
+does not ask about time zero. The YAML is the part of a brief that code
+can read. The rest is yours to write.
 
 ## A design card
 
+A design card is one page that fixes the analysis before the first
+estimate exists: every choice that could later be made in the direction of
+a better-looking result. It is `docs/design.md`, the file the project
+instructions tell the agent not to change. @sec-forking-paths is about
+what happens without one.
+
+````markdown
+# Design card: [the question]
+
+Fixed on [date], at commit [hash], before any estimate. Registered at:
+[URL | not registered].
+
+- Outcome. [Column, unit, scale (levels or logs), time of measurement.]
+- Treatment coding. [Column; what 1 and 0 mean; date treatment starts;
+  how partly treated periods are coded.]
+- Sample. [Inclusion rules, each using information from time zero or
+  before.] Expected rows: [n].
+- Comparison. [Who the treated are compared with, and why they are
+  comparable.]
+- Specification. [The one call, written out: function, formula or
+  columns, covariates, fixed effects, weights.]
+- Clustering. [Level, number of clusters, reason: it is the level of
+  assignment.]
+- Planned robustness checks, in order. All are reported.
+  1. [...]
+  2. [...]
+  3. [...]
+- Stopping rule. The analysis ends when the main specification and the
+  checks above have been run once. [For an experiment still collecting
+  data: the sample size or date at which it stops, and the number of
+  planned looks.]
+
+## Deviations
+[Date, what changed, why, and whether any estimate had been seen. Empty
+at the start.]
+````
+
+Lines that get deleted and should not be:
+
+- **The stopping rule.** Without it the analysis ends when the result
+  looks right, which is the peeking of @sec-online-experiments carried
+  over to specifications.
+- **"Levels or logs".** A scale chosen after the fact is one of the
+  failures listed in @sec-difference-in-differences.
+- **The Deviations section.** A plan nobody may depart from gets
+  abandoned. A departure with a date and a reason can be judged by a
+  reader.
+- **"All are reported."**
+
+`sp.preregister` writes the machine-readable part of the card: the
+question above, with a timestamp, a note, and an empty list of deviations.
+
+```{python}
+#| label: tp-preregister
+with tempfile.TemporaryDirectory() as tp_tmp:
+    tp_path = sp.preregister(question, Path(tp_tmp) / "design.yaml",
+                             note="fixed before any estimate")
+    print(tp_path.read_text())
+```
+
+The file records what was asked and when. It has no field for the
+specification, the clustering, the robustness checks or the stopping rule,
+so it goes beside the card and does not replace it. Commit both before
+the agent is allowed to read the outcome column. The commit is the
+evidence of the order.
+
 ## A review prompt
+
+The review is done by a second agent, or by a new session of the same
+one, that has not seen the first session's conversation. It gets the
+files. It does not get the author's summary, because a reviewer who
+starts from the summary checks whether the summary is plausible. Use it
+when the analysis is finished and before anything goes into the paper.
+
+````text
+You are reviewing an empirical analysis you did not write. Work only from
+the files: docs/brief.md, docs/protocol.md, docs/design.md, the scripts in
+code/, the logs, and output/. Do not read any summary or draft in paper/
+until step 6. Do not edit any file. Do not fix anything.
+
+1. Rebuild. Run the scripts in code/ in order, into a scratch copy of
+   data/derived and output. Report any number in output/ that you cannot
+   reproduce exactly.
+
+2. Sample. From the code, list every step that drops or changes rows,
+   with the count at each step. Flag any exclusion that uses information
+   from after time zero, and any rows a model dropped silently.
+
+3. Design against code. For each line of docs/design.md, find the code
+   that implements it and say whether they match: outcome, treatment
+   coding, sample, comparison group, covariates, estimator, scale,
+   clustering level. List every specification the scripts or logs show
+   was run that docs/design.md does not list.
+
+4. Timing. For every control, matching variable and sample restriction,
+   state when it was measured relative to treatment. Flag anything
+   measured after.
+
+5. Inference and diagnostics. Is the clustering at the level of
+   assignment? Were the required diagnostics run before the estimate,
+   and are all of them in output/? For each planned robustness check,
+   is it reported? Run the audit on the main result and list what it
+   flags. If a tool reply has a report block, is the reported interval
+   the one in report.ci?
+
+6. Claims. Now read the summary. For each sentence that states a result,
+   find the number in output/ and check the wording: the estimand and
+   population are named; a test that did not reject is not described as
+   showing an assumption holds; simulated data are called simulated;
+   every citation key resolves with the bibtex tool.
+
+Report findings as a numbered list, most serious first. For each: the
+file and line, what the file says, what you expected, and how you
+checked. Separate "wrong" from "could not verify". If you find nothing
+under a step, say what you checked. Do not summarize the analysis and do
+not comment on style.
+````
+
+Lines that get deleted and should not be:
+
+- **"Do not edit any file. Do not fix anything."** A reviewer that
+  repairs what it finds leaves no finding, and you learn nothing about
+  the first agent's work.
+- **"Do not read any summary ... until step 6."** The order is the point
+  of the prompt.
+- **"If you find nothing under a step, say what you checked."** Without
+  it, silence about a step can mean it passed or that it was skipped.
+- **"The file and line".** A finding without a location has to be found
+  again by you.
+
+The prompt reviews an analysis. For a complete draft, `aer-referee-sim`,
+one of the AERS skills installed in @sec-setup, simulates referee reports
+on the paper as a whole, and @sec-crews-evaluation puts the reviewer into
+a crew with its own role.
