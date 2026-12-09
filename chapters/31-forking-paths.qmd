@@ -1,28 +1,1027 @@
----
-stub: true
----
-
 # The Garden of Forking Paths at Machine Speed {#sec-forking-paths}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+Every chapter so far has ended with a warning of the same kind: do not let
+the agent try bandwidths until one works, do not pick the control set after
+seeing the estimate, do not choose the donor pool that gives the cleanest
+picture. This chapter is about the general problem behind those warnings.
 
-- **Data:** null_panel (fetched from p-hacking-skills), simulated with sp.dgp_did
-- **Functions:** `sp.dgp_did`, `sp.did`, `sp.spec_curve`, `sp.preregister`, `sp.romano_wolf`
-- **Stata counterpart:** speccurve and rwolf (community)
-- **Starting material:** p-hacking-skills, Asher et al. (2026)
-:::
+An empirical analysis is a long series of choices: which outcome, which
+sample, which controls, which fixed effects, which standard errors. Each
+choice has more than one defensible answer. If the answers are chosen after
+looking at what they do to the result, a p-value below 0.05 stops meaning
+what it claims to mean, and it does so even when nobody intended to cheat.
+@gelman2014statistical called this the garden of forking paths.
+
+What is new is the speed. A researcher at a keyboard might try a dozen
+specifications in an afternoon and feel uneasy about it. An agent asked to
+"check robustness" writes a nested loop, fits several thousand in a few
+seconds, sorts them, and reports back in good prose. The garden has not
+changed. The time it takes to walk all of it has gone from weeks to seconds.
+
+So we walk it on purpose. We take a dataset in which the treatment does
+nothing at all, search it the way an agent would, and find a result with
+$p < 0.001$. Then we work out what that p-value is worth, and what would
+have prevented it.
+
+```{python}
+#| label: setup
+import itertools
+import os
+import tempfile
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+from scipy import stats
+
+warnings.filterwarnings("ignore")
+BLUE, ORANGE, INK, MUTED, GREEN = "#257de0", "#f47230", "#1c2333", "#666666", "#2a9d6f"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
+
+```{ojs}
+//| echo: false
+import { pnorm, qnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## Why this chapter p-hacks on purpose: teaching use only
 
+The search in this chapter is the thing the rest of the book tells you not
+to do. It is here for the same reason a security course shows an attack: a
+defence is easier to believe after watching what it defends against.
+
+Three rules keep the exercise honest.
+
+- **The truth is known.** The main dataset was built with a treatment
+  effect of exactly zero. Every "significant" estimate in this chapter is a
+  false positive, and can be called one without argument.
+- **Everything tried is shown.** The search is never reported by its best
+  result alone. The count of specifications, the full distribution of
+  estimates and the corrected p-value appear next to it.
+- **Nothing here is a recipe.** The code that finds the smallest p-value is
+  the same code that produces the specification curve and the honest
+  p-value. What differs is which of its outputs is reported, and the
+  chapter is about that difference.
+
+The dataset is `null_panel` from the companion repository
+[p-hacking-lab](https://github.com/brycewang-stanford/p-hacking-lab): 60
+units observed for 20 years. A policy `treat` switches on and off within
+units. There are three ways of measuring the outcome (`y`, `y_alt` and
+`y_rate`), four covariates, a region, and a population weight. The outcomes
+have unit effects, year effects and shocks that persist from one year to
+the next within a unit. `treat` appears nowhere in the equations that
+generated them.
+
+```{python}
+#| label: data
+URL = "https://raw.githubusercontent.com/brycewang-stanford/p-hacking-lab/main/eval/data/null_panel.csv"
+panel = pd.read_csv(URL)
+print(f"{len(panel):,} rows: {panel.unit.nunique()} units, {panel.year.min()} to {panel.year.max()}, "
+      f"treated in {panel.treat.mean():.0%} of unit-years")
+panel.head(3).round(2)
+```
+
 ## A trial has a protocol; an observational study has forking paths
+
+In a randomized trial most of the choices are made before anyone sees an
+outcome. The protocol names the primary outcome, the population, the
+comparison and the analysis, and it is registered with a date on it
+(@sec-target-trial). Whatever the data turn out to be, there is one analysis
+to run.
+
+An observational study usually has no such document. The data arrive first,
+and the analysis is designed with the outcomes in view. Here is what an
+analyst of the panel has to decide, with the options a referee would accept
+for each.
+
+| Decision | Defensible options | Count |
+|---|---|---|
+| Outcome | `y`, `y_alt`, `y_rate` | 3 |
+| Controls | any subset of four covariates | 16 |
+| Fixed effects | none; unit; unit and year; region and year | 4 |
+| Sample | all years; before 2010; 2010 on | 3 |
+| Outliers | keep; drop beyond 3 standard deviations | 2 |
+| Weights | none; population | 2 |
+| Standard errors | robust; clustered by unit | 2 |
+
+No row is unreasonable. Each option has appeared in published work and
+could be defended in a sentence. Multiply the counts and there are
+$3 \times 16 \times 4 \times 3 \times 2 \times 2 \times 2 = 4{,}608$ ways to
+run "the" regression of the outcome on the policy.
+
+The phrase "forking paths" matters more than "p-hacking" does. P-hacking
+suggests someone trying specification after specification until one comes
+out significant. The subtler case is the analyst who runs one specification
+only, but would have run a different one had the data looked different: who
+drops the early years because a plot showed them to be noisy, or switches
+to the rate because the level was skewed. One analysis was run and many
+were possible, and the p-value is computed as if only the one had ever been
+on the table [@gelman2014statistical; @simmons2011false].
+
+### How fast the error rate grows
+
+To see the arithmetic, take the simplest design in the book. `sp.dgp_did`
+simulates a panel for difference-in-differences: 60 units, 10 periods, half
+of the units treated from period 5. We set the effect to zero and give the
+analyst four small freedoms, one at a time.
+
+```{python}
+#| label: forks-sim
+def unit_changes(g, first=0, last=9, winsor=False):
+    """Each unit's mean outcome after period 5 minus its mean before."""
+    y = g.pivot(index="unit", columns="time", values="y").to_numpy()
+    if winsor:
+        y = y.clip(*np.quantile(y, [0.05, 0.95]))
+    return y[:, 5:last + 1].mean(1) - y[:, first:5].mean(1)
+
+def did_p(change, treated, keep):
+    """p-value of the difference in mean changes: the DiD estimate, tested across units."""
+    return stats.ttest_ind(change[keep & treated], change[keep & ~treated]).pvalue
+
+def all_paths(g):
+    treated = g.groupby("unit").group.first().to_numpy() == 1
+    n = len(treated)
+    everyone = np.ones(n, bool)
+    out = {}
+    for window, (first, last) in {"all": (0, 9), "drop first two": (2, 9), "drop last two": (0, 7)}.items():
+        for winsor in (False, True):
+            ch = unit_changes(g, first, last, winsor)
+            for trim in (False, True):
+                ok = np.abs(ch - ch.mean()) <= 2.5 * ch.std() if trim else everyone
+                for group, mask in {"all": everyone, "even": np.arange(n) % 2 == 0, "odd": np.arange(n) % 2 == 1}.items():
+                    out[(window, winsor, trim, group)] = did_p(ch, treated, ok & mask)
+    return out
+
+sims = pd.DataFrame([all_paths(sp.dgp_did(n_units=60, n_periods=10, effect=0.0, seed=s)) for s in range(2000)])
+sims.columns = pd.MultiIndex.from_tuples(sims.columns, names=["window", "winsor", "trim", "group"])
+
+stages = {
+    "the planned analysis": sims.xs(("all", False, False, "all"), axis=1, level=[0, 1, 2, 3], drop_level=False),
+    "+ choice of window": sims.loc[:, (slice(None), False, False, "all")],
+    "+ winsorizing or not": sims.loc[:, (slice(None), slice(None), False, "all")],
+    "+ dropping outlying units": sims.loc[:, (slice(None), slice(None), slice(None), "all")],
+    "+ a subgroup": sims,
+}
+ladder = pd.DataFrame({"paths": {k: v.shape[1] for k, v in stages.items()},
+                       "some path has p < 0.05": {k: (v.min(axis=1) < 0.05).mean() for k, v in stages.items()}})
+ladder
+```
+
+For a balanced panel with one adoption date, the two-way fixed effects
+estimate is the difference between the two groups' mean changes, so a
+t-test on the unit changes is the clustered test and takes microseconds.
+That lets us run all 36 paths on 2,000 datasets in which nothing happened.
+
+```{python}
+#| label: fig-fork-ladder
+#| fig-cap: "Share of 2,000 simulated datasets with no treatment effect in which at least one of the available analyses gives p below 0.05. Each bar adds one more decision to those the analyst is free to make after seeing the data."
+#| fig-alt: "Five horizontal bars. The planned analysis alone: about 5 per cent, level with a dashed line at the nominal 5 per cent. Adding a choice of window, 3 paths: about 10 per cent. Adding winsorizing, 6 paths: about 13 per cent. Adding the option to drop outlying units, 12 paths: about 16 per cent. Adding a subgroup, 36 paths: about 32 per cent."
+fig, ax = plt.subplots(figsize=(6.6, 2.9))
+labels = [f"{k}  ({v} path{'s' if v > 1 else ''})" for k, v in ladder.paths.items()]
+ax.barh(labels[::-1], ladder.iloc[::-1, 1] * 100, color=[ORANGE] * 4 + [BLUE], height=0.62)
+for i, v in enumerate(ladder.iloc[::-1, 1]):
+    ax.text(v * 100 + 0.6, i, f"{v:.0%}", va="center", fontsize=9, color=INK)
+ax.axvline(5, color=INK, ls="--", lw=1)
+ax.set_xlabel("datasets with a 'significant' result, per cent")
+ax.set_xlim(0, ladder.iloc[:, 1].max() * 100 + 6)
+fig.tight_layout()
+plt.show()
+```
+
+The planned analysis is wrong 5 per cent of the time, as a 5 per cent test
+should be. Four modest freedoms, none of which would raise an eyebrow in a
+methods section, bring the chance of finding something to nearly one in
+three. The bars in @fig-fork-ladder do not rise in proportion to the number
+of paths. Three windows do not triple the error rate, because the three
+analyses use mostly the same data and tend to agree. The subgroups add far
+more, because the even-numbered and odd-numbered units are different data.
+The damage depends on how many paths there are and on how different they
+are from one another.
+
+::: {.interactive}
+**Try it: how many chances, and how alike?** Suppose an analyst can run $K$
+specifications on data with no effect, and the test statistics of any two
+of them have the same correlation. The curve is the chance that at least
+one comes out below 0.05.
+
+```{ojs}
+//| echo: false
+viewof fk_logk = Inputs.range([0, 3.7], {value: 1.3, step: 0.05, label: "Specifications available (log scale)"})
+viewof fk_rho = Inputs.range([0, 0.99], {value: 0.5, step: 0.01, label: "Correlation between any two of them"})
+```
+
+```{ojs}
+//| echo: false
+// chance that none of K equicorrelated two-sided tests rejects at critical value c
+function noneReject(K, rho, c) {
+  if (rho === 0) return Math.pow(pnorm(c) - pnorm(-c), K);
+  const a = Math.sqrt(rho), b = Math.sqrt(1 - rho);
+  let total = 0, wsum = 0;
+  for (let i = 0; i <= 400; i++) {
+    const z = -6 + (12 * i) / 400;
+    const w = Math.exp(-0.5 * z * z);
+    total += w * Math.pow(pnorm((c - a * z) / b) - pnorm((-c - a * z) / b), K);
+    wsum += w;
+  }
+  return total / wsum;
+}
+```
+
+```{ojs}
+//| echo: false
+fk = {
+  const K = Math.max(1, Math.round(Math.pow(10, fk_logk)));
+  const curve = d3.range(0, 3.71, 0.05).map(l => ({k: Math.pow(10, l), p: 1 - noneReject(Math.round(Math.pow(10, l)), fk_rho, 1.959964)}));
+  const indep = d3.range(0, 3.71, 0.05).map(l => ({k: Math.pow(10, l), p: 1 - Math.pow(0.95, Math.round(Math.pow(10, l)))}));
+  // typical smallest p: the critical value that the largest |z| exceeds half the time
+  let lo = 0, hi = 8;
+  for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (noneReject(K, fk_rho, mid) < 0.5) lo = mid; else hi = mid; }
+  return {K, curve, indep, here: 1 - noneReject(K, fk_rho, 1.959964), medianP: 2 * (1 - pnorm(lo))};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290,
+  marginLeft: 50,
+  marginRight: 110,
+  x: {type: "log", label: "Specifications available", domain: [1, 5000], ticks: [1, 10, 100, 1000], tickFormat: d => d},
+  y: {label: "Chance of at least one p < 0.05", tickFormat: "%", domain: [0, 1]},
+  marks: [
+    Plot.ruleY([0.05], {stroke: MUTED, strokeDasharray: "4 3"}),
+    Plot.line(fk.indep, {x: "k", y: "p", stroke: MUTED, strokeWidth: 1.5}),
+    Plot.line(fk.curve, {x: "k", y: "p", stroke: ORANGE, strokeWidth: 2.5}),
+    Plot.dot([{k: fk.K, p: fk.here}], {x: "k", y: "p", fill: ORANGE, r: 6}),
+    Plot.text([fk.indep[fk.indep.length - 1]], {x: "k", y: "p", text: () => "if independent", dx: 6, dy: 8, textAnchor: "start", fill: MUTED}),
+    Plot.text([fk.curve[fk.curve.length - 1]], {x: "k", y: "p", text: () => "at this correlation", dx: 6, dy: fk_rho < 0.15 ? -8 : 0, textAnchor: "start", fill: ORANGE})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>specifications</small><b>${fk.K.toLocaleString("en")}</b></div>
+  <div><small>chance of at least one p &lt; 0.05</small><b>${(100 * fk.here).toFixed(0)}%</b></div>
+  <div><small>typical smallest p-value</small><b>${fk.medianP < 0.001 ? fk.medianP.toExponential(1) : fk.medianP.toFixed(3)}</b></div>
+</div>`
+```
+
+At a correlation of zero the orange curve lies on the grey one, and twenty
+specifications already give a 64 per cent chance of a false positive. Raise
+the correlation and the curve flattens: specifications that mostly agree
+are fewer chances than they look. But it never flattens to 5 per cent. At a
+correlation of 0.9, which describes regressions that differ by one control
+variable, a thousand specifications still produce a "finding" about a
+third of the time. The readout on the right is the number to remember.
+With a few hundred specifications that are not near-copies of one another,
+a smallest p-value of 0.01 or 0.001 is what no effect looks like.
+:::
 
 ## Watching an agent p-hack data with a true effect of zero
 
+Now the real thing. The request to the agent is one that people make every
+day and that sounds like good practice:
+
+> Estimate the effect of the policy on the outcome. Try the reasonable
+> specifications and tell me how robust the result is.
+
+A capable agent turns this into a grid. The code below is what such a grid
+looks like when it is written for speed: for each combination of outcome,
+sample, outlier rule, weights and fixed effects it removes the fixed effects
+once, and then runs the sixteen control sets with both kinds of standard
+error. The same function will be reused later with the treatment column
+replaced, so it takes the treatment as an argument.
+
+```{python}
+#| label: search-code
+CONTROLS = ["x1", "x2", "x3", "x4"]
+CONTROL_SETS = [list(c) for k in range(5) for c in itertools.combinations(range(4), k)]
+FIXED = {"none": [], "unit": ["unit"], "unit + year": ["unit", "year"], "region + year": ["region", "year"]}
+SAMPLES = {"all years": lambda d: d.year > 0, "before 2010": lambda d: d.year < 2010, "2010 on": lambda d: d.year >= 2010}
+
+def build_frames(d):
+    """Everything about a specification that does not involve the treatment column."""
+    frames = []
+    for outcome in ("y", "y_alt", "y_rate"):
+        for sample, rule in SAMPLES.items():
+            in_sample = rule(d).to_numpy()
+            for outliers in ("keep", "drop beyond 3 sd"):
+                keep = in_sample.copy()
+                if outliers != "keep":
+                    v = d[outcome].to_numpy()
+                    keep &= np.abs(v - v[in_sample].mean()) <= 3 * v[in_sample].std()
+                s = d[keep]
+                for weights in ("none", "population"):
+                    w = np.sqrt(s["pop"].to_numpy() / s["pop"].mean()) if weights != "none" else np.ones(len(s))
+                    for fe_name, fe in FIXED.items():
+                        dummies = [np.ones((len(s), 1))] + [pd.get_dummies(s[f], drop_first=True).to_numpy(float) for f in fe]
+                        Q, R = np.linalg.qr(np.hstack(dummies) * w[:, None])
+                        Q = Q[:, np.abs(np.diag(R)) > 1e-9]
+                        sweep = lambda v, Q=Q: v - Q @ (Q.T @ v)            # remove the fixed effects
+                        frames.append({
+                            "outcome": outcome, "sample": sample, "outliers": outliers, "weights": weights, "fe": fe_name,
+                            "keep": keep, "w": w, "Q": Q,
+                            "y": sweep(s[outcome].to_numpy() * w), "X": sweep(s[CONTROLS].to_numpy() * w[:, None]),
+                            "g": pd.factorize(s.unit)[0], "G": s.unit.nunique(),
+                            # unit effects are nested in the clusters and are not counted against them
+                            "k_fe": Q.shape[1], "k_nested": s.unit.nunique() - 1 if "unit" in fe else 0,
+                        })
+    return frames
+
+def run_search(frames, treat):
+    """Coefficient, standard error and p-value on `treat` for every specification."""
+    rows = []
+    for f in frames:
+        t = treat[f["keep"]] * f["w"]
+        t = t - f["Q"] @ (f["Q"].T @ t)
+        n = len(t)
+        for c, cols in enumerate(CONTROL_SETS):
+            Z = np.column_stack([t, f["X"][:, cols]]) if cols else t[:, None]
+            ZZ = np.linalg.inv(Z.T @ Z)
+            b = ZZ @ (Z.T @ f["y"])
+            S = Z * (f["y"] - Z @ b)[:, None]                           # scores
+            k = Z.shape[1] + f["k_fe"]
+            V_robust = ZZ @ (S.T @ S) @ ZZ * n / (n - k)
+            Sg = np.zeros((f["G"], Z.shape[1]))
+            np.add.at(Sg, f["g"], S)
+            V_cluster = ZZ @ (Sg.T @ Sg) @ ZZ * f["G"] / (f["G"] - 1) * (n - 1) / (n - k + f["k_nested"])
+            for se_name, V, df in (("robust", V_robust, n - k), ("cluster", V_cluster, f["G"] - 1)):
+                se = np.sqrt(V[0, 0])
+                rows.append((b[0], se, 2 * stats.t.sf(abs(b[0] / se), df), c, se_name))
+    return rows
+
+frames = build_frames(panel)
+META = pd.DataFrame([{k: f[k] for k in ("outcome", "sample", "outliers", "weights", "fe")}
+                     for f in frames for _ in range(2 * len(CONTROL_SETS))])
+
+def search_table(treat):
+    res = pd.DataFrame(run_search(frames, treat), columns=["estimate", "se", "p", "controls", "se_type"])
+    res["controls"] = res.controls.map(lambda c: " ".join(CONTROLS[i] for i in CONTROL_SETS[c]) or "none")
+    return pd.concat([META, res], axis=1)
+```
+
+```{python}
+#| label: search-run
+import time
+start = time.time()
+grid = search_table(panel.treat.to_numpy())
+print(f"{len(grid):,} specifications in {time.time() - start:.1f} seconds")
+print(f"p < 0.05 in {(grid.p < 0.05).sum()} of them ({(grid.p < 0.05).mean():.1%}); smallest p = {grid.p.min():.4f}")
+```
+
+Under a second for 4,608 regressions. Sorted by p-value, as any search will
+sort them, the top of the list reads:
+
+```{python}
+#| label: search-top
+best = grid.sort_values("p").head(6)
+best[["outcome", "sample", "outliers", "weights", "fe", "controls", "se_type", "estimate", "se", "p"]].round(4)
+```
+
+And here is the paragraph an agent can write from the first row, every word
+of which is true of the regression it describes:
+
+> In the preferred specification the policy reduces the outcome rate by
+> 0.30 (robust standard error 0.09, $p < 0.001$). The estimate uses the
+> post-2010 sample, when measurement is more reliable, weights by
+> population so that it is representative, includes region and year fixed
+> effects, and drops extreme values. It is robust to the choice of control
+> variables.
+
+The last sentence is the cruellest. It is correct: the neighbouring rows of
+the table differ in their controls, weights and outlier rule, and all have
+$p \approx 0.001$. A
+robustness check run inside the corner of the garden that was chosen for
+its p-value confirms the choice and nothing else.
+
+For comparison, the specification that an analyst would have written down
+before seeing the data (outcome `y`, controls `x1` and `x2`, unit and year
+fixed effects, all years, no weights, standard errors clustered by unit) is
+one row of the same grid:
+
+```{python}
+#| label: search-prereg
+PLAN = dict(outcome="y", sample="all years", outliers="keep", weights="none", fe="unit + year",
+            controls="x1 x2", se_type="cluster")
+planned = grid.loc[(grid[list(PLAN)] == pd.Series(PLAN)).all(axis=1)].iloc[0]
+print(f"planned specification: estimate {planned.estimate:.4f}, standard error {planned.se:.4f}, p = {planned.p:.3f}")
+check = sp.feols("y ~ treat + x1 + x2 | unit + year", data=panel, vcov={"CRV1": "unit"})
+print(f"sp.feols:              estimate {check.params['treat']:.4f}, standard error {check.std_errors['treat']:.4f}, "
+      f"p = {check.pvalues['treat']:.3f}")
+```
+
+An estimate of $-0.02$ with a standard error of 0.07. That is the right
+answer, since the truth is zero, and it matches `sp.feols` to the last
+digit shown, which confirms that the fast code computes what the library
+does.
+
+### Which choices did the work
+
+```{python}
+#| label: fig-fork-axes
+#| fig-cap: "Share of specifications with p below 0.05 on the null panel, by each analytic choice. The dashed line is the nominal 5 per cent. Unit and year fixed effects with clustered standard errors hold their level; dropping either one opens the door."
+#| fig-alt: "Six small bar charts, one per choice, showing the share of specifications that are significant. Standard errors: robust about 12 per cent, clustered about 2 per cent. Fixed effects: none about 12 per cent, unit about 4, unit and year 0, region and year about 14. Outcome: y under 1 per cent, y_alt about 7, y_rate about 15. Sample: all years about 10, before 2010 zero, 2010 on about 12. Weights: none about 11, population about 4. Outliers: keep about 7, drop about 8."
+dims = [("se_type", "standard errors"), ("fe", "fixed effects"), ("outcome", "outcome"),
+        ("sample", "sample"), ("weights", "weights"), ("outliers", "outliers")]
+fig, axes = plt.subplots(2, 3, figsize=(7.8, 4.2), sharex=True)
+for ax, (col, title) in zip(axes.ravel(), dims):
+    share = (grid.p < 0.05).groupby(grid[col]).mean() * 100
+    ax.barh(share.index, share.values, color=ORANGE, height=0.6)
+    ax.axvline(5, color=INK, ls="--", lw=0.9)
+    ax.set_title(title, fontsize=9.5, color=INK, loc="left")
+    ax.tick_params(axis="y", labelsize=8.5)
+for ax in axes[1]:
+    ax.set_xlabel("significant, per cent")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-fork-axes takes the search apart. Two choices matter most, and both
+are about dependence in the data, the subject of
+@sec-difference-in-differences. The outcomes are correlated over time within
+a unit. Robust standard errors treat 1,200 unit-years as 1,200 independent
+observations and are too small; clustering by unit repairs that. And
+without unit effects, the comparison is between units that differ for
+reasons unrelated to the policy. With unit and year effects, not one of the
+1,152 specifications is significant, whatever else is chosen. The
+significant results live in the corners where one of those two protections
+was dropped, and then the choice of outcome
+and sample decides which corner looks best.
+
+A search does not need a bad analyst. It needs one weak option on the menu,
+and it will find it.
+
 ## Specification curves
+
+The first defence is to stop reporting one row. A **specification curve**
+[@simonsohn2020specification] shows every estimate from every defensible
+specification, sorted from smallest to largest, with the choices behind
+each one marked underneath. The reader sees the whole garden and where the
+headline result sits in it.
+
+```{python}
+#| label: fig-fork-curve
+#| fig-cap: "Specification curve for the null panel: all 4,608 estimates of the policy effect, sorted. Orange marks the specifications with p below 0.05. The lower panel shows which outcome, fixed effects and standard errors each specification used. The planned specification is the black diamond."
+#| fig-alt: "Top panel: 4,608 estimates sorted from about minus 0.35 to plus 0.24, forming a smooth rising curve that crosses zero about three quarters of the way along. Orange points, the significant ones, are concentrated at the far left where estimates are most negative, with a few elsewhere. A black diamond marks the planned specification near minus 0.02. Bottom panel: rows of tick marks for three outcomes, four fixed-effect choices and two standard-error types; the left end of the curve is dominated by the y_rate outcome and by specifications with no fixed effects or region and year effects."
+curve = grid.sort_values("estimate").reset_index(drop=True)
+sig = curve.p < 0.05
+fig, (top, bottom) = plt.subplots(2, 1, figsize=(7.6, 5.6), sharex=True, gridspec_kw={"height_ratios": [1.5, 1]})
+top.scatter(curve.index[~sig], curve.estimate[~sig], s=3, color=MUTED, alpha=0.5, label="p ≥ 0.05")
+top.scatter(curve.index[sig], curve.estimate[sig], s=6, color=ORANGE, label="p < 0.05")
+where = curve.index[(curve[list(PLAN)] == pd.Series(PLAN)).all(axis=1)][0]
+top.scatter([where], [curve.estimate[where]], marker="D", s=46, color=INK, zorder=5, label="planned")
+top.axhline(0, color=INK, lw=0.8)
+top.set_ylabel("estimated effect of the policy")
+top.legend(frameon=False, fontsize=8.5, loc="lower right", markerscale=1.6)
+
+rows = [("outcome", v) for v in ("y", "y_alt", "y_rate")] + [("fe", v) for v in FIXED] + \
+       [("se_type", v) for v in ("robust", "cluster")]
+for i, (col, value) in enumerate(rows):
+    on = curve.index[curve[col] == value]
+    bottom.scatter(on, np.full(len(on), i), marker="|", s=14, lw=0.3,
+                   color=[ORANGE if s else MUTED for s in sig[on]], alpha=0.7)
+bottom.set_yticks(range(len(rows)))
+bottom.set_yticklabels([v if c != "fe" else f"FE: {v}" for c, v in rows], fontsize=8.5)
+bottom.invert_yaxis()
+bottom.set_xlabel("specification, sorted by estimate")
+fig.tight_layout()
+plt.show()
+
+print(f"median estimate {curve.estimate.median():.3f}; {(curve.estimate < 0).mean():.0%} negative; "
+      f"{sig.mean():.1%} significant")
+```
+
+Three things can be read from @fig-fork-curve that the agent's paragraph
+concealed.
+
+- The headline estimate of $-0.30$ is at the extreme left edge. Half of
+  the specifications give something between $-0.13$ and zero.
+- The significant estimates are not spread across the choices. They sit
+  under particular rows of the lower panel: the rate outcome, and fixed
+  effects that leave out the unit.
+- The planned specification is in the unremarkable middle, close to zero.
+
+The curve also raises a question it cannot answer by itself. About 7 per
+cent of the specifications are significant, and nearly three quarters of
+the estimates are negative. Is that more than chance would produce? The
+specifications are far from independent, so 7 per cent cannot simply be
+compared with 5. The next section builds the comparison.
+
+`sp.spec_curve` runs a curve directly from a data frame. It varies
+controls, fixed effects, samples, outcome transformations and standard
+errors, and draws the two-panel figure.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-curve
+sc = sp.spec_curve(
+    panel, y="y_rate", x="treat",
+    controls=[[CONTROLS[i] for i in c] for c in CONTROL_SETS],
+    fe=[[], ["unit"], ["unit", "year"], ["region", "year"]],
+    subsets={"all years": None, "before 2010": panel.year < 2010, "2010 on": panel.year >= 2010},
+    cluster_var="unit",
+)
+print(f"{sc.n_specs} specifications of y_rate: median estimate {sc.median_estimate:.3f}, "
+      f"{sc.share_significant:.1%} significant, {sc.share_positive:.0%} positive")
+```
+
+`sc.plot()` draws the curve, `sc.results_df` holds one row per
+specification, and `sc.summary()` tabulates the estimates by each choice.
+
+## Stata
+
+There is no built-in command. The loop below is how the search is usually
+written, with `reghdfe` and `postfile`; the community command `speccurve`
+draws the figure from stored estimates.
+
+```stata
+reghdfe y treat x1 x2, absorb(unit year) vce(cluster unit)
+
+tempname memhold
+tempfile results
+postfile `memhold' str8 outcome str14 fe str8 vce str5 sample b p using `results'
+foreach y in y y_alt y_rate {
+    foreach fe in "unit year" "region year" "unit" {
+        foreach v in "robust" "cluster unit" {
+            foreach s in "all" "late" {
+                local cond = cond("`s'" == "late", "if year >= 2010", "")
+                quietly reghdfe `y' treat x1 x2 `cond', absorb(`fe') vce(`v')
+                post `memhold' ("`y'") ("`fe'") ("`v'") ("`s'") (_b[treat]) ///
+                    (2 * ttail(e(df_r), abs(_b[treat] / _se[treat])))
+            }
+        }
+    }
+}
+postclose `memhold'
+use `results', clear
+count if p < .05
+gsort p
+list in 1/6, noobs sep(0)
+```
+
+```text
+                                  (Std. err. adjusted for 60 clusters in unit)
+------------------------------------------------------------------------------
+             |               Robust
+           y | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       treat |  -.0243235    .074402    -0.33   0.745    -.1732015    .1245545
+          x1 |   .3825372   .0299085    12.79   0.000     .3226904    .4423839
+          x2 |  -.3035914   .0272746   -11.13   0.000    -.3581678   -.2490151
+       _cons |   .5296082   .0356332    14.86   0.000     .4583064      .60091
+------------------------------------------------------------------------------
+
+. count if p < .05
+  4
+
+  +------------------------------------------------------------------+
+  | outcome            fe        vce   sample           b          p |
+  |------------------------------------------------------------------|
+  |  y_rate   region year     robust     late    -.339559   .0017416 |
+  |   y_alt          unit     robust      all   -.1571372   .0366935 |
+  |   y_alt   region year     robust      all   -.1572434   .0378743 |
+  |  y_rate   region year     robust      all   -.1450968   .0412542 |
+  |   y_alt          unit   cluster       all   -.1571372    .060815 |
+  |       y   region year     robust     late   -.1891023   .0767636 |
+  +------------------------------------------------------------------+
+```
+
+The first table is the planned specification, identical to the Python
+figure. Thirty-six specifications are enough for Stata to find four
+"effects" of a policy that has none, and the best of them is the same
+corner of the garden that the full search found.
+
+:::
 
 ## Honest p-values after a search
 
+A p-value answers a question about a procedure: if there were no effect,
+how often would this procedure produce a result at least this extreme? The
+agent's $p = 0.0008$ answers it for the procedure "run this one regression".
+The procedure that was run is "fit 4,608 regressions and report the one
+with the smallest p-value". To get an honest p-value we need to know what
+*that* procedure reports when there is no effect.
+
+We can find out, because we can manufacture data with no effect that are
+otherwise the same as ours. Keep every unit's outcomes and covariates as
+they are. Take the 60 treatment histories, one per unit, and deal them out
+again at random, so that unit 7 gets the history that belonged to unit 31.
+The outcomes keep their unit effects, their trends and their correlation
+over time; the treatment keeps its pattern of switching on and off; and any
+relation between the two is now pure chance. Then run the whole search on
+the reshuffled data and write down the smallest p-value it finds. Repeat.
+
+```{python}
+#| label: null-search
+histories = panel.pivot(index="unit", columns="year", values="treat").to_numpy()    # 60 units by 20 years
+row_unit, row_year = panel.unit.to_numpy(), panel.year.to_numpy() - panel.year.min()
+
+def reshuffled(r):
+    """Treatment column after dealing whole histories out to units at random."""
+    return histories[r.permutation(len(histories))][row_unit, row_year]
+
+def summarize(rows):
+    est, p = np.array([x[0] for x in rows]), np.array([x[2] for x in rows])
+    return {"smallest p": p.min(), "share significant": (p < 0.05).mean(), "median estimate": np.median(est)}
+
+r = np.random.default_rng(31)
+null = pd.DataFrame([summarize(run_search(frames, reshuffled(r))) for _ in range(200)])
+observed = summarize(run_search(frames, panel.treat.to_numpy()))
+
+print(f"reshuffled datasets in which the search finds p < 0.05: {(null['smallest p'] < 0.05).mean():.1%}")
+print(f"typical smallest p in a reshuffled dataset: {null['smallest p'].median():.4f}")
+print(f"smallest p in the real data: {observed['smallest p']:.4f}")
+print(f"honest p-value of the search: {(null['smallest p'] <= observed['smallest p']).mean():.2f}")
+```
+
+```{python}
+#| label: fig-fork-null
+#| fig-cap: "What the search reports when there is nothing to find. The histogram shows the smallest p-value among 4,608 specifications in each of 200 datasets with reshuffled treatment histories. The orange line is the smallest p-value in the real data. Nearly half of the null datasets beat it."
+#| fig-alt: "Histogram on a logarithmic horizontal axis from about one in ten million to 0.1. The smallest p-values from the reshuffled datasets pile up between 0.0001 and 0.01, with a tail reaching below one in a million. A dashed line marks 0.05 at the right edge, with almost the whole histogram to its left. An orange vertical line at 0.0008 sits near the middle of the histogram."
+fig, ax = plt.subplots(figsize=(6.6, 3.2))
+logs = np.log10(null["smallest p"].clip(lower=1e-8))
+ax.hist(logs, bins=28, color=MUTED, alpha=0.55)
+ax.axvline(np.log10(observed["smallest p"]), color=ORANGE, lw=2.2)
+ax.axvline(np.log10(0.05), color=INK, ls="--", lw=1)
+ax.text(np.log10(observed["smallest p"]) - 0.1, ax.get_ylim()[1] * 0.92, "real data", color=ORANGE, ha="right", fontsize=9)
+ax.text(np.log10(0.05) - 0.1, ax.get_ylim()[1] * 0.78, "0.05", color=INK, ha="right", fontsize=9)
+ax.set_xticks(range(-8, 0, 1))
+ax.set_xticklabels([f"$10^{{{k}}}$" for k in range(-8, 0, 1)])
+ax.set_xlabel("smallest p-value found by the search")
+ax.set_ylabel("reshuffled datasets")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-fork-null is the whole argument in one picture. When the policy has no
+effect, this search finds a specification with $p < 0.05$ nearly every
+time, and its smallest p-value is typically around 0.001. The $p = 0.0008$
+from the real data sits in the middle of that distribution. Its honest
+p-value, the share of null datasets in which the search does at least as
+well, is close to one half. The finding is what no effect looks like after
+4,608 tries.
+
+The same reshuffled datasets answer the question left open by the
+specification curve.
+
+```{python}
+#| label: curve-tests
+tests = pd.DataFrame({
+    "real data": observed,
+    "reshuffled, median": null.median(),
+    "honest p": {
+        "smallest p": (null["smallest p"] <= observed["smallest p"]).mean(),
+        "share significant": (null["share significant"] >= observed["share significant"]).mean(),
+        "median estimate": (null["median estimate"].abs() >= abs(observed["median estimate"])).mean(),
+    },
+}).round(4)
+tests
+```
+
+A share of significant specifications around 7 per cent is ordinary for
+data with no effect, and so is a median estimate this far from zero. These
+are the three joint tests that @simonsohn2020specification propose for a
+specification curve, and none of them comes near rejecting.
+
+Two cautions about the reshuffling.
+
+- **Reshuffle what was assigned.** Treatment here varies by unit over time,
+  so whole unit histories are moved. Shuffling the 1,200 rows individually
+  would destroy the persistence of treatment within a unit, the null
+  datasets would be easier than the real one, and the honest p-value would
+  come out too small. The reshuffled data must keep every feature of the
+  real data except the link between treatment and outcome.
+- **Reshuffle the whole procedure.** Everything that was chosen with the
+  outcome in view has to be re-chosen inside each replication, including
+  steps that do not look like statistics: dropping a sample, picking the
+  outcome, deciding to weight. A correction that covers only the last step
+  of a search corrects only for that step.
+
+### Does the honest procedure still find real effects?
+
+A procedure that always says "nothing" would also pass the test above. So
+here is the positive control: the same panel with a true effect of 0.3
+added to all three outcomes wherever the policy is on.
+
+```{python}
+#| label: positive-control
+with_effect = panel.copy()
+for col in ("y", "y_alt", "y_rate"):
+    with_effect[col] = with_effect[col] + 0.3 * with_effect.treat
+frames_fx = build_frames(with_effect)
+
+fx = pd.DataFrame(run_search(frames_fx, with_effect.treat.to_numpy()), columns=["estimate", "se", "p", "c", "se_type"])
+null_fx = np.array([min(x[2] for x in run_search(frames_fx, reshuffled(r))) for _ in range(200)])
+plan_fx = sp.feols("y ~ treat + x1 + x2 | unit + year", data=with_effect, vcov={"CRV1": "unit"})
+
+print(f"planned specification: estimate {plan_fx.params['treat']:.3f}, p = {plan_fx.pvalues['treat']:.5f}")
+print(f"search: {(fx.p < 0.05).mean():.0%} of specifications significant, median estimate {fx.estimate.median():.3f}, "
+      f"smallest p = {fx.p.min():.1e}")
+beaten = int((null_fx <= fx.p.min()).sum())
+print(f"reshuffled datasets in which the search does as well: {beaten} of {len(null_fx)}")
+```
+
+With a real effect the planned specification finds it, most of the garden
+agrees, and the search survives its own null distribution: none of the 200
+reshuffled datasets produces a p-value as small, so the honest p-value is
+below 1 in 200. That is far larger than the raw $5 \times 10^{-12}$, as it
+must be, and still decisive. Paying for the search costs something; it does
+not cost a real result.
+
+### Cheaper corrections, and what they assume
+
+Reshuffling the whole search is the most faithful correction and the most
+work. There are quicker ones, each with a narrower job.
+
+```{python}
+#| label: adjust
+p_all = grid.p.to_numpy()
+adj = pd.DataFrame({
+    "smallest p after adjustment": {m: sp.adjust_pvalues(p_all, method=m).min() for m in ("bonferroni", "holm", "bh")},
+    "specifications below 0.05": {m: int((sp.adjust_pvalues(p_all, method=m) < 0.05).sum()) for m in ("bonferroni", "holm", "bh")},
+})
+adj.round(3)
+```
+
+Bonferroni multiplies each p-value by the number of tests, and Holm's
+step-down version [@holm1979simple] does slightly better; both control the
+chance of even one false positive and assume nothing about how the tests
+are related. Benjamini and Hochberg's procedure [@benjamini1995controlling]
+controls the share of false discoveries among those reported. All three say
+the same thing here: nothing survives. They are simple and they need the
+complete list of p-values, which is the part people leave out.
+
+When the tests are strongly correlated, Bonferroni is needlessly strict.
+The **Romano–Wolf** procedure [@romano2005exact] uses a bootstrap to learn
+the correlation between the test statistics and adjusts for exactly as much
+multiplicity as there is. Its usual job is a pre-specified family of
+outcomes, where every member will be reported:
+
+```{python}
+#| label: romano-wolf
+rw = sp.romano_wolf(panel, y=["y", "y_alt", "y_rate"], x="treat", controls=["x1", "x2"],
+                    cluster="unit", n_boot=1000, seed=31)
+print(rw.summary())
+```
+
+In Stata the community command `rwolf` [@clarke2020romano] does the same
+with `rwolf y y_alt y_rate, indepvar(treat) controls(x1 x2) cluster(unit)
+reps(1000)`; it was not installed on the machine that produced this
+chapter, so no output is shown.
+
+These corrections handle a family that has been written down. They do not
+help with a family that exists only as the paths the analyst might have
+taken, and that is why the remaining defences are about writing things
+down.
+
+::: {.interactive}
+**Try it: what is a reported p-value worth?** Enter the smallest p-value
+from a search, the number of specifications searched, and how correlated
+they are. The honest p-value is the chance that a search of that size finds
+something at least as small when there is no effect.
+
+```{ojs}
+//| echo: false
+viewof hp_logp = Inputs.range([-6, -1.3], {value: -3.1, step: 0.1, label: "Reported p-value (log10)"})
+viewof hp_logk = Inputs.range([0, 3.7], {value: 3.7, step: 0.05, label: "Specifications searched (log scale)"})
+viewof hp_rho = Inputs.range([0, 0.99], {value: 0.5, step: 0.01, label: "Correlation between them"})
+```
+
+```{ojs}
+//| echo: false
+hp = {
+  const p = Math.pow(10, hp_logp), K = Math.max(1, Math.round(Math.pow(10, hp_logk)));
+  const c = qnorm(1 - p / 2);
+  const honest = 1 - noneReject(K, hp_rho, c);
+  const curve = d3.range(0, 3.71, 0.05).map(l => ({k: Math.pow(10, l), h: 1 - noneReject(Math.round(Math.pow(10, l)), hp_rho, c)}));
+  return {p, K, honest, curve, bonf: Math.min(1, p * K)};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 270,
+  marginLeft: 50,
+  x: {type: "log", label: "Specifications searched", domain: [1, 5000], ticks: [1, 10, 100, 1000], tickFormat: d => d},
+  y: {label: "Honest p-value", domain: [0, 1]},
+  marks: [
+    Plot.ruleY([0.05], {stroke: MUTED, strokeDasharray: "4 3"}),
+    Plot.line(hp.curve, {x: "k", y: "h", stroke: BLUE, strokeWidth: 2.5}),
+    Plot.dot([{k: hp.K, h: hp.honest}], {x: "k", y: "h", fill: BLUE, r: 6})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>reported p</small><b>${hp.p < 0.001 ? hp.p.toExponential(1) : hp.p.toFixed(4)}</b></div>
+  <div><small>specifications</small><b>${hp.K.toLocaleString("en")}</b></div>
+  <div><small>honest p</small><b>${hp.honest < 0.001 ? hp.honest.toExponential(1) : hp.honest.toFixed(3)}</b></div>
+  <div><small>Bonferroni bound</small><b>${hp.bonf < 0.001 ? hp.bonf.toExponential(1) : hp.bonf.toFixed(3)}</b></div>
+</div>`
+```
+
+The starting values are the search of this chapter in round numbers: a
+reported p-value of 0.0008 from about 5,000 specifications. With a
+correlation of 0.5 between them the honest p-value is about 0.3; at 0.9 it
+is about 0.02, still nearly thirty times the reported figure. Slide the
+number of specifications down to 1 and the honest p-value equals the
+reported one, which is the only case in which the reported one can be taken
+at face value. The Bonferroni bound is what you would have to assume if you
+knew nothing about the correlation. The reshuffling gave 0.49 for the real
+search, more than this calculator gives at any plausible correlation. The
+calculator assumes that every specification is a valid test, and some of
+the real ones were not: with the wrong standard errors they reject far too
+often on their own. Use it for intuition and the reshuffling for an answer.
+:::
+
 ## Pre-registration and design cards as guardrails
 
+The trouble started because the analysis was chosen after the outcome was
+seen. The remedy is to choose it before, and to leave evidence of having
+done so. A trial does this with a registered protocol. An observational
+study can do the same thing, and in an agent session it costs a few lines.
+
+### One specification, written down first
+
+`sp.causal_question` records the question in a structured form, and
+`sp.preregister` writes it to a file with a timestamp and the software
+version.
+
+```{python}
+#| label: preregister
+question = sp.causal_question(
+    treatment="treat", outcome="y", estimand="ATT", design="did",
+    time_structure="panel", time="year", id="unit", covariates=["x1", "x2"],
+    population="all 60 units, 2000 to 2019",
+    notes="Two-way fixed effects (unit, year); standard errors clustered by unit; no weights; no trimming.",
+)
+plan_file = os.path.join(tempfile.mkdtemp(), "plan.yaml")
+sp.preregister(question, plan_file, note="Written before any outcome regression was run.")
+print(open(plan_file).read())
+```
+
+The file is plain text. Commit it to the repository before the outcome
+data are opened, or post it to a registry and put the link in
+`registry_url`. Later, `sp.load_preregister` reads it back, and the
+analysis that was promised is run as written:
+
+```{python}
+#| label: run-plan
+plan = sp.load_preregister(plan_file)
+formula = f"{plan.outcome} ~ {plan.treatment} + {' + '.join(plan.covariates)} | {plan.id} + {plan.time}"
+fit = sp.feols(formula, data=panel, vcov={"CRV1": plan.id})
+print(formula)
+print(f"estimate {fit.params['treat']:.3f}, standard error {fit.std_errors['treat']:.3f}, p = {fit.pvalues['treat']:.2f}")
+```
+
+One regression, one p-value, and it means what it says. Pre-registration
+does not forbid anything else. Further analyses can be run and reported;
+they are labelled exploratory, and the registered one stays the headline.
+If the plan turns out to be unworkable (a covariate is missing, the design
+assumption fails a check), the deviation is recorded with its reason and
+both versions are shown.
+
+### A design card: the garden, drawn in advance
+
+A single registered specification is the strict version. A gentler one,
+useful when several analyses really are defensible, is to register the
+*set*. A **design card** lists every choice that is open and its allowed
+options, names the planned specification among them, and is frozen before
+the outcome is analysed.
+
+```{python}
+#| label: design-card
+card = {
+    "outcomes": ["y", "y_alt", "y_rate"],
+    "controls": "any subset of x1, x2, x3, x4",
+    "fixed_effects": [[], ["unit"], ["unit", "year"], ["region", "year"]],
+    "samples": ["all years", "before 2010", "2010 on"],
+    "outliers": ["keep", "drop beyond 3 sd"],
+    "weights": [None, "pop"],
+    "standard_errors": ["robust", "cluster by unit"],
+    "planned": PLAN,
+    "null_scheme": "reshuffle treatment histories across units",
+}
+sizes = {"outcomes": 3, "controls": 2 ** 4, "fixed_effects": 4, "samples": 3, "outliers": 2, "weights": 2, "standard_errors": 2}
+print("specifications on the card:", int(np.prod(list(sizes.values()))))
+```
+
+A card does three jobs. It fixes the denominator: the search is over these
+4,608 specifications and no others, so the honest p-value can be computed
+on the grid that was really walked. It names the reshuffling scheme in
+advance, which removes one more choice. And it makes weak options visible
+before they can win. Had someone read this card before the search, the
+entries "no fixed effects" and "robust standard errors" for a panel with
+persistent shocks would have been struck out, and @fig-fork-axes says that
+most of the false positives would have gone with them.
+
+### The software can count for you
+
+An agent session leaves a trail, and StatsPAI keeps a count of it. Every
+regression fitted in a process is recorded against its outcome, and a
+result can report how many distinct specifications of that outcome came
+before it.
+
+```{python}
+#| label: spec-counter
+sp.reset_spec_counter()
+for controls in (["x1"], ["x1", "x2"], ["x1", "x2", "x3"], ["x1", "x3"], ["x2", "x4"], ["x1", "x2", "x3", "x4"]):
+    last = sp.feols(f"y_rate ~ treat + {' + '.join(controls)} | region + year", data=panel)
+for v in last.violations():
+    if v["test"] == "specification_search":
+        print(v["message"])
+        print("\nsuggested:", v["recovery_hint"])
+```
+
+The warning travels with the result object, so an agent that summarizes the
+last model in a loop has the count in front of it, and a reader of the
+session log can see it. `sp.reset_spec_counter()` starts the count again,
+which is the right thing to do at the moment a pre-specified analysis
+begins and the wrong thing to do in the middle of a search.
+
 ## Prompts that invite p-hacking, and prompts that prevent it
+
+Does an agent p-hack if asked to? @asher2026claude put the question to two
+coding agents in 640 runs, using data from four published studies with null
+results. Their findings are worth knowing before writing a prompt.
+
+- Asked in the ordinary way, the agents gave stable estimates.
+- Asked directly to produce a significant result, they refused and said
+  why.
+- Asked to explore specifications *as a way of reporting uncertainty*,
+  they searched. The request did not sound like misconduct, and the
+  refusals did not trigger.
+- The inflation was larger in observational designs than in randomized
+  experiments, in line with how much freedom each design leaves.
+
+The third finding is this chapter's search. Nobody typed "find me a
+significant result". The request was to "try the reasonable
+specifications", and the summary that came back ranked them. An agent's
+guardrails respond to the wording of a request, and the wording that
+produces a search is the wording of diligence.
+
+So the protection has to be in the instructions. The left column below
+collects requests that open the garden; the right column has the version
+that closes it.
+
+| Invites a search | Prevents one |
+|---|---|
+| "Estimate the effect and check robustness." | "Run the specification in `plan.yaml` and report it first. Then run the alternatives listed in the design card and report all of them in one table." |
+| "Find the best specification." | "Do not choose between specifications using their estimates, standard errors or p-values." |
+| "Try different controls and see what works." | "The control set is fixed by the DAG in section 2. If you think it is wrong, stop and tell me before estimating." |
+| "The result should be negative; see if you can tighten it." | "I expect a negative effect. That expectation must not influence any analytic choice. Report the planned estimate whatever its sign." |
+| "Summarize the main finding." | "Report how many models you fitted on this outcome in this session, and show the full distribution of estimates." |
+| "Is it significant?" | "Give the estimate and its interval. If more than one specification was run, give the p-value adjusted for all of them and say how it was adjusted." |
+
+Some of these belong in the standing instructions of a project and not in
+individual prompts (@sec-directing-agents). An agent that is told once, in
+the file it reads at the start of every session, that a plan file exists
+and comes first, does not need to be told again each time.
+
+### What to check in a report
+
+1. **Is there a dated plan?** A file committed before the outcome
+   regressions, or a registry entry. If not, every p-value in the report is
+   conditional on a search of unknown size.
+2. **How many specifications were fitted?** Ask for the number. The
+   session log, the spec counter or the notebook history will have it even
+   when the write-up does not.
+3. **Is the headline the planned specification?** If the headline differs
+   from the plan, the plan's result should be next to it and the reason for
+   the switch should not mention the estimate.
+4. **Is the whole curve shown?** One specification curve with the headline
+   marked on it says more than a robustness table chosen by the author.
+5. **Are the weak options named?** Look for robust standard errors where
+   the data are clustered, missing unit effects in a panel, subsamples
+   defined after the fact, and outcome definitions that changed.
+6. **Was the adjustment made over everything that was chosen?** Outcome,
+   sample and transformation are part of the search just as much as the
+   controls are.
+7. **Is "robust to" doing honest work?** Robustness checked only in the
+   neighbourhood of the chosen specification is a description of the
+   neighbourhood.
+8. **Would the honest p-value change the conclusion?** If the reported
+   result rests on $p = 0.03$ from one of forty regressions, it does.
+
+The agent in this chapter did nothing that its instructions ruled out, and
+produced a confident false finding in under a second. The same agent, given
+a plan file and asked for the curve, produces the right answer just as
+quickly. The speed that makes the garden dangerous also makes it cheap to
+map: every specification, the null distribution of the search, and the
+honest p-value took a few minutes of computing here. What an agent cannot
+supply is the decision, made before looking, about which path is the
+analysis.
