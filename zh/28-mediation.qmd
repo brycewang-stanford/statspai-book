@@ -1,0 +1,1173 @@
+---
+lang: zh
+zh-source: "8a3d81c"
+---
+
+# 第 28 章　中介效应与作用机制 {#sec-zh-mediation .unnumbered}
+
+[English](../chapters/28-mediation.qmd) | **简体中文**
+
+到目前为止，每一章问的都是：处理是否改变了结果，改变了多少。接受了这个答案的读者会马上问出下一个问题：是怎么改变的？戒烟会使体重增加。这是因为戒烟的人吃得更多，还是因为他们的新陈代谢变慢了？一门培训课程提高了收入。起作用的是技能，还是证书？处于中间的那个变量是**中介变量**（mediator），而把一个效应拆分为经过它的部分和不经过它的部分，就是**中介分析**（mediation analysis）。
+
+在前面的章节里，中介变量只是作为应当排除在回归之外的东西出现（[第 6 章](06-regression-in-experiments.qmd)、[第 12 章](12-bias.qmd)）。本章说明，要把它放进回归，需要什么条件成立。答案比迄今研究过的任何效应都更苛刻。作用机制是关于两个原因的论断，即处理和中介变量，而一项对前者做了随机分配的研究，对后者什么也没做。人们想要的某些量，还是由一对任何实验都无法同时产生的潜在结果定义的。本章把实验能够测量的效应，与那些需要一个任何实验都无法提供的假设的效应区分开来，用 `sp.mediate` 估计这两类效应，并展示当假设不成立时估计值会偏移多远。随后本章转向处理之后测得的变量的另外两种用途：前门准则（front-door criterion），它利用中介变量来识别一个因混杂而无法触及的总效应；以及主分层（principal stratification），它说明一个效应究竟是对谁定义的。
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statsmodels.formula.api as smf
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, FAINT = "#2a9d6f", "#c9ccd3"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+
+
+def draw_dag(ax, pos, edges, styles=None, latent=(), bend=None, title=None,
+             width=0.34, height=0.2, pad=0.16):
+    """画一张因果图。`styles` 把一条边映射为（颜色，线宽）。"""
+    styles, bend = styles or {}, bend or {}
+    xs, ys = zip(*pos.values())
+    ax.set_xlim(min(xs) - pad - width / 2, max(xs) + pad + width / 2)
+    ax.set_ylim(min(ys) - pad - height / 2, max(ys) + pad + height / 2)
+    ax.axis("off")
+    if title:
+        ax.set_title(title, fontsize=9.5, loc="left", color=INK)
+    patches = {}
+    for name, (x, y) in pos.items():
+        w = max(width, 0.045 * len(name) + 0.1)
+        patches[name] = FancyBboxPatch(
+            (x - w / 2, y - height / 2), w, height, boxstyle="round,pad=0.01,rounding_size=0.07",
+            facecolor="white", edgecolor="#bbbbbb", linewidth=1,
+            linestyle=(0, (3, 2)) if name in latent else "-", zorder=2)
+        ax.add_patch(patches[name])
+        ax.text(x, y, name, ha="center", va="center", fontsize=9,
+                color=MUTED if name in latent else INK, zorder=3)
+    for a, b in edges:
+        colour, lw = styles.get((a, b), (MUTED, 1.2))
+        ax.add_patch(FancyArrowPatch(
+            pos[a], pos[b], patchA=patches[a], patchB=patches[b], arrowstyle="-|>",
+            mutation_scale=13, color=colour, linewidth=lw, shrinkA=2, shrinkB=2, zorder=1,
+            connectionstyle=f"arc3,rad={bend.get((a, b), 0)}"))
+```
+
+```{ojs}
+//| echo: false
+import { rng, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 问题：效应有多少经过中介变量？
+
+[第 11 章](11-causal-graphs.qmd)构造了一个吸烟者队列：在其中，戒烟使食欲上升一个单位，每单位食欲使体重增加一公斤，戒烟还通过另一条途径使体重再增加两公斤。戒烟的效应是 3 kg，其中 1 kg 经过食欲。在那里，这种拆分是代码中的一个事实，没有人尝试去估计它。在这里，它就是估计目标。
+
+我们为分析者设想最有利的情形。现在戒烟由抛硬币决定，在一项有 5,000 名吸烟者的试验中进行，因此总效应完全不需要任何假设。年龄有记录。有一样东西没有记录：一个人有多喜欢吃东西，我们称之为贪吃程度（taste）。贪吃会提高食欲，也会通过食欲以外的途径使体重增加，比如在两餐之间吃零食。下面的函数生成这样一项试验。它的参数 `taste` 设定这个未记录变量的作用有多强；当 `taste=0` 时，它不起任何作用。
+
+```{python}
+#| label: trial
+def trial(n, seed, taste=1.0, interact=0.0):
+    """一项关于戒烟的随机试验。返回数据，以及任何分析者都看不到的东西。"""
+    r = np.random.default_rng(seed)
+    age, u, quit = r.normal(size=n), r.normal(size=n), r.binomial(1, 0.5, n)
+    e_m, e_y = r.normal(size=n), r.normal(size=n)
+
+    def M(a):                       # 在 quit = a 下一个人会有的食欲
+        return 1.0 * a + 0.5 * age + taste * u + e_m
+    def Y(a, m):                    # 在 quit = a 且食欲被设为 m 时的体重增加
+        return 2.0 * a + 1.0 * m + interact * a * m - 1.5 * age + taste * u + e_y
+    data = pd.DataFrame({"quit": quit, "age": age})
+    data["appetite"] = M(quit)
+    data["gain"] = Y(quit, data.appetite)
+    po = pd.DataFrame({"Y(1,M(1))": Y(1, M(1)), "Y(1,M(0))": Y(1, M(0)),
+                       "Y(0,M(1))": Y(0, M(1)), "Y(0,M(0))": Y(0, M(0)), "taste": u})
+    return data, po
+
+N = 5000
+cohort, cohort_po = trial(N, seed=28, taste=1.0)      # 贪吃起作用，且没有记录
+arm = cohort.groupby("quit")[["appetite", "gain"]].mean()
+print(arm.round(2).to_string())
+print(f"\n戒烟对食欲的效应：{arm.appetite[1] - arm.appetite[0]:.2f}")
+print(f"戒烟对增重的效应：{arm.gain[1] - arm.gain[0]:.2f}")
+```
+
+`trial` 内部的两个函数就是本章的潜在结果。在[第 4 章](04-potential-outcomes.qmd)中，一个人有两个潜在结果：$Y(1)$ 和 $Y(0)$。有了中介变量，潜在结果就更多了。$M(a)$ 是一个人在被分配到 $a$ 时会有的食欲。$Y(a, m)$ 是他在被分配到 $a$、而食欲又通过其他手段被设为 $m$ 时会增加的体重。我们观测到的结果是 $Y(A, M(A))$：被分配的处理，以及随之而来的食欲。
+
+两个均值之差都是实验估计值，而且都接近真实值：食欲 1 个单位，体重 3 kg。它们是一项戒烟试验所能识别的两样东西。@fig-zh-med-dag 显示了它们遗漏了什么。
+
+```{python}
+#| label: fig-zh-med-dag
+#| fig-cap: "以图表示的这项试验。左：从戒烟到增重的两条路线。经过食欲的蓝色路线是间接效应，橙色箭头是直接效应。右：同一项试验，加上没有记录的贪吃程度。硬币去掉了所有指向戒烟的箭头，但没有任何东西去掉指向食欲的箭头。"
+#| fig-alt: "两张因果图。两张图中，戒烟都指向食欲和增重，食欲指向增重。右图中有一个虚线节点“贪吃”，它指向食欲和增重。"
+#| fig-height: 2.5
+pos = {"戒烟": (0, 0), "食欲": (1, 0.75), "增重": (2, 0), "贪吃": (2, 1.25)}
+routes = {("戒烟", "食欲"): (BLUE, 2.4), ("食欲", "增重"): (BLUE, 2.4),
+          ("戒烟", "增重"): (ORANGE, 2.4)}
+base = [("戒烟", "食欲"), ("食欲", "增重"), ("戒烟", "增重")]
+
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 2.5))
+draw_dag(axes[0], {k: v for k, v in pos.items() if k != "贪吃"}, base, styles=routes,
+         title="我们想要拆分的")
+draw_dag(axes[1], pos, base + [("贪吃", "食欲"), ("贪吃", "增重")], styles=routes,
+         latent=("贪吃",), title="试验实际给出的")
+axes[0].set_ylim(axes[1].get_ylim())
+fig.tight_layout()
+plt.show()
+```
+
+试验估计的是从戒烟到食欲的箭头，以及蓝色和橙色两条路线之和。要拆分这个和，我们需要从食欲到增重的箭头，而试验并没有分配食欲。
+
+这种拆分值得一做，因为它能回答总效应回答不了的问题。如果增重经过食欲，那么在戒烟项目中同时给出饮食建议，就可能防止增重。如果增重经过新陈代谢，这样的建议就作用不大。这种拆分是关于第二项干预（针对中介变量的干预）的预测，这正是它需要的不止第一项实验的原因。
+
+## 为什么随机分配处理并不能随机分配中介变量
+
+### 人人都跑的那个回归
+
+“打开黑箱”的标准做法，是把中介变量加入回归。处理的系数随后被解读为直接效应，而它下降的幅度被解读为间接效应。
+
+```{python}
+#| label: naive-split
+total = sp.regress("gain ~ quit + age", cohort).params
+both = sp.regress("gain ~ quit + appetite + age", cohort).params
+print(f"gain ~ quit + age：            quit {total['quit']:.2f}")
+print(f"gain ~ quit + appetite + age： quit {both['quit']:.2f}，appetite {both['appetite']:.2f}")
+print(f"相减得到的“间接效应”：{total['quit'] - both['quit']:.2f}")
+```
+
+第一个回归就是实验本身，它给出 3 kg 的总效应。第二个回归说，直接效应是 1.5 kg，总效应的一半经过食欲。真实情况是直接效应 2 kg，三分之一经过食欲。模型是线性的，真实情况也是线性的，可答案错了半公斤。样本再多于 5,000 人，也不会让它移动。
+
+### 以食欲为条件对两组做了什么
+
+食欲的系数是 1.5，而食欲的效应是 1。这是[第 12 章](12-bias.qmd)那一类普通的混杂：贪吃同时提高了食欲和增重，所以食欲更旺盛的人增重之多，超出了食欲本身所能解释的。于是回归把总效应中的 $1 \times 1.5$ kg 归给了经过食欲的路线，只给直接效应留下 1.5 kg。
+
+从处理一侧也能看到同一件事；[第 6 章](06-regression-in-experiments.qmd)描述过它，[第 12 章](12-bias.qmd)称之为对撞偏差（collider bias）。食欲是戒烟和贪吃的共同结果。在食欲相同的人当中，戒烟者的一部分食欲来自戒烟，所以其余部分（包括贪吃）一定比未戒烟者低。在模拟中，可以直接查看这个未记录的变量。
+
+```{python}
+#| label: taste-check
+check = cohort.assign(taste=cohort_po.taste)      # 任何分析者都没有的那一列
+print("贪吃程度，戒烟者减其他人：", f"{sp.regress('taste ~ quit', check).params['quit']:.2f}")
+print("同上，但在食欲和年龄相同的人当中：",
+      f"{sp.regress('taste ~ quit + appetite + age', check).params['quit']:.2f}")
+```
+
+在两组之间，贪吃程度是平衡的，这由硬币保证。在给定食欲下，戒烟者的贪吃程度低半个单位。每单位贪吃使体重增加一公斤，所以在同一食欲水平内部所做的比较，把直接效应低估了半公斤：$2 - 0.5 = 1.5$。对中介变量做调整，把一个随机化的比较变成了一个观察性的比较。
+
+`sp.dag_examples` 中有一个名为 `discrimination` 的例子具有这种结构：群体属性 `D`、职业 `O`、薪酬 `Y`，以及同时影响职业和薪酬的能力 `A`。问薪酬差距中有多少是直接的，就意味着把职业固定不变，而软件包会说明这样做的两个后果。
+
+```{python}
+#| label: discrimination-dag
+for variable, reasons in sp.dag_example("discrimination").bad_controls("D", "Y").items():
+    for reason in reasons:
+        print(f"{variable}: {reason}")
+```
+
+中介分析按定义就要以中介变量为条件，所以它总是暴露在第二行所说的问题之下。本章其余部分讨论的，就是以中介变量为条件所打开的那条路径：要么通过测量 `A` 把它关闭，要么说明它可能造成多大的损害。
+
+### 误差如何增长
+
+设贪吃对食欲和对增重的作用强度都是 $s$，其他噪声的方差都为一，那么食欲系数的大样本值是 $1 + s^2/(1 + s^2)$：真实效应，加上在给定处理和年龄时食欲方差中来自贪吃的份额。于是报告的直接效应是 $2 - s^2/(1 + s^2)$。@fig-zh-med-bias 画出了这两条曲线，并用在 $s$ 的九个取值上模拟的试验加以核对。
+
+```{python}
+#| label: fig-zh-med-bias
+#| fig-cap: "随着未记录原因的强度变化，增重对戒烟、食欲和年龄的回归报告了什么。线是大样本值，点是 5,000 人的模拟试验。点线是真实的直接效应 2 kg 和真实的间接效应 1 kg。"
+#| fig-alt: "一幅折线图。随着未记录原因的强度从 0 升到 2，报告的直接效应从 2 降到 1.2，报告的间接效应从 1 升到 1.8。两者在强度为 1 时交于 1.5。"
+#| fig-height: 3.2
+grid = np.arange(0, 2.01, 0.25)
+sims = []
+for s in grid:
+    d, _ = trial(N, seed=280 + int(100 * s), taste=s)
+    t = sp.regress("gain ~ quit + age", d).params["quit"]
+    c = sp.regress("gain ~ quit + appetite + age", d).params["quit"]
+    sims.append((c, t - c))
+sims = np.array(sims)
+
+fine = np.linspace(0, 2, 101)
+share = fine**2 / (1 + fine**2)
+fig, ax = plt.subplots(figsize=(7, 3.2))
+for k, (word, colour, truth, curve) in enumerate([("直接", ORANGE, 2, 2 - share),
+                                                  ("间接", BLUE, 1, 1 + share)]):
+    ax.axhline(truth, color=colour, lw=1, ls=":")
+    ax.plot(fine, curve, color=colour, lw=2.2)
+    ax.scatter(grid, sims[:, k], color=colour, s=26, zorder=3)
+    ax.text(2.04, curve[-1], f"报告的{word}效应", color=colour, fontsize=8.5, va="center")
+    ax.text(2.04, truth + (0.07 if k == 0 else -0.07), f"真实的{word}效应", color=colour, fontsize=8.5,
+            va="center")
+ax.set_xlim(0, 2.75)
+ax.set_xticks(np.arange(0, 2.01, 0.5))
+ax.set_ylim(0.6, 2.4)
+ax.set_xlabel("贪吃对食欲和对增重的作用强度")
+ax.set_ylabel("kg")
+fig.tight_layout()
+plt.show()
+```
+
+先看左边缘。没有未记录的原因时，回归是对的，而这正是每一项中介分析都希望身处的情形。未记录的原因较弱时，误差很小，在 $s = 0.25$ 时为 0.06 kg；误差在大约 0.5 到 1 之间增长最快，在 $s = 1$ 时达到半公斤，此时在扣除处理和年龄之后剩下的食欲变异中，贪吃占了一半。两条曲线在那里相交，于是一个承载了三分之一效应的机制，被报告为承载了一半。沿着横轴，回归的任何诊断指标都没有变化，变化的只有系数。
+
+::: {.interactive}
+**动手试试：中介变量和结果的一个未记录原因。** 每个点是一项不含年龄的模拟试验中 1,500 人之一，蓝色是戒烟者，橙色是其他人。实线是增重对戒烟和食欲的回归。它们的斜率被当作食欲的效应，它们之间的垂直距离被当作直接效应。虚线具有真实的斜率 1 和真实的间距 2。
+
+把滑块移到 0，实线就落在虚线上。调高它，点云会沿着一条更陡的线拉长，因为贪吃程度更高的人在两组中都位于右上方。然后选择“降低增重”：偏差改变符号，报告的直接效应升到 2 以上，报告的间接效应向零收缩。一个不知道这个未记录变量的分析者，也不会知道偏差的方向。第一个框中的总效应自始至终几乎不动：它是实验估计值，与中介变量毫无关系。
+
+```{ojs}
+//| echo: false
+viewof mb_s = Inputs.range([0, 2], {value: 1, step: 0.1, label: "贪吃的作用强度"})
+viewof mb_dir = Inputs.radio(["提高增重", "降低增重"], {value: "提高增重", label: "贪吃提高食欲，并且"})
+```
+
+```{ojs}
+//| echo: false
+mb_sim = {
+  const g = rng(28), n = 1500, sign = mb_dir === "提高增重" ? 1 : -1, pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = g.bernoulli(0.5), u = g.normal(), em = g.normal(), ey = g.normal();
+    const m = a + mb_s * u + em;
+    pts.push({a, m, y: 2 * a + m + sign * mb_s * u + ey});
+  }
+  // y 对 a 和 m 的最小二乘：斜率是合并的组内斜率
+  const mm = [0, 1].map(a => d3.mean(pts.filter(d => d.a === a), d => d.m));
+  const my = [0, 1].map(a => d3.mean(pts.filter(d => d.a === a), d => d.y));
+  const sxy = d3.sum(pts, d => (d.m - mm[d.a]) * (d.y - my[d.a]));
+  const sxx = d3.sum(pts, d => (d.m - mm[d.a]) ** 2);
+  const slope = sxy / sxx, total = my[1] - my[0];
+  const direct = total - slope * (mm[1] - mm[0]);
+  const large = sign * mb_s ** 2 / (1 + mb_s ** 2);
+  return {pts, slope, total, direct, indirect: total - direct, mm, my, large};
+}
+mb_lines = [0, 1].flatMap(a => [-4, 6].flatMap(m => [
+  {a, kind: "fitted", m, y: mb_sim.my[a] + mb_sim.slope * (m - mb_sim.mm[a])},
+  {a, kind: "true", m, y: 2 * a + m}
+]))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 340, marginLeft: 50,
+  x: {domain: [-4, 6], label: "食欲"},
+  y: {domain: [-8, 12], label: "体重增加（kg）"},
+  marks: [
+    Plot.dot(mb_sim.pts, {x: "m", y: "y", r: 1.6, fill: d => d.a ? BLUE : ORANGE, fillOpacity: 0.35, clip: true}),
+    Plot.line(mb_lines.filter(d => d.kind === "true"), {x: "m", y: "y", z: "a", stroke: MUTED, strokeDasharray: "5,4", strokeWidth: 1.6, clip: true}),
+    Plot.line(mb_lines.filter(d => d.kind === "fitted"), {x: "m", y: "y", z: "a", stroke: d => d.a ? BLUE : ORANGE, strokeWidth: 2.6, clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>总效应（真实值 3）</small><b>${mb_sim.total.toFixed(2)}</b></div>
+<div><small>食欲的斜率（真实值 1）</small><b>${mb_sim.slope.toFixed(2)}</b></div>
+<div><small>报告的直接效应（真实值 2）</small><b style="color:${ORANGE}">${mb_sim.direct.toFixed(2)}</b></div>
+<div><small>报告的间接效应（真实值 1）</small><b style="color:${BLUE}">${mb_sim.indirect.toFixed(2)}</b></div>
+<div><small>在一项极大的试验中报告的直接效应</small><b>${(2 - mb_sim.large).toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+## 受控效应、自然效应与干预性效应
+
+在问如何估计直接效应或间接效应之前，我们必须先说清这些词是什么意思。常用的定义有三种，它们是不同的量。
+
+### 八名吸烟者
+
+取八名吸烟者，并把食欲设为二元变量：偏高或正常。其中两人无论是否戒烟，食欲都偏高。四人只有在戒烟时食欲才偏高。两人无论如何食欲都正常。为每个人写下 $Y(a, m)$ 的全部四个取值。为了让算术一目了然，每个人的增重等于个人基线，加上戒烟带来的 2 kg，加上食欲偏高带来的 1 kg，再加上两者同时发生时额外的 $\theta$ kg。当 $\theta = 1$ 时，偏高的食欲对已经戒烟的人造成的伤害更大。
+
+```{python}
+#| label: eight
+def eight(theta=1.0, baseline=(1, 3, 0, 2, 2, 4, 1, 3)):
+    t = pd.DataFrame({"person": range(1, 9), "M(0)": [1, 1, 0, 0, 0, 0, 0, 0],
+                      "M(1)": [1, 1, 1, 1, 1, 1, 0, 0]}).set_index("person")
+    b = np.array(baseline, dtype=float)
+    for a in (0, 1):
+        for m in (0, 1):
+            t[f"Y({a},{m})"] = b + 2 * a + m + theta * a * m
+    return t
+
+def cross(t, a, a_m):
+    """Y(a, M(a_m))：在处理 a 下、带着处理 a_m 下的食欲时的增重。"""
+    return np.where(t[f"M({a_m})"] == 1, t[f"Y({a},1)"], t[f"Y({a},0)"])
+
+people = eight()
+for a, a_m in [(0, 0), (1, 1), (1, 0), (0, 1)]:
+    people[f"Y({a},M({a_m}))"] = cross(people, a, a_m)
+people.astype(int)
+```
+
+前六列是“科学”：戒烟对每个人的食欲有什么作用，以及每种组合对他们的体重有什么作用。最后四列由前六列构造而来。$Y(0, M(0))$ 和 $Y(1, M(1))$ 就是[第 4 章](04-potential-outcomes.qmd)中普通的潜在结果 $Y(0)$ 和 $Y(1)$。第 3 号人物作为吸烟者增重 0 kg，作为戒烟者则食欲偏高，增重 $0 + 2 + 1 + 1 = 4$ kg。$Y(1) - Y(0)$ 在八人中的平均值就是**总效应**（total effect）。
+
+```{python}
+#| label: eight-effects
+def effects(t):
+    y = lambda a, a_m: cross(t, a, a_m).mean()       # Y(a, M(a_m)) 的均值
+    return pd.Series({
+        "total effect": y(1, 1) - y(0, 0),
+        "controlled direct, appetite set to normal": (t["Y(1,0)"] - t["Y(0,0)"]).mean(),
+        "controlled direct, appetite set to high": (t["Y(1,1)"] - t["Y(0,1)"]).mean(),
+        "natural direct (pure)": y(1, 0) - y(0, 0),
+        "natural indirect (total)": y(1, 1) - y(1, 0),
+        "natural direct (total)": y(1, 1) - y(0, 1),
+        "natural indirect (pure)": y(0, 1) - y(0, 0),
+    })
+
+pd.DataFrame({"theta = 1": effects(eight(1.0)), "theta = 0": effects(eight(0.0))})
+```
+
+### 受控直接效应
+
+在水平 $m$ 上的**受控直接效应**（controlled direct effect，CDE）是 $Y(1, m) - Y(0, m)$ 的平均值：当食欲对每个人都被设为同一个值 $m$ 时，戒烟的效应。食欲固定为正常时，它对八人中的每一个都是 2 kg。食欲固定为偏高时，由于交互作用，它是 3 kg。中介变量的每个水平都对应一个受控直接效应，只要处理与中介变量存在交互，它们就各不相同。
+
+三种定义中，这一种最容易赋予含义。它是在一个有第二项干预的世界中戒烟的效应，比如给每个人都用一种食欲抑制剂。一项有两个因素的试验（戒烟与否、用抑制剂与否），除了两枚硬币之外不需要任何假设就能估计它。它没有配套的间接效应。总效应减去一个受控直接效应，并不是任何特定事物的效应；而且在有交互作用时，它会随所选的水平而变化。
+
+### 自然直接效应与自然间接效应
+
+要把总效应拆成两个能相加的部分，就必须把每个人的中介变量留在属于他自己的值上。**自然直接效应**（natural direct effect，NDE）是 $Y(1, M(0)) - Y(0, M(0))$ 的平均值：如果每个人的食欲都停留在他继续吸烟时本会有的水平，戒烟的效应是多少。**自然间接效应**（natural indirect effect，NIE）是 $Y(1, M(1)) - Y(1, M(0))$ 的平均值：对一个戒烟者而言，把食欲从吸烟时的取值移到戒烟时的取值所产生的效应。把两者相加，中间项就会抵消：
+
+$$
+\underbrace{Y(1, M(1)) - Y(0, M(0))}_{\text{total}}
+= \underbrace{Y(1, M(1)) - Y(1, M(0))}_{\text{natural indirect}}
++ \underbrace{Y(1, M(0)) - Y(0, M(0))}_{\text{natural direct}} .
+$$
+
+用话来说：先改变处理，同时把中介变量保持在未处理时的取值，然后让中介变量跟着变。这一分解对每个人都精确成立，无论有没有交互作用，因此对平均值也精确成立。在 $\theta = 1$ 的表中，它读作 $3.25 = 1.00 + 2.25$。拿第 3 号人物核对一下：直接部分是 $Y(1,0) - Y(0,0) = 2$，间接部分是 $Y(1,1) - Y(1,0) = 2$，总效应是 4。
+
+中间那一项 $Y(1, M(0))$，是一个人如果戒了烟、却带着吸烟时的食欲，会增加的体重。它是一个**跨世界**（cross-world）的量：结果取自此人戒烟的那个世界，中介变量取自他没有戒烟的那个世界。一个人只生活在其中一个世界里。如果他戒了烟，出现的是 $M(1)$，而 $M(0)$ 永远不会出现。试验可以分配戒烟，也可以分配某个食欲水平，但它无法给每个人分配“你本来会有的食欲”，因为对任何戒烟的人，这个值都从未被观测到。我们之所以能填出 `Y(1,M(0))` 这一列，只是因为我们为同一个人同时写下了 `M(0)` 和 `M(1)`，而任何设计都观测不到两者。因此，在每一项研究中，包括每一项随机化研究，自然效应都是靠假设来识别的。这些定义可以追溯到 Robins 和 Greenland 1992 年的一篇论文，以及 Pearl 2001 年的一篇论文。
+
+### 两种分解，以及中介比例
+
+两个步骤的先后顺序是一种选择。也可以先让中介变量移动（此时此人仍是吸烟者），再改变处理：
+
+$$
+Y(1, M(1)) - Y(0, M(0)) = \bigl[Y(0, M(1)) - Y(0, M(0))\bigr] + \bigl[Y(1, M(1)) - Y(0, M(1))\bigr].
+$$
+
+这一分解和第一种同样精确。它的间接部分称为纯自然间接效应（pure natural indirect effect），直接部分称为总自然直接效应（total natural direct effect）。第一种分解把另外两个配成一对：总自然间接效应与纯自然直接效应。`sp.mediate` 和 Stata 的 `mediate` 把这四个效应分别打印为 PNIE、TNDE、NIE 和 NDE。@fig-zh-med-decomp 画出了同一个 3.25 kg 的两种分解。
+
+```{python}
+#| label: fig-zh-med-decomp
+#| fig-cap: "八名吸烟者中的总效应 3.25 kg，按两种可能的顺序拆分，间接部分为蓝色，直接部分为橙色。戒烟与食欲之间有交互作用时，间接部分按一种顺序是 1 kg，按另一种顺序是 0.5 kg。"
+#| fig-alt: "两根长度为 3.25 的水平堆积条。第一根分为 2.25 的直接部分和 1 的间接部分。第二根分为 0.5 的间接部分和 2.75 的直接部分。"
+#| fig-height: 2.1
+e = effects(eight(1.0))
+fig, ax = plt.subplots(figsize=(7, 2.1))
+rows = [("先处理，\n后中介变量", e["natural direct (pure)"], e["natural indirect (total)"], True),
+        ("先中介变量，\n后处理", e["natural direct (total)"], e["natural indirect (pure)"], False)]
+for y, (name, direct, indirect, direct_first) in enumerate(rows[::-1]):
+    parts = [(direct, ORANGE, "直接"), (indirect, BLUE, "间接")]
+    left = 0
+    for size, colour, word in (parts if direct_first else parts[::-1]):
+        ax.barh(y, size, left=left, color=colour, alpha=0.8, height=0.55, edgecolor="white")
+        ax.text(left + size / 2, y, f"{word} {size:.2f}" if size > 0.9 else f"{size:.2f}",
+                ha="center", va="center", color="white", fontsize=9)
+        left += size
+    ax.text(3.32, y, f"中介比例 {100 * indirect / e['total effect']:.0f}%", va="center",
+            fontsize=8.5, color=INK)
+ax.set_yticks([0, 1])
+ax.set_yticklabels([r[0] for r in rows[::-1]])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlim(0, 4.3)
+ax.set_xlabel("kg")
+fig.tight_layout()
+plt.show()
+```
+
+按一种顺序，食欲承载了 31% 的效应；按另一种顺序，是 15%。有争议的那半公斤就是交互作用：在戒烟改变了其食欲的四个人身上，偏高的食欲让戒烟者多付出的那一公斤，再在八人中平均。它同时需要处理和中介变量的变化，任何记账方式都无法把它归给其中一方 [@vanderweele2014unification]。当 $\theta = 0$ 时（即上表的第二列），两种顺序结果一致，受控直接效应等于自然直接效应，“中介比例”只有一个数，即 20%。中介比例在多大程度上有意义，取决于处理与中介变量在多大程度上没有交互作用；给出中介比例的报告，应当说明它来自哪一种分解。
+
+::: {.interactive}
+**动手试试：中介比例能经受住多大的交互作用？** 滑块是 $\theta$，即表中八名吸烟者在食欲偏高与戒烟同时发生时额外增加的公斤数。两根条形是 @fig-zh-med-decomp 中的两种分解，由八行数据重新计算。
+
+在 0 处，两根条形有相同的两部分，2.00 和 0.50，只是顺序相反。在 1 处，它们就是上面的图。把滑块推到负值，让食欲对戒烟者的影响变小：在 $-1$ 处，第一种分解说食欲什么也没有承载，而第二种分解说它承载了 29%。
+
+```{ojs}
+//| echo: false
+viewof dc_theta = Inputs.range([-1, 2], {value: 1, step: 0.25, label: "交互作用 θ（kg）"})
+```
+
+```{ojs}
+//| echo: false
+dc_people = ({m0: [1, 1, 0, 0, 0, 0, 0, 0], m1: [1, 1, 1, 1, 1, 1, 0, 0], base: [1, 3, 0, 2, 2, 4, 1, 3]})
+dc_fx = {
+  const Y = (i, a, m) => dc_people.base[i] + 2 * a + m + dc_theta * a * m;
+  const avg = (a, am) => d3.mean(d3.range(8), i => Y(i, a, am ? dc_people.m1[i] : dc_people.m0[i]));
+  const y11 = avg(1, 1), y10 = avg(1, 0), y01 = avg(0, 1), y00 = avg(0, 0);
+  return {te: y11 - y00, nde: y10 - y00, nie: y11 - y10, tnde: y11 - y01, pnie: y01 - y00,
+          cde0: 2, cde1: 2 + dc_theta};
+}
+dc_bars = [
+  {row: "先处理", part: "直接", x1: 0, x2: dc_fx.nde}, {row: "先处理", part: "间接", x1: dc_fx.nde, x2: dc_fx.te},
+  {row: "先中介变量", part: "间接", x1: 0, x2: dc_fx.pnie}, {row: "先中介变量", part: "直接", x1: dc_fx.pnie, x2: dc_fx.te}
+]
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 150, marginLeft: 110,
+  x: {domain: [0, 4.5], label: "kg"},
+  y: {domain: ["先处理", "先中介变量"], label: null, padding: 0.3},
+  marks: [
+    Plot.barX(dc_bars, {y: "row", x1: "x1", x2: "x2", fill: d => d.part === "直接" ? ORANGE : BLUE, fillOpacity: 0.8, insetLeft: 1}),
+    Plot.text(dc_bars.filter(d => d.x2 - d.x1 > 0.3), {y: "row", x: d => (d.x1 + d.x2) / 2, text: d => (d.x2 - d.x1 > 0.9 ? d.part + " " : "") + (d.x2 - d.x1).toFixed(2), fill: "white", fontWeight: 600}),
+    Plot.ruleX([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>总效应</small><b>${dc_fx.te.toFixed(2)}</b></div>
+<div><small>间接效应：先处理 / 先中介变量</small><b style="color:${BLUE}">${dc_fx.nie.toFixed(2)} / ${dc_fx.pnie.toFixed(2)}</b></div>
+<div><small>中介比例</small><b>${(100 * dc_fx.nie / dc_fx.te).toFixed(0)}% / ${(100 * dc_fx.pnie / dc_fx.te).toFixed(0)}%</b></div>
+<div><small>受控直接效应：食欲正常 / 偏高</small><b style="color:${ORANGE}">${dc_fx.cde0.toFixed(2)} / ${dc_fx.cde1.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+### 干预性效应
+
+第三种定义让中介变量跟随处理变化，但放弃了每个人自己的取值。在 @vanderweele2014effect 的**干预性效应**（interventional effects）下，每个人的食欲是从一个分布中随机抽取的值：要么是被分配戒烟者的食欲分布，要么是被分配不戒烟者的食欲分布。在表中，八人里有四分之一在吸烟时食欲偏高，戒烟时则有四分之三。干预性直接效应比较的是：当每个人的食欲都以四分之一的概率被抽为偏高时，戒烟与不戒烟的差别。干预性间接效应则让每个人都保持为戒烟者，并把这个概率从四分之一移到四分之三。
+
+```{python}
+#| label: eight-interventional
+def drawn(t, a, share_high):      # 当食欲以该概率偏高时，在 a 下的平均增重
+    return (share_high * t[f"Y({a},1)"] + (1 - share_high) * t[f"Y({a},0)"]).mean()
+
+p0, p1 = people["M(0)"].mean(), people["M(1)"].mean()
+print(f"食欲偏高者的比例：吸烟时 {p0:.2f}，戒烟时 {p1:.2f}")
+print(f"干预性直接效应：{drawn(people, 1, p0) - drawn(people, 0, p0):.2f}")
+print(f"干预性间接效应：{drawn(people, 1, p1) - drawn(people, 1, p0):.2f}")
+```
+
+这里不需要任何跨世界的值：一项试验可以从一个已知分布中抽取食欲水平并加以分配。在这张表中，干预性效应等于自然效应，即 2.25 和 1.00，因为偏高的食欲对每个戒烟者增加的量都相同，所以提高的是谁的食欲无关紧要。如果处理所改变其中介变量的那些人，恰好也是中介变量对他们的作用高于或低于平均水平的人，两者就会不同。代价在于解释。干预性间接效应讲的是移动一个总体的中介变量分布，即使没有任何一个人身上同时发生“处理改变中介变量、中介变量改变结果”，它也可能不为零。好处是，在自然效应无法识别的某种情形下，它仍然可以识别；下一节会讲到这种情形。
+
+| 效应 | 中介变量 | 能测量它的实验 |
+|---|---|---|
+| 总效应 | 不加干预 | 随机分配处理 |
+| 受控直接效应 | 对每个人都设为同一个值 | 随机分配处理并设定中介变量 |
+| 自然直接效应与自然间接效应 | 保持在每个人在另一种处理下自己的取值 | 不存在 |
+| 干预性直接效应与间接效应 | 从某一处理下的分布中抽取 | 随机分配处理并抽取中介变量 |
+
+## 用什么代替随机分配：序贯可忽略性
+
+### 两个假设，其中一个在试验中免费获得
+
+@imai2010identification 把识别自然效应所需的假设称为**序贯可忽略性**（sequential ignorability）。它有两部分，针对处理前的协变量 $X$ 来表述。
+
+1. 给定 $X$，$\{Y(a', m), M(a)\}$ 独立于 $A$。对中介变量和结果而言，处理都如同随机。这就是[第 10 章](10-target-trial.qmd)的可交换性，随机化试验不需要任何 $X$ 就具备它。
+2. 给定 $A = a$ 和 $X$，$Y(a', m)$ 独立于 $M(a)$。在处理相同、协变量相同的人当中，就结果而言，中介变量如同随机。任何关于处理的试验都不能提供这一点。它说的是：所有同时影响食欲和增重的因素都在 $X$ 中，而且其中没有一个本身被处理改变过。
+
+第二部分又是可交换性，这次针对的是中介变量，另外还多了一点容易被忽略的内容。它把 $M(a)$ 与 $a' \neq a$ 时的 $Y(a', m)$ 联系起来：一个人吸烟时的食欲，必须不携带任何关于他作为戒烟者、在给定食欲下会增重多少的信息。这是一个跨越两个世界的陈述，跨世界项的代价正是由它来支付的。一项同时对戒烟和食欲做随机分配的实验，可以识别受控直接效应，但这一部分仍然只是假设。
+
+### 手工计算中介公式
+
+在这两部分假设之下，每个 $Y(a, M(a'))$ 的均值都可以由试验记录的数据算出：
+
+$$
+E\bigl[Y(a, M(a'))\bigr] = \sum_{x} \sum_{m} E[Y \mid A = a, M = m, X = x]\; P(M = m \mid A = a', X = x)\; P(X = x).
+$$
+
+用话来说：取接受处理 $a$、中介变量取值为 $m$ 的人的平均结果，再按处理 $a'$ 下出现的中介变量取值对它求平均。结果来自一组，中介变量取值的构成来自另一组。当 $a = a'$ 时，它就是[第 26 章](26-g-methods.qmd)的 g 公式，只是用中介变量代替了在两次处理之间测得的协变量。**中介公式**（mediation formula）就是两个因子取自不同组的 g 公式。
+
+假设试验招募了这八名吸烟者的许多副本，并用抛硬币分配戒烟。它会记录每组中食欲偏高者的比例，以及四个单元格中每一格的平均增重。我们可以从表中算出这些值会是多少：“戒烟、食欲偏高”这一格中是 $M(1) = 1$ 的人，他们的增重是各自的 $Y(1, 1)$。
+
+```{python}
+#| label: formula-by-hand
+def recorded(t):
+    """一项由这类人组成的大型试验会记录下来的东西。"""
+    share_high = {a: t[f"M({a})"].mean() for a in (0, 1)}
+    cell = {(a, m): t.loc[t[f"M({a})"] == m, f"Y({a},{m})"].mean() for a in (0, 1) for m in (0, 1)}
+    return share_high, cell
+
+def mediation_formula(t):
+    share_high, cell = recorded(t)
+    ey = lambda a, a_m: cell[a, 1] * share_high[a_m] + cell[a, 0] * (1 - share_high[a_m])
+    return pd.Series({"natural direct": ey(1, 0) - ey(0, 0), "natural indirect": ey(1, 1) - ey(1, 0),
+                      "total": ey(1, 1) - ey(0, 0)})
+
+def compare(t):
+    truth = effects(t)[["natural direct (pure)", "natural indirect (total)", "total effect"]]
+    return pd.DataFrame({"mediation formula": mediation_formula(t), "from the table": truth.to_numpy()})
+
+share_high, cell = recorded(people)
+print("各单元格的平均增重：", {k: float(v) for k, v in cell.items()})
+print("食欲偏高者的比例：", {a: float(v) for a, v in share_high.items()})
+compare(people)
+```
+
+食欲偏高的戒烟者平均增重 6 kg，食欲正常的戒烟者增重 4 kg。吸烟者中有四分之一食欲偏高。所以，带着吸烟者食欲的戒烟者会增重 $6 \times 0.25 + 4 \times 0.75 = 4.5$ kg，而吸烟者是 2.25 kg：自然直接效应为 2.25 kg，与表中给出的一致。这个公式从未见过任何跨世界的结果。它从别人那里借来了一个：食欲正常的戒烟者，代替了一个“移动者”作为食欲正常的戒烟者本会增加的体重。
+
+这种借用就是序贯可忽略性的第二部分，而这张表是为满足它而构造的。三类人（食欲始终偏高者、移动者和食欲从不偏高者）的平均基线相同，都是 2 kg，所以一个人的食欲在其他方面并不透露关于其体重的任何信息。现在给食欲始终偏高的两个人把基线提高 2 kg，这正是贪吃会造成的结果。
+
+```{python}
+#| label: formula-fails
+compare(eight(baseline=(3, 5, 0, 2, 2, 4, 1, 3))).round(2)
+```
+
+没有任何人的效应改变了，表中仍然是 2.25 和 1.00。公式现在报告 1.92 和 1.33。总效应仍然正确，因为它只需要硬币。这就是 @fig-zh-med-bias 中的误差，只不过出现在一张八人的表里。食欲偏高的人现在出于与食欲无关的原因而更重，而公式把多出来的部分当成了食欲的效应。
+
+### 它失效的几种方式
+
+@fig-zh-med-graphs 画出了这一假设，以及它被打破的两种方式。
+
+```{python}
+#| label: fig-zh-med-graphs
+#| fig-cap: "以图表示的序贯可忽略性及其两种失效。左：中介变量与结果的每一个共同原因都在处理之前测得。中：其中一个没有测得。右：其中一个测得了，但它本身受到处理的影响。"
+#| fig-alt: "三张以 A、M、Y 为节点的因果图。第一张中，一个测得的 X 指向 M 和 Y。第二张中，一个虚线节点 U 指向 M 和 Y。第三张中，A 指向 L，L 指向 M 和 Y。"
+#| fig-height: 2.4
+core = [("A", "M"), ("M", "Y"), ("A", "Y")]
+bend = {("A", "Y"): 0.35}
+fig, axes = plt.subplots(1, 3, figsize=(7.6, 2.4))
+p = {"A": (0, 0), "M": (1, 0), "Y": (2, 0)}
+draw_dag(axes[0], {**p, "X": (1.5, 0.9)}, core + [("X", "M"), ("X", "Y")], bend=bend,
+         title="给定 X 时成立", width=0.3)
+draw_dag(axes[1], {**p, "U": (1.5, 0.9)}, core + [("U", "M"), ("U", "Y")], bend=bend, latent=("U",),
+         styles={("U", "M"): (ORANGE, 2.2), ("U", "Y"): (ORANGE, 2.2)},
+         title="未测得的共同原因", width=0.3)
+draw_dag(axes[2], {**p, "L": (0.5, 0.9)}, core + [("A", "L"), ("L", "M"), ("L", "Y")],
+         bend={**bend, ("L", "Y"): -0.25},
+         styles={("A", "L"): (ORANGE, 2.2), ("L", "M"): (ORANGE, 2.2), ("L", "Y"): (ORANGE, 2.2)},
+         title="受处理影响的共同原因", width=0.3)
+fig.tight_layout()
+plt.show()
+```
+
+中间那张图就是贪吃。它在数据中没有补救办法，只能做下一节的敏感性分析。右边那张图更微妙，因为没有任何东西是未测得的。假设戒烟会引起戒断压力 $L$，而压力同时提高食欲和体重。压力混杂了食欲与增重，所以必须对它做调整。它又受到处理的影响，所以又不能对它做调整。这就是[第 26 章](26-g-methods.qmd)的处理-混杂反馈（treatment–confounder feedback），只是用中介变量代替了第二次处理。那一章的 g 公式可以处理中介变量被设定或被抽取的效应：受控直接效应和干预性效应仍然可以识别。而自然效应一般不能识别，无论 $L$ 测得多么好。$Y(1, M(0))$ 要求的是，在同一个人身上，作用于结果的是戒烟者的压力，而作用于食欲的是吸烟者的压力。Avin、Shpitser 和 Pearl 在 2005 年给出了一般性的结论，处于 $L$ 这一角色的变量被称为反悔证人（recanting witness）。
+
+| 条件 | 在关于处理的试验中 | 在中介分析中 |
+|---|---|---|
+| 处理如同随机 | 由硬币保证 | 相同 |
+| 给定处理和 $X$，中介变量如同随机 | 未涉及 | 作为假设；只能论证，无法检验 |
+| 没有受处理影响的中介变量-结果混杂因素 | 未涉及 | 自然效应需要假设它成立；受控效应和干预性效应不需要 |
+| 给定 $X$，中介变量的每个取值在两组中都会出现 | 未涉及 | 在数据中检查 |
+
+## 中介分析：sp.mediate 与 Stata 中的 mediate
+
+为了看清估计量如何工作，我们先取一项序贯可忽略性成立的试验：同样的 5,000 名吸烟者，但 `taste=0`，于是年龄是食欲与增重唯一的共同原因，而年龄有记录。
+
+```{python}
+#| label: clean
+clean, clean_po = trial(N, seed=28, taste=0.0)
+mean_po = clean_po.drop(columns="taste").mean()
+print(f"在这 5,000 人中：自然间接效应 {mean_po['Y(1,M(1))'] - mean_po['Y(1,M(0))']:.3f}，"
+      f"自然直接效应 {mean_po['Y(1,M(0))'] - mean_po['Y(0,M(0))']:.3f}")
+```
+
+### 手工计算系数差值法与系数乘积法
+
+有两种经典做法，都出自 @baron1986moderator 所确立的传统。**系数差值法**（difference method）分别在包含和不包含中介变量的情况下拟合结果，取处理系数的下降量。**系数乘积法**（product method）把处理对中介变量的效应，乘以结果模型中中介变量的系数。
+
+```{python}
+#| label: by-hand
+without = sp.regress("gain ~ quit + age", clean).params
+with_m = sp.regress("gain ~ quit + appetite + age", clean).params
+on_m = sp.regress("appetite ~ quit + age", clean).params
+
+difference = without["quit"] - with_m["quit"]
+product = on_m["quit"] * with_m["appetite"]
+print(f"系数差值法：{without['quit']:.4f} - {with_m['quit']:.4f} = {difference:.4f}")
+print(f"系数乘积法：{on_m['quit']:.4f} x {with_m['appetite']:.4f} = {product:.4f}")
+print(f"两者相差 {abs(difference - product):.1e}")
+```
+
+两者一直吻合到机器能保存的最后一位，而且都接近 1 kg 的真实值。这种吻合并不是这个样本的性质。对于在相同的行上、使用相同协变量的最小二乘，短回归中处理的系数，等于它在长回归中的系数加上另外两个系数的乘积。这就是[第 19 章](19-sensitivity.qmd)的遗漏变量公式从左往右读，它对任何数据都成立，包括两个数都毫无意义的数据。对于没有交互作用的线性结果模型，系数乘积就是中介公式：改变处理使中介变量的均值移动 `on_m["quit"]`，而每一单位中介变量使结果移动 `with_m["appetite"]`。
+
+### sp.mediate 与三个 Stata 命令
+
+`sp.mediate` 拟合同样的两个模型。它的 `inference` 参数设定标准误：`"delta"` 是闭式的 Sobel 公式，`"bootstrap"`（默认值）对个体重抽样，`"robust"` 使用 Stata 18 中 `mediate` 的估计方程。文件 `med28.dta` 保存的是 `clean`。
+
+```{python}
+#| label: save-stata
+#| eval: false
+clean.assign(big=(clean.gain > 3).astype(int)).to_stata("med28.dta", write_index=False)
+trial(N, seed=28, taste=0.0, interact=0.5)[0].to_stata("med28i.dta", write_index=False)
+cohort.to_stata("med28u.dta", write_index=False)
+```
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-mediate
+fit = sp.mediate(clean, y="gain", treat="quit", mediator="appetite", covariates=["age"],
+                 inference="robust")
+print(fit.detail[["effect", "estimate", "se", "ci_lower", "ci_upper"]].round(4).to_string(index=False))
+
+for how in ("delta", "bootstrap"):
+    alt = sp.mediate(clean, y="gain", treat="quit", mediator="appetite", covariates=["age"],
+                     inference=how, n_boot=500, seed=28)
+    print(f"{how:>9}：间接效应 {alt.estimate:.4f}，标准误 {alt.se:.4f}")
+```
+
+## Stata
+
+```stata
+use med28, clear
+mediate (gain age) (appetite age) (quit), nointeraction
+```
+
+```text
+------------------------------------------------------------------------------
+             |               Robust
+        gain | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+NIE          |
+        quit |
+   (1 vs 0)  |   1.030621   .0313083    32.92   0.000     .9692574    1.091984
+-------------+----------------------------------------------------------------
+NDE          |
+        quit |
+   (1 vs 0)  |   2.002828   .0313116    63.96   0.000     1.941459    2.064198
+-------------+----------------------------------------------------------------
+TE           |
+        quit |
+   (1 vs 0)  |   3.033449   .0397048    76.40   0.000     2.955629    3.111269
+------------------------------------------------------------------------------
+Note: Outcome equation does not include treatment–mediator interaction.
+```
+
+这里安装了两个社区命令，并在同一个文件上运行。`paramed` 使用 delta 方法，`medeff` 则像 @imai2010general 的 R 软件包那样，从拟合的模型中做模拟。
+
+```stata
+paramed gain, avar(quit) mvar(appetite) cvars(age) a0(0) a1(1) m(0) ///
+    yreg(linear) mreg(linear) nointeraction
+medeff (regress appetite quit age) (regress gain quit appetite age), ///
+    mediate(appetite) treat(quit) sims(1000) seed(28)
+```
+
+```text
+             |   Estimate     Std Err   P>|z|   [95% Conf   Interval]
+-------------+-------------------------------------------------------
+         cde |  2.0028281   .03157182   0.000   1.9409473   2.0647089
+         nie |  1.0306206   .03167326   0.000   .96854097   1.0927002
+          te |  3.0334487   .03972771   0.000   2.9555823    3.111315
+
+        Effect                 |  Mean           [95% Conf. Interval]
+-------------------------------+----------------------------------------------------
+        ACME                   |  1.030792      .9687305       1.09273
+        Direct Effect          |  2.002848      1.942688      2.066241
+        Total Effect           |   3.03364      2.961183      3.108717
+        % of Tot Eff mediated  |  .3396921      .3315811      .3481013
+```
+
+:::
+
+`sp.mediate(..., inference="robust")` 与 Stata 的 `mediate` 给出的估计值和标准误，在显示的每一位上都相同：间接效应 1.031 kg，标准误 0.0313；直接效应 2.003。随后 Stata 的 `estat proportion` 给出中介比例 0.3398，标准误 0.0083，即 StatsPAI 表格的最后一行。点估计值就是手工算出的系数乘积和系数差值。`paramed` 与 `"delta"` 选项一致给出 0.0317，即 Sobel 标准误，自助法也给出相同的结果。`medeff` 随机抽取系数，所以它的 1.0308 在第四位上有所不同。在这 5,000 人中，真实值是 1.000 和 2.000，每个区间都覆盖了它们。
+
+名称各不相同：`sp.mediate` 在 `"delta"` 和 `"bootstrap"` 下称为 ACME（平均因果中介效应，average causal mediation effect），在 `"robust"` 下称为 NIE；`paramed` 把它的直接效应标为 `cde`。对于 `cohort`，四个程序都会打印出形状相同的表格，而那里的答案错了半公斤。
+
+### 二元结果
+
+现在把结果设为一个人是否增重超过 3 kg，并像大多数分析者会做的那样拟合 logit 模型。
+
+```{python}
+#| label: binary
+clean["big"] = (clean.gain > 3).astype(int)
+risk = (clean_po.drop(columns="taste") > 3).mean()
+truth_bin = pd.Series({"indirect": risk["Y(1,M(1))"] - risk["Y(1,M(0))"],
+                       "direct": risk["Y(1,M(0))"] - risk["Y(0,M(0))"],
+                       "total": risk["Y(1,M(1))"] - risk["Y(0,M(0))"]})
+
+short = smf.logit("big ~ quit + age", clean).fit(disp=0)
+long = smf.logit("big ~ quit + appetite + age", clean).fit(disp=0)
+print(f"quit 的系数：不含 appetite 时 {short.params['quit']:.2f}，"
+      f"含 appetite 时 {long.params['quit']:.2f}")
+print(f"系数差值法：{short.params['quit'] - long.params['quit']:.2f} 对数优势")
+print(f"系数乘积法：{on_m['quit']:.2f} x {long.params['appetite']:.2f} = "
+      f"{on_m['quit'] * long.params['appetite']:.2f} 对数优势")
+```
+
+系数差值法说，在 3.77 的效应中，食欲承载了 0.24 个对数优势单位，约占 6%。系数乘积法说是 1.90，约占一半。把两者绑在一起的那个恒等式是最小二乘的性质，logit 模型没有这个性质。当另一个对结果有强预测力的变量进入模型时，logit 系数就会改变，无论这个变量是否与处理有关。所以，戒烟系数的下降混合了中介作用和尺度的变化，而在这里两者几乎相互抵消。这两个数都不是对增重超过 3 kg 者所占比例的效应，而那才是所问的问题。
+
+中介公式并不在乎由哪种模型来提供它的两个因子。为给定处理、中介变量和协变量的结果拟合任意一个模型，再为给定处理和协变量的中介变量拟合任意一个模型。然后，对每个人，从处理 $a'$ 下的中介变量模型中抽取一个中介变量值，用处理 $a$ 下的结果模型在该值处预测结果，再求平均。
+
+```{python}
+#| label: g-formula
+med = smf.ols("appetite ~ quit + age", clean).fit()
+sigma = np.sqrt(med.scale)
+
+def po_mean(a, a_m, draws=100, seed=28):
+    """由两个拟合模型得到的 Y(a, M(a_m)) 的均值。"""
+    r = np.random.default_rng(seed)
+    centre = med.predict(clean.assign(quit=a_m)).to_numpy()
+    sims = [long.predict(clean.assign(quit=a, appetite=centre + r.normal(0, sigma, N))).mean()
+            for _ in range(draws)]
+    return float(np.mean(sims))
+
+hand = pd.Series({"indirect": po_mean(1, 1) - po_mean(1, 0), "direct": po_mean(1, 0) - po_mean(0, 0),
+                  "total": po_mean(1, 1) - po_mean(0, 0)})
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    fit_bin = sp.mediate(clean, y="big", treat="quit", mediator="appetite", covariates=["age"],
+                         inference="robust", outcome_model="logit")
+by_sp = fit_bin.detail.set_index("effect").estimate
+pd.DataFrame({"by hand": hand, "sp.mediate": by_sp[["NIE", "NDE", "TE"]].to_numpy(),
+              "truth in these 5,000": truth_bin}).round(3)
+```
+
+手工模拟与 `sp.mediate(..., outcome_model="logit")` 的差别在 0.002 以内，两者都与真实值相差不到一个百分点：戒烟使增重超过 3 kg 者的比例提高 44 个百分点，其中约一半经过食欲。在这个尺度上，食欲的作用比以公斤计时更大，在公斤尺度上它只承载三分之一。中介比例既属于某种分解，也属于某个尺度。Stata 18 不能拟合这一对模型。`mediate (big age, logit) (appetite age) (quit)` 会停下来，并提示“logit outcome model may not be combined with linear mediator model; consider using probit instead of logit”。
+
+### 交互作用
+
+把八名吸烟者的交互作用放进试验：设 `interact=0.5`，每单位食欲对吸烟者增加 1 kg，对戒烟者增加 1.5 kg。
+
+```{python}
+#| label: interaction
+inter, inter_po = trial(N, seed=28, taste=0.0, interact=0.5)
+m = inter_po.mean()
+truth_int = pd.Series({"NIE": m["Y(1,M(1))"] - m["Y(1,M(0))"], "NDE": m["Y(1,M(0))"] - m["Y(0,M(0))"],
+                       "PNIE": m["Y(0,M(1))"] - m["Y(0,M(0))"], "TNDE": m["Y(1,M(1))"] - m["Y(0,M(1))"],
+                       "TE": m["Y(1,M(1))"] - m["Y(0,M(0))"]})
+
+short_i = sp.regress("gain ~ quit + age", inter).params["quit"]
+long_i = sp.regress("gain ~ quit + appetite + age", inter).params
+print(f"系数差值 = 系数乘积 = {short_i - long_i['quit']:.3f}")
+
+fit_int = sp.mediate(inter, y="gain", treat="quit", mediator="appetite", covariates=["age"],
+                     inference="robust", interaction=True)
+est = fit_int.detail.set_index("effect")
+pd.DataFrame({"sp.mediate": est.estimate, "se": est.se, "truth": truth_int}).loc[truth_int.index].round(3)
+```
+
+没有乘积项时，两种经典方法仍然彼此一致（它们必然一致），都给出 1.28 kg。这个数落在两个间接效应 1.5 和 1.0 之间，却哪一个都不是。设 `interaction=True` 时，结果模型中有一个戒烟乘以食欲的项，中介公式被计算四次，四个自然效应都接近各自的真实值。它们是四个估计均值之差，这四个均值是 $Y(0, M(0))$、$Y(1, M(0))$、$Y(0, M(1))$ 和 $Y(1, M(1))$，也就是八人表中构造出的那四列。除非另行指定，Stata 的 `mediate` 会包含交互作用。在 `med28i.dta` 上运行 `mediate (gain age) (appetite age) (quit), all`，五个效应打印为 1.547927、1.989261、1.023048、2.51414 和 3.537189，标准误为 0.0464、0.0352、0.0334、0.0357 和 0.0457：即上面那一列。
+
+### 受处理影响的混杂因素：sp.mediate_interventional
+
+现在来看 @fig-zh-med-graphs 右边那张图。戒烟使戒断压力上升一个单位。压力使食欲上升 0.8，使增重增加 1 kg。戒烟还直接使食欲上升 1、使增重增加 1 kg，而每单位食欲增加 1 kg。压力有记录。
+
+```{python}
+#| label: feedback
+def stressed(n, seed):
+    r = np.random.default_rng(seed)
+    quit = r.binomial(1, 0.5, n)
+    stress = 1.0 * quit + r.normal(size=n)
+    appetite = 1.0 * quit + 0.8 * stress + r.normal(size=n)
+    gain = 1.0 * quit + 1.0 * appetite + 1.0 * stress + r.normal(size=n)
+    return pd.DataFrame({"quit": quit, "stress": stress, "appetite": appetite, "gain": gain})
+
+fb = stressed(20_000, seed=5)
+print(f"总效应（均值之差）：{fb.gain[fb.quit == 1].mean() - fb.gain[fb.quit == 0].mean():.2f}")
+```
+
+戒烟使食欲总共移动 $1 + 0.8 = 1.8$ 个单位，所以效应中有 1.8 kg 经过食欲。另外 2 kg 不经过食欲：1 kg 是直接的，1 kg 只经过压力。总效应是 3.8 kg。下面是三种分析：
+
+```{python}
+#| label: interventional
+def split(result, direct, indirect):
+    d = result.detail.set_index("effect").estimate
+    return {"through appetite": d[indirect], "not through appetite": d[direct],
+            "sum": d[indirect] + d[direct]}
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    ignore = sp.mediate(fb, y="gain", treat="quit", mediator="appetite", inference="delta")
+    adjust = sp.mediate(fb, y="gain", treat="quit", mediator="appetite", covariates=["stress"],
+                        inference="delta")
+    interv = sp.mediate_interventional(fb, y="gain", treat="quit", mediator="appetite",
+                                       tv_confounders=["stress"], n_mc=200, n_boot=200, seed=28)
+
+names = ("ADE (direct)", "ACME (indirect)")
+pd.DataFrame({
+    "sp.mediate, stress ignored": split(ignore, *names),
+    "sp.mediate, stress as a covariate": split(adjust, *names),
+    "sp.mediate_interventional": split(interv, "IDE (interventional direct)",
+                                       "IIE (interventional indirect)"),
+    "truth": {"through appetite": 1.8, "not through appetite": 2.0, "sum": 3.8},
+}).T.round(2)
+```
+
+忽略压力，食欲与增重就是混杂的，经过食欲的路线被归功了 2.67 kg。把压力作为协变量放进去，则是把戒烟的一个后果当成了事先测得的变量。在压力固定的情况下，戒烟使食欲移动 1，每单位食欲增加 1 kg，所以间接效应是 1 kg，而模拟最后一行中戒烟的系数给出 1 kg 的直接效应。两者之和是 2 kg：经过压力到达结果的那 1.8 kg（无论是否再经过食欲）都离开了分析。这就是[第 26 章](26-g-methods.qmd)所说的失效。`sp.mediate_interventional` 把压力放进结果模型，在那里它消除了混杂；然后再对每种处理所产生的压力求平均，从而把从戒烟经过压力的路径保留在效应之中。它还原出了 1.8 和 2.0。
+
+在这个模拟中，每个方程都是线性的，没有交互作用，此时自然效应等于干预性效应。这是模拟的一个事实，数据并不显示它；没有它，就只有干预性的那一对效应是可识别的。这个函数也有自己的局限：1.49 版拟合的是没有交互作用的线性结果模型，所以对于上一节的 logit 情形，它会给出错误的结果。
+
+### 假设要错到什么程度？sp.mediate_sensitivity
+
+我们回到 `cohort`：在那里，贪吃起作用却没有记录，分析报告的间接效应是 1.5 kg，而真实值是 1。[第 19 章](19-sensitivity.qmd)问的是，一个缺失的混杂因素要多强才会改变结论。@imai2010identification 对中介分析提出了同样的问题，并只用一个数 $\rho$ 来表示：中介变量模型的误差与结果模型的误差之间的相关系数。在序贯可忽略性下，它为零。一个不在模型中的食欲与增重的共同原因，会同时进入两个误差，使它为正或为负。`sp.mediate_sensitivity` 把 $\rho$ 固定在网格上的每个值，重新拟合两个模型，并报告随之而来的间接效应。
+
+```{python}
+#| label: sensitivity
+sens = sp.mediate_sensitivity(cohort, y="gain", treat="quit", mediator="appetite",
+                              covariates=["age"], rho_range=(-0.9, 0.95), n_grid=75)
+at_half = float(np.interp(0.5, sens.rho_grid, sens.acme_at_rho))
+print(f"rho = 0 时的间接效应：  {sens.acme_at_zero:.3f}")
+print(f"rho = 0.5 时的间接效应：{at_half:.3f}")
+print(f"间接效应为零时的 rho：  {sens.rho_at_zero:.3f}")
+print(f"混杂因素所需的两个残差方差份额之积：{sens.r2star_threshold:.3f}")
+```
+
+```{python}
+#| label: fig-zh-med-sens
+#| fig-cap: "在贪吃未记录的试验中，间接效应作为中介变量模型与结果模型误差之间假定相关系数的函数。阴影带是每个取值处的 95% 区间。假定序贯可忽略性的分析读取的是曲线在零处的值。在这个模拟中，真实的相关系数是 0.5。"
+#| fig-alt: "一条下降的曲线。相关系数为零时间接效应为 1.5，相关系数为 0.5 时为 1.0，在相关系数为 0.87 时穿过零。"
+#| fig-height: 3.3
+fig, ax = plt.subplots(figsize=(7, 3.3))
+ax.fill_between(sens.rho_grid, sens.ci_lower, sens.ci_upper, color=BLUE, alpha=0.18, lw=0)
+ax.plot(sens.rho_grid, sens.acme_at_rho, color=BLUE, lw=2.2)
+ax.axhline(0, color=INK, lw=0.8)
+for x, y, text, colour, dx, ha in [
+        (0, sens.acme_at_zero, "假定：没有\n共同原因", INK, -0.04, "right"),
+        (0.5, at_half, "本模拟中\n真实的相关系数", GREEN, 0.04, "left"),
+        (sens.rho_at_zero, 0, "间接效应\n将为零", ORANGE, -0.04, "right")]:
+    ax.scatter(x, y, color=colour, s=45, zorder=3)
+    ax.text(x + dx, y + (0.32 if ha == "left" else -0.1), text, color=colour, fontsize=8.5,
+            ha=ha, va="top" if ha == "right" else "bottom")
+ax.set_xlim(-0.9, 0.95)
+ax.set_ylim(-0.6, 3.4)
+ax.set_xlabel("两个误差之间假定的相关系数 ρ")
+ax.set_ylabel("间接效应（kg）")
+fig.tight_layout()
+plt.show()
+```
+
+从黑点开始读 @fig-zh-med-sens。在 $\rho = 0$ 处，间接效应是 1.5 kg，即回归的估计值。随着 $\rho$ 上升，它逐渐下降，因为正的 $\rho$ 意味着食欲与增重之间的关联有一部分来自共同原因；它在 $\rho = 0.87$ 处降到零。“有一部分效应经过食欲”这个结论，能经受住任何比这更弱的未记录原因，而那已经是一个非常强的原因了。“一半的效应经过食欲”这个结论则经受不住多少：在 $\rho = 0.3$ 时，这个份额已经降到约 40%。
+
+在这里，模拟让我们能够做[第 19 章](19-sensitivity.qmd)借助实验基准所做的事。贪吃和模型自身的噪声各自为两个误差贡献方差一，所以真实的 $\rho$ 是 0.5，而曲线在 0.5 处给出 1.0 kg，正是真实值。这种方法并不能找出 $\rho$。它给知道 $\rho$ 的人正确的答案，给其他所有人数据所允许的答案范围。在 Stata 中，与 `medeff` 配套的是 `medsens`，这里在 `med28u.dta` 上运行：
+
+```stata
+use med28u, clear
+medsens (regress appetite quit age) (regress gain quit appetite age), ///
+    mediate(appetite) treat(quit) sims(200)
+```
+
+```text
+----------------------------------------------------------------
+Sensitivity results
+----------------------------------------------------------------
+        Rho at which ACME = 0            |     .8667
+        R^2_M*R^2_Y* at which ACME = 0:  |     .7512
+        R^2_M~R^2_Y~ at which ACME = 0:  |     .0956
+----------------------------------------------------------------
+```
+
+两个程序都把零点放在 $\rho = 0.867$。第二行是以[第 19 章](19-sensitivity.qmd)的单位表示的同一个阈值：一个缺失的共同原因必须解释食欲和增重中未被解释方差的一定份额，而这两个份额之积为 0.75，比如各占 87%。
+
+## 前门准则
+
+到目前为止，中介变量一侧的未测得原因毁掉了分析。当未测得原因位于另一侧时，@pearl1995causal 的**前门准则**（front-door criterion）反而能利用中介变量。回到一个观察性队列：在其中，戒烟是自己的选择。有些吸烟者经历过一次健康惊吓，这使他们戒了烟，也使他们体重下降，而没有人记录这件事。[第 11 章](11-causal-graphs.qmd)表明，这张图不存在调整集；随后又在一个线性例子中表明，两个回归系数的乘积仍然找到了效应。下面说明其中的原因，而且不需要线性。
+
+关于食欲，有两件事必须成立。戒烟只通过食欲影响体重。并且，健康惊吓（就像戒烟与体重的其他每一个未测得原因一样）只通过戒烟影响食欲。这样，效应就可以由 @fig-zh-med-frontdoor 中的两支彩色箭头拼合而成，每一支都可以用普通的后门调整来识别。
+
+```{python}
+#| label: fig-zh-med-frontdoor
+#| fig-cap: "前门图。戒烟对食欲的效应（蓝色）没有混杂，因为健康惊吓只通过戒烟到达食欲。食欲对增重的效应（绿色）只受到经由戒烟回溯的路径的混杂，而对戒烟做调整就能阻断这条路径。"
+#| fig-alt: "一张因果图。戒烟指向食欲，食欲指向增重。一个虚线节点“惊吓”指向戒烟和增重。没有从戒烟到增重的箭头。"
+#| fig-height: 2.1
+fig, ax = plt.subplots(figsize=(5.6, 2.1))
+draw_dag(ax, {"戒烟": (0, 0), "食欲": (1, 0), "增重": (2, 0), "惊吓": (1, 0.85)},
+         [("戒烟", "食欲"), ("食欲", "增重"), ("惊吓", "戒烟"), ("惊吓", "增重")],
+         styles={("戒烟", "食欲"): (BLUE, 2.4), ("食欲", "增重"): (GREEN, 2.4)},
+         latent=("惊吓",))
+fig.tight_layout()
+plt.show()
+```
+
+### 手工计算
+
+食欲仍然分为偏高和正常。假设队列显示如下：
+
+| | 继续吸烟 | 戒烟 |
+|---|---|---|
+| 占队列的比例 | 0.60 | 0.40 |
+| 食欲偏高者的比例 | 0.20 | 0.70 |
+| 平均增重，食欲正常 | 2.7 kg | 1.5 kg |
+| 平均增重，食欲偏高 | 4.7 kg | 3.5 kg |
+
+比较这两列，戒烟者增重 $0.3 \times 1.5 + 0.7 \times 3.5 = 2.9$ kg，吸烟者增重 $0.8 \times 2.7 + 0.2 \times 4.7 = 3.1$ kg：戒烟看起来使体重减少了 0.2 kg。
+
+*第一步，戒烟对食欲的效应。* 没有任何东西混杂它。戒烟使食欲偏高者的比例从 0.20 升到 0.70。
+
+*第二步，食欲对增重的效应。* 食欲偏高的人更多是戒烟者，而戒烟者的不同之处在于经历过健康惊吓。戒烟是测得的，所以像[第 11 章](11-causal-graphs.qmd)那样对它做调整：把每一行按队列中的比例求平均。如果每个人的食欲都偏高，平均增重将是 $0.6 \times 4.7 + 0.4 \times 3.5 = 4.22$ kg；如果每个人的食欲都正常，则是 $0.6 \times 2.7 + 0.4 \times 1.5 = 2.22$ kg。
+
+*把两步串起来。* 如果所有人都戒烟，70% 的人会食欲偏高：$0.7 \times 4.22 + 0.3 \times 2.22 = 3.62$ kg。如果没有人戒烟，则是 $0.2 \times 4.22 + 0.8 \times 2.22 = 2.62$ kg。戒烟的效应是增重 1.0 kg。用符号表示：
+
+$$
+E[Y \mid do(d)] = \sum_m P(m \mid d) \sum_{d'} E[Y \mid d', m]\, P(d') ,
+$$
+
+它的意思是：中介变量取它在处理 $d$ 下所取的值，而每个取值的价值，是在对人们实际接受的处理做调整之后它所具有的价值。与中介公式比较一下。在那里，内层的均值是在一组中计算的，论断针对的是一条路径。在这里，内层的均值对两组求平均，论断针对的是总效应。
+
+### sp.frontdoor
+
+上面的表来自一个模型。吸烟者中有 26% 经历过健康惊吓，它使体重减少 3 kg，并把戒烟的概率从 0.27 提高到 0.77。戒烟把食欲偏高的概率从 0.2 提高到 0.7，而食欲偏高使体重增加 2 kg。戒烟的真实效应是 $0.5 \times 2 = 1$ kg。函数另有两个参数，对应准则失效的两种方式：`bypass` 是戒烟不经过食欲而增加的公斤数，`leak` 是从健康惊吓到食欲的泄漏。
+
+```{python}
+#| label: frontdoor
+def scared(n, seed, bypass=0.0, leak=0.0):
+    r = np.random.default_rng(seed)
+    scare = r.binomial(1, 0.26, n)
+    quit = r.binomial(1, 0.27 + 0.5 * scare)
+    high = r.binomial(1, 0.2 + 0.5 * quit + leak * scare)
+    gain = 3 + 2.0 * high - 3.0 * scare + bypass * quit + r.normal(size=n)
+    return pd.DataFrame({"quit": quit, "high": high, "gain": gain})
+
+def front_door_by_hand(d):
+    share = d.quit.value_counts(normalize=True)                    # P(d')
+    high = d.groupby("quit").high.mean()                           # P(M = 1 | d)
+    cell = d.groupby(["high", "quit"]).gain.mean().unstack()       # E[Y | d', m]
+    if_all = {m: (cell.loc[m] * share).sum() for m in (0, 1)}      # 第二步
+    do = {q: high[q] * if_all[1] + (1 - high[q]) * if_all[0] for q in (0, 1)}
+    return do[1] - do[0]
+
+rows = {}
+for name, kw, truth in [("criterion holds", {}, 1.0),
+                        ("2 kg bypass appetite", {"bypass": 2.0}, 3.0),
+                        ("scare also raises appetite", {"leak": 0.25}, 1.0)]:
+    d = scared(20_000, seed=28, **kw)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fd = sp.frontdoor(d, y="gain", d="quit", m="high", n_boot=200, seed=28)
+    rows[name] = {"difference in means": d.gain[d.quit == 1].mean() - d.gain[d.quit == 0].mean(),
+                  "front door by hand": front_door_by_hand(d), "sp.frontdoor": fd.estimate,
+                  "se": fd.se, "truth": truth}
+pd.DataFrame(rows).T.round(3)
+```
+
+在第一行中，准则成立。戒烟者比吸烟者少增重 0.22 kg，前门估计值是 0.98 kg，标准误为 0.017，而真实值是 1。手工计算和 `sp.frontdoor` 是同一个数：对于二元中介变量，该函数在单元格均值上计算上面的公式，其标准误来自自助法。健康惊吓从未出现在数据中。
+
+另外两行是两种失效。当效应中有 2 kg 绕过食欲时（就像[第 11 章](11-causal-graphs.qmd)的队列那样），估计值仍是 0.98，而真实值是 3。当健康惊吓也提高食欲时，尽管戒烟的效应没有变，估计值却降到 0.73。这两种失效都不会在这三列中留下痕迹。
+
+::: {.interactive}
+**动手试试：打破前门。** 三个点都由上面的模型精确算出，不涉及抽样：戒烟的真实效应、前门公式给出的值，以及戒烟者与吸烟者平均增重之差。两个滑块都从零开始，此时准则成立，数字就是表中的那些。
+
+调高第一个滑块。真实值移动了，前门估计值却不动：这个公式测量的是经过食欲的部分，对其余部分视而不见。在 2 kg 处，三分之二的效应绕过食欲，而公式只报告其中三分之一。调高第二个滑块，估计值会移动，而真实值保持不变，因为食欲与增重现在有了一个共同原因，而对戒烟做调整并不能消除它。
+
+```{ojs}
+//| echo: false
+fd_calc = {
+  const pu = [0.74, 0.26], pd = u => 0.27 + 0.5 * u;
+  const pm = (d, u) => 0.2 + 0.5 * d + fd_leak * u;
+  const ey = (d, m, u) => 3 + 2 * m - 3 * u + fd_bypass * d;
+  // (u, d, m) 的联合概率，以及分析者能从 (d, m, y) 算出的量
+  const P = (u, d, m) => pu[u] * (d ? pd(u) : 1 - pd(u)) * (m ? pm(d, u) : 1 - pm(d, u));
+  const sum = f => d3.sum([0, 1], u => f(u));
+  const Pdm = (d, m) => sum(u => P(u, d, m));
+  const Pd = d => Pdm(d, 0) + Pdm(d, 1);
+  const Eydm = (d, m) => sum(u => P(u, d, m) * ey(d, m, u)) / Pdm(d, m);
+  const ifAll = m => Pd(0) * Eydm(0, m) + Pd(1) * Eydm(1, m);
+  const doD = d => (Pdm(d, 1) * ifAll(1) + Pdm(d, 0) * ifAll(0)) / Pd(d);
+  const seen = d => (Pdm(d, 1) * Eydm(d, 1) + Pdm(d, 0) * Eydm(d, 0)) / Pd(d);
+  return {truth: 1 + fd_bypass, front: doD(1) - doD(0), naive: seen(1) - seen(0)};
+}
+```
+
+```{ojs}
+//| echo: false
+viewof fd_bypass = Inputs.range([0, 2], {value: 0, step: 0.25, label: "绕过食欲的公斤数"})
+viewof fd_leak = Inputs.range([0, 0.25], {value: 0, step: 0.05, label: "健康惊吓使 P(食欲偏高) 提高"})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 170, marginLeft: 150,
+  x: {domain: [-1, 4], label: "戒烟对体重增加的效应（kg）"},
+  y: {domain: ["真实值", "前门公式", "均值之差"], label: null},
+  marks: [
+    Plot.ruleX([0]),
+    Plot.ruleX([fd_calc.truth], {stroke: GREEN, strokeDasharray: "4,3"}),
+    Plot.dot([{y: "真实值", x: fd_calc.truth, c: GREEN}, {y: "前门公式", x: fd_calc.front, c: BLUE},
+              {y: "均值之差", x: fd_calc.naive, c: ORANGE}], {x: "x", y: "y", fill: "c", r: 7})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>真实值</small><b style="color:${GREEN}">${fd_calc.truth.toFixed(2)}</b></div>
+<div><small>前门公式</small><b style="color:${BLUE}">${fd_calc.front.toFixed(2)}</b></div>
+<div><small>均值之差</small><b style="color:${ORANGE}">${fd_calc.naive.toFixed(2)}</b></div>
+<div><small>绕过食欲的效应份额</small><b>${(100 * fd_bypass / (1 + fd_bypass)).toFixed(0)}%</b></div>
+</div>`
+```
+:::
+
+完全中介是“直接效应为零”的论断，而“没有未测得的东西到达中介变量”是序贯可忽略性的第二部分。应用研究很少同时具备这两点。`G.frontdoor_sets` 会告诉你，在一张你愿意为之辩护的图中是否存在这样的中介变量。Stata 没有前门命令；`front_door_by_hand` 相当于三条 `collapse` 语句。
+
+## 主分层
+
+中介分析问的是效应如何经由一个处理后变量传递。**主分层**（principal stratification）[@frangakis2002principal] 则用这样的变量来说明一个效应是关于谁的。一个**主层**（principal stratum）是由处理后变量 $S$ 的潜在取值对 $(S(0), S(1))$ 相同的人组成的群体。这对取值是一个人固定的特征，就像基线协变量一样：处理决定看到的是两个值中的哪一个，但并不改变这对取值。因此，在同一个主层内部比较处理者与未处理者，就是一个因果效应。而在观测到的 $S$ 相同的人之间做比较则不是，正如对食欲做回归所显示的那样。
+
+[第 8 章](08-broken-experiments.qmd)已经在这个框架内工作过。当 $S$ 是实际接受的处理、并用分配代替处理时，各个主层就是总是接受者 $(1, 1)$、依从者 $(0, 1)$ 和从不接受者 $(0, 0)$，而单调性排除了第四类。依从者平均效应是一个主层效应，它之所以可识别，是因为排他性约束把分配在另外两个主层中的效应设为零 [@angrist1996identification]。
+
+### 只对部分人存在的结果
+
+第二个经典情形没有排他性约束可以依靠。在年长的吸烟者中进行这项戒烟试验，并在十年后测量体重增加。有些参与者先去世了，而一个已故之人的体重增加并不是一个缺失的数字，它根本不存在。戒烟让一些人活了下来。令 $S$ 为存活。各个主层是始终存活者 $(1, 1)$、因戒烟而获救的人 $(0, 1)$，以及无论如何都会死亡的人 $(0, 0)$；这里的单调性是说戒烟不会导致任何人死亡。$Y(1)$ 和 $Y(0)$ 只对始终存活者都存在，所以他们的效应是唯一有定义的体重效应：即 @zhang2003estimation 的**存活者平均因果效应**（survivor average causal effect，SACE）。
+
+```{python}
+#| label: older
+def older(n, seed, hidden=0.0):
+    r = np.random.default_rng(seed)
+    health, frail, quit = r.normal(size=n), r.normal(size=n), r.binomial(1, 0.5, n)
+    latent = 0.6 + 1.0 * health - hidden * frail + r.normal(size=n)
+    s0, s1 = (latent > 0).astype(int), (latent + 0.7 > 0).astype(int)     # 十年后是否存活
+    y0 = 2 + 1.5 * health - 1.5 * hidden * frail + r.normal(0, 1.2, n)    # 作为吸烟者的增重
+    alive = np.where(quit == 1, s1, s0)
+    gain = np.where(alive == 1, y0 + 3.0 * quit, np.nan)                  # 戒烟增加 3 kg
+    return (pd.DataFrame({"quit": quit, "health": health, "alive": alive, "gain": gain}),
+            pd.Series({"always-survivors": s0.mean(), "saved by quitting": (s1 - s0).mean(),
+                       "die either way": 1 - s1.mean()}))
+
+old, old_strata = older(20_000, seed=28)
+living = old[old.alive == 1]
+naive = living.gain[living.quit == 1].mean() - living.gain[living.quit == 0].mean()
+print(old_strata.round(3).to_string())
+print(f"\n十年后存活：戒烟者 {old.alive[old.quit == 1].mean():.3f}，"
+      f"吸烟者 {old.alive[old.quit == 0].mean():.3f}")
+print(f"存活者中平均增重之差：{naive:.2f} kg（对每个人效应都是 3）")
+```
+
+在模拟中，戒烟使每个人都增重 3 kg，而对存活者的比较给出的值更小。存活的吸烟者全都是始终存活者。存活的戒烟者则是始终存活者与那些只因戒烟才活下来的人的混合，后者健康状况较差，增重较少。以存活为条件，就是以一个被处理改变了的变量为条件，@fig-zh-med-strata 显示了它留下的两个群体。
+
+```{python}
+#| label: fig-zh-med-strata
+#| fig-cap: "十年后每组中谁还活着。存活的吸烟者全都是始终存活者。存活的戒烟者包括因戒烟而获救的人，所以两组存活者并不是同一类人。"
+#| fig-alt: "两根水平条形。吸烟者的条形先是始终存活者，然后是代表死者的空白区域。戒烟者的条形依次是始终存活者、因戒烟而获救的人，以及一块较小的空白区域。"
+#| fig-height: 1.9
+fig, ax = plt.subplots(figsize=(7, 1.9))
+a, s = old_strata["always-survivors"], old_strata["saved by quitting"]
+ax.barh([0, 1], [1, 1], color=FAINT, alpha=0.5, height=0.55)
+ax.barh([0, 1], [a, a], color=BLUE, alpha=0.85, height=0.55, edgecolor="white")
+ax.barh(0, s, left=a, color=BLUE, alpha=0.4, height=0.55, edgecolor="white")
+for x, y, word, colour in [(a / 2, 1, "始终存活者", "white"), (a / 2, 0, "始终存活者", "white"),
+                           (a + s / 2, 0, "获救者", INK)]:
+    ax.text(x, y, word, ha="center", va="center", color=colour, fontsize=9)
+ax.text(0.99, 1, "死亡：没有体重可比较", ha="right", va="center", color=MUTED, fontsize=8.5)
+ax.set_yticks([0, 1])
+ax.set_yticklabels(["戒烟", "继续吸烟"])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlim(0, 1)
+ax.set_xlabel("占各组的比例")
+fig.tight_layout()
+plt.show()
+```
+
+### sp.principal_strat 估计什么
+
+没有任何人的主层是被观测到的：一个存活的戒烟者可能是始终存活者，也可能是获救者。尽管如此，在单调性下，各主层的比例依然可以识别，论证与[第 8 章](08-broken-experiments.qmd)相同：吸烟者中的存活比例就是始终存活者的比例，两组之差就是获救者的比例。设 `method="monotonicity"` 时，函数不再做任何其他假设，返回效应的界。获救者占存活戒烟者的 19%，但具体是谁无法识别；如果他们是增重最少的人，把他们剔除就得到可能的最大效应，如果是增重最多的人，就得到最小效应。这就是在[第 8 章](08-broken-experiments.qmd)中见过的 @lee2009training 界，`sp.lee_bounds` 返回相同的两个数。
+
+```{python}
+#| label: ps-bounds
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    mono = sp.principal_strat(old, y="gain", treat="quit", strata="alive",
+                              method="monotonicity", n_boot=200, seed=28)
+print({k: round(v, 3) for k, v in mono.strata_proportions.items()})
+print(mono.bounds[["quantity", "estimate", "ci_lower", "ci_upper"]].round(2).to_string(index=False))
+```
+
+这个界包含 3，而且很宽。设 `method="principal_score"` 时，函数加上了**主可忽略性**（principal ignorability）：在基线协变量相同的人当中，始终存活者和获救者作为戒烟者会有相同的增重 [@ding2017principal]。这样，就可以对存活的戒烟者重新加权，使他们看起来像始终存活者。对于协变量为 $x$ 的存活戒烟者，他是始终存活者的概率，等于吸烟者在 $x$ 处的存活概率除以戒烟者在 $x$ 处的存活概率。手工计算如下：
+
+```{python}
+#| label: ps-score
+def score_by_hand(d):
+    p1 = smf.logit("alive ~ health", d[d.quit == 1]).fit(disp=0).predict(d)
+    p0 = smf.logit("alive ~ health", d[d.quit == 0]).fit(disp=0).predict(d)
+    q, c = (d.quit == 1) & (d.alive == 1), (d.quit == 0) & (d.alive == 1)
+    return np.average(d.gain[q], weights=(p0 / p1)[q]) - d.gain[c].mean()
+
+def score_sp(d):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fit = sp.principal_strat(d.fillna({"gain": 0.0}), y="gain", treat="quit", strata="alive",
+                                 method="principal_score", covariates=["health"], n_boot=100, seed=28)
+    return fit.effects.set_index("stratum").loc["Always-taker PCE", ["estimate", "se"]]
+
+old_hidden, _ = older(20_000, seed=28, hidden=1.0)
+rows = {}
+for name, d in [("health explains survival", old), ("an unrecorded frailty as well", old_hidden)]:
+    alive = d[d.alive == 1]
+    lo, hi = sp.principal_strat(d, y="gain", treat="quit", strata="alive", n_boot=0).bounds.estimate
+    est = score_sp(d)
+    rows[name] = {"survivors compared": alive.gain[alive.quit == 1].mean() - alive.gain[alive.quit == 0].mean(),
+                  "principal score, by hand": score_by_hand(d), "sp.principal_strat": est["estimate"],
+                  "se": est["se"], "lower bound": lo, "upper bound": hi}
+pd.DataFrame(rows).T.round(2)
+```
+
+在第一行中，健康是同时影响存活和体重的唯一因素，给定健康时主可忽略性成立，加权估计值是 2.98 kg，而朴素比较是 2.72，真实值是 3。手工计算与函数结果一致。在第二行中，一个未记录的虚弱程度同时降低了存活率和增重。于是，获救的戒烟者比记录的健康状况相同的始终存活者更虚弱，而权重看不到这一点，估计值是 2.77。界不使用这一假设，在两行中都包含 3。
+
+在 1.49 版中以这种方式使用该函数，必须知道两件事。第一，它的标签来自依从性的情形：始终存活者显示为 `Always-taker PCE`，而 `Complier PCE` 那一行比较的是活下来的戒烟者与死去的吸烟者，这根本不是对体重的效应。第二，设 `method="principal_score"` 时，它会先删除结果缺失的行。在死亡截断（truncation by death）的情形下，这些行就是死者；删掉它们之后，函数会在一个主层效应的名义下报告存活者之间的朴素比较，而且不给出任何警告。因此，上面的调用用一个占位值填充了死者的结果，而始终存活者的估计从不使用这个值。`method="monotonicity"` 和 `sp.survivor_average_causal_effect` 可以直接接受缺失值。在 Stata 中，界来自[第 8 章](08-broken-experiments.qmd)的社区命令：在这些行上运行 `leebounds gain quit, select(alive)`，剔除 19.4%，返回 2.10 和 3.34，即上面的界。Stata 没有主得分（principal score）命令。
+
+## 请智能体来做，以及智能体会在哪里出错：控制中介变量
+
+把试验文件 `cohort` 交给一个智能体，并问它：“戒烟会使体重增加。其中有多少是因为人们吃得更多？”这个请求读起来像一个回归问题，智能体也就把它当作回归问题来回答。它运行第二节中的两个回归，看到加入食欲后戒烟的系数从 3.0 降到 1.5，于是写道：
+
+> 控制食欲后，戒烟的效应减少了一半，从 3.01 kg 降到 1.50 kg，这表明食欲增加中介了大约 50% 的体重增加。剩下的直接效应很可能来自新陈代谢。
+
+其中每个数字都算得没错，论断却是错的：经过食欲的是三分之一的效应，而 `cohort` 中的数据无法表明它不是一半或十分之一。这段话把一个系数的下降当作关于机制的发现来报告，而且没有提到任何假设。最常见的错误有以下几种。
+
+- **把缩小的系数当作证据。** 加入任何与处理和结果都有关的变量，处理的系数都会下降：中介变量、混杂因素、对撞因子，或者结果的某个后果（[第 12 章](12-bias.qmd)）。
+- **不为中介变量设置协变量。** 智能体什么也不调整，因为“处理是随机分配的”。重要的协变量是中介变量的原因。
+- **对处理的后果做调整。** 被要求控制中介变量-结果混杂因素时，它会加入处理之后测得的变量，比如反馈例子中的压力。
+- **给出中介比例却不说明是哪种分解**，用的是模型碰巧使用的任何尺度，常常来自 logit 系数。
+- **把软件输出当作识别。** 对于任意三列数据，`sp.mediate` 都会返回一个带置信区间的 ACME。这个区间关乎抽样，对贪吃只字未提。
+- **中介变量与结果在同一时间测量**，以至于可能是结果导致了中介变量。
+
+下面是针对同一份数据、只说出分析所能支持的内容的一段话。
+
+```{python}
+#| label: honest
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    rep = sp.mediate(cohort, y="gain", treat="quit", mediator="appetite", covariates=["age"],
+                     inference="robust", interaction=True)
+r = rep.detail.set_index("effect")
+print(r.loc[["TE", "NIE", "PNIE", "NDE"], ["estimate", "ci_lower", "ci_upper"]].round(2).to_string())
+for rho in (0.2, 0.4, 0.6):
+    print(f"rho = {rho}：间接效应 {np.interp(rho, sens.rho_grid, sens.acme_at_rho):.2f} kg")
+```
+
+> 戒烟是随机分配的，它使体重增加了 3.01 kg（95% 区间 2.88 至 3.15）。食欲不是随机分配的。如果在年龄和处理相同的人当中，食欲与体重增加的其他每一个原因都无关（序贯可忽略性），那么效应中有 1.52 kg（1.40 至 1.64）经过食欲；两种自然分解结果一致，因此交互作用很小。这一假设并不由设计所蕴含，在这里也无法检验。饮食、贪吃程度和活动量都没有测量，而它们很可能同时提高食欲和体重。如果这些原因使食欲和增重中未被解释的部分之间产生 0.2 的相关，间接效应将是 1.34 kg；相关为 0.4 时是 1.14 kg；只有在 0.87 时它才会为零。我们的结论是，有一部分效应经过食欲，但我们不报告中介比例。
+
+补救之道在于工作的顺序，正如[第 10 章](10-target-trial.qmd)所说。先要求给出估计目标和假设，再要求估计值。
+
+```text
+在估计任何关于作用机制的东西之前，先写下：
+1. 你要估计哪种效应：受控直接效应，自然直接效应与间接效应，还是干预性效应，
+   以及采用哪一种分解。说明如果存在的话，什么样的实验能测量它。
+2. 因果图：你能想到的中介变量的每一个原因，它是否也影响结果，它是否在数据中，
+   以及它是在处理之前测得的，还是可能被处理改变过。
+3. 先报告来自随机化比较的总效应。不要把中介变量加入那个回归。
+然后使用 sp.mediate，只放入处理前的协变量，并设 interaction=True，报告 NIE、
+PNIE、NDE 和 TNDE。运行 sp.mediate_sensitivity，报告 rho = 0.2、0.4 时的间接
+效应，以及使它为零的 rho。不要报告中介比例。
+```
+
+## 检查清单
+
+在报告一个作用机制之前：
+
+- [ ] 首先报告总效应，它来自一个不包含中介变量的分析。
+- [ ] 指明了是哪种效应：在给定水平上的受控直接效应、按给定顺序的自然效应，或者干预性效应。中介变量是在处理之后、结果之前测量的。
+- [ ] 列出了中介变量的各个原因，注明了哪些已经测量，并写下了没有遗漏任何原因的论证。对处理的随机分配不属于这一论证。
+- [ ] 模型中没有任何协变量可能受到处理的影响。如果有某个这样的变量混杂了中介变量与结果，那么效应就是来自 `sp.mediate_interventional` 的干预性效应。
+- [ ] 结果模型包含处理与中介变量的交互项，或者已经表明两种自然分解结果一致。
+- [ ] 对二元结果的效应是在概率尺度上，来自中介公式，而不是来自 logit 系数。
+- [ ] 报告了 `sp.mediate_sensitivity`：$\rho$ 取合理值时的间接效应，以及使它为零的 $\rho$ 值。如果给出中介比例，则注明了它的分解和尺度。
+- [ ] 前门分析既论证了没有任何东西绕过中介变量，也论证了没有任何未测得的东西到达中介变量。
+- [ ] 以处理后变量为条件的分析说明了它针对的是哪个主层，以及它只依赖单调性（得到界），还是还依赖主可忽略性。
+
+| 量 | 识别它的条件 | 函数 |
+|---|---|---|
+| 总效应 | 随机分配，或第四部分和第五部分的方法 | `sp.regress` 等 |
+| 受控直接效应 | 处理和中介变量都如同随机 | [第 26 章](26-g-methods.qmd)的 g 公式 |
+| 自然直接效应与间接效应 | 序贯可忽略性，且没有被处理移动的混杂因素 | `sp.mediate`、`sp.mediate_sensitivity` |
+| 干预性效应 | 同上，但不需要跨世界的部分；允许存在被处理移动的混杂因素 | `sp.mediate_interventional` |
+| 由前门得到的总效应 | 完全中介，且中介变量没有混杂 | `sp.frontdoor` |
+| 始终存活者中的效应 | 单调性（得到界），或再加上主可忽略性 | `sp.principal_strat` |
+
+本书关于处理与结果之间发生了什么的这一部分到此结束。[第 29 章](29-transport.qmd)转向一个即使完美的试验也悬而未决的问题：它的答案对没有参加试验的人是否成立。

@@ -1,0 +1,148 @@
+---
+lang: zh
+zh-source: "8a3d81c"
+---
+
+# 第七部分　超越单项研究 {.unnumbered}
+
+[English](../chapters/part-beyond.qmd) | **简体中文**
+
+一项实验回答的是关于其参与者的问题。本部分把结果推广到其他总体，把试验与观察数据结合起来，并利用日志数据评估一项新策略。
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED } from "../theme/widgets.js"
+```
+
+::: {.interactive}
+**动手试一试：同一处理，不同总体。** 某项处理对 50 岁及以上人群的帮助大于对较年轻人群的帮助：年长组的效应是 8，年轻组是 2。设定试验中年长者所占的比例，以及结果所要适用的总体中年长者所占的比例。
+
+```{ojs}
+//| echo: false
+viewof py_trial = Inputs.range([0, 1], {value: 0.2, step: 0.05, label: "50 岁及以上，试验中"})
+viewof py_target = Inputs.range([0, 1], {value: 0.7, step: 0.05, label: "50 岁及以上，目标总体中"})
+```
+
+```{ojs}
+//| echo: false
+py_fx = ({old: 8, young: 2})
+py_avg = s => py_fx.old * s + py_fx.young * (1 - s)
+py_people = [["试验", py_trial], ["目标总体", py_target]].flatMap(([pop, s]) =>
+  d3.range(100).map(i => ({
+    pop, col: i % 20, row: Math.floor(i / 20),
+    group: i < Math.round(100 * s) ? "50 岁及以上（效应 8）" : "50 岁以下（效应 2）"
+  })))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190,
+  marginLeft: 10,
+  marginTop: 34,
+  fx: {domain: ["试验", "目标总体"], label: null, padding: 0.1},
+  x: {axis: null, domain: d3.range(20)},
+  y: {axis: null, domain: d3.range(5)},
+  color: {domain: ["50 岁及以上（效应 8）", "50 岁以下（效应 2）"], range: [BLUE, ORANGE], legend: true},
+  marks: [
+    Plot.dot(py_people, {fx: "pop", x: "col", y: "row", r: 5, fill: "group"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>试验中的平均效应</small><b>${py_avg(py_trial).toFixed(1)}</b></div>
+  <div><small>目标总体中的平均效应</small><b>${py_avg(py_target).toFixed(1)}</b></div>
+  <div><small>直接套用试验结果的误差</small><b>${(py_avg(py_trial) - py_avg(py_target)).toFixed(1)}</b></div>
+</div>`
+```
+
+对于自己的参与者，试验是正确的。它的平均值是两组效应按试验中的比例混合而成的，而目标总体的混合比例不同。如果年龄是唯一改变效应的因素，而且试验按年龄报告了效应，那么按目标总体的比例对两组效应重新加权，就能得到目标总体的答案。把两个滑块设为相等，误差就是零。本部分各章追问：要让这种做法成立，哪些变量必须在两处都测量。
+:::
+
+同样的重新加权还能回答第二个问题。一家公司有一份日志，记录了它所用规则下发生的情况；它想知道一条从未运行过的规则会带来多少收益。
+
+::: {.interactive}
+**动手试一试：给一条从未运行的规则打分。** 一家商店按你设定的概率随机给顾客发放优惠券，并记录了全部 200 名顾客的消费。优惠券使新顾客的消费从 4 升到 10，却使老顾客的消费从 7 降到 6，因为老顾客本来就会购买。选择一条新规则，看看日志对它说了什么。
+
+```{ojs}
+//| echo: false
+viewof po_q = Inputs.range([0.1, 0.9], {value: 0.3, step: 0.05, label: "旧规则：发放优惠券的概率"})
+viewof po_rule = Inputs.radio(["只给新顾客发优惠券", "给所有人发优惠券", "谁都不发优惠券"],
+  {value: "只给新顾客发优惠券", label: "新规则"})
+```
+
+```{ojs}
+//| echo: false
+po_groups = [
+  {name: "新顾客", coupon: 10, none: 4},
+  {name: "老顾客", coupon: 6, none: 7}
+]
+po_wants = g => po_rule === "给所有人发优惠券" ? 1
+  : po_rule === "谁都不发优惠券" ? 0
+  : g.name === "新顾客" ? 1 : 0
+po_log = po_groups.flatMap(g => {
+  const k = Math.round(100 * po_q);
+  return d3.range(100).map(i => {
+    const a = i < k ? 1 : 0;
+    return {
+      group: g.name, a, col: i % 20, row: Math.floor(i / 20),
+      y: a ? g.coupon : g.none,
+      match: a === po_wants(g),
+      w: a ? 100 / k : 100 / (100 - k)
+    };
+  });
+})
+po_est = {
+  const used = po_log.filter(c => c.match);
+  return {
+    logged: d3.mean(po_log, c => c.y),
+    truth: d3.mean(po_groups, g => po_wants(g) ? g.coupon : g.none),
+    naive: d3.mean(used, c => c.y),
+    ips: d3.sum(used, c => c.w * c.y) / po_log.length,
+    n: used.length
+  };
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 200,
+  marginLeft: 10,
+  marginTop: 34,
+  fx: {domain: po_groups.map(g => g.name), label: null, padding: 0.1},
+  x: {axis: null, domain: d3.range(20)},
+  y: {axis: null, domain: d3.range(5)},
+  color: {domain: ["收到优惠券", "未收到"], range: [BLUE, ORANGE], legend: true},
+  marks: [
+    Plot.dot(po_log, {
+      fx: "group", x: "col", y: "row",
+      r: d => d.match ? 3 * Math.sqrt(d.w) : 3,
+      fill: d => d.a ? "收到优惠券" : "未收到",
+      fillOpacity: d => d.match ? 0.8 : 0.15
+    })
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>日志中的平均消费（旧规则下）</small><b>${po_est.logged.toFixed(2)}</b></div>
+  <div><small>新规则下真实的平均消费</small><b>${po_est.truth.toFixed(2)}</b></div>
+  <div><small>与新规则一致的日志行</small><b>200 行中的 ${po_est.n} 行</b></div>
+  <div><small>这些行的简单均值</small><b>${po_est.naive.toFixed(2)}</b></div>
+  <div><small>这些行按 1 / 概率加权的均值</small><b>${po_est.ips.toFixed(2)}</b></div>
+</div>`
+```
+
+每个圆代表日志中的一名顾客，同一格中每个人的消费都等于该格的平均消费。颜色变浅的顾客得到的是新规则不会选择的行动，因此他们对新规则毫无信息。其余顾客正是新规则会做的事，但比例不对：在旧规则下，一名其行动概率为 0.3 的顾客代表 1 / 0.3 名顾客。对于区别对待两组的那条规则，除非旧概率恰好是二分之一，一致行的简单均值都会有偏差。这里加权均值是精确的，因为旧规则的概率已知，而且没有一个为零。[第 30 章](30-off-policy.qmd)讨论这些概率需要估计或接近零时会发生什么。
+:::
+
+**本部分内容**
+
+- [第 29 章](29-transport.qmd)：区分内部效度与外部效度，把试验结果迁移到另一个总体，并把试验与观察数据结合起来。
+- [第 30 章](30-off-policy.qmd)：利用在一种分配规则下记录的数据，推算另一种规则会有怎样的表现。
