@@ -1,30 +1,1696 @@
----
-stub: true
----
-
 # Synthetic Control {#sec-synthetic-control}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+Some policies happen once, to one place. A state passes a tobacco law, a
+country joins a currency union, a city hosts the Olympics. There is one
+treated unit, a few dozen untreated ones, and a run of years before and
+after. The methods of @sec-panel-data and @sec-difference-in-differences
+compare the treated unit with the average of the others and need that
+average to move in parallel with it. When it plainly does not, there is
+another option: build the comparison unit instead of accepting the
+average.
 
-- **Data:** california_prop99, basque_terrorism, german_reunification
-- **Functions:** `sp.synth`, `sp.sdid`, `sp.augsynth`, `sp.synth_experimental_design`
-- **Stata counterpart:** synth, synth_runner, sdid (all community)
-- **Starting material:** The Mixtape ch. 10, notebook 09
-:::
+A **synthetic control** is a weighted average of untreated units, with
+weights chosen so that the average tracks the treated unit through the
+years before the treatment (Abadie and Gardeazabal 2003; Abadie, Diamond
+and Hainmueller 2010). Its path after the treatment is the estimate of
+what the treated unit would have done without it. This chapter builds one
+by hand, shows what the constraints on the weights buy, and then spends
+most of its length on the two questions that decide whether to believe the
+result: how good a pre-period fit has to be before it means anything, and
+how to do inference with a sample of one.
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy.optimize import minimize, nnls
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+
+def rmspe(gap):
+    """Root mean squared prediction error of a series of gaps."""
+    return float(np.sqrt(np.mean(np.asarray(gap) ** 2)))
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## The question: what did Proposition 99 do to smoking?
 
+In November 1988 California voters passed Proposition 99. From January
+1989 it raised the state cigarette tax by 25 cents a pack and put the
+revenue into anti-smoking programmes. Abadie, Diamond and Hainmueller
+(2010) asked how many fewer cigarettes Californians bought because of it,
+and their answer made both the method and the data set standard.
+
+```{python}
+#| label: data
+prop = sp.load_dataset("california_prop99")
+prop["year"] = prop["year"].astype(int)
+print("simulated:", prop.attrs["simulated"], "|", prop.attrs["source_origin"])
+
+Y = prop.pivot(index="year", columns="state", values="cigsale")
+donors = Y.columns.drop("California")
+years = Y.index.to_numpy()
+pre, post = years < 1989, years >= 1989
+print(f"{Y.shape[1]} states, {years.min()} to {years.max()}: "
+      f"{pre.sum()} years before the law and {post.sum()} from 1989 on")
+prop.groupby("year")[["cigsale", "retprice", "lnincome", "age15to24", "beer"]].count().T[
+    [1970, 1972, 1984, 1990, 1997, 2000]]
+```
+
+These are the real rows, the panel that Abadie, Diamond and Hainmueller
+published. The outcome `cigsale` is cigarette sales in packs per person
+per year. California is one of 39 states. The other 38 are the **donor
+pool**, the untreated units a synthetic control may be built from. Eleven
+states are missing because the authors removed them: those that ran large
+tobacco control programmes of their own or raised cigarette taxes by 50
+cents or more during the period. A donor that was itself treated cannot
+show what happens without treatment. The table counts the states with a
+value in six of the years. The four covariates are the average retail price
+of cigarettes (`retprice`), the log of income per person (`lnincome`), the
+share of the population aged 15 to 24 (`age15to24`) and beer consumption
+per person (`beer`), and only the price is recorded in every year.
+
+Not every data set in this chapter is real, and StatsPAI ships two things
+under the name of this one.
+
+```{python}
+#| label: data-simulated
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    for name in ["basque_terrorism", "german_reunification"]:
+        print(f"sp.load_dataset('{name}'): simulated = {sp.load_dataset(name).attrs['simulated']}")
+    replica = sp.california_prop99()
+print(f"sp.california_prop99(): simulated = {replica.attrs['simulated']}, columns {list(replica.columns)}")
+```
+
+The Basque Country and German reunification panels are simulated replicas
+of two other famous studies. We use the second once, labelled as such, to
+show a failure of fit. The top-level function `sp.california_prop99()` also
+returns simulated numbers, with an outcome called `packspercapita`. The
+real panel comes from `sp.load_dataset("california_prop99")`. The two are
+easy to confuse, and the examples in the documentation of `sp.synth` use
+the simulated one.
+
+@fig-sc-raw shows the problem the method was built for.
+
+```{python}
+#| label: fig-sc-raw
+#| fig-cap: "Cigarette sales per person in California and in the 38 donor states. Each grey line is one state and the orange line is their average. California is below the average from the start and falling faster well before 1989."
+#| fig-alt: "Line chart of packs per person from 1970 to 2000. Thin grey lines for 38 states spread between about 40 and 300. A blue line for California starts at 123, a little above the orange average line at 120, falls below it from 1971 and declines to 42 by 2000, while the average declines to 92. A vertical dotted line marks 1989."
+#| fig-height: 3.6
+fig, ax = plt.subplots(figsize=(7.2, 3.6))
+ax.plot(years, Y[donors], color="#d6d8dc", lw=0.6)
+ax.plot(years, Y[donors].mean(axis=1), color=ORANGE, lw=2.2)
+ax.plot(years, Y["California"], color=BLUE, lw=2.2)
+ax.axvline(1988.5, color=INK, lw=0.9, ls=":")
+ax.text(1988.2, 172, "Proposition 99", ha="right", fontsize=8.5, color=INK)
+ax.text(2000.3, Y[donors].mean(axis=1).iloc[-1], "average of\n38 states", color=ORANGE, fontsize=8.5, va="center")
+ax.text(2000.3, Y["California"].iloc[-1], "California", color=BLUE, fontsize=8.5, va="center")
+ax.set_xlim(1970, 2005.5)
+ax.set_ylim(30, 180)
+ax.set_xticks(range(1970, 2001, 5))
+ax.set_ylabel("packs per person")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: naive
+means = pd.DataFrame({"California": Y["California"], "38 donors": Y[donors].mean(axis=1)})
+table = pd.concat([means.loc[[1970, 1980, 1988, 2000]],
+                   means[pre].mean().to_frame("1970-1988 average").T,
+                   means[post].mean().to_frame("1989-2000 average").T])
+table["difference"] = table["California"] - table["38 donors"]
+did_hand = table.difference.iloc[-1] - table.difference.iloc[-2]
+print(table.round(1).to_string())
+print(f"\nchange in the difference between the two periods: {did_hand:.2f}")
+```
+
+After 1989 California sold 42 fewer packs per person than the average
+donor state. Most of that is not the law: the gap was already 24 packs in
+1988. Subtracting the average gap of the earlier years, 14 packs, leaves
+−27.3. That is the difference-in-differences estimate of
+@sec-difference-in-differences, and it is right if California and the
+average of the 38 would have moved in parallel without the law. The
+figure and the table say they were not doing so before it. The gap went
+from +3 packs in 1970 to −18 in 1980 and −24 in 1988, so the answer depends
+on which earlier years the later ones are compared with, and a gap that
+was widening by more than a pack a year would probably have kept widening.
+
 ## The target trial: randomize which one state passes the law
+
+The experiment behind this question has an unusual shape. Write the name
+of each of the 39 states on a card, draw one, and give that state the law
+in 1989. Follow all 39 to 2000.
+
+| Component | Target trial | Emulation with the state panel | Gap |
+|---|---|---|---|
+| Units | 39 states, none with a comparable programme | California and 38 donors, after eleven states were removed | The pool was chosen by the analysts; a different pool is a different study |
+| Strategies | The tax and the programmes from January 1989; or neither | The same | The 38 must be unaffected by California's law: no buying across the border, no advertising moved elsewhere |
+| Assignment | One state drawn at random | California's voters chose it | The state that passed the law may be the one where smoking was already falling |
+| Time zero | January 1989 for every state | The same year | Behaviour may have changed during the 1988 campaign |
+| Outcome | Packs sold per person, each year to 2000 | The same | Sales in a state are not consumption by its residents |
+| Contrast | The effect on the state that was drawn, year by year | The effect on California | One unit: there is no average to take |
+| Analysis | Treated state minus a prediction from the other 38; randomization test over the 39 possible draws | Synthetic control; the same test, without the draw | The test's validity rested on the draw |
+
+The contrast in the sixth row is the estimand. Write $Y_{1t}(1)$ for
+California's sales in year $t$ with the law and $Y_{1t}(0)$ for its sales
+without it. For each year from 1989 on,
+
+$$
+\tau_{1t} = Y_{1t}(1) - Y_{1t}(0) .
+$$
+
+In words: the effect in year $t$ is what California sold minus what it
+would have sold. The first term is in the data. The second is a
+counterfactual for one state, and the whole method is a way of predicting
+it. This is an effect on the treated unit, like the effect on the treated
+in @sec-potential-outcomes with a treated group of one. It says nothing
+about what the law would do in Kentucky.
+
+Even the trial is an awkward experiment. With one treated unit, the
+difference in means of @sec-randomized-experiments is one state's sales
+minus the average of 38, and @fig-sc-raw shows how far apart single
+states sit: the draw could land on a state selling 60 packs or 200. A
+trialist would not use the raw difference. They would predict each
+state's sales from its own history and from the other states, and compare
+the drawn state with its prediction. Randomization would then do one job
+only, which is to make the drawn state's prediction error behave like any
+other state's. The last section returns to that.
 
 ## What replaces randomization: a good pre-period fit stands in for the counterfactual
 
+### Four towns by hand
+
+Take one treated town and three donor towns, with sales in two years
+before a law and one year after.
+
+| | Year 1 | Year 2 | Year 3, after the law |
+|---|---|---|---|
+| Donor A | 14 | 10 | 16 |
+| Donor B | 6 | 10 | 8 |
+| Donor C | 10 | 18 | 20 |
+| Treated | 11 | 12 | 12 |
+
+We look for weights $w_A, w_B, w_C$ that are not negative, sum to one, and
+reproduce the treated town in both early years. Year 2 first: A and B both
+sold 10, so the weighted average is $10(w_A + w_B) + 18 w_C = 10 + 8 w_C$,
+and setting it to 12 gives $w_C = 1/4$. Then $w_A + w_B = 3/4$, and year 1
+requires $14 w_A + 6 w_B + 10/4 = 11$, which gives $w_A = 1/2$ and
+$w_B = 1/4$. Check: $7 + 1.5 + 2.5 = 11$ and $5 + 2.5 + 4.5 = 12$.
+
+The synthetic town is half of A and a quarter each of B and C. In year 3
+it sold $8 + 2 + 5 = 15$. The treated town sold 12, so the estimated
+effect of the law is $12 - 15 = -3$.
+
+```{python}
+#| label: towns
+towns = pd.DataFrame({"A": [14, 10, 16], "B": [6, 10, 8], "C": [10, 18, 20]},
+                     index=["year 1", "year 2", "year 3"], dtype=float)
+treated_town = np.array([11.0, 12.0, 12.0])
+
+def exact_weights(target):
+    """Weights summing to one that reproduce the two pre-period values exactly."""
+    return np.linalg.solve(np.vstack([towns.iloc[:2].to_numpy(), np.ones(3)]), np.r_[target, 1.0])
+
+w_town = exact_weights(treated_town[:2])
+print("weights:", w_town, "| synthetic year 3:", towns.iloc[2].to_numpy() @ w_town,
+      "| gap:", treated_town[2] - towns.iloc[2].to_numpy() @ w_town)
+print("weights for a town that sold 16 and 12:", exact_weights([16.0, 12.0]))
+```
+
+Three equations in three unknowns have one solution, and for this town it
+happens to satisfy the constraints. The last line asks for the same thing
+for a different town, one that sold 16 in year 1. No donor sold that much
+in year 1 while selling so little in year 2, and the equations can only be
+met by giving B a weight of −0.375 and A a weight above one.
+
+### The general problem
+
+With $J$ donors and pre-period years $t = 1, \dots, T_0$, the synthetic
+control weights solve
+
+$$
+\hat w = \arg\min_{w} \sum_{t=1}^{T_0} \Big( Y_{1t} - \sum_{j=2}^{J+1} w_j Y_{jt} \Big)^2
+\quad \text{subject to} \quad w_j \ge 0, \;\; \sum_{j} w_j = 1 ,
+$$
+
+and the estimate for a later year is
+$\hat\tau_{1t} = Y_{1t} - \sum_j \hat w_j Y_{jt}$. In words: find the
+mixture of donors that comes closest to the treated unit before the
+treatment, then subtract that same mixture from the treated unit
+afterwards. The square root of the average squared miss before the
+treatment is the pre-period **RMSPE**, root mean squared prediction error.
+
+The two constraints define a region. All mixtures of the donors with
+non-negative weights that sum to one form the **convex hull** of the
+donors: for three towns and two years, the triangle in @fig-sc-tiny. A
+treated unit inside the triangle is matched exactly. One outside it is
+matched by the nearest point on the edge, and the fit is no longer
+perfect.
+
+```{python}
+#| label: fig-sc-tiny
+#| fig-cap: "The three donor towns as points, with sales in year 1 across and year 2 up. Every synthetic control is a point in the triangle. The treated town is inside and is matched exactly. A town that sold 16 and 12 is outside: the constrained weights reach only the nearest point on the edge, and matching it exactly needs a negative weight on B."
+#| fig-alt: "A triangle with corners A at 14 and 10, B at 6 and 10, C at 10 and 18, shaded light orange. A filled blue point inside the triangle at 11 and 12 is labelled treated, weights one half, one quarter, one quarter. A hollow blue point outside the triangle at 16 and 12 is joined by a short line to a point on the edge between A and C at 13.6 and 10.8."
+#| fig-height: 3.6
+def simplex_ls(y1, Y0):
+    """Weights w >= 0 that sum to one and minimize the sum of squares of y1 - Y0 @ w."""
+    J = Y0.shape[1]
+    scale = Y0.std()
+    a, b = Y0 / scale, y1 / scale
+    fit = minimize(lambda w: ((b - a @ w) ** 2).sum(), np.full(J, 1 / J),
+                   jac=lambda w: -2 * a.T @ (b - a @ w), method="SLSQP",
+                   bounds=[(0, 1)] * J,
+                   constraints={"type": "eq", "fun": lambda w: w.sum() - 1},
+                   options={"maxiter": 2000, "ftol": 1e-14})
+    return fit.x
+
+corners = towns.iloc[:2].to_numpy().T                       # one row per donor: (year 1, year 2)
+outside = np.array([16.0, 12.0])
+w_out = simplex_ls(outside, towns.iloc[:2].to_numpy())
+nearest = w_out @ corners
+
+fig, ax = plt.subplots(figsize=(7.2, 3.6))
+ax.fill(corners[:, 0], corners[:, 1], color=ORANGE, alpha=0.12, zorder=1)
+ax.plot(np.r_[corners[:, 0], corners[0, 0]], np.r_[corners[:, 1], corners[0, 1]], color=ORANGE, lw=1.4, zorder=2)
+ax.scatter(corners[:, 0], corners[:, 1], color=ORANGE, s=55, zorder=3)
+for name, (x, y), dx, dy in zip("ABC", corners, [0.25, -0.25, 0.25], [-0.75, -0.75, 0.2]):
+    ax.text(x + dx, y + dy, f"donor {name}", color=ORANGE, fontsize=9, ha="left" if dx > 0 else "right")
+ax.scatter(*treated_town[:2], color=BLUE, s=60, zorder=4)
+ax.text(treated_town[0] - 0.25, treated_town[1] + 0.45, "treated town\nweights ½, ¼, ¼", color=BLUE,
+        fontsize=8.5, ha="right")
+ax.plot([outside[0], nearest[0]], [outside[1], nearest[1]], color=BLUE, lw=1.2, ls="--", zorder=3)
+ax.scatter(*outside, facecolor="white", edgecolor=BLUE, s=60, lw=1.6, zorder=4)
+ax.scatter(*nearest, color=BLUE, s=22, zorder=4)
+ax.text(outside[0] + 0.3, outside[1] + 0.1, "a town outside the hull:\nnearest mixture is "
+        f"{w_out[0]:.1f} A + {w_out[2]:.1f} C", color=BLUE, fontsize=8.5, va="center")
+ax.set_xlim(4, 22)
+ax.set_ylim(8, 19.5)
+ax.set_xlabel("sales in year 1")
+ax.set_ylabel("sales in year 2")
+fig.tight_layout()
+plt.show()
+print("constrained weights for the outside town:", w_out.round(3), "| distance left:",
+      round(float(np.linalg.norm(outside - nearest)), 2))
+```
+
+The function `simplex_ls` is the whole estimator: least squares, with
+bounds that keep each weight between 0 and 1 and one equality constraint,
+handed to scipy's sequential quadratic programming routine. For the town
+outside the triangle it returns 0.9 of A and 0.1 of C and leaves a
+distance of 2.68.
+
+The constraints are a rule against extrapolation. A regression without
+them would match the outside town exactly, with a weight of −0.375 on B,
+and would then predict its later sales from a combination that no real
+town resembles. The constrained version refuses, reports a poor fit, and
+leaves the analyst to conclude that these donors cannot stand in for this
+town. A simulated panel shows the same thing at full size.
+
+```{python}
+#| label: luxembourg
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    oecd = sp.load_dataset("german_reunification")          # simulated replica, not the real data
+    fits = {u: sp.synth(oecd, outcome="gdppc", unit="country", time="year", treated_unit=u,
+                        treatment_time=1990, placebo=False) for u in ["West Germany", "Luxembourg"]}
+for u, f in fits.items():
+    top = f.model_info["weights"].iloc[0]
+    print(f"{u:13s} pre-period RMSPE {f.model_info['pre_treatment_rmse']:8.1f}   "
+          f"largest weight: {top['unit']} {top['weight']:.2f}   "
+          f"share of 1989 GDP per person: {f.model_info['pre_treatment_rmse'] / oecd.query('country == @u and year == 1989').gdppc.iloc[0]:.1%}")
+```
+
+In StatsPAI's simulated panel of 17 countries, built to resemble the one
+in Abadie, Diamond and Hainmueller (2015), Luxembourg is richer than every
+other country in every year. Asked for a synthetic Luxembourg, `sp.synth`
+puts all its weight on one donor, the United States, and its typical miss
+before the treatment date is 11.6 per cent of Luxembourg's income. West
+Germany, in the middle of the pack, is fitted to within 0.2 per cent. A unit at the
+edge of its donor pool has no synthetic control, and the pre-period RMSPE
+is how the method says so.
+
+### Why a fit before should mean a fit after
+
+Matching the past is not the goal. The claim is that a mixture which
+tracked California for 19 years would have gone on tracking it. That
+needs a model of how states differ, and the standard one is a **factor
+model**:
+
+$$
+Y_{jt}(0) = \delta_t + \lambda_t \, \mu_j + \varepsilon_{jt} .
+$$
+
+In words: a state's sales without the law are a common year effect
+$\delta_t$, plus the state's own fixed characteristics $\mu_j$ multiplied
+by a year-specific price $\lambda_t$ that says how much those
+characteristics matter that year, plus noise. The $\mu_j$ can be several
+things at once: the age structure, attitudes to smoking, income. None of
+them is observed.
+
+Suppose the weights reproduce California's characteristics,
+$\sum_j w_j \mu_j = \mu_1$. The weights sum to one, so $\delta_t$ is
+reproduced as well, and the synthetic control differs from California's
+untreated path only by an average of noise terms, in every year, including
+the years after 1989. The method cannot check that equation, because
+$\mu$ is unobserved. It checks the outcomes instead, and the argument of
+Abadie, Diamond and Hainmueller (2010) is that over a long pre-period the
+two come to the same thing: a mixture with the wrong $\mu$ would drift
+away from California whenever $\lambda_t$ moved, and only luck in the
+noise could hide that, for a few years but not for many.
+
+Each condition does a specific job.
+
+- **Many pre-period years, relative to the noise.** This is what makes
+  matching outcomes imply matching $\mu$. With few years, a mixture can
+  fit the noise.
+- **The treated unit inside the hull.** Without it there is no mixture
+  with the right $\mu$, as for Luxembourg.
+- **Donors untouched by the treatment and by shocks of their own.** The
+  mixture has to show the untreated path. A donor that passes its own law
+  in 1993, or absorbs California's smokers across the border, does not.
+- **No anticipation.** If Californians changed their behaviour in 1988
+  because the law was coming, the fit to 1988 absorbs part of the effect.
+- **The same model after as before.** The mixture's $\mu$ matters after
+  1989 only through the same $\lambda_t \mu_j$ form.
+
+Difference-in-differences is the special case in which $\lambda_t$ is the
+same in every year. Then $\lambda \mu_j$ is a fixed level, the state
+effect of @sec-panel-data, and subtracting each state's earlier average
+removes it whatever the weights are. The synthetic control drops the
+restriction on $\lambda_t$ and pays with the conditions above.
+
+::: {.callout-note title="Intuition"}
+A tailor fitting a suit to someone who cannot come to the shop asks for
+people of known measurements to stand in. One stand-in rarely fits. A
+blend can: the shoulders of one, the height of another. If the blend
+matches the customer at twenty different measurements, the suit will
+probably fit at the twenty-first. If it was checked at two, it tells you
+little, since many blends match two numbers. And if the customer is taller
+than every stand-in, no blend will do.
+:::
+
 ## Doing it by hand: donor weights by constrained least squares
+
+### California from 38 states
+
+The same function, given 19 years and 38 donors.
+
+```{python}
+#| label: hand-weights
+y1_pre = Y.loc[pre, "California"].to_numpy()
+Y0_pre = Y.loc[pre, donors].to_numpy()
+
+w_hand = pd.Series(simplex_ls(y1_pre, Y0_pre), index=donors)
+synthetic = Y[donors] @ w_hand
+gap = Y["California"] - synthetic
+
+print(w_hand[w_hand > 0.001].sort_values(ascending=False).round(3).to_string())
+print(f"\nstates with a weight above 0.001: {(w_hand > 0.001).sum()} of {len(donors)}")
+print(f"pre-period RMSPE: {rmspe(gap[pre]):.3f} packs")
+print(f"average gap, 1989 to 2000: {gap[post].mean():.2f} packs;  gap in 2000: {gap[2000]:.1f}")
+```
+
+Synthetic California is 39 per cent Utah, 23 per cent Montana, 20 per
+cent Nevada and 11 per cent Connecticut, with a little New Hampshire and
+Colorado. Before 1989 it misses California by 1.66 packs in a typical
+year, on sales of 90 to 128. After 1989 California sells 19.5 packs fewer
+than it, on average, and 27 fewer by 2000. @fig-sc-fit shows both paths.
+
+```{python}
+#| label: fig-sc-fit
+#| fig-cap: "California and its synthetic control, a weighted average of six states with weights chosen on 1970 to 1988 only. The two are within a few packs of each other for 19 years and separate after the law. The thin line is the unweighted average of the 38 donors from the first figure."
+#| fig-alt: "Line chart from 1970 to 2000. A blue line for California and an orange line for synthetic California run together from about 120 packs in 1970 to about 90 in 1988. After a vertical dotted line at 1989 the blue line falls to 42 by 2000 while the orange line falls only to 68. A thin grey line for the donor average runs well above both throughout."
+#| fig-height: 3.6
+fig, ax = plt.subplots(figsize=(7.2, 3.6))
+ax.plot(years, Y[donors].mean(axis=1), color="#b9bcc2", lw=1.2)
+ax.plot(years, synthetic, color=ORANGE, lw=2.2)
+ax.plot(years, Y["California"], color=BLUE, lw=2.2)
+ax.axvline(1988.5, color=INK, lw=0.9, ls=":")
+ax.fill_between(years[post], Y.loc[post, "California"], synthetic[post], color=BLUE, alpha=0.08)
+ax.text(2000.3, synthetic.iloc[-1], "synthetic\nCalifornia", color=ORANGE, fontsize=8.5, va="center")
+ax.text(2000.3, Y["California"].iloc[-1], "California", color=BLUE, fontsize=8.5, va="center")
+ax.text(2000.3, Y[donors].mean(axis=1).iloc[-1], "donor average", color=MUTED, fontsize=8.5, va="center")
+ax.text(1996.6, 62, f"average gap\n{gap[post].mean():.1f} packs", color=BLUE, fontsize=8.5, ha="center", va="center")
+ax.set_xlim(1970, 2005.5)
+ax.set_ylim(30, 145)
+ax.set_xticks(range(1970, 2001, 5))
+ax.set_ylabel("packs per person")
+fig.tight_layout()
+plt.show()
+```
+
+### Why most weights are zero
+
+Thirty-two of the 38 states get no weight at all. Nothing in the code asks
+for that. It follows from the geometry of @fig-sc-tiny. California's 19
+pre-period values are a point in 19 dimensions, and it lies outside the
+hull of the donors: the fit is close but not exact. The nearest point of a
+hull to something outside it is on the boundary, and a point on the
+boundary is a mixture of the few donors that span that face. A synthetic control therefore names a
+handful of states, and a reader who knows the states can judge the
+comparison: here, mostly three western states.
+
+```{python}
+#| label: ojs-weights
+#| echo: false
+trio = ["Utah", "Montana", "Nevada"]
+w3 = np.round(simplex_ls(y1_pre, Y.loc[pre, trio].to_numpy()), 2)
+gap3 = Y["California"] - Y[trio] @ w3
+ojs_define(sw_d={"year": years.tolist(), "ca": Y["California"].round(2).tolist(), "names": trio,
+                 "donor": [Y[s].round(2).tolist() for s in trio], "best": w3.tolist(),
+                 "all": f"RMSPE {rmspe(gap[pre]):.2f}, gap {gap[post].mean():.1f}"})
+print("best mixture:", ", ".join(f"{s} {w:.2f}" for s, w in zip(trio, w3)))
+print(f"pre-period RMSPE {rmspe(gap3[pre]):.2f}, average gap after 1989 {gap3[post].mean():.1f}")
+```
+
+::: {.interactive}
+**Try it: build a synthetic California from three states.** The sliders set
+the weights on Utah and Montana, and Nevada takes what is left, so the
+three always sum to one. The orange line is the mixture and the blue line
+is California. The widget opens at the best mixture of these three states,
+0.33, 0.42 and 0.25, which misses the pre-period by 2.01 packs a year and
+implies an average gap of −20.0.
+
+Put all the weight on Utah: the mixture runs far below California for
+the whole pre-period, and the "effect" after 1989 turns positive. Put
+it all on Nevada, with both sliders at zero, and the mixture is far above.
+Only a narrow set of weights tracks the blue line before 1989. Away from
+it the gap after 1989 can be made almost anything. The pre-period fit is
+what disciplines the estimate.
+
+```{ojs}
+//| echo: false
+viewof sw_a = Inputs.range([0, 1], {value: sw_d.best[0], step: 0.01, label: `Weight on ${sw_d.names[0]}`})
+viewof sw_b = Inputs.range([0, 1], {value: sw_d.best[1], step: 0.01, label: `Weight on ${sw_d.names[1]}`})
+```
+
+```{ojs}
+//| echo: false
+sw_w = {
+  const b = Math.min(sw_b, 1 - sw_a);
+  return [sw_a, b, Math.max(0, 1 - sw_a - b)];
+}
+sw_rows = sw_d.year.map((year, i) => {
+  const synth = sw_w[0] * sw_d.donor[0][i] + sw_w[1] * sw_d.donor[1][i] + sw_w[2] * sw_d.donor[2][i];
+  return {year, ca: sw_d.ca[i], synth, gap: sw_d.ca[i] - synth};
+})
+sw_fit = Math.sqrt(d3.mean(sw_rows.filter(d => d.year < 1989), d => d.gap ** 2))
+sw_gap = d3.mean(sw_rows.filter(d => d.year >= 1989), d => d.gap)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 320,
+  marginLeft: 50,
+  marginRight: 110,
+  x: {domain: [1970, 2000], tickFormat: "d", label: null},
+  y: {domain: [30, 200], label: "packs per person"},
+  marks: [
+    Plot.ruleX([1988.5], {stroke: MUTED, strokeDasharray: "3,3"}),
+    Plot.areaY(sw_rows.filter(d => d.year >= 1989), {x: "year", y1: "ca", y2: "synth", fill: BLUE, fillOpacity: 0.1}),
+    Plot.line(sw_rows, {x: "year", y: "synth", stroke: ORANGE, strokeWidth: 2.4, clip: true}),
+    Plot.line(sw_rows, {x: "year", y: "ca", stroke: BLUE, strokeWidth: 2.4}),
+    Plot.text([sw_rows[30]], {x: "year", y: "synth", text: () => "mixture", fill: ORANGE, textAnchor: "start", dx: 8, clip: false}),
+    Plot.text([sw_rows[30]], {x: "year", y: "ca", text: () => "California", fill: BLUE, textAnchor: "start", dx: 8})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>${sw_d.names[0]} / ${sw_d.names[1]} / ${sw_d.names[2]}</small><b>${sw_w[0].toFixed(2)} / ${sw_w[1].toFixed(2)} / ${sw_w[2].toFixed(2)}</b></div>
+<div><small>pre-period RMSPE, packs</small><b style="color:${ORANGE}">${sw_fit.toFixed(2)}</b></div>
+<div><small>average gap, 1989 to 2000</small><b style="color:${BLUE}">${sw_gap.toFixed(1)}</b></div>
+<div><small>all 38 donors, best weights</small><b>${sw_d.all}</b></div>
+</div>`
+```
+:::
+
+### What the constraints prevent
+
+Drop the two constraints and the problem becomes a regression of
+California on the 38 donors over 19 years. It has more coefficients than
+observations, so the fit is perfect and there are infinitely many ways to
+achieve it. Any 19 donors will do: 19 equations, 19 unknowns. We draw 200
+sets of 19 donors at random and solve each; @fig-sc-ols shows the result.
+
+```{python}
+#| label: unconstrained
+rng = np.random.default_rng(25)
+free = []
+for _ in range(200):
+    pick = rng.choice(donors, size=19, replace=False)
+    b = np.linalg.solve(Y.loc[pre, pick].to_numpy(), y1_pre)
+    g = Y["California"] - Y[pick] @ b
+    free.append({"largest pre-period miss": np.abs(g[pre]).max(), "average gap after 1989": g[post].mean(),
+                 "smallest weight": b.min(), "largest weight": b.max(), "sum of weights": b.sum(), "path": g})
+free = pd.DataFrame(free)
+print(free.drop(columns="path").describe().loc[["min", "25%", "50%", "75%", "max"]].round(2).to_string())
+```
+
+```{python}
+#| label: fig-sc-ols
+#| fig-cap: "The gap between California and 200 unconstrained regressions on 19 randomly chosen donors each (grey), and the gap from the synthetic control (blue). Every grey line fits 1970 to 1988 exactly, which is why they all lie on zero there. After 1989 they agree about nothing. The vertical axis is cut at plus and minus 150 packs, and some lines leave it."
+#| fig-alt: "Line chart of gaps from 1970 to 2000. Before 1989 two hundred grey lines sit exactly on zero and a blue line stays within six packs of zero. After 1989 the grey lines fan out in both directions past plus and minus 150, while the blue line declines smoothly to about minus 27."
+#| fig-height: 3.4
+fig, ax = plt.subplots(figsize=(7.2, 3.4))
+for g in free.path:
+    ax.plot(years, g, color="#b9bcc2", lw=0.5, alpha=0.7)
+ax.plot(years, gap, color=BLUE, lw=2.4)
+ax.axhline(0, color=INK, lw=0.8)
+ax.axvline(1988.5, color=INK, lw=0.9, ls=":")
+ax.text(1971, 60, "200 regressions, each with a perfect\nfit to the 19 pre-period years", color=MUTED, fontsize=8.5)
+ax.text(2000.3, gap.iloc[-1], "synthetic\ncontrol", color=BLUE, fontsize=8.5, va="center")
+ax.set_xlim(1970, 2004.5)
+ax.set_ylim(-150, 150)
+ax.set_xticks(range(1970, 2001, 5))
+ax.set_ylabel("California minus prediction, packs")
+fig.tight_layout()
+plt.show()
+```
+
+Each of the 200 regressions reproduces California to the last decimal for
+19 years. Their weights run from −222 to +213, and their
+answers for the effect of the law run from −823 packs to +303, with a
+median of −16. A pre-period fit of zero has told us nothing, because with
+19 free coefficients a perfect fit to 19 numbers was guaranteed whatever
+the donors were. Large positive and negative weights that nearly cancel
+before 1989 stop cancelling as soon as the states move apart.
+
+The constrained fit used the same data and has
+an RMSPE of 1.66, not zero.
+That imperfection is informative: six states, weighted like an average,
+came within two packs of California for 19 years without being free to do
+so by arithmetic. Between these extremes there are methods that allow some
+extrapolation and penalize it, and `sp.augsynth` below is one.
+
+### A world where the effect is known
+
+Whether the method recovers the truth cannot be checked on California.
+It can be checked on a factor model of our own. Thirty-nine units are
+followed for 50 years before a treatment and 12 after. Each has a level
+and a loading $\mu_j$ on a trend: sales fall by half a pack a year
+everywhere, plus another $1.5\mu_j$ packs. Donors' loadings are spread
+evenly between 0 and 1. The treated unit's is 0.85, so its sales are
+falling faster than most, which is the situation of @fig-sc-raw. Noise
+has a standard deviation of 3 packs, and the treatment lowers sales by
+exactly 10.
+
+For thousands of fits we need something quicker than `simplex_ls`. Least
+squares with non-negative coefficients is a standard routine, and the
+sum-to-one constraint can be added to it as one more observation with a
+very large weight.
+
+```{python}
+#| label: fast-solver
+def sc_weights(y1, Y0, big=1e4):
+    """The simplex_ls problem by non-negative least squares; the last row forces the sum to one."""
+    s = np.abs(Y0).max()
+    w, _ = nnls(np.vstack([Y0 / s, np.full(Y0.shape[1], big)]), np.r_[y1 / s, big], maxiter=20000)
+    return w / w.sum()
+
+print("largest difference from the SLSQP weights:", f"{np.abs(sc_weights(y1_pre, Y0_pre) - w_hand).max():.1e}")
+```
+
+```{python}
+#| label: simulation
+T0_MAX, T1, TAU, NOISE = 50, 12, -10.0, 3.0
+s_axis = np.arange(-T0_MAX, T1)                    # year relative to the treatment
+after = s_axis >= 0
+
+def factor_panel(rng, J=38, treated=(110.0, 0.85)):
+    """Untreated outcomes of J + 1 units. Row 0 is the unit that will be treated."""
+    level, mu = rng.uniform(90, 130, J + 1), rng.uniform(0, 1, J + 1)
+    if treated is not None:
+        level[0], mu[0] = treated
+    y0 = level[:, None] - 0.5 * s_axis - 1.5 * mu[:, None] * s_axis + rng.normal(0, NOISE, (J + 1, len(s_axis)))
+    return y0, mu
+
+def sc_gap(y, T0, unit=0):
+    """Synthetic control for one unit, fitted on its last T0 pre-treatment years."""
+    fit_years = (s_axis >= -T0) & ~after
+    others = np.delete(np.arange(len(y)), unit)
+    w = sc_weights(y[unit, fit_years], y[others][:, fit_years].T)
+    return w, y[unit] - w @ y[others], fit_years
+
+grid = [2, 3, 5, 8, 12, 19, 30, 50]
+rng = np.random.default_rng(2025)
+runs = []
+for rep in range(500):
+    y0, mu = factor_panel(rng)
+    y = y0.copy()
+    y[0, after] += TAU
+    for T0 in grid:
+        w, g, fit_years = sc_gap(y, T0)
+        did = (y[0, after].mean() - y[0, fit_years].mean()) - (y[1:, after].mean() - y[1:, fit_years].mean())
+        runs.append({"pre-period years": T0, "synthetic control": g[after].mean(), "diff-in-diff": did,
+                     "pre-period RMSPE": rmspe(g[fit_years]), "loading of the mixture": w @ mu[1:]})
+runs = pd.DataFrame(runs)
+sim = runs.groupby("pre-period years").mean()
+sim["SD of synthetic control"] = runs.groupby("pre-period years")["synthetic control"].std()
+print(f"true effect {TAU}; treated unit's loading 0.85")
+sim.loc[[30]].round(2)
+```
+
+With 30 pre-treatment years the synthetic control averages −11.2 over 500
+simulated panels against a truth of −10, and its mixture of donors has an
+average loading of 0.81, close to the treated unit's 0.85. Nobody told it
+the loadings. It found donors with the right trend because 30 years of
+outcomes left no other way to fit. Difference-in-differences on the same
+panels averages −21: it compares the treated unit with the average donor,
+whose loading is 0.5, and counts the faster decline as part of the effect.
+
+The remaining bias of the synthetic control, a little over one pack, is
+worth a second look. The pre-period RMSPE is 2.6, a little under the
+noise of 3, so part of the fit is to noise even here. The section on
+agents below turns the number of pre-treatment years down and watches that
+bias grow.
 
 ## In StatsPAI and in Stata: sp.synth and sp.sdid; synth and sdid
 
+### The synthetic control
+
+Called without predictors, `sp.synth` solves the problem we solved by
+hand. With predictors it solves the one in the 2010 paper, which is also
+what Stata's community command `synth` does.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-synth
+kw = dict(outcome="cigsale", unit="state", time="year", treated_unit="California", treatment_time=1989)
+sc = sp.synth(prop, **kw)
+w_sp = sc.model_info["weights"].set_index("unit").weight.reindex(donors).fillna(0)
+print(f"outcomes only:   estimate {sc.estimate:.3f}, pre-period RMSPE {sc.model_info['pre_treatment_rmse']:.4f}, "
+      f"largest difference from the hand weights {np.abs(w_sp - w_hand).max():.1e}")
+
+adh = [("beer", slice(1984, 1988), "mean"), ("lnincome", slice(1980, 1988), "mean"),
+       ("retprice", slice(1980, 1988), "mean"), ("age15to24", slice(1980, 1988), "mean"),
+       ("cigsale", 1988, "mean"), ("cigsale", 1980, "mean"), ("cigsale", 1975, "mean")]
+sc_x = sp.synth(prop, **kw, special_predictors=adh, v_method="regression")
+print(f"seven predictors: estimate {sc_x.estimate:.3f}, pre-period RMSPE {sc_x.model_info['pre_treatment_rmse']:.5f}")
+print(sc_x.model_info["weights"].round(3).to_string(index=False))
+```
+
+## Stata
+
+`synth` is a community command (Abadie, Diamond and Hainmueller). The file
+`prop99.dta` is the panel above, saved with `to_stata()`. `encode` numbers
+the states alphabetically, which makes California unit 3.
+
+```stata
+use prop99, clear
+encode state, generate(sid)
+tsset sid year
+quietly synth cigsale beer(1984(1)1988) lnincome retprice age15to24 ///
+    cigsale(1988) cigsale(1980) cigsale(1975), ///
+    trunit(3) trperiod(1989) xperiod(1980(1)1988) keep(synthout, replace)
+display "pre-period RMSPE " %7.5f el(e(RMSPE), 1, 1)
+use synthout, clear
+list _Co_Number _W_Weight if _W_Weight > 0 & !missing(_W_Weight), noobs
+generate gap = _Y_treated - _Y_synthetic
+summarize gap if _time >= 1989
+```
+
+```text
+pre-period RMSPE 2.03785
+
+  +------------------------+
+  |  _Co_Number   _W_Wei~t |
+  |------------------------|
+  |    Colorado       .356 |
+  | Connecticut       .083 |
+  |      Nevada       .217 |
+  |        Utah       .344 |
+  +------------------------+
+
+    Variable |        Obs        Mean    Std. dev.       Min        Max
+-------------+---------------------------------------------------------
+         gap |         12   -17.96439    5.800408   -24.8777  -7.094898
+```
+
+:::
+
+The first line of the StatsPAI tab reproduces the hand calculation, with
+weights equal to seven decimal places. The second specification is
+different in kind. It does not match the 19
+pre-period outcomes. It matches seven **predictors**: the averages of beer
+consumption, income, price and the share of young people over the 1980s,
+and cigarette sales in three chosen years. The predictors are in different
+units, so they need weights of their own, a diagonal matrix $V$ that says
+how much a miss on each one costs. Stata's `synth` by default takes $V$
+from a regression of the pre-period outcomes on the predictors, and
+`v_method="regression"` does the same. With that choice the two programs
+agree: an RMSPE of 2.03785 in both, the same four states with the same
+weights to the three decimals Stata stores, and average gaps of −17.969
+and −17.964, which differ only because Stata keeps the rounded weights.
+
+The two specifications give −19.5 and −18.0, and they do not name the same
+states: Montana has 23 per cent in one and nothing in the other, and
+Colorado goes from 1 per cent to 36. Both are legitimate synthetic
+controls. Three things differ between published analyses, and each should
+be stated.
+
+- **What is matched.** All pre-period outcomes, or a short list of
+  predictors. When every pre-period outcome is included, covariates get
+  no weight (Kaul and others 2022), so the choice is between the two.
+- **How $V$ is chosen.** By regression, or by a nested search for the $V$
+  whose weights fit the pre-period outcomes best. That is `synth`'s
+  `nested` option and `v_method="nested"` in `sp.synth`. It is much
+  slower, and its optimizer can stop at different weights in different
+  programs.
+- **Which years the predictors use.** Sales in 1975, 1980 and 1988 were
+  the authors' choice. Other years give other weights.
+
+### Leave one donor out, and move the date back
+
+Two checks ask how much the estimate depends on choices that could have
+gone otherwise. `sp.synth_loo` drops each donor in turn and refits.
+`sp.synth_time_placebo` pretends the law came earlier, fits on the years
+before the pretended date, and reports the average gap between that date
+and 1988, when nothing had yet happened. Both functions also return a
+standard error and a p-value that their documentation calls descriptive
+and not a valid test, and we leave those columns out.
+
+```{python}
+#| label: loo-backdate
+loo = sp.synth_loo(prop, **kw).set_index("dropped_unit")
+moved = loo[np.abs(loo.att - sc.estimate) > 0.01].sort_values("att")
+print(moved[["att", "pre_rmse"]].round(2).T.to_string())
+
+backdated = sp.synth_time_placebo(prop, **kw).set_index("placebo_time")
+print()
+print(backdated[["att"]].T.round(1).rename(index={"att": "gap before 1989"}).to_string())
+```
+
+Dropping a state changes the answer only if the state had weight, so six
+rows move. The estimate stays between −20.5 and −18.0. No single donor
+carries the result.
+
+The second table is less comfortable. If the method is working, a
+synthetic control fitted on the years before a pretended date should keep
+tracking California until 1989. It does not: every entry is negative, by 3
+to 7 packs for dates from 1977 on, and by 11 to 13 for earlier ones. @fig-sc-backdate
+shows the fit with the date moved back to 1980.
+
+```{python}
+#| label: fig-sc-backdate
+#| fig-cap: "A synthetic California fitted on 1970 to 1979 only. For five years it tracks California with no help from the data. From 1985 California falls below it, and by 1988, the last year before the law, the gap is 9 packs."
+#| fig-alt: "Line chart from 1970 to 2000 with a shaded band from 1980 to 1988 labelled not used for fitting. The blue California line and the orange synthetic line coincide through 1984, then the blue line drops below the orange one by about 4 packs in 1985 and 9 packs in 1988. After 1989 the gap widens to about 28 packs."
+#| fig-height: 3.4
+early = years < 1980
+w_80 = pd.Series(sc_weights(Y.loc[early, "California"].to_numpy(), Y.loc[early, donors].to_numpy()), index=donors)
+gap_80 = Y["California"] - Y[donors] @ w_80
+held = (years >= 1980) & pre
+
+fig, ax = plt.subplots(figsize=(7.2, 3.4))
+ax.axvspan(1979.5, 1988.5, color="#eef0f3", zorder=0)
+ax.plot(years, Y[donors] @ w_80, color=ORANGE, lw=2.2)
+ax.plot(years, Y["California"], color=BLUE, lw=2.2)
+ax.axvline(1988.5, color=INK, lw=0.9, ls=":")
+ax.text(1984, 137, "not used for fitting,\nno law yet", ha="center", fontsize=8.5, color=MUTED)
+ax.text(2000.3, (Y[donors] @ w_80).iloc[-1], "synthetic, fitted\non 1970-1979", color=ORANGE, fontsize=8.5, va="center")
+ax.text(2000.3, Y["California"].iloc[-1], "California", color=BLUE, fontsize=8.5, va="center")
+ax.set_xlim(1970, 2006)
+ax.set_ylim(30, 145)
+ax.set_xticks(range(1970, 2001, 5))
+ax.set_ylabel("packs per person")
+fig.tight_layout()
+plt.show()
+print("gaps 1980 to 1988:", gap_80[held].round(1).to_numpy())
+print(f"average {gap_80[held].mean():.1f}; average gap 1989 to 2000 with these weights {gap_80[post].mean():.1f}")
+```
+
+From 1980 to 1984 the backdated synthetic control is within 1.6 packs of
+California, which is what a working method looks like. From 1985 the gap
+opens, and it reaches −9.4 in 1988. Either something lowered Californian
+sales in the late 1980s that did not touch Utah, Nevada and Connecticut,
+or part of what the main analysis attributes to the law was a divergence
+already under way. The main fit cannot show this, because it uses 1985 to
+1988 to choose its weights and so fits them by construction. A gap of 9
+packs before the law does not cancel one of 27 in 2000, but it is a third
+of it, and an honest report includes it.
+
+### Synthetic difference-in-differences
+
+**Synthetic difference-in-differences**, SDID (Arkhangelsky and others
+2021), combines the two ideas. One formula covers it, the synthetic
+control and plain difference-in-differences:
+
+$$
+\hat\tau = \Big( \bar Y_{1,\text{post}} - \sum_{t \le T_0} \lambda_t Y_{1t} \Big)
+ - \sum_{j} \omega_j \Big( \bar Y_{j,\text{post}} - \sum_{t \le T_0} \lambda_t Y_{jt} \Big) .
+$$
+
+In words: take each state's average after the law minus a weighted
+average of its years before, and compare California's change with a
+weighted average of the donors' changes. The unit weights $\omega_j$ and
+the time weights $\lambda_t$ are what distinguish the three estimators.
+
+| | Unit weights $\omega_j$ | Time weights $\lambda_t$ | Levels |
+|---|---|---|---|
+| Difference-in-differences | $1/J$ for every donor | $1/T_0$ for every year | Differenced out |
+| Synthetic control | Chosen to match the treated unit's level | None: $\lambda_t = 0$, no before-comparison | Must be matched by the weights |
+| SDID | Chosen to match the treated unit's *trend* | Chosen so that the donors' weighted pre-period matches their post-period | Differenced out |
+
+```{python}
+#| label: sdid-by-hand
+def double_difference(omega, lam):
+    """The formula above for unit weights omega (donors) and time weights lam (pre-period years)."""
+    change = Y[post].mean() - Y[pre].mul(lam, axis=0).sum()
+    return change["California"] - change[donors] @ omega
+
+sdid = sp.sdid(prop, **kw, method="sdid", seed=1)
+omega = sdid.model_info["unit_weights"].set_index("unit").weight.reindex(donors).fillna(0)
+lam = sdid.model_info["time_weights"]
+uniform_units = pd.Series(1 / len(donors), index=donors)
+uniform_years = pd.Series(1 / pre.sum(), index=years[pre])
+
+print(f"time weights: {lam[lam > 0.001].round(3).to_dict()}")
+print(f"donors with a unit weight above 0.001: {(omega > 0.001).sum()}; largest: "
+      f"{omega.sort_values(ascending=False).head(4).round(3).to_dict()}")
+pd.DataFrame({"uniform years": [double_difference(uniform_units, uniform_years), double_difference(omega, uniform_years)],
+              "SDID time weights": [double_difference(uniform_units, lam), double_difference(omega, lam)]},
+             index=["uniform units", "SDID unit weights"]).round(2)
+```
+
+The corners of the table are difference-in-differences, −27.35, and SDID,
+−15.60. Each kind of weight does part of the work. Reweighting the donors
+alone moves the estimate from −27.3 to −16.1. Reweighting the years alone
+moves it to −19.8.
+
+The time weights fall on 1986, 1987 and 1988 and nowhere else. The
+optimizer found that the donors' sales after 1989 are best predicted by
+their sales in the last three years before it, so those are the years the
+"before" is measured in. Plain difference-in-differences averages over all
+19, including 1970, when California was above the donor average. The unit
+weights are spread over many more states than the synthetic control's
+six, because SDID adds a ridge penalty that discourages concentration, and
+because its weights have an easier job. They do not have to reproduce
+California's level, only its movements, as @fig-sc-sdid shows.
+
+```{python}
+#| label: fig-sc-sdid
+#| fig-cap: "What the SDID unit weights do. The weighted donors (orange) sell about 25 packs more than California throughout the pre-period, by nearly the same amount each year. Moved down by that constant (dashed), they lie on California until 1988. The shaded years are those with a positive time weight, the years the constant is measured in."
+#| fig-alt: "Line chart from 1970 to 2000. A solid orange line runs roughly 25 packs above the blue California line from 1971 to 1988, parallel to it. A dashed orange line, the same series shifted down, overlaps the blue line through 1988 and then stays above it, by about 5 packs in 1989 and 25 packs in 2000. A grey band covers 1986 to 1988."
+#| fig-height: 3.4
+weighted = Y[donors] @ omega
+shift = (weighted[pre] * lam).sum() - (Y.loc[pre, "California"] * lam).sum()
+
+fig, ax = plt.subplots(figsize=(7.2, 3.4))
+ax.axvspan(1985.5, 1988.5, color="#eef0f3", zorder=0)
+ax.plot(years, weighted, color=ORANGE, lw=2.2)
+ax.plot(years, weighted - shift, color=ORANGE, lw=1.6, ls="--")
+ax.plot(years, Y["California"], color=BLUE, lw=2.2)
+ax.axvline(1988.5, color=INK, lw=0.9, ls=":")
+ax.text(2000.3, weighted.iloc[-1], "donors with\nSDID weights", color=ORANGE, fontsize=8.5, va="center")
+ax.text(2000.3, (weighted - shift).iloc[-1], f"the same,\nminus {shift:.1f}", color=ORANGE, fontsize=8.5, va="center")
+ax.text(2000.3, Y["California"].iloc[-1], "California", color=BLUE, fontsize=8.5, va="center")
+ax.set_xlim(1970, 2006)
+ax.set_ylim(30, 160)
+ax.set_xticks(range(1970, 2001, 5))
+ax.set_ylabel("packs per person")
+fig.tight_layout()
+plt.show()
+print(f"constant: {shift:.1f} packs; spread of the pre-period gap around it, 1971 to 1988: "
+      f"{(weighted - Y['California'])[pre][1:].std():.1f}")
+```
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-sdid
+rows = {}
+for method in ["did", "sc", "sdid"]:
+    r = sp.sdid(prop, **kw, method=method, seed=1)
+    rows[method] = {"estimate": r.estimate, "placebo se": r.se, "lower": r.ci[0], "upper": r.ci[1]}
+print(pd.DataFrame(rows).T.round(3).to_string())
+```
+
+## Stata
+
+`sdid` is a community command (Pailañir and Clarke). Its fourth argument is
+a 0/1 treatment column, here 1 for California from 1989.
+
+```stata
+use prop99, clear
+foreach m in did sc sdid {
+    quietly sdid cigsale id year treated, vce(placebo) reps(200) seed(1) method(`m')
+    display "`m'" _col(8) %9.5f e(ATT) "   placebo se " %8.5f e(se)
+}
+```
+
+```text
+did    -27.34911   placebo se 19.11490
+sc     -19.61966   placebo se 10.14377
+sdid   -15.60383   placebo se  9.36147
+```
+
+:::
+
+The point estimates agree to the five decimals Stata prints, and they are
+the three numbers Arkhangelsky and others report for these data. The
+standard errors do not agree, and should not be expected to. With one
+treated unit the only available method is the placebo one: pretend a
+randomly chosen donor was treated, re-estimate, and take the spread over
+200 repetitions. The two programs draw different donors. Both say the
+same thing, which is that an effect of −15.6 with a standard error of 9
+to 11 is not distinguishable from zero by this
+yardstick. (This command's synthetic control, −19.62, is not quite the
+−19.51 of `sp.synth` because it adds a very small ridge penalty.)
+
+The three estimators give −27.3, −19.6 and −15.6 for the same question on
+the same rows. They differ in what they assume would have continued.
+Difference-in-differences assumes the gap to the average donor would have
+stayed at its 19-year mean. The synthetic control assumes a mixture that
+matched California's level would have kept matching it. SDID assumes a
+mixture that moved in parallel with California would have kept doing so,
+measured from 1986 to 1988. The backdating figure is a reason to take the
+third seriously here: California was pulling away from its
+level-matched mixture in exactly those years, and SDID's short baseline
+absorbs part of that.
+
+### Augmented synthetic control
+
+When the pre-period fit is imperfect, the miss can be used. The
+**augmented synthetic control** (Ben-Michael, Feller and Rothstein 2021)
+asks how much a pre-period miss of one pack usually turns into after the
+treatment date, by a ridge regression of donors' later outcomes on their
+earlier ones, and corrects the synthetic control by that amount. The
+prediction is the synthetic control's, plus what the regression predicts
+from the part of California's history the synthetic control failed to
+match. If the fit is perfect that part is zero and nothing changes.
+
+```{python}
+#| label: augsynth
+aug = sp.augsynth(prop, **kw)
+w_aug = pd.Series(aug.model_info["weights_dict"])
+print(f"estimate {aug.estimate:.2f}; pre-period RMSPE {aug.model_info['pre_treatment_rmse']:.2f} "
+      f"(synthetic control: {aug.model_info['scm_pre_treatment_rmse']:.2f}); ridge penalty {aug.model_info['ridge_lambda']:.0f}")
+print(f"weights: {(w_aug < -1e-6).sum()} negative, smallest {w_aug.min():.3f} ({w_aug.idxmin()}), "
+      f"sum {w_aug.sum():.3f}, sum of the negative ones {w_aug[w_aug < 0].sum():.3f}")
+```
+
+The correction is equivalent to changing the weights, and the new weights
+are allowed to be negative. Here 19 of them are, none below −0.043, and
+together they amount to −0.28. That is a controlled step outside the
+hull: the pre-period RMSPE falls from 1.66 to 0.73 and the estimate moves
+from −19.5 to −16.0. The ridge penalty, chosen by cross-validation, is
+what keeps this from becoming the unconstrained regression of @fig-sc-ols.
+
 ## Asking the agent, and where agents go wrong: overfitting the pre-period and choosing donors after the fact
+
+An agent asked for a synthetic control returns a figure in which two lines
+coincide before the treatment and part after it. Both halves can be
+manufactured: the first by overfitting, the second by the choice of donors.
+
+### A perfect fit to a short pre-period
+
+Return to the simulated world, where the effect is −10, and give the
+method fewer years to fit. @fig-sc-sim plots the average estimate and the
+average pre-period fit against the number of years used.
+
+```{python}
+#| label: fig-sc-sim
+#| fig-cap: "Five hundred simulated panels with a true effect of −10, fitted with the last 2 to 50 pre-treatment years. Left: the average estimate. Right: the average pre-period RMSPE. As the pre-period gets shorter the fit gets better and the estimate gets worse. A fit far below the noise in the data (dotted) is a sign that noise is what was fitted."
+#| fig-alt: "Two panels sharing a horizontal axis of pre-period years from 2 to 50 on a log scale. Left: a blue line of average estimates rises from about minus 13.7 at 2 to 5 years to minus 10.7 at 50 years, approaching a dotted line at the truth, minus 10. Right: an orange line of pre-period RMSPE rises from 0.09 at 2 years to 2.8 at 50 years, approaching a dotted line at the noise level of 3."
+#| fig-height: 3.2
+fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.2), sharex=True)
+axes[0].plot(sim.index, sim["synthetic control"], color=BLUE, lw=2.2, marker="o", ms=4)
+axes[0].axhline(TAU, color=INK, lw=0.9, ls=":")
+axes[0].text(2, TAU + 0.15, "truth", fontsize=8.5, color=INK)
+axes[0].set_ylabel("average estimate")
+axes[0].set_ylim(-14.5, -9.3)
+axes[1].plot(sim.index, sim["pre-period RMSPE"], color=ORANGE, lw=2.2, marker="o", ms=4)
+axes[1].axhline(NOISE, color=INK, lw=0.9, ls=":")
+axes[1].text(2, NOISE + 0.08, "noise in the data", fontsize=8.5, color=INK)
+axes[1].set_ylabel("average pre-period RMSPE")
+axes[1].set_ylim(0, 3.4)
+for ax in axes:
+    ax.set_xscale("log")
+    ax.set_xticks(grid)
+    ax.set_xticklabels(grid)
+    ax.minorticks_off()
+    ax.set_xlabel("pre-period years used")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: sim-table
+sim[["synthetic control", "pre-period RMSPE", "loading of the mixture"]].round(2).T
+```
+
+With two pre-period years the synthetic control fits them to within 0.09
+packs, in data whose noise is 3. The estimate is −13.7, more than a third
+too large, and the mixture's average loading is 0.49, the loading of a typical
+donor and nowhere near the treated unit's 0.85. With 38 donors and two
+numbers to match there are many mixtures that match, and the optimizer
+picked one for its agreement with two draws of noise. It has learnt
+nothing about the trend. The result is biased in the same direction as
+difference-in-differences, for the same reason, and looks much better. As years are added the
+RMSPE rises towards the noise level, the loading towards 0.85 and the
+estimate towards −10.
+
+```{python}
+#| label: ojs-overfit
+#| echo: false
+y0_demo, _ = factor_panel(np.random.default_rng(11))
+y_demo = y0_demo.copy()
+y_demo[0, after] += TAU
+of_cases = {}
+for T0 in grid:
+    w, g, fit_years = sc_gap(y_demo, T0)
+    of_cases[str(T0)] = {"synth": np.round(y_demo[0] - g, 2).tolist(), "rmspe": round(rmspe(g[fit_years]), 2),
+                         "est": round(float(g[after].mean()), 1),
+                         "avg": round(float(sim.loc[T0, "synthetic control"]), 1),
+                         "mu": round(float(sim.loc[T0, "loading of the mixture"]), 2)}
+ojs_define(of_d={"s": s_axis.tolist(), "y": np.round(y_demo[0], 2).tolist(),
+                 "y0": np.round(y0_demo[0], 2).tolist(), "cases": of_cases, "grid": grid})
+```
+
+::: {.interactive}
+**Try it: shorten the pre-period.** One simulated panel, the same in every
+state of the widget. Blue is the treated unit. The dashed line is what it
+would have done without the treatment, which only a simulation can show.
+Orange is the synthetic control fitted on the unshaded years before year
+0. The widget opens at 19 years, the length of California's pre-period.
+
+Choose 2 or 3. Inside the fitting window the orange line now passes
+through the blue points, and to the left of the window, in years it was
+not shown, it is nowhere near them. Those earlier years are a free test
+of the weights, and the test fails. After year 0 the orange line runs
+above the dashed one, so the estimate is too large. Then choose 50 and
+compare the orange and dashed lines again.
+
+```{ojs}
+//| echo: false
+viewof of_T0 = Inputs.radio(of_d.grid, {value: 19, label: "Pre-period years used"})
+```
+
+```{ojs}
+//| echo: false
+of_c = of_d.cases[String(of_T0)]
+of_rows = of_d.s.map((s, i) => ({s, y: of_d.y[i], y0: of_d.y0[i], synth: of_c.synth[i]}))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 330,
+  marginLeft: 50,
+  marginRight: 20,
+  x: {domain: [-50, 11], label: "years since the treatment"},
+  y: {domain: [60, 240], label: "outcome"},
+  marks: [
+    Plot.rectY([{x1: -50, x2: -of_T0 - 0.5}], {x1: "x1", x2: "x2", y1: 60, y2: 240, fill: MUTED, fillOpacity: 0.13}),
+    Plot.ruleX([-0.5], {stroke: MUTED, strokeDasharray: "3,3"}),
+    Plot.line(of_rows.filter(d => d.s >= -1), {x: "s", y: "y0", stroke: BLUE, strokeDasharray: "5,4", strokeWidth: 1.6}),
+    Plot.line(of_rows, {x: "s", y: "synth", stroke: ORANGE, strokeWidth: 2.2, clip: true}),
+    Plot.line(of_rows, {x: "s", y: "y", stroke: BLUE, strokeWidth: 2.2}),
+    Plot.text([{x: -49, y: 232}], {x: "x", y: "y", text: () => of_T0 < 50 ? "not used for fitting" : "", fill: MUTED, textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>pre-period RMSPE, this panel (noise: 3)</small><b style="color:${ORANGE}">${of_c.rmspe.toFixed(2)}</b></div>
+<div><small>estimate, this panel</small><b>${of_c.est.toFixed(1)}</b></div>
+<div><small>average estimate, 500 panels</small><b>${of_c.avg.toFixed(1)}</b></div>
+<div><small>truth</small><b>−10.0</b></div>
+<div><small>loading of the mixture (treated unit: 0.85)</small><b>${of_c.mu.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+The real data behave the same way. We fit synthetic California on its
+first few years only and see how the weights do on the rest of the
+pre-period, when there was still no law.
+
+```{python}
+#| label: short-window
+rows = {}
+for k in [3, 5, 10, 15]:
+    window = years < 1970 + k
+    w = pd.Series(sc_weights(Y.loc[window, "California"].to_numpy(), Y.loc[window, donors].to_numpy()), index=donors)
+    g = Y["California"] - Y[donors] @ w
+    rows[f"1970 to {1969 + k}"] = {"RMSPE in the fitted years": rmspe(g[window]),
+                                   "RMSPE in the rest of 1970-1988": rmspe(g[pre & ~window]),
+                                   "average gap, 1989 to 2000": g[post].mean()}
+pd.DataFrame(rows).T.round(2)
+```
+
+Fitted on five years, the synthetic control is exact to two decimal
+places and then misses the next fourteen years, before any law, by 11
+packs a year. Its "effect" of the law is −29 packs, and most of that is
+the same miss continuing. Nothing in the output of the five-year fit
+warns of this. Only the held-out years do.
+
+A fit can therefore be too good. Compare the pre-period RMSPE with the
+year-to-year noise in the series: a fit far below the noise was bought
+with too few periods or too many free choices. And hold back the last part
+of the pre-period, as @fig-sc-backdate did, and report the gap there.
+
+### Donors chosen after seeing the answer
+
+The donor pool is the analyst's choice. So is the list of predictors. An
+agent asked to "check robustness to the donor pool" will try several, and
+one asked to "clean up the donor pool" will drop states. Either way the
+estimate has been seen before the pool is fixed. To see how much room
+that leaves, we search on purpose: at each step drop the one donor whose
+removal moves the estimate furthest in a chosen direction. @fig-sc-donors
+shows the two paths.
+
+```{python}
+#| label: donor-search
+def synth_fit(pool):
+    w = pd.Series(sc_weights(y1_pre, Y.loc[pre, pool].to_numpy()), index=pool)
+    g = Y["California"] - Y[pool] @ w
+    return w, g[post].mean(), rmspe(g[pre])
+
+def search(direction, steps=10):
+    """Drop, one at a time, the donor whose removal moves the estimate furthest in one direction."""
+    pool, path = list(donors), []
+    for _ in range(steps):
+        w, _, _ = synth_fit(pool)
+        trials = {d: synth_fit([p for p in pool if p != d]) for d in w[w > 1e-6].index}
+        drop = max(trials, key=lambda d: direction * trials[d][1])
+        pool.remove(drop)
+        path.append({"dropped": drop, "estimate": trials[drop][1], "pre-period RMSPE": trials[drop][2]})
+    return pd.DataFrame(path, index=range(1, steps + 1))
+
+smaller, larger = search(+1), search(-1)
+rng = np.random.default_rng(6)
+at_random = np.array([synth_fit(list(rng.choice(donors, size=len(donors) - 6, replace=False)))[1]
+                      for _ in range(500)])
+print(pd.concat({"towards zero": smaller, "away from zero": larger}, axis=1).round(2).to_string())
+print(f"\nsix donors dropped at random, 500 times: 5th to 95th percentile of the estimate "
+      f"{np.percentile(at_random, 5):.1f} to {np.percentile(at_random, 95):.1f}")
+```
+
+```{python}
+#| label: fig-sc-donors
+#| fig-cap: "The estimate as donors are removed one at a time, each chosen to push it towards zero (orange) or away from zero (blue). The grey band is the range that removing six donors at random produces nine times in ten. Numbers along the lines are the pre-period RMSPE, which rises but stays small enough to pass as a good fit for several steps."
+#| fig-alt: "Line chart with number of donors dropped from 0 to 10 across and the estimated effect from minus 34 to minus 14 up. Both lines start at minus 19.5. The orange line rises slowly to about minus 17 after eight drops and then falls back. The blue line falls to about minus 21 after three drops, jumps to minus 26 at the fourth and reaches about minus 32 at the tenth. A narrow grey band lies around minus 20. Small numbers along the lines give RMSPE values from 1.8 to 4.2."
+#| fig-height: 3.4
+fig, ax = plt.subplots(figsize=(7.2, 3.4))
+ax.axhspan(np.percentile(at_random, 5), np.percentile(at_random, 95), color="#e3e5e9", zorder=0)
+for path, colour, va, dy in [(smaller, ORANGE, "bottom", 0.5), (larger, BLUE, "top", -0.6)]:
+    steps = np.r_[0, path.index]
+    ax.plot(steps, np.r_[gap[post].mean(), path.estimate], color=colour, lw=2.2, marker="o", ms=4)
+    for k in [2, 4, 6, 8]:
+        ax.text(k, path.estimate[k] + dy, f"{path['pre-period RMSPE'][k]:.1f}", color=colour, fontsize=8,
+                ha="center", va=va)
+ax.text(10.25, smaller.estimate[10], "chosen to shrink\nthe effect", color=ORANGE, fontsize=8.5, va="center")
+ax.text(10.25, larger.estimate[10], "chosen to\nenlarge it", color=BLUE, fontsize=8.5, va="center")
+ax.text(5, np.percentile(at_random, 5) + 0.35, "six dropped at random", color=MUTED, fontsize=8.5, ha="center")
+ax.set_xlim(-0.3, 12.6)
+ax.set_ylim(-35, -13.5)
+ax.set_xticks(range(0, 11))
+ax.set_xlabel("donors dropped")
+ax.set_ylabel("average gap, 1989 to 2000")
+fig.tight_layout()
+plt.show()
+```
+
+Start from −19.5 (`sp.synth_loo` above removed one donor at a time and
+reported every result). Dropping four well-chosen donors, Connecticut, Colorado,
+New Hampshire and Nevada, gives −26.1 with a pre-period RMSPE of 3.25,
+which in a figure still looks like a good fit. Six give −28.8. In the
+other direction the method resists: the best the search can do is −16.9
+after eight removals. Dropping six donors at random moves the estimate by
+one or two packs. A motivated or merely tidy-minded search moves it by nine,
+and each step can be given a reason ("Nevada's sales are inflated by
+tourists"). The reasons may even be good ones. What makes them
+unreliable is that they were found after the estimate was on the screen,
+which is the subject of @sec-forking-paths.
+
+### What to ask for
+
+The errors seen most often:
+
+- **Reading the fit as the evidence.** A close pre-period fit is necessary
+  and proves little by itself. With few pre-period years or many
+  predictors it is guaranteed.
+- **No held-out years.** Every pre-period year goes into the fit, so
+  nothing tests it.
+- **A donor pool edited after the first estimate**, or predictors and
+  their years chosen by trying several.
+- **Donors that were treated too**, or that the treatment spilled over
+  to. Agents rarely ask what happened in the donor states.
+- **A p-value below its floor.** With 16 donors no placebo p-value can be
+  under 1/17, yet reports of "p < 0.05" from normal approximations to the
+  placebo distribution are common.
+- **The wrong file.** `sp.california_prop99()` and the Basque and German
+  panels are simulated. An agent that copies the documentation's examples
+  will report a simulation as a replication.
+
+```text
+Estimate the effect of Proposition 99 on cigsale with a synthetic control.
+Use sp.load_dataset("california_prop99") and print its attrs first.
+
+Before fitting, write down and show me: the donor pool and why each
+excluded state is excluded; whether you match on all pre-period outcomes
+or on predictors, and which; the years held out of the fit. Do not change
+any of these after you have seen a post-period gap.
+
+Then report: the weights; the pre-period RMSPE next to the standard
+deviation of year-to-year changes in cigsale; the gap in the held-out
+years; the placebo-in-space ratios for all 39 states with the rank-based
+p-value and its smallest possible value; sp.synth_loo for every donor.
+Report sp.sdid as a second estimate. If you think a donor should be
+dropped, say so and show the estimate both ways.
+```
 
 ## Against the experimental benchmark: placebo-in-space as a randomization test
 
+### Thirty-nine possible experiments
+
+There is one California and no sampling distribution to speak of, so the
+standard errors of earlier chapters have nothing to stand on. The target
+trial offers something else. In that trial the law went to one of 39
+states by lot. Suppose it did nothing, to any state, in any year: Fisher's
+sharp null from @sec-randomized-experiments. Then every state's sales
+path is what it would have been wherever the law had landed, and we can
+compute what our procedure would have reported for each of the 39
+possible draws. If the result for California does not stand out among
+them, there is no evidence of an effect. In that chapter the outcomes
+were kept and the labels reassigned among twelve villagers, 495 ways.
+Here there are 39 ways, and the procedure applied to each is a full
+synthetic control. This is **placebo-in-space**.
+
+```{python}
+#| label: placebo
+placebo = {}
+for s in Y.columns:
+    pool = Y.columns.drop(s)                               # every other state, California included
+    w = sc_weights(Y.loc[pre, s].to_numpy(), Y.loc[pre, pool].to_numpy())
+    placebo[s] = Y[s] - Y[pool].to_numpy() @ w
+placebo = pd.DataFrame(placebo)
+
+ranks = pd.DataFrame({"pre RMSPE": placebo[pre].apply(rmspe), "post RMSPE": placebo[post].apply(rmspe),
+                      "average gap": placebo[post].mean()})
+ranks["ratio"] = ranks["post RMSPE"] / ranks["pre RMSPE"]
+ranks = ranks.sort_values("ratio", ascending=False)
+print(ranks.head(5).round(2).to_string())
+print("...")
+print(ranks.tail(3).round(2).to_string())
+```
+
+```{python}
+#| label: fig-sc-placebo
+#| fig-cap: "The gap between each state and its own synthetic control, for all 39 states. California is blue. After 1989 its gap is among the most negative, but several states that passed no law show gaps as large, most of them states whose synthetic control never fitted well before 1989 either."
+#| fig-alt: "Line chart of gaps from 1970 to 2000 with 38 thin grey lines and one blue line. Before 1989 most grey lines stay within 10 packs of zero, with a few far outside the plotted range of minus 60 to plus 60. The blue California line stays within 6 packs of zero until 1988 and then declines steadily to about minus 27 in 2000, near the lower edge of the grey lines."
+#| fig-height: 3.6
+fig, ax = plt.subplots(figsize=(7.2, 3.6))
+ax.plot(years, placebo.drop(columns="California"), color="#b9bcc2", lw=0.7)
+ax.plot(years, placebo["California"], color=BLUE, lw=2.4)
+ax.axhline(0, color=INK, lw=0.8)
+ax.axvline(1988.5, color=INK, lw=0.9, ls=":")
+ax.text(2000.3, placebo["California"].iloc[-1], "California", color=BLUE, fontsize=8.5, va="center")
+ax.text(1971, 47, "38 states that passed no such law", color=MUTED, fontsize=8.5)
+ax.set_xlim(1970, 2004.5)
+ax.set_ylim(-60, 60)
+ax.set_xticks(range(1970, 2001, 5))
+ax.set_ylabel("state minus its synthetic control, packs")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-sc-placebo shows why the raw gap is a poor test statistic. Some
+states have no good synthetic control: New Hampshire, where neighbours
+come to buy, sells far more than any mixture of the others, and its gap
+is large in every year. A big gap after 1989 means something only against
+a small gap before. Abadie, Diamond and Hainmueller's statistic is the
+ratio of the two:
+
+$$
+r_j = \frac{\text{RMSPE}_j^{\text{post}}}{\text{RMSPE}_j^{\text{pre}}} ,
+\qquad
+p = \frac{\#\{\, j : r_j \ge r_1 \,\}}{J + 1} .
+$$
+
+In words: for each state, how many times larger its typical miss became
+after 1989, and for the p-value, the share of all 39 states, California
+included, whose ratio is at least California's. @fig-sc-ratio lays the 39
+ratios out on a line.
+
+```{python}
+#| label: fig-sc-ratio
+#| fig-cap: "The ratio of post-period to pre-period RMSPE for each of the 39 states, when each is treated in turn as if it had passed the law. California's is the third largest. Missouri and Virginia rank higher because their fits before 1989 were unusually tight, not because their gaps afterwards were large."
+#| fig-alt: "A horizontal strip of 39 points on an axis from 0 to 26. Most grey points are bunched between 1 and 8. Labelled points: Missouri at 23.9, Virginia at 19.8, California in blue at 12.4, Nebraska at 10.1."
+#| fig-height: 2.2
+p_hand = (ranks.ratio >= ranks.ratio["California"]).mean()
+fig, ax = plt.subplots(figsize=(7.2, 2.2))
+others = ranks.drop(index="California")
+ax.scatter(others.ratio, np.zeros(len(others)), color="#9a9ea6", s=36, alpha=0.75, zorder=2)
+ax.scatter(ranks.ratio["California"], 0, color=BLUE, s=70, zorder=3)
+for name in ranks.index[:4]:
+    ax.text(ranks.ratio[name], 0.28, name, ha="center", fontsize=8.5, color=BLUE if name == "California" else MUTED)
+ax.set_ylim(-0.5, 0.7)
+ax.set_xlim(0, 26)
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("post-period RMSPE divided by pre-period RMSPE")
+fig.tight_layout()
+plt.show()
+print(f"California: ratio {ranks.ratio['California']:.2f}, rank {int((ranks.ratio >= ranks.ratio['California']).sum())} "
+      f"of {len(ranks)}, p = {p_hand:.4f}; smallest possible p = 1/{len(ranks)} = {1 / len(ranks):.4f}")
+```
+
+California's typical miss grew 12.4-fold. Two states that passed no law
+have larger ratios, so the p-value is 3/39, or 0.077. Look at which two.
+Missouri's post-period RMSPE is 10.5 packs, half California's 20.6. It
+ranks first because its pre-period RMSPE is 0.44: a small denominator.
+The ratio statistic rewards a tight fit before, and we have just seen
+that a tight fit can be an accident of the weights.
+
+The smallest value this p-value can take is $1/(J+1)$, here $1/39 =
+0.026$, reached when the treated unit has the largest ratio of all. No
+effect, however enormous, can do better, because a randomization test
+cannot return a p-value smaller than the probability of the assignment
+that actually happened. With the 16 donors of the Basque and German
+studies the floor is $1/17 = 0.059$, and no result can be "significant at
+5 per cent". That is a fact about the design, the price of having one
+treated unit and few comparisons.
+
+### In StatsPAI and in Stata
+
+`sp.synth` runs this loop by default and keeps the table.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-placebo
+table = sc.model_info["placebo_table"]
+print(f"outcomes only:    p = {sc.pvalue:.4f}; largest difference from the hand ratios "
+      f"{np.abs(np.sqrt(table.ratio) - ranks.ratio.reindex(table.index)).max():.1e}")
+
+table_x = sc_x.model_info["placebo_table"].assign(ratio=lambda d: np.sqrt(d.ratio),
+                                                  pre_rmspe=lambda d: np.sqrt(d.pre_mspe),
+                                                  post_rmspe=lambda d: np.sqrt(d.post_mspe))
+print(f"seven predictors: p = {sc_x.pvalue:.4f}")
+print(table_x.sort_values("ratio", ascending=False)[["pre_rmspe", "post_rmspe", "ratio"]].head(5).round(3).to_string())
+print(f"\nprinted by summary(): se {sc.se:.2f}, interval {sc.ci[0]:.1f} to {sc.ci[1]:.1f} ({sc.model_info['ci_method']})")
+```
+
+## Stata
+
+`synth_runner` (Galiani and Quistorff) wraps `synth` in the placebo loop.
+`gen_vars` adds each state's RMSPEs to the data.
+
+```stata
+use prop99, clear
+encode state, generate(sid)
+tsset sid year
+quietly synth_runner cigsale beer(1984(1)1988) lnincome retprice age15to24 ///
+    cigsale(1988) cigsale(1980) cigsale(1975), ///
+    trunit(3) trperiod(1989) xperiod(1980(1)1988) gen_vars
+display "placebos: " e(n_pl)
+display "share with a post/pre RMSPE ratio at least California's: " %6.4f e(pval_joint_post_std)
+display "share with a post-period RMSPE at least California's:    " %6.4f e(pval_joint_post)
+keep if year == 1989
+generate ratio = post_rmspe / pre_rmspe
+gsort -ratio
+list state pre_rmspe post_rmspe ratio in 1/5, noobs
+```
+
+```text
+placebos: 38
+share with a post/pre RMSPE ratio at least California's: 0.0000
+share with a post-period RMSPE at least California's:    0.1053
+
+  +------------------------------------------------+
+  |         state   pre_rm~e   post_r~e      ratio |
+  |------------------------------------------------|
+  |    California    2.03785    19.6393   9.637264 |
+  |       Georgia   1.388123   11.54706   8.318475 |
+  |       Indiana   6.370059   37.31128   5.857289 |
+  | West Virginia   3.211402   17.75547   5.528884 |
+  |     Tennessee   2.657546   13.27261   4.994312 |
+  +------------------------------------------------+
+```
+
+:::
+
+With every pre-period outcome matched, `sp.synth` returns the ratios we
+computed by hand and the same p-value, 3/39. With the seven predictors
+California has the largest ratio of the 39 and the p-value is 1/39, its
+floor. The data are the same. What changed is the specification, and
+0.077 against 0.026 is the size of that choice. It has to be made before
+the placebo table is seen.
+
+Stata lists the same five states in the same order with the same
+pre-period RMSPEs. Its post-period RMSPEs are about 4 per cent larger than
+StatsPAI's, 19.64 against 18.81 for California, because the helper that
+`synth_runner` calls divides the sum of squared gaps by the number of
+post-period years minus one, 11, where we divide by 12. Every ratio is
+multiplied by the same factor, so no rank changes.
+
+The p-values differ in convention. `synth_runner` reports the share of the
+38 placebos with a ratio at least California's, which is 0/38. The
+randomization test counts California among the 39 possible draws, which
+gives 1/39. A p-value of zero is not something a test with 39 possible
+assignments can produce, so add one to the numerator and to the
+denominator of anything `synth_runner` prints. Its second line uses the
+raw post-period RMSPE as the statistic and gives 4/38, a reminder of how
+much the ranking depends on dividing by the pre-period fit.
+
+The last line of the StatsPAI tab is what `summary()` prints next to the
+estimate. The standard error, 10.8, is the standard deviation of the 38
+placebo gaps. The interval, −58.6 to 19.6, is the set of constant effects
+that the rank test would not reject at 5 per cent. Neither is a sampling
+standard error or a confidence interval in the sense of earlier chapters,
+and the interval contains zero for the same reason that 3/39 is above
+0.05.
+
+```{python}
+#| label: ojs-placebo
+#| echo: false
+order = ["California"] + sorted(donors)
+ojs_define(pl_d={"year": years.tolist(), "state": order,
+                 "gap": [placebo[s].round(1).tolist() for s in order],
+                 "pre": [round(float(ranks.loc[s, "pre RMSPE"]), 2) for s in order],
+                 "post": [round(float(ranks.loc[s, "post RMSPE"]), 2) for s in order],
+                 "ratio": [round(float(ranks.loc[s, "ratio"]), 2) for s in order]})
+```
+
+::: {.interactive}
+**Try it: give the law to each state in turn.** Step 1 is California.
+Each further step pretends the next state, in alphabetical order, passed
+the law in 1989, builds its synthetic control from the other 38 and adds
+its gap to the upper plot in orange. Earlier states stay in grey. The
+lower plot collects the ratios, with California's marked by the blue
+line. The widget opens after twelve states.
+
+Run it to the end. Watch for New Hampshire and Utah, whose gaps leave the
+plot long before 1989 and whose ratios are near zero: a state that could
+never be matched cannot look affected. Watch for Missouri, whose line
+hugs zero before 1989 and whose ratio lands far to the right. The
+p-value in the readout is the share of states so far at or beyond the
+blue line, and at step 39 it is the 3/39 computed above.
+
+```{ojs}
+//| echo: false
+viewof pl_k = scrubber(d3.range(1, 40), {label: "States", delay: 450, initial: 11, format: d => `${d} of 39`})
+```
+
+```{ojs}
+//| echo: false
+pl_lines = d3.range(pl_k).flatMap(i => pl_d.year.map((year, t) => ({i, year, gap: pl_d.gap[i][t]})))
+pl_dots = d3.range(pl_k).map(i => ({i, state: pl_d.state[i], ratio: pl_d.ratio[i]}))
+pl_cur = pl_k - 1
+pl_count = pl_dots.filter(d => d.ratio >= pl_d.ratio[0]).length
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  marginRight: 20,
+  x: {domain: [1970, 2000], tickFormat: "d", label: null},
+  y: {domain: [-60, 60], label: "state minus its synthetic control, packs"},
+  marks: [
+    Plot.ruleY([0]),
+    Plot.ruleX([1988.5], {stroke: MUTED, strokeDasharray: "3,3"}),
+    Plot.line(pl_lines.filter(d => d.i > 0 && d.i < pl_cur), {x: "year", y: "gap", z: "i", stroke: MUTED, strokeOpacity: 0.45, strokeWidth: 1, clip: true}),
+    Plot.line(pl_lines.filter(d => d.i === 0), {x: "year", y: "gap", stroke: BLUE, strokeWidth: 2.6}),
+    pl_cur > 0 ? Plot.line(pl_lines.filter(d => d.i === pl_cur), {x: "year", y: "gap", stroke: ORANGE, strokeWidth: 2.6, clip: true}) : null
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 90,
+  marginLeft: 50,
+  marginRight: 20,
+  x: {domain: [0, 26], label: "post-period RMSPE divided by pre-period RMSPE"},
+  y: {axis: null, domain: [-1, 1]},
+  marks: [
+    Plot.ruleX([pl_d.ratio[0]], {stroke: BLUE, strokeWidth: 2}),
+    Plot.dot(pl_dots.filter(d => d.i > 0 && d.i < pl_cur), {x: "ratio", y: 0, r: 4, fill: MUTED, fillOpacity: 0.6}),
+    pl_cur > 0 ? Plot.dot([pl_dots[pl_cur]], {x: "ratio", y: 0, r: 6, fill: ORANGE, stroke: "white"}) : null
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>state treated as if it had the law</small><b style="color:${pl_cur > 0 ? ORANGE : BLUE}">${pl_d.state[pl_cur]}</b></div>
+<div><small>RMSPE before / after 1989</small><b>${pl_d.pre[pl_cur].toFixed(2)} / ${pl_d.post[pl_cur].toFixed(2)}</b></div>
+<div><small>ratio (California: ${pl_d.ratio[0].toFixed(2)})</small><b>${pl_d.ratio[pl_cur].toFixed(2)}</b></div>
+<div><small>states so far at or above California</small><b>${pl_count} of ${pl_k}</b></div>
+<div><small>p so far</small><b>${(pl_count / pl_k).toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+### What the benchmark does not license
+
+In the target trial the placebo p-value is exact: the law was dealt at
+random, and under the sharp null each state is as likely as any other to
+have the largest ratio. California was not dealt the law. The simulated
+world lets us see what that costs. We set the effect to zero and run the
+whole placebo test on 1,000 panels in each of three situations: the
+treated unit is an ordinary draw; it has the loading 0.85, inside the
+range of the donors; it has the loading 1.1, a faster decline than any
+donor's.
+
+```{python}
+#| label: size
+def placebo_p(y, T0=19):
+    """Rank-based p-value of unit 0 among all units, each fitted on the last T0 pre-treatment years."""
+    ratio = []
+    for u in range(len(y)):
+        _, g, fit_years = sc_gap(y, T0, unit=u)
+        ratio.append(rmspe(g[after]) / rmspe(g[fit_years]))
+    return np.mean(np.array(ratio) >= ratio[0])
+
+situations = {"treated unit drawn at random": None,
+              "loading 0.85, inside the donors' range": (110.0, 0.85),
+              "loading 1.1, outside the donors' range": (110.0, 1.1)}
+size = {}
+for name, treated in situations.items():
+    rng = np.random.default_rng(39)
+    p = np.array([placebo_p(factor_panel(rng, treated=treated)[0]) for _ in range(1000)])
+    size[name] = {"share with p <= 2/39": np.mean(p <= 2 / 39 + 1e-9), "share with p <= 4/39": np.mean(p <= 4 / 39 + 1e-9)}
+print(f"no effect in any panel; nominal rates {2 / 39:.3f} and {4 / 39:.3f}")
+pd.DataFrame(size).T.round(3)
+```
+
+When the treated unit is an ordinary draw the test does what a
+randomization test must: with no effect it returns $p \le 2/39$ in 4.4 per
+cent of panels and $p \le 4/39$ in 10.3 per cent, against nominal rates of
+5.1 and 10.3. When the treated unit is the one whose sales were falling
+faster than most, the same test rejects in 7.1 and 13.9 per cent of
+panels, and when it lies outside the donors' range, in 8.9 and 20.7 per
+cent. Nothing was affected by anything in these panels. A unit at the edge
+of the pool is fitted worst where it matters, on the trend, and its
+synthetic control drifts away from it after the treatment date at the
+rate it was already diverging. The ratio reads that drift as an effect.
+
+So the placebo p-value answers a conditional question. If the treated
+unit were exchangeable with the donors, a result like California's would
+occur by chance 3 times in 39. Whether California was exchangeable with
+Utah and Missouri is the assumption of the whole chapter, and the
+backdating check is the evidence we have on it.
+
+### If the state could be chosen
+
+One function in StatsPAI looks at the problem from the trialist's side.
+Before any law, with a budget for one treated state, which state should
+get it? `sp.synth_experimental_design` ranks candidates by how well the
+others reproduce them in the pre-period, a heuristic that its own summary
+distinguishes from the optimization-based design of Abadie and Zhao.
+
+```{python}
+#| label: design
+design = sp.synth_experimental_design(prop[prop.year < 1989], unit="state", time="year",
+                                      outcome="cigsale", k=1, random_state=0)
+ranking = design.ranking.reset_index(drop=True)
+print(design.summary().splitlines()[0])
+print(ranking[["unit", "pre_rmse", "effective_donors"]].head(4).round(2).to_string())
+where = ranking.index[ranking.unit == "California"][0]
+print(f"...\nCalifornia is number {where + 1} of {len(ranking)}, with pre_rmse {ranking.pre_rmse[where]:.2f}")
+```
+
+The ranking is the pre-period RMSPE column of the placebo table read from
+the other end. Missouri is the state the others reproduce best, and
+California is thirteenth of 39. A trialist could draw the treated state
+by lot from the top of this list, which would keep the randomization that
+makes the placebo test exact and add a good fit by design.
+
+The placebo table also shows the limit of the heuristic. Missouri had the
+tightest fit before 1989 and, with no law at all, a typical miss of 10.5
+packs after it. Being easy to fit is not the same as being easy to
+predict, and only the second matters for the experiment.
+
 ## Checklist
+
+Before reporting a synthetic control:
+
+- [ ] The data are the real panel and not a simulated replica, and
+  `attrs` has been printed.
+- [ ] The donor pool was fixed before any post-period gap was seen, with a
+  reason for each exclusion. Donors with a treatment of their own, or
+  exposed to spillovers from the treated unit, are out.
+- [ ] The report says what is matched (all pre-period outcomes, or which
+  predictors over which years) and how predictor weights were chosen.
+- [ ] The weights are shown, by name. If they are negative or spread over
+  most of the pool, the method is not a classical synthetic control and
+  is called what it is.
+- [ ] The pre-period RMSPE is reported next to the noise in the series. A
+  poor fit means no synthetic control exists. A fit far below the noise,
+  or a perfect one, means it was overfitted.
+- [ ] Some pre-period years were held out of the fit, or the treatment
+  date was moved back, and the gap in those years is reported.
+- [ ] Every donor has been dropped in turn and the range of estimates is
+  given.
+- [ ] Inference is by placebo-in-space with the RMSPE ratio. The rank, the
+  number of units and the smallest possible p-value are stated. Nothing is
+  called significant at a level below $1/(J+1)$.
+- [ ] The placebo p-value is described as what a randomization test would
+  give if the treated unit had been drawn by lot, which it was not.
+- [ ] A second estimator that leans on a different assumption, SDID or
+  the augmented synthetic control, is reported beside the first.
+
+| Element | In the one-unit trial | With a synthetic control |
+|---|---|---|
+| Who is treated | Drawn by lot | Chose itself; may be at the edge of the donor pool |
+| Counterfactual path | Predicted from other units; errors are alike across units by design | A mixture fitted to the pre-period; right only if matching outcomes matched what drives them |
+| p-value | Exact: rank among the possible draws, at least $1/(J+1)$ | The same arithmetic, without the draw behind it |
+| Analyst's freedom | Fixed by the protocol | Donor pool, predictors, years: each must be fixed first |
+
+This chapter closes the part on natural experiments, in which a treatment
+arrived once and stayed. The next part takes up treatments that are
+started, stopped and adjusted over time in response to how things are
+going, where what to compare is itself the first question.
