@@ -1,32 +1,2258 @@
----
-stub: true
----
-
 # Confounding, Selection Bias and Measurement Bias {#sec-bias}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+@sec-target-trial listed the gaps between an observational analysis and
+the trial it emulates. @sec-causal-graphs gave a language for drawing
+them. This chapter sorts the gaps into three kinds and shows each one at
+work. The treated and the untreated may have differed before treatment:
+**confounding**. The people in the analysis may have been picked in a way
+that depends on treatment and outcome: **selection bias**. The columns in
+the file may not hold the quantities the question is about: **measurement
+bias**. The classification follows Hernán and Robins (2020).
 
-- **Data:** sp.dag_examples (bad_control_earnings, m_bias), simulated
-- **Functions:** `sp.dag`, `sp.dag_examples`, `sp.heckman`, `sp.simex`, `sp.negative_control_outcome`
-- **Stata counterpart:** heckman, simex (community)
-- **Starting material:** What If ch. 7-9, Angrist and Pischke (2009) on bad controls, Ding ch. 16
-:::
+The three have different causes and different repairs, and the repair for
+one can produce another. Adding a control variable removes confounding
+when the variable is a common cause, and creates selection bias when it is
+a common effect. A regression cannot tell which it was given, and neither
+can an agent that sees only column names. Every example below is simulated,
+so that the true effect is known and each wrong answer can be measured
+against it.
+
+```{python}
+#| label: setup
+import textwrap
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statsmodels.api as sm
+from scipy.stats import norm
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+
+
+def ols(y, *columns):
+    """Least-squares coefficients of y on a constant and the columns."""
+    X = np.column_stack([np.ones(len(y)), *columns])
+    return np.linalg.lstsq(X, y, rcond=None)[0]
+
+
+def draw_dag(ax, nodes, edges, hidden=(), boxed=(), title=None):
+    """A small causal graph. nodes: name -> (x, y). edges: (tail, head) or
+    (tail, head, colour) or (tail, head, colour, curvature). Dashed nodes
+    are unobserved. Square orange nodes are conditioned on."""
+    patches = {}
+    for name, (x, y) in nodes.items():
+        dashed, square = name in hidden, name in boxed
+        text = ax.text(
+            x, y, name, ha="center", va="center", fontsize=9.5, zorder=2,
+            color=MUTED if dashed else INK,
+            bbox=dict(boxstyle="square,pad=0.4" if square else "round,pad=0.4",
+                      facecolor="#fde6d8" if square else "white",
+                      edgecolor=ORANGE if square else (MUTED if dashed else INK),
+                      linestyle="--" if dashed else "-",
+                      linewidth=1.6 if square else 1))
+        patches[name] = text.get_bbox_patch()
+    for tail, head, *style in edges:
+        colour = style[0] if style else INK
+        bend = style[1] if len(style) > 1 else 0
+        ax.annotate("", xy=nodes[head], xytext=nodes[tail], zorder=3,
+                    arrowprops=dict(arrowstyle="-|>", color=colour,
+                                    lw=1.1 if colour == INK else 1.8,
+                                    mutation_scale=12, shrinkA=2, shrinkB=2,
+                                    patchA=patches[tail], patchB=patches[head],
+                                    connectionstyle=f"arc3,rad={bend}"))
+    if title:
+        ax.set_title(title, loc="left", fontsize=10, color=INK)
+    ax.axis("off")
+```
+
+```{ojs}
+//| echo: false
+import { rng, mean, sd, BLUE, ORANGE, MUTED } from "../theme/widgets.js"
+```
 
 ## Three ways to differ from an experiment
 
+An experiment does three things that an observational study does not. A
+coin decides who is treated, so nothing about a person can influence both
+their treatment and their outcome. Everyone who was randomized is
+analysed, so the two groups stay comparable to the end. The treatment and
+the outcome are defined in the protocol and measured as it says. Take away
+any one of the three and the comparison of means stops estimating the
+effect.
+
+One simulated world shows all three. A job training course raises annual
+earnings by 2.0 thousand dollars for every worker. Workers differ in
+drive, which raises earnings and which no file records. We run the
+experiment, and then break it three times, changing one thing each time.
+
+```{python}
+#| label: three-ways
+rng = np.random.default_rng(12)
+n = 200_000
+drive = rng.normal(size=n)
+luck = rng.normal(0, 2, n)
+
+
+def earnings(course):
+    return 20 + 2.0 * course + 3.0 * drive + luck
+
+
+def gap(y, d, keep=None):
+    """Difference in mean y between d = 1 and d = 0, among the rows kept."""
+    keep = np.ones(len(y), dtype=bool) if keep is None else keep
+    return y[keep & (d == 1)].mean() - y[keep & (d == 0)].mean()
+
+
+coin = rng.binomial(1, 0.5, n)                               # randomized
+chose = (0.8 * drive + rng.normal(size=n) > 0).astype(int)   # self-selected
+on_payroll = 0.5 * coin + drive + rng.normal(size=n) > 0     # who is in the file
+reported = np.where(rng.random(n) < 0.15, 1 - coin, coin)    # 15% misreport
+
+three = pd.Series({
+    "the experiment": gap(earnings(coin), coin),
+    "workers choose the course": gap(earnings(chose), chose),
+    "randomized, but only workers on a payroll are in the file":
+        gap(earnings(coin), coin, on_payroll),
+    "randomized, but the course is self-reported with error":
+        gap(earnings(coin), reported),
+}, name="difference in means")
+three.round(2).to_frame()
+```
+
+The experiment returns 2.0. When workers with more drive choose the
+course, the difference in means is 5.0, two and a half times the effect.
+When the coin decides but the file holds only workers who are on a payroll,
+it is 1.6. When the coin decides, everyone is in the file, and 15 per cent
+of workers misreport whether they took the course, it is 1.4. Three wrong
+answers, on both sides of the truth, each from 200,000 rows. None of them
+is noise in the sense of @sec-potential-outcomes: more data would
+reproduce each one to more decimal places.
+
+@fig-bias-structures draws the three as causal graphs, in the notation of
+@sec-causal-graphs: an arrow means "affects", a dashed node is unobserved,
+and a square node is one the analysis conditions on.
+
+```{python}
+#| label: fig-bias-structures
+#| fig-cap: "The three structures of bias. In each graph the orange arrows are the path, other than the effect itself, along which the course and earnings become associated."
+#| fig-alt: "Three small causal graphs. Left, confounding: drive, dashed, points to course and to earnings, and course points to earnings. Middle, selection: course and drive both point to a square node, on payroll, and drive points to earnings. Right, measurement: course points to earnings and to a node called reported course, which also receives an arrow from a dashed node called error; the analysis uses reported course."
+#| fig-height: 2.7
+fig, axes = plt.subplots(1, 3, figsize=(7.6, 2.7))
+draw_dag(axes[0], {"course": (0, 0), "earnings": (2, 0), "drive": (1, 1)},
+         [("course", "earnings"), ("drive", "course", ORANGE),
+          ("drive", "earnings", ORANGE)],
+         hidden=["drive"], title="Confounding")
+draw_dag(axes[1], {"course": (0, 0), "earnings": (2, 0), "drive": (2, 1),
+                   "on payroll": (0.6, 1)},
+         [("course", "earnings"), ("course", "on payroll", ORANGE),
+          ("drive", "on payroll", ORANGE), ("drive", "earnings", ORANGE)],
+         hidden=["drive"], boxed=["on payroll"], title="Selection")
+draw_dag(axes[2], {"course": (0, 0), "earnings": (2, 0),
+                   "reported\ncourse": (0.3, 1), "error": (1.7, 1)},
+         [("course", "earnings"), ("course", "reported\ncourse"),
+          ("error", "reported\ncourse")],
+         hidden=["error"], title="Measurement")
+for ax in axes:
+    ax.set_xlim(-0.6, 2.6)
+    ax.set_ylim(-0.4, 1.4)
+fig.tight_layout()
+plt.show()
+```
+
+In the first graph the orange path runs from the course back through
+drive to earnings. It exists before anyone collects data. In the second
+the same two arrows out of drive are there, and they do no harm until the
+analysis restricts itself to people on a payroll. Being on a payroll is a
+common effect of the course and of drive, and conditioning on a common
+effect ties its causes together. In the third there is no orange path at
+all. The effect is the arrow from the course to earnings, and the analysis
+never uses the course. It uses a noisy copy.
+
+| | Confounding | Selection bias | Measurement bias |
+|---|---|---|---|
+| What differs from the experiment | who gets treated | who gets analysed | what gets recorded |
+| Structure | treatment and outcome share a cause | the analysis conditions on a common effect | the recorded variable is an effect of the true one and of error |
+| Made by | the world, before the data | data collection or the analyst | the instrument |
+| Larger sample helps | no | no | no |
+| Repair | adjust for a set that closes the backdoor paths | stop conditioning; otherwise weight, model or bound | validation or replicate data, then a correction |
+
+A warning about names. @sec-potential-outcomes called
+$E[Y(0) \mid D=1] - E[Y(0) \mid D=0]$ "selection bias", which is the
+economist's term: people *select into treatment*. That quantity is not
+zero whenever the treated and the untreated are not exchangeable, whatever
+the reason. When the reason is a common cause, epidemiologists call it
+confounding, and they keep "selection bias" for bias that comes from
+*selection into the sample*. This chapter uses the epidemiologist's
+words, because the two problems have different graphs and different
+repairs. The second row of the table above is what tells them apart.
+
 ## Confounding: open backdoor paths
+
+### Two hundred workers
+
+Start with a case small enough to check by hand. Two hundred workers,
+half with high drive. Workers with high drive mostly take the course. The
+outcome is being employed a year later.
+
+| | Took the course | Employed | | Did not | Employed | |
+|---|---|---|---|---|---|---|
+| High drive | 80 | 56 | 70% | 20 | 12 | 60% |
+| Low drive | 20 | 6 | 30% | 80 | 16 | 20% |
+| All | 100 | 62 | 62% | 100 | 28 | 28% |
+
+Within each row the course adds 10 points: 70 against 60, and 30 against
+20. In the bottom row it appears to add 34. The bottom row compares a
+group that is four fifths high drive with a group that is one fifth high
+drive, and high drive is worth 40 points of employment on its own. Sixty
+per cent of one group differs from the other in drive, 60 per cent of 40
+points is 24, and $10 + 24 = 34$.
+
+The repair, when drive is in the data, is the standardization of
+@sec-potential-outcomes: compare within rows and average the rows with
+the population shares, $0.5 \times 10 + 0.5 \times 10 = 10$. In the graph,
+drive is a common cause of the course and of employment. The path course
+← drive → employment is a **backdoor path**, a path between treatment and
+outcome that starts with an arrow into the treatment
+(@sec-causal-graphs). It is open, so association flows along it. Holding
+drive fixed closes it.
+
+### Bias is the product of two arrows
+
+The 24 points came from multiplying two numbers: how much the groups
+differ in drive, and what drive does to the outcome. That is the
+omitted-variable formula of @sec-regression-in-experiments,
+
+$$
+\underbrace{E[Y \mid D=1] - E[Y \mid D=0]}_{\text{difference in means}}
+= \tau
++ \underbrace{b}_{\text{drive} \to \text{outcome}}
+\times
+\underbrace{\big(E[U \mid D=1] - E[U \mid D=0]\big)}_{\text{imbalance in drive}} ,
+$$
+
+which holds when the outcome is $\tau D + bU$ plus noise unrelated to
+$D$. In words: the comparison is off by the effect of the confounder
+times the amount by which the two groups differ in it. Either factor
+being zero is enough for no bias. A strong cause of the outcome that is
+balanced across the groups does not confound, and neither does a strong
+cause of treatment that has no effect on the outcome.
+
+In the opening simulation a worker takes the course when $a \times$ drive
+plus a standard normal shock is positive, with $a = 0.8$. The imbalance in
+drive that this creates has a closed form, $1.596\,a / \sqrt{1 + a^2}$,
+which rises from zero and levels off below 1.6 standard deviations: once
+the course is taken by almost exactly the upper half of the drive
+distribution, the groups cannot get further apart. We vary both arrows.
+
+```{python}
+#| label: confounding-strength
+def confounded_gap(a, b, rng, n=100_000):
+    """Difference in means when drive -> course has strength a and
+    drive -> earnings has strength b. The true effect is 2."""
+    u = rng.normal(size=n)
+    d = (a * u + rng.normal(size=n) > 0).astype(int)
+    y = 20 + 2.0 * d + b * u + rng.normal(0, 2, n)
+    return gap(y, d)
+
+
+rng_c = np.random.default_rng(1201)
+strengths = np.array([0, 0.25, 0.5, 1, 2, 4])
+bias = pd.DataFrame(
+    {b: [confounded_gap(a, b, rng_c) - 2.0 for a in strengths] for b in (0, 1, 3)},
+    index=pd.Index(strengths, name="drive -> course"))
+bias.columns.name = "drive -> earnings"
+bias.round(2)
+```
+
+```{python}
+#| label: fig-confounding-strength
+#| fig-cap: "Bias in the difference in means as the two arrows out of the confounder get stronger. Points are simulations and lines are the formula. The true effect is 2 throughout."
+#| fig-alt: "Three curves of bias against the strength of the arrow from drive to the course, from 0 to 4. When drive has no effect on earnings the curve is flat at zero. When its effect is 1 the curve rises from 0 to about 1.5 and flattens. When its effect is 3 the curve rises from 0 to about 4.6 and flattens. Simulated points lie on the curves."
+#| fig-height: 3.2
+grid = np.linspace(0, 4, 200)
+fig, ax = plt.subplots(figsize=(7, 3.2))
+for b, colour in ((0, MUTED), (1, ORANGE), (3, BLUE)):
+    ax.plot(grid, b * 2 * norm.pdf(0) / 0.5 * grid / np.sqrt(1 + grid ** 2),
+            color=colour, lw=1.8)
+    ax.scatter(strengths, bias[b], color=colour, s=28, zorder=3)
+    ax.text(4.08, bias[b].iloc[-1], f"drive → earnings = {b}", color=colour,
+            va="center", fontsize=9)
+ax.set_xlim(-0.1, 5.6)
+ax.set_xticks(range(5))
+ax.set_xlabel("strength of drive → course")
+ax.set_ylabel("bias, $000")
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-confounding-strength the grey line is flat: with no arrow from
+drive to earnings, no amount of self-selection on drive biases anything.
+The other two lines start at zero for the same reason on the other
+arrow. Between those limits the bias is the product, and with the values
+of the opening example, 0.8 and 3, it is 3.0, which is the 5.0 we saw
+minus the effect of 2.
+
+::: {.interactive}
+**Try it: open the backdoor path one arrow at a time.** Four hundred
+workers, true effect 2. The first slider sets how strongly drive moves
+people into the course, the second what drive does to earnings. The
+dashed lines are the two group means, and their gap is the difference in
+means. The solid lines are a regression of earnings on the course and
+drive, which a real study could not run because drive is not in the file.
+Set either slider to zero and the dashed gap returns to about 2. Make the
+second slider negative and the bias changes sign.
+
+```{ojs}
+//| echo: false
+viewof cf_a = Inputs.range([0, 2], {value: 0.8, step: 0.1, label: "Drive → taking the course"})
+viewof cf_b = Inputs.range([-3, 3], {value: 3, step: 0.25, label: "Drive → earnings"})
+```
+
+```{ojs}
+//| echo: false
+cf_base = {
+  const r = rng(1201);
+  return d3.range(400).map(() => ({u: r.normal(), eta: r.normal(), eps: r.normal(0, 2)}));
+}
+cf_people = cf_base.map(p => {
+  const d = cf_a * p.u + p.eta > 0 ? 1 : 0;
+  return {u: p.u, d, y: 20 + 2 * d + cf_b * p.u + p.eps};
+})
+cf_fit = {
+  const t = cf_people.filter(p => p.d === 1), c = cf_people.filter(p => p.d === 0);
+  const my = mean(cf_people.map(p => p.y)), mu = mean(cf_people.map(p => p.u)), md = mean(cf_people.map(p => p.d));
+  let sdd = 0, suu = 0, sdu = 0, sdy = 0, suy = 0;
+  for (const p of cf_people) {
+    sdd += (p.d - md) ** 2; suu += (p.u - mu) ** 2; sdu += (p.d - md) * (p.u - mu);
+    sdy += (p.d - md) * (p.y - my); suy += (p.u - mu) * (p.y - my);
+  }
+  const det = sdd * suu - sdu * sdu;
+  const bd = (sdy * suu - suy * sdu) / det, bu = (suy * sdd - sdy * sdu) / det;
+  return {
+    yt: mean(t.map(p => p.y)), yc: mean(c.map(p => p.y)),
+    gapU: mean(t.map(p => p.u)) - mean(c.map(p => p.u)),
+    bd, bu, c0: my - bd * md - bu * mu
+  };
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 320,
+  marginLeft: 46,
+  x: {domain: [-3.2, 3.2], label: "Drive (not in the file of a real study)"},
+  y: {domain: [4, 38], label: "Earnings, $000"},
+  marks: [
+    Plot.dot(cf_people, {x: "u", y: "y", r: 2.5, fill: d => d.d ? BLUE : ORANGE, fillOpacity: 0.5, clip: true}),
+    Plot.ruleY([cf_fit.yt], {stroke: BLUE, strokeDasharray: "5 4", strokeWidth: 1.5}),
+    Plot.ruleY([cf_fit.yc], {stroke: ORANGE, strokeDasharray: "5 4", strokeWidth: 1.5}),
+    Plot.line([-3.2, 3.2].map(u => ({u, y: cf_fit.c0 + cf_fit.bd + cf_fit.bu * u})), {x: "u", y: "y", stroke: BLUE, strokeWidth: 2, clip: true}),
+    Plot.line([-3.2, 3.2].map(u => ({u, y: cf_fit.c0 + cf_fit.bu * u})), {x: "u", y: "y", stroke: ORANGE, strokeWidth: 2, clip: true}),
+    Plot.text([{u: 3.1, y: 36.5}], {x: "u", y: "y", text: () => "took the course", fill: BLUE, textAnchor: "end"}),
+    Plot.text([{u: 3.1, y: 34.5}], {x: "u", y: "y", text: () => "did not", fill: ORANGE, textAnchor: "end"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>true effect</small><b>2.00</b></div>
+  <div><small>difference in means (dashed)</small><b>${(cf_fit.yt - cf_fit.yc).toFixed(2)}</b></div>
+  <div><small>imbalance in drive</small><b>${cf_fit.gapU.toFixed(2)}</b></div>
+  <div><small>adjusted for drive (solid)</small><b>${cf_fit.bd.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+With the default settings the course takers sit to the right, where
+earnings are high for everyone, and the dashed gap is far larger than the
+vertical distance between the solid lines. The solid lines compare a
+trained and an untrained worker at the same level of drive, which is what
+closing the backdoor path means.
+
+### Several paths, one adjustment set
+
+Real problems have more than one path. `sp.dag_examples()` lists the
+graphs that ship with StatsPAI, and `sp.dag_example` loads one. The
+example called `bad_control_earnings` is a graph for the earnings return
+to college that Cunningham (2021) uses: `D` is college, `Y` earnings, `PE`
+parental education, `I` family income, and `B` family background, which is
+unobserved.
+
+```{python}
+#| label: earnings-graph
+print(sp.dag_examples())
+
+example = sp.dag_example("bad_control_earnings")
+print(sorted(example.edges), "| latent:", example.latent_nodes)
+
+college = sp.dag("B -> PE; B -> D; PE -> D; PE -> I; I -> D; I -> Y; D -> Y",
+                 latent=["B"])
+for path in college.path_status("D", "Y"):
+    print(f"{path['type']:9s} {path['arrows']:24s} open: {path['open']}")
+print("adjustment sets:", college.adjustment_sets("D", "Y"))
+```
+
+Two things about the packaged example need saying. Its name promises a bad
+control and the graph has none: every variable in it comes before college.
+We add one in the section on bad controls. And the object does not mark
+`B` as unobserved, so we rebuild the same seven arrows with
+`latent=["B"]`, which stops `sp.dag` from offering `B` as something to
+adjust for.
+
+There are three backdoor paths, all open, and all three pass through
+family income on their way to earnings. Adjusting for `I` alone closes
+them, and it is the only minimal set. Parental education looks like the
+more fundamental variable, and adjusting for it alone closes two of the
+three paths and leaves `D <- I -> Y` open. @fig-earnings-dag shows the two
+choices. A simulation from the graph, with a true effect of 1, confirms
+what the graph says.
+
+```{python}
+#| label: fig-earnings-dag
+#| fig-cap: "The college graph under two adjustments. Orange arrows lie on a backdoor path that is still open. Adjusting for parental education leaves one open; adjusting for family income leaves none."
+#| fig-alt: "The same causal graph twice, with nodes B (dashed), PE, I, D and Y. On the left PE is drawn as a square and the arrows from I to D and from I to Y are orange. On the right I is drawn as a square and no arrow is orange."
+#| fig-height: 3.0
+where = {"B": (0, 2), "PE": (1.2, 1), "I": (2.4, 1), "D": (0.6, 0), "Y": (3, 0)}
+arrows = [("B", "PE"), ("B", "D"), ("PE", "D"), ("PE", "I"), ("I", "D"),
+          ("I", "Y"), ("D", "Y")]
+
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.0))
+for ax, adjusted in zip(axes, ("PE", "I")):
+    still_open = {(p["path"][i], p["path"][i + 1])
+                  for p in college.path_status("D", "Y", {adjusted})
+                  if p["open"] and p["type"] == "backdoor"
+                  for i in range(len(p["path"]) - 1)}
+    draw_dag(ax, where,
+             [(a, b, ORANGE) if (a, b) in still_open or (b, a) in still_open
+              else (a, b) for a, b in arrows],
+             hidden=["B"], boxed=[adjusted], title=f"Adjusting for {adjusted}")
+    ax.set_xlim(-0.4, 3.4)
+    ax.set_ylim(-0.4, 2.4)
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: earnings-sim
+rng_e = np.random.default_rng(1203)
+m = 50_000
+B = rng_e.normal(size=m)
+PE = 0.8 * B + rng_e.normal(size=m)
+I = 0.7 * PE + rng_e.normal(size=m)
+D = (0.5 * B + 0.5 * PE + 0.5 * I + rng_e.normal(size=m) > 0).astype(int)
+Y = 1.0 * D + 1.0 * I + rng_e.normal(size=m)
+score14 = 0.6 * I + rng_e.normal(size=m)          # a test taken at age 14
+grads = pd.DataFrame({"B": B, "PE": PE, "I": I, "D": D, "Y": Y,
+                      "score14": score14})
+
+fits = {f: sp.regress(f, grads, robust="hc2")
+        for f in ("Y ~ D", "Y ~ D + PE", "Y ~ D + I", "Y ~ D + I + PE")}
+pd.DataFrame({"coefficient on D": {f: r.params["D"] for f, r in fits.items()},
+              "std. error": {f: r.std_errors["D"] for f, r in fits.items()}}).round(3)
+```
+
+With nothing adjusted the coefficient is 2.5. With parental education it
+is 1.7, an improvement that still misses by two thirds of the effect.
+With family income it is 0.99, and adding parental education to that
+changes nothing. "Is this variable a confounder?" is the wrong question to
+put to a single column. The useful question is whether a *set* of columns
+closes every backdoor path, and a variable that closes two of three leaves
+the estimate biased.
+
+### A detector for an open path: the negative control outcome
+
+Whether the backdoor paths are closed cannot be read off the data, because
+the data do not contain the unobserved causes. One partial check exists. A
+**negative control outcome** is a variable that the treatment cannot
+affect and that shares the outcome's unmeasured causes (Lipsitch, Tchetgen
+Tchetgen and Cohen 2010). Since the treatment has no effect on it, any
+association between the two, after adjustment, came along a path the
+adjustment left open.
+
+Here a test score at age 14 will do. It depends on family income, as
+earnings do, and going to college at 18 cannot change it.
+`sp.negative_control_outcome` regresses the control outcome on the
+treatment and the covariates and reports the coefficient on the
+treatment.
+
+```{python}
+#| label: negative-control
+checks = {}
+for label, covariates in (("nothing", None), ("PE", ["PE"]), ("I", ["I"])):
+    nc = sp.negative_control_outcome(grads, nco="score14", treat="D",
+                                     covariates=covariates)
+    checks[f"adjusting for {label}"] = {"effect of college on the age-14 score":
+                                        nc.estimate, "lower": nc.ci[0],
+                                        "upper": nc.ci[1]}
+pd.DataFrame(checks).T.round(3)
+```
+
+College "raises" the age-14 score by 0.93 with no adjustment and by 0.41
+after adjusting for parental education. Both are impossible as effects, so
+both adjustment sets leave a path open. After adjusting for family income
+the coefficient is 0.00 with an interval that covers zero.
+
+The check has limits on both sides. A non-zero coefficient shows that a
+path is open, and says nothing about how large the bias in the real
+outcome is. A zero shows only that no open path leads to *this* control
+outcome. A control that does not depend on the unmeasured causes at all,
+such as the last digit of a phone number, passes every time and proves
+nothing. The argument that the control shares the outcome's causes is made
+from subject knowledge, as the graph was.
 
 ## Selection bias is collider bias
 
+### Two coins
+
+Toss two fair coins. They are independent: knowing the first tells us
+nothing about the second. Now throw away every toss in which both came up
+tails, and keep the other three outcomes, which are equally likely.
+
+| First coin | Second coin | Kept |
+|---|---|---|
+| heads | heads | yes |
+| heads | tails | yes |
+| tails | heads | yes |
+| tails | tails | no |
+
+Among the tosses we kept, if the first coin is tails the second is heads
+with certainty. If the first is heads, the second is heads half the time.
+The two coins are now associated, and nothing connects them except the
+rule for keeping a toss. "Kept" is a common effect of the two coins, a
+**collider** in the language of @sec-causal-graphs, and conditioning on a
+collider opens the path through it.
+
+`sp.dag` states the same thing for the packaged `collider` graph, in which
+`X` and `Y` both point into `M`:
+
+```{python}
+#| label: collider-dsep
+fork = sp.dag_example("collider")
+print("edges:", sorted(fork.edges))
+print("X and Y independent:", fork.d_separated("X", "Y"))
+print("X and Y independent given M:", fork.d_separated("X", "Y", {"M"}))
+```
+
+### Selecting on a sum
+
+The same thing happens with continuous variables whenever people are
+selected on a total. A course admits applicants on a written test and an
+interview. The two scores are unrelated among applicants. The course takes
+everyone whose total is above 1.
+
+```{python}
+#| label: collider-sum
+rng_s = np.random.default_rng(1202)
+applicants = pd.DataFrame({"test": rng_s.normal(size=5000),
+                           "interview": rng_s.normal(size=5000)})
+applicants["admitted"] = applicants.test + applicants.interview > 1
+admitted = applicants[applicants.admitted]
+
+print(f"admitted: {applicants.admitted.mean():.1%}")
+print(f"correlation among all applicants: {applicants.test.corr(applicants.interview):+.3f}")
+print(f"correlation among the admitted  : {admitted.test.corr(admitted.interview):+.3f}")
+print(f"correlation among the rejected  : "
+      f"{applicants[~applicants.admitted].test.corr(applicants[~applicants.admitted].interview):+.3f}")
+```
+
+```{python}
+#| label: fig-collider-sum
+#| fig-cap: "Test and interview scores of 5,000 applicants. The scores are unrelated. Among the applicants above the admission line, a high test score goes with a low interview score."
+#| fig-alt: "A round cloud of points with test score across and interview score up. A diagonal line from upper left to lower right separates admitted applicants, in blue above the line, from rejected applicants, in grey below it. A fitted line through the blue points slopes downward."
+#| fig-height: 4.0
+fig, ax = plt.subplots(figsize=(5.4, 4.0))
+rejected = applicants[~applicants.admitted]
+ax.scatter(rejected.test, rejected.interview, s=4, color="#c9ced6", alpha=0.6)
+ax.scatter(admitted.test, admitted.interview, s=4, color=BLUE, alpha=0.6)
+ax.plot([-2.4, 3.4], [3.4, -2.4], color=INK, lw=1, ls="--")
+slope_admitted = ols(admitted.interview, admitted.test)
+line = np.array([-1.6, 3.2])
+ax.plot(line, slope_admitted[0] + slope_admitted[1] * line, color=ORANGE, lw=2)
+ax.text(1.75, 2.75, "admitted", color=BLUE, fontsize=9)
+ax.text(-3.2, -2.9, "rejected", color=MUTED, fontsize=9)
+ax.text(-1.75, 2.95, "fit among\nthe admitted", color=ORANGE, fontsize=9,
+        ha="right", va="top")
+ax.set_xlim(-3.5, 3.5)
+ax.set_ylim(-3.5, 3.5)
+ax.set_xlabel("test score")
+ax.set_ylabel("interview score")
+ax.set_aspect("equal")
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-collider-sum the cloud is round, and the admitted are the corner
+of it above the dashed line. Within that corner, an applicant with a
+mediocre test score can only have got in with a strong interview. The
+correlation among the admitted is about −0.6, in data built to have none.
+It is negative among the rejected as well: conditioning on the collider
+does its work at either value.
+
+::: {.callout-note title="Intuition"}
+A study of the admitted asks each person "how did you get in?" and there
+are two possible answers. Learning that one answer does not apply makes
+the other more likely. The two causes compete to explain a fact that is
+the same for everyone in the room, and that competition is the whole of
+the association.
+:::
+
+::: {.interactive}
+**Try it: move the admission line.** Six hundred applicants with unrelated
+test and interview scores. The slider sets the threshold, and the filled
+points are admitted. Watch the correlation among the admitted as the
+programme becomes more selective. Then switch the rule to the test alone:
+the admitted are still a selected group, and the correlation among them
+goes back to near zero, as far as a group of about ninety can show,
+because the interview no longer has any part in who is kept.
+
+```{ojs}
+//| echo: false
+viewof cl_rule = Inputs.radio(["test + interview", "test only"], {value: "test + interview", label: "Admit on"})
+viewof cl_c = Inputs.range([-2, 2], {value: 1, step: 0.1, label: "Admission threshold"})
+```
+
+```{ojs}
+//| echo: false
+cl_pool = {
+  const r = rng(1202);
+  return d3.range(600).map(() => ({test: r.normal(), talk: r.normal()}));
+}
+cl_people = cl_pool.map(p => ({...p, adm: (cl_rule === "test + interview" ? p.test + p.talk : p.test) > cl_c}))
+cl_stats = pts => {
+  if (pts.length < 3) return null;
+  const mx = mean(pts.map(p => p.test)), my = mean(pts.map(p => p.talk));
+  let sxx = 0, syy = 0, sxy = 0;
+  for (const p of pts) { sxx += (p.test - mx) ** 2; syy += (p.talk - my) ** 2; sxy += (p.test - mx) * (p.talk - my); }
+  return {r: sxy / Math.sqrt(sxx * syy), slope: sxy / sxx, a: my - (sxy / sxx) * mx,
+          lo: d3.min(pts, p => p.test), hi: d3.max(pts, p => p.test)};
+}
+cl_in = cl_stats(cl_people.filter(p => p.adm))
+cl_all = cl_stats(cl_people)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 340,
+  width: 420,
+  marginLeft: 46,
+  x: {domain: [-3.5, 3.5], label: "Test score"},
+  y: {domain: [-3.5, 3.5], label: "Interview score"},
+  marks: [
+    Plot.dot(cl_people.filter(p => !p.adm), {x: "test", y: "talk", r: 2.5, stroke: MUTED, strokeOpacity: 0.6}),
+    Plot.dot(cl_people.filter(p => p.adm), {x: "test", y: "talk", r: 2.5, fill: BLUE, fillOpacity: 0.7}),
+    cl_rule === "test + interview"
+      ? Plot.line([{x: cl_c - 3.5, y: 3.5}, {x: 3.5, y: cl_c - 3.5}], {x: "x", y: "y", strokeDasharray: "5 4", clip: true})
+      : Plot.ruleX([cl_c], {strokeDasharray: "5 4"}),
+    cl_in ? Plot.line([cl_in.lo, cl_in.hi].map(x => ({x, y: cl_in.a + cl_in.slope * x})), {x: "x", y: "y", stroke: ORANGE, strokeWidth: 2.5, clip: true}) : null
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>admitted</small><b>${cl_people.filter(p => p.adm).length} of 600</b></div>
+  <div><small>correlation, all applicants</small><b>${cl_all.r.toFixed(2)}</b></div>
+  <div><small>correlation, admitted</small><b>${cl_in ? cl_in.r.toFixed(2) : "–"}</b></div>
+  <div><small>slope among admitted (orange)</small><b>${cl_in ? cl_in.slope.toFixed(2) : "–"}</b></div>
+</div>`
+```
+:::
+
+### From an odd correlation to a wrong effect
+
+Selection becomes a bias in a causal estimate when the thing selected on
+is affected by the treatment and by the outcome, or by a cause of the
+outcome. @fig-selection-structures draws three arrangements. In the first
+two, restricting the analysis to the selected opens a path between
+treatment and outcome that carries no causal effect. The third has no
+arrow from the treatment into selection, and is a different case.
+
+```{python}
+#| label: fig-selection-structures
+#| fig-cap: "Three ways selection can depend on the variables of a study. S is 1 for the people analysed. Orange arrows are the path that conditioning on S opens."
+#| fig-alt: "Three causal graphs with treatment D, outcome Y and a square selection node S. In the first, D and Y both point to S. In the second, D and an unobserved U point to S and U points to Y. In the third, only Y points to S, and a dashed node labelled other causes points to Y."
+#| fig-height: 2.6
+fig, axes = plt.subplots(1, 3, figsize=(7.6, 2.6))
+draw_dag(axes[0], {"D": (0, 0), "Y": (2, 0), "S": (1, 1)},
+         [("D", "Y"), ("D", "S", ORANGE), ("Y", "S", ORANGE)], boxed=["S"],
+         title="On treatment and outcome")
+draw_dag(axes[1], {"D": (0, 0), "Y": (2, 0), "S": (0.6, 1), "U": (2, 1)},
+         [("D", "Y"), ("D", "S", ORANGE), ("U", "S", ORANGE), ("U", "Y", ORANGE)],
+         hidden=["U"], boxed=["S"], title="On treatment and a cause of Y")
+draw_dag(axes[2], {"D": (0, 0), "Y": (1.4, 0), "S": (2.3, 1),
+                   "other\ncauses": (0.5, 1)},
+         [("D", "Y", ORANGE), ("other\ncauses", "Y", ORANGE), ("Y", "S")],
+         hidden=["other\ncauses"], boxed=["S"], title="On the outcome only")
+for ax in axes:
+    ax.set_xlim(-0.5, 2.7)
+    ax.set_ylim(-0.4, 1.4)
+fig.tight_layout()
+plt.show()
+```
+
+We randomize a treatment among 400,000 people, so that there is no
+confounding at all, and then keep about half of them under five rules.
+Each rule is run twice: once with no effect of treatment, once with an
+effect of 1.
+
+```{python}
+#| label: selection-rules
+rng_r = np.random.default_rng(1205)
+k = 400_000
+d = rng_r.binomial(1, 0.5, k)
+u = rng_r.normal(size=k)                     # a cause of the outcome
+shock, pick = rng_r.normal(size=k), rng_r.normal(size=k)
+
+rows = {}
+for effect in (0.0, 1.0):
+    y = effect * d + u + shock
+    kept = {
+        "treatment and outcome": d + y + pick > 0.5 + effect / 2,
+        "treatment and a cause of the outcome": d + u + pick > 0.5,
+        "the outcome only": y + pick > effect / 2,
+        "a cause of the outcome only": u + pick > 0,
+        "treatment only": d + pick > 0.5,
+    }
+    rows[f"estimate when the effect is {effect:g}"] = {
+        "nobody dropped": gap(y, d), **{name: gap(y, d, keep)
+                                        for name, keep in kept.items()}}
+selection_table = pd.DataFrame(rows)
+selection_table.index.name = "selection depends on"
+selection_table.round(2)
+```
+
+Read the rows against @fig-selection-structures.
+
+- **Treatment and outcome**, the first graph. With no effect at all the
+  estimate is about −0.4. Among the people kept, the treated needed less
+  of the outcome to be kept.
+- **Treatment and a cause of the outcome**, the second graph. The same
+  mechanism at one remove, and the same sign. This is the payroll file of
+  the opening example, the attrition of @sec-broken-experiments where the
+  incentive kept extra low buyers, and the post-treatment control of
+  @sec-regression-in-experiments.
+- **The outcome only**, the third graph. With no effect the estimate is
+  zero, and there is no path to open. With an effect of 1 the estimate is
+  about 0.6. The treatment moves people across the selection line, so the
+  treated who are kept include people with worse luck than any untreated
+  person who is kept. In the graph, the outcome is itself a collider of
+  the treatment and its other causes, and selection is its descendant. A
+  sample chosen on the outcome shrinks effects towards zero.
+- **A cause of the outcome only**, and **treatment only**. No bias in
+  either column. Selection that depends on one side alone does not
+  connect the two. These are the harmless patterns of loss in
+  @sec-broken-experiments: the same kind of person lost in both arms, or
+  more people lost in one arm at random.
+
+The examples of earlier chapters now have one description.
+@sec-target-trial dropped 63 people with no weight in 1982 and noted that
+every one of the 1,629 had lived to attend the second examination;
+survival is affected by smoking and by health. Immortal time bias selects
+person-time by what happens after time zero. Hospital-based studies are
+the classic case, described by Berkson (1946): two diseases that are
+unrelated in the population are associated among inpatients, because
+either one gets a person admitted. Hernán, Hernández-Díaz and Robins
+(2004) showed that these share the structure of the first two graphs.
+
+Adjustment does not repair selection, because the variable to "adjust
+for" is the one already conditioned on. What can be done depends on what
+is known about who was dropped:
+
+- if the people dropped are in the data with their covariates, and
+  selection depends only on those, weight the people kept by the inverse
+  of their probability of being kept, as the clone-censor-weight analysis
+  of @sec-target-trial did for censoring;
+- if selection depends on something unmeasured, bound the effect, as Lee
+  bounds did in @sec-broken-experiments;
+- or model the selection process, which is the next section.
+
 ## Sample selection and the Heckman model
+
+### Wages exist only for people with jobs
+
+The oldest selection problem in economics is the wage equation. We want
+the effect of something on the wage a person can command, and a wage is
+recorded only for people who work. Whether someone works depends on the
+wage they are offered. That is selection on the outcome, the third graph,
+and when the treatment also changes who works it is the first as well.
+
+The simulation has 6,000 women. Half were assigned, at random, to a
+training course. The course raises the hourly wage a woman is offered by
+10 per cent (0.10 log points), and it also makes her more likely to
+work. Each year of education adds 8 per cent. A woman works if her
+employment index is positive. The index rises with the course and with
+education, falls with the number of young children, and includes an
+unobserved part `u`. The same unobserved traits raise the wage offer: the
+wage shock `e` has correlation 0.6 with `u`.
+
+```{python}
+#| label: heckman-data
+def labour_market(rng, n, kids_in_wage=0.0):
+    educ = np.clip(np.round(rng.normal(12, 2.5, n)), 6, 20)
+    kids = rng.binomial(2, 0.3, n)                   # children under six
+    course = rng.binomial(1, 0.5, n)
+    u = rng.normal(size=n)                           # unobserved, in employment
+    e = 0.5 * (0.6 * u + 0.8 * rng.normal(size=n))   # unobserved, in the wage
+    index = -1.0 + 0.7 * course + 0.10 * educ - 0.8 * kids
+    employed = (index + u > 0).astype(int)
+    offer = 1.0 + 0.10 * course + 0.08 * educ + kids_in_wage * kids + e
+    return pd.DataFrame({"course": course, "educ": educ, "kids": kids,
+                         "employed": employed,
+                         "lnwage": np.where(employed == 1, offer, np.nan)}), u, offer
+
+
+women, u_true, offer = labour_market(np.random.default_rng(1212), 6000)
+workers = women[women.employed == 1]
+print(f"employed: {women.employed.mean():.1%} "
+      f"(course {women[women.course == 1].employed.mean():.1%}, "
+      f"no course {women[women.course == 0].employed.mean():.1%})")
+
+everyone = ols(offer, women.course, women.educ)
+observed = sp.regress("lnwage ~ course + educ", workers, robust="hc2")
+pd.DataFrame({"all wage offers (not observable)": everyone[1:],
+              "OLS on the employed": observed.params[["course", "educ"]].to_numpy()},
+             index=["course", "educ"]).round(3)
+```
+
+The first column uses every woman's wage offer, which only the simulation
+has, and recovers 0.10 and 0.08. The second is the regression anyone
+would run on the wages in the file. It says the course does nothing, and
+it understates the return to education as well. The course was
+randomized, and the comparison among the employed is still wrong, for the
+reason in the last section. The simulation can show it directly:
+
+```{python}
+#| label: heckman-why
+pd.DataFrame({"share employed": women.groupby("course").employed.mean(),
+              "mean of u, all women": pd.Series(u_true).groupby(women.course).mean(),
+              "mean of u, employed": pd.Series(u_true)[women.employed == 1]
+                                       .groupby(workers.course).mean()}).round(3)
+```
+
+Among all women the unobserved trait is balanced across the arms, as
+randomization guarantees. Among the employed it is not. The course pulls
+women into work who would otherwise have stayed out, and those women have
+lower `u` than the ones who work regardless. Lower `u` means lower `e`,
+and so a lower wage for reasons that have nothing to do with the course.
+
+### What selection does to a mean
+
+Heckman's (1979) observation was that under a specific model this
+contamination is a known function of the employment index, so it can be
+computed and controlled for. The model has two equations:
+
+$$
+\begin{aligned}
+\text{wage offer:} \quad & y_i = x_i'\beta + e_i , \\
+\text{employment:} \quad & s_i = 1 \text{ if } z_i'\gamma + u_i > 0 ,
+\end{aligned}
+$$
+
+with $(u_i, e_i)$ jointly normal and independent of $x_i$ and $z_i$, $u_i$
+of variance one, $e_i$ of variance $\sigma^2$, and correlation $\rho$
+between them. The wage offer exists for everyone and is seen when
+$s_i = 1$.
+
+Take one woman with index $c = z'\gamma$. She works if $u > -c$. Among
+women with her index who work, the mean of $u$ is the mean of a standard
+normal variable cut off from below at $-c$. That mean has a name. It is
+the **inverse Mills ratio**,
+
+$$
+\lambda(c) = \frac{\phi(c)}{\Phi(c)} ,
+$$
+
+the normal density at $c$ divided by the probability of working. A check
+by hand: at $c = 0$ half the women work, the ones with positive $u$, and
+the mean of the positive half of a standard normal is
+$0.399 / 0.5 = 0.798$. Because $e$ moves with $u$ at the rate
+$\rho\sigma$, the wage shock of the women who work has mean
+$\rho\sigma\,\lambda(c)$, and
+
+$$
+E[y_i \mid x_i, z_i, s_i = 1] = x_i'\beta + \rho\sigma\,\lambda(z_i'\gamma) .
+$$
+
+In words: the average wage of the employed women of a given type is what
+their type would be offered, plus a premium for being the ones who made it
+into work, and the premium is larger the less likely that type is to work.
+
+```{python}
+#| label: fig-mills
+#| fig-cap: "Left: a woman with employment index −0.5 works when u exceeds 0.5; the mean of u among those who do is the inverse Mills ratio. Right: the ratio at every index. Selection matters most where few people work."
+#| fig-alt: "Two panels. Left: a standard normal density with the area to the right of 0.5 shaded and a vertical line at the mean of the shaded part, about 1.14. Right: a decreasing curve of the inverse Mills ratio against the employment index from −2.5 to 2.5, falling from about 2.8 to near zero; a second axis label gives the probability of working at several indices."
+#| fig-height: 3.1
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 3.1))
+z = np.linspace(-3.5, 3.5, 400)
+c = -0.5
+axes[0].plot(z, norm.pdf(z), color=INK, lw=1.2)
+axes[0].fill_between(z, norm.pdf(z), where=z > -c, color=BLUE, alpha=0.35)
+mills_c = norm.pdf(c) / norm.cdf(c)
+axes[0].axvline(mills_c, color=BLUE, lw=1.6)
+axes[0].axvline(0, color=MUTED, lw=1, ls=":")
+axes[0].text(mills_c + 0.1, 0.33, f"mean of u\namong workers\n= {mills_c:.2f}",
+             color=BLUE, fontsize=8.5)
+axes[0].text(-0.1, 0.13, "mean of u,\neveryone", color=MUTED, fontsize=8.5,
+             ha="right", va="top")
+axes[0].text(1.95, 0.085, f"{norm.cdf(c):.0%} work", color=INK, fontsize=8.5)
+axes[0].set_xlabel("unobserved part of the employment index, u")
+axes[0].set_yticks([])
+axes[0].set_ylim(0, 0.45)
+axes[0].spines["left"].set_visible(False)
+
+index_grid = np.linspace(-2.5, 2.5, 200)
+axes[1].plot(index_grid, norm.pdf(index_grid) / norm.cdf(index_grid),
+             color=BLUE, lw=2)
+for point in (-2, -1, 0, 1, 2):
+    axes[1].text(point, -0.42, f"{norm.cdf(point):.0%}", ha="center",
+                 fontsize=8, color=MUTED)
+axes[1].text(-2.5, -0.12, "share who work at this index:", fontsize=8, color=MUTED)
+axes[1].set_ylim(-0.6, 3)
+axes[1].set_xlabel("employment index, c")
+axes[1].set_ylabel("inverse Mills ratio, λ(c)")
+fig.tight_layout()
+plt.show()
+```
+
+The right panel of @fig-mills explains the sign of the bias in the wage
+regression. The course raises the index, so a trained woman sits further
+right on the curve than an untrained woman with the same schooling and
+children, and her selection premium is smaller. OLS on the employed
+leaves $\lambda$ out, $\lambda$ is lower for the trained, and its
+coefficient $\rho\sigma$ is positive. By the omitted-variable formula the
+course coefficient is biased downward.
+
+### Doing it by hand: probit, inverse Mills ratio, second stage
+
+The two-step estimator follows the formula. First fit a probit of
+employment on $z$, using all the women, to get the index. Then compute
+$\lambda$ at each woman's fitted index. Then regress the wages of the
+employed on $x$ and $\lambda$.
+
+```{python}
+#| label: heckman-by-hand
+Z = sm.add_constant(women[["course", "educ", "kids"]])
+probit = sm.Probit(women.employed, Z).fit(disp=0)                  # step 1
+women["mills"] = norm.pdf(probit.fittedvalues) / norm.cdf(probit.fittedvalues)
+
+workers = women[women.employed == 1]
+second = sm.OLS(workers.lnwage,                                    # step 2
+                sm.add_constant(workers[["course", "educ", "mills"]])).fit()
+
+print("mean inverse Mills ratio among the employed:",
+      workers.groupby("course").mills.mean().round(3).to_dict())
+pd.DataFrame({"coefficient": second.params, "naive std. error": second.bse}).round(4)
+```
+
+The course coefficient is 0.12, about one standard error from the true
+0.10, and education is at 0.08. The coefficient on the Mills ratio, 0.35,
+estimates $\rho\sigma$, which is $0.6 \times 0.5 = 0.30$ in the
+simulation. The trained women who work have a lower average $\lambda$
+than the untrained women who work, 0.49 against 0.83, as the figure
+predicted. That difference times the coefficient on $\lambda$ is roughly
+the bias that OLS carried: $-0.35 \times 0.35 = -0.12$.
+
+`sp.heckman` runs the same two steps.
+
+```{python}
+#| label: heckman-sp
+heck = sp.heckman(women, y="lnwage", x=["course", "educ"], select="employed",
+                  z=["course", "educ", "kids"])
+print(heck.detail.round(4).to_string(index=False))
+print(f"\nrho = {heck.model_info['rho']:.3f}, sigma = {heck.model_info['sigma']:.3f}, "
+      f"employed {heck.model_info['n_selected']:,} of {heck.model_info['n_total']:,}")
+```
+
+The coefficients are those of the by-hand version to every digit. The
+standard errors are not, and the by-hand ones are wrong. The second-stage
+regression treats $\lambda$ as data, when it was computed from estimated
+probit coefficients, and it assumes the wage shock of the employed has the
+same variance for everyone, which selection makes untrue. `sp.heckman`
+reports the variance formula that accounts for both, the one Stata's
+`heckman, twostep` uses.
+
+Three points about what was estimated.
+
+The estimand is the effect of the course on the wage *offer*, averaged
+over all women, employed or not. A wage offer for a woman who does not
+work is a counterfactual, and the model is what makes it a number.
+
+The coefficient on $\lambda$ doubles as a test. If it is zero, the
+unobserved parts of the two equations are unrelated, selection is
+harmless, and OLS on the employed was fine.
+
+And the correction used a variable, `kids`, that appears in the
+employment equation and not in the wage equation. That is an **exclusion
+restriction**: young children change whether a woman works and do not
+change the wage she would be offered. It is an assumption about the
+world, of the same kind as the exclusion restriction of an instrument in
+@sec-broken-experiments, and the next subsection shows what rests on it.
+
+### Without an exclusion restriction
+
+Drop `kids` from the employment equation, so that the same variables
+appear in both.
+
+```{python}
+#| label: heckman-no-exclusion
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    bare = sp.heckman(women, y="lnwage", x=["course", "educ"], select="employed",
+                      z=["course", "educ"])
+print(bare.detail.round(3).to_string(index=False))
+for warning in caught:
+    print("\n" + textwrap.fill(str(warning.message), 78))
+```
+
+The course coefficient is 0.47 with a standard error of 0.39, nearly
+twenty times what it was, and StatsPAI warns that the implied correlation
+between the two shocks is above one. The reason is collinearity. Without `kids`, $\lambda$
+is a function of the course and education and nothing else, and the wage
+equation already contains the course and education. The only thing that
+separates $\lambda$ from them is that $\lambda$ is a curve and they enter
+as straight lines. The right panel of @fig-mills shows how little
+curvature there is: over the range of indices that most women have, the
+ratio is close to a straight line.
+
+```{python}
+#| label: mills-collinear
+bare_index = sm.Probit(women.employed, Z[["const", "course", "educ"]]).fit(disp=0).fittedvalues
+women["mills_bare"] = norm.pdf(bare_index) / norm.cdf(bare_index)
+
+workers = women[women.employed == 1]
+X = sm.add_constant(workers[["course", "educ"]])
+print("R-squared of the Mills ratio on course and educ, among the employed")
+for label, column in (("kids in the probit", "mills"), ("kids left out", "mills_bare")):
+    print(f"  {label:18s}: {sm.OLS(workers[column], X).fit().rsquared:.4f}")
+```
+
+With the exclusion restriction, the course and schooling explain 37 per
+cent of the variation in $\lambda$ among the employed, and the rest comes
+from children. Without it they explain 99.6 per cent, and the regression has almost nothing with which to tell the
+effect of the course from the selection term.
+
+One dataset is one draw. We repeat the whole exercise 300 times on fresh
+samples of 3,000 women, in three versions: the model as above; the model
+without `kids` in the employment equation; and a world in which `kids` is
+*wrongly* excluded, because each young child also lowers the wage offer
+by 10 per cent.
+
+```{python}
+#| label: heckman-replications
+def probit_index(Z, s):
+    """Probit by Fisher scoring; returns the fitted index."""
+    g = np.zeros(Z.shape[1])
+    for _ in range(25):
+        idx = Z @ g
+        p, f = norm.cdf(idx), norm.pdf(idx)
+        w = f / (p * (1 - p))
+        step = np.linalg.solve((Z * (w * f)[:, None]).T @ Z, Z.T @ (w * (s - p)))
+        g = g + step
+        if np.abs(step).max() < 1e-9:
+            break
+    return Z @ g
+
+
+def two_step(frame, exclusion=True):
+    cols = ["course", "educ"] + (["kids"] if exclusion else [])
+    Z = np.column_stack([np.ones(len(frame)), frame[cols]])
+    idx = probit_index(Z, frame.employed.to_numpy())
+    w = frame[frame.employed == 1]
+    lam = (norm.pdf(idx) / norm.cdf(idx))[frame.employed == 1]
+    return ols(w.lnwage, w.course, w.educ, lam)[1]
+
+
+rng_h = np.random.default_rng(1204)
+draws = {"OLS on the employed": [], "Heckman, kids excluded (valid)": [],
+         "Heckman, no exclusion": [], "Heckman, kids excluded (invalid)": []}
+for _ in range(300):
+    sample, _, _ = labour_market(rng_h, 3000)
+    w = sample[sample.employed == 1]
+    draws["OLS on the employed"].append(ols(w.lnwage, w.course, w.educ)[1])
+    draws["Heckman, kids excluded (valid)"].append(two_step(sample))
+    draws["Heckman, no exclusion"].append(two_step(sample, exclusion=False))
+    wrong, _, _ = labour_market(rng_h, 3000, kids_in_wage=-0.10)
+    draws["Heckman, kids excluded (invalid)"].append(two_step(wrong))
+draws = pd.DataFrame(draws)
+draws.agg(["mean", "std"]).T.round(3)
+```
+
+```{python}
+#| label: fig-exclusion
+#| fig-cap: "The course coefficient in 300 simulated samples of 3,000 women. The true value is 0.10. The exclusion restriction is what makes the Heckman estimate precise, and a false one makes it precisely wrong."
+#| fig-alt: "Four horizontal strips of points, one per estimator, with a vertical dashed line at 0.10. OLS on the employed is a tight cluster around zero. Heckman with a valid exclusion restriction is a tight cluster around 0.10. Heckman with no exclusion restriction is spread from about −0.5 to 0.8. Heckman with an invalid exclusion restriction is a tight cluster around 0.02."
+#| fig-height: 3.0
+fig, ax = plt.subplots(figsize=(7.4, 3.0))
+jitter = np.random.default_rng(3).uniform(-0.28, 0.28, len(draws))
+for row, name in enumerate(draws.columns[::-1]):
+    colour = BLUE if "valid)" in name and "invalid" not in name else ORANGE
+    ax.scatter(draws[name], row + jitter, s=5, color=colour, alpha=0.55)
+    ax.plot([draws[name].mean()] * 2, [row - 0.38, row + 0.38], color=INK, lw=1.6)
+ax.axvline(0.10, color=INK, lw=1, ls="--")
+ax.text(0.11, 3.52, "truth: 0.10", fontsize=8.5, color=INK)
+ax.set_yticks(range(4))
+ax.set_yticklabels(draws.columns[::-1])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.6, 3.8)
+ax.set_xlim(-1.0, 1.2)
+ax.set_xlabel("estimated effect of the course on the log wage offer")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-exclusion puts the four side by side. OLS on the employed is precise
+and centred near zero. The Heckman estimate with a valid exclusion
+restriction is centred on 0.10 with a spread a little wider than OLS.
+Without an exclusion restriction it is centred in the right region and
+useless: its standard deviation is about eight times larger, so a single
+study can land anywhere from a large negative effect to a large positive
+one. With an exclusion restriction that is false the estimate is as tight
+as the valid one and centred on the wrong number, and nothing in the
+output distinguishes the two.
+
+So the model buys a point estimate with two assumptions. The joint
+normality of the two shocks gives the correction its shape. The exclusion
+restriction gives the data something to estimate it with. The first can be
+relaxed with more flexible functions of the index, and then the exclusion
+restriction carries all the weight.
+
+### What the data say without the model
+
+Lee bounds, from @sec-broken-experiments, need neither assumption. They
+need the treatment to be randomized and to move people into the sample in
+one direction only, both true here.
+
+```{python}
+#| label: heckman-lee
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    lee = sp.lee_bounds(women, y="lnwage", treat="course", selection="employed",
+                        trimming="exact", n_bootstrap=50)
+print(f"share of employed course-takers trimmed: {lee.model_info['trimming_fraction']:.3f}")
+print(f"bounds on the effect for women who work either way: "
+      f"{lee.model_info['lower_bound']:.3f} to {lee.model_info['upper_bound']:.3f}")
+```
+
+The bounds contain 0.10 and also zero and a good deal else. The course
+changes the employment rate so much that a large share of the trained
+workers have no counterpart, and without a model for them the data cannot
+say more. The bounds are also for a different group, the women who would
+work with or without the course, where the Heckman coefficient is for all
+women. In this simulation the effect is 0.10 for everyone, so the two
+agree in truth. The comparison is the honest summary of the method: the
+distance between an interval this wide and a standard error of 0.02 is
+what the two assumptions supplied.
 
 ## Bad controls: conditioning on an outcome of treatment
 
+@sec-regression-in-experiments met this error in an experiment: a
+variable measured after treatment, and affected by it, was put in the
+regression. In observational work it is harder to see, because adding
+controls is the normal way to deal with confounding and every added
+control looks like caution. Angrist and Pischke (2009) call variables
+that are themselves outcomes of the treatment **bad controls**.
+
+Take the college graph again and add what happens after college.
+Graduates are more likely to work in a professional occupation, `O`, and
+professional occupations pay more. Occupation also depends on ability,
+`A`, which is unobserved and raises earnings directly. And people who earn
+more are more likely to own a home, `H`.
+
+```{python}
+#| label: bad-control-graph
+career = sp.dag("B -> PE; B -> D; PE -> D; PE -> I; I -> D; I -> Y; D -> Y;"
+                "D -> O; O -> Y; A -> O; A -> Y; Y -> H", latent=["B", "A"])
+print("adjustment sets:", career.adjustment_sets("D", "Y"))
+for variable, reasons in career.bad_controls("D", "Y").items():
+    for reason in reasons:
+        print(f"{variable}: {reason}")
+```
+
+The adjustment set is unchanged: family income. `sp.dag` lists two
+variables that must stay out, and gives occupation two separate charges.
+@fig-bad-controls draws them.
+
+```{python}
+#| label: bad-control-sim
+A = rng_e.normal(size=m)
+grads["O"] = (0.8 * grads.D + 0.8 * A + rng_e.normal(size=m) > 0.5).astype(int)
+grads["Y2"] = (0.6 * grads.D + 0.8 * grads.O + 1.0 * grads.I + 1.0 * A
+               + rng_e.normal(size=m))
+grads["H"] = (grads.Y2 + rng_e.normal(0, 1.5, m) > 1.5).astype(int)
+
+# occupation depends on college and ability only, and ability is unrelated
+# to college, so this difference is the effect of college on occupation
+shift = grads.O.groupby(grads.D).mean()
+total = 0.6 + 0.8 * (shift[1] - shift[0])
+print(f"professional occupation: {shift[1]:.3f} of graduates, {shift[0]:.3f} of others")
+print(f"total effect of college: 0.6 + 0.8 x {shift[1] - shift[0]:.3f} = {total:.3f}")
+
+controls = {"I (the adjustment set)": "I", "I and occupation": "I + O",
+            "I and home ownership": "I + H", "I, occupation and home": "I + O + H"}
+bad = pd.DataFrame({
+    name: {"coefficient on D": r.params["D"], "R-squared": r.r2}
+    for name, rhs in controls.items()
+    for r in [sp.regress(f"Y2 ~ D + {rhs}", grads, robust="hc2")]}).T
+bad.round(3)
+```
+
+```{python}
+#| label: fig-bad-controls
+#| fig-cap: "Left: the college graph with occupation and home ownership added. Conditioning on occupation blocks the causal path through it and opens the orange path through ability. Right: the coefficient on college under four sets of controls; the dashed line is the estimate from the valid set."
+#| fig-alt: "Left: a causal graph in which D points to Y and to O, O points to Y, an unobserved A points to O and to Y, Y points to H, and I points to D and Y. O is drawn as a square and the arrows D to O, A to O and A to Y are orange. Right: four points on a horizontal axis. The estimate with I alone is about 0.82; with occupation added about 0.36; with home ownership added about 0.55; with both about 0.26."
+#| fig-height: 3.0
+fig, axes = plt.subplots(1, 2, figsize=(7.8, 3.0), gridspec_kw={"width_ratios": [1, 1.15]})
+draw_dag(axes[0], {"I": (1.0, -0.4), "D": (0, 0.6), "O": (1.2, 1.3), "A": (2.3, 1.9),
+                   "Y": (2.3, 0.6), "H": (2.3, -0.5)},
+         [("I", "D"), ("I", "Y"), ("D", "Y"), ("D", "O", ORANGE),
+          ("O", "Y"), ("A", "O", ORANGE), ("A", "Y", ORANGE), ("Y", "H")],
+         hidden=["A"], boxed=["O"])
+axes[0].set_xlim(-0.4, 2.8)
+axes[0].set_ylim(-0.9, 2.4)
+
+estimates = bad["coefficient on D"][::-1]
+axes[1].scatter(estimates, range(4), color=[ORANGE, ORANGE, ORANGE, BLUE], s=45,
+                zorder=3)
+for row, value in enumerate(estimates):
+    axes[1].text(value, row + 0.22, f"{value:.2f}", ha="center", fontsize=8.5,
+                 color=INK)
+axes[1].axvline(estimates.iloc[-1], color=INK, lw=1, ls="--")
+axes[1].set_yticks(range(4))
+axes[1].set_yticklabels(estimates.index)
+axes[1].tick_params(axis="y", length=0, labelcolor=INK)
+axes[1].spines["left"].set_visible(False)
+axes[1].set_ylim(-0.5, 3.6)
+axes[1].set_xlim(0, 1.0)
+axes[1].set_xlabel("coefficient on college")
+fig.tight_layout()
+plt.show()
+```
+
+The effect of college on earnings has two parts in this simulation: 0.6
+directly, and 0.8 for each graduate whom college moves into a
+professional occupation, which is one graduate in four. The total is
+0.80. The first row of the table, which adjusts for family income only,
+estimates it as 0.82. Each of the other rows adds a
+variable that most analysts would call a sensible control, raises the
+R-squared, and moves the coefficient away from the effect.
+
+**Occupation** does two things. It is on the causal path, so holding it
+fixed removes the part of the effect that works through it. That alone
+would leave 0.6. The estimate is well below 0.6 because occupation is also
+a collider: among people in professional jobs, the ones without a degree
+got there on ability, so within an occupation graduates have lower ability
+than non-graduates. This is the mechanism of
+@sec-regression-in-experiments, with ability in the place of drive.
+
+**Home ownership** is on no path between college and earnings. It is a
+consequence of the outcome. Conditioning on it is selection on the
+outcome, the third graph of @fig-selection-structures, and it shrinks the
+coefficient as that section showed.
+
+Two habits of applied work fail here. One is the rule "a variable is a
+confounder if adding it changes the estimate". Every variable in this
+table changes the estimate. A change shows that the variable is
+associated with treatment and outcome, which is true of confounders,
+mediators, colliders and consequences of the outcome alike. The other is
+choosing the specification with the higher R-squared. The regression with
+both bad controls fits best and is furthest from the truth. Fit is about
+predicting earnings, and the people who are easiest to predict earnings
+for are the ones whose occupation and house we already know.
+
+The safe rule of @sec-regression-in-experiments still stands: nothing
+measured after treatment goes in as a control. Questions about how much of
+an effect runs through occupation are questions about mediation and need
+the methods of @sec-mediation. The next section shows that the converse
+rule, "anything measured before treatment is safe", is false.
+
 ## M-bias and the kitchen-sink regression
+
+### A pre-treatment variable that creates bias
+
+The packaged `m_bias` graph has five variables. `X` is the treatment and
+`Y` the outcome. `U1` affects the treatment, `U2` affects the outcome, and
+both affect a fifth variable, `M`. Neither `U1` nor `U2` is observed.
+
+```{python}
+#| label: m-graph
+m_graph = sp.dag_example("m_bias").set_latent("U1", "U2")
+print(m_graph.summary("X", "Y"))
+```
+
+For a story, let `X` be the training course and `Y` earnings. `M` is
+whether a worker was registered with the public job centre a year before
+the course. People who trust public services register more and also take
+the course more: that is `U1`. People in good health register more, say
+because they are actively looking for work, and earn more: that is `U2`.
+Registration happened before the course. It is associated with taking the
+course and with later earnings. By every informal test it is a
+confounder, and it would be in most lists of controls.
+
+The graph says otherwise. There is one backdoor path,
+`X <- U1 -> M <- U2 -> Y`, and it is closed, because `M` is a collider on
+it. With nothing adjusted, the difference in means is unbiased. Adjusting
+for `M` opens the path. The shape of the graph gives the problem its
+name, **M-bias**.
+
+```{python}
+#| label: m-sim
+rng_m = np.random.default_rng(1206)
+
+
+def m_world(s, c=0.0, n=200_000):
+    """Bias of two regressions in an M-structure whose four arrows have
+    strength s. c adds a direct effect of M on the treatment and the outcome."""
+    u1, u2 = rng_m.normal(size=n), rng_m.normal(size=n)
+    M = s * u1 + s * u2 + rng_m.normal(size=n)
+    x = s * u1 + c * M + rng_m.normal(size=n)
+    y = 1.0 * x + s * u2 + c * M + rng_m.normal(size=n)
+    return {"not adjusting for M": ols(y, x)[1] - 1.0,
+            "adjusting for M": ols(y, x, M)[1] - 1.0}
+
+
+def confounder_world(s, n=200_000):
+    """Bias from leaving out a common cause whose two arrows have strength s."""
+    u = rng_m.normal(size=n)
+    x = s * u + rng_m.normal(size=n)
+    return ols(1.0 * x + s * u + rng_m.normal(size=n), x)[1] - 1.0
+
+
+s_grid = [0.25, 0.5, 0.75, 1.0, 1.5]
+pure = pd.DataFrame([m_world(s) for s in s_grid], index=s_grid)
+pure["omitting a confounder of the same strength"] = [confounder_world(s)
+                                                      for s in s_grid]
+pure.index.name = "strength of each arrow"
+pure.round(3)
+```
+
+Not adjusting is right, at every strength. Adjusting for `M` produces a
+bias, negative here because trust and health both raise registration, so
+that among the registered the two are negatively related.
+
+The last column is there for scale. M-bias has to travel along four
+arrows and through a collider, and it is weakened at each step. With every
+arrow at 0.5 it is about −0.03, against 0.20 from omitting an ordinary
+confounder with arrows of the same strength. Ding and Miratrix (2015)
+work this out in general for linear models and reach the same
+conclusion: M-bias is usually small next to confounding bias.
+
+That matters because real pre-treatment variables are seldom pure
+colliders. Suppose registration also has a modest direct effect on taking
+the course and on earnings, so that `M` is a collider and a confounder at
+once. Now both choices are biased, and the question is which bias is
+smaller.
+
+```{python}
+#| label: m-butterfly
+butterfly = pd.DataFrame([m_world(s, c=0.3) for s in s_grid], index=s_grid)
+butterfly.index.name = "strength of each arrow"
+butterfly.round(3)
+```
+
+```{python}
+#| label: fig-m-bias
+#| fig-cap: "Left: the M-structure. Adjusting for M opens the orange path. Middle: bias when M is only a collider. Right: bias when M also affects the treatment and the outcome directly, with strength 0.3."
+#| fig-alt: "Three panels. Left: a causal graph shaped like the letter M, with dashed U1 pointing to X and to M, dashed U2 pointing to M and to Y, X pointing to Y, M drawn as a square, and the four arrows out of U1 and U2 in orange. Middle: two lines of bias against arrow strength; not adjusting stays at zero and adjusting falls to about −0.4 at strength 1.5. Right: the same two lines when M is also a confounder; not adjusting rises to about 0.36 and adjusting falls to about −0.4, and the two cross in size near strength 1.4."
+#| fig-height: 3.0
+fig, axes = plt.subplots(1, 3, figsize=(8.2, 3.0), gridspec_kw={"width_ratios": [1, 1, 1]})
+draw_dag(axes[0], {"U1": (0, 2), "U2": (2, 2), "M": (1, 1), "X": (0, 0), "Y": (2, 0)},
+         [("U1", "X", ORANGE), ("U1", "M", ORANGE), ("U2", "M", ORANGE),
+          ("U2", "Y", ORANGE), ("X", "Y")], hidden=["U1", "U2"], boxed=["M"])
+axes[0].set_xlim(-0.5, 2.5)
+axes[0].set_ylim(-0.5, 2.5)
+for ax, table, title in ((axes[1], pure, "M is a collider only"),
+                         (axes[2], butterfly, "M is also a confounder")):
+    ax.plot(table.index, table["not adjusting for M"], color=BLUE, lw=2, marker="o", ms=4)
+    ax.plot(table.index, table["adjusting for M"], color=ORANGE, lw=2, marker="o", ms=4)
+    ax.axhline(0, color=INK, lw=0.8, ls=":")
+    ax.set_ylim(-0.5, 0.5)
+    ax.set_title(title, loc="left", fontsize=9.5, color=INK)
+    ax.set_xlabel("strength of each arrow")
+axes[1].set_ylabel("bias (true effect is 1)")
+axes[2].set_yticklabels([])
+axes[1].text(1.5, 0.05, "not adjusting", color=BLUE, fontsize=8.5, ha="right")
+axes[1].text(0.28, -0.3, "adjusting", color=ORANGE, fontsize=8.5)
+fig.tight_layout()
+plt.show()
+```
+
+In the right panel of @fig-m-bias, adjusting for `M` is the better choice
+until the collider arrows are several times stronger than `M`'s own
+effects. The practical reading is not "never adjust for a pre-treatment
+variable that might be a collider". It is that the choice needs a graph,
+and that leaving out a plausible common cause for fear of M-bias usually
+trades a small bias for a larger one. Where the graph is uncertain, report
+both estimates.
+
+### Everything in the file
+
+The **kitchen-sink regression** puts every available column on the
+right-hand side. It is the default of an analyst in a hurry and of an
+agent asked to "control for relevant variables". One simulated file has
+every kind of column this chapter has met.
+
+```{python}
+#| label: kitchen-graph
+kitchen = sp.dag("""ability -> course; ability -> earnings; age -> earnings;
+    voucher -> course; course -> earnings;
+    course -> hours; hours -> earnings; grit -> hours; grit -> earnings;
+    trust -> course; trust -> registered; health -> registered; health -> earnings;
+    earnings -> car""", latent=["grit", "trust", "health"])
+print("adjustment sets:", kitchen.adjustment_sets("course", "earnings"))
+for variable, reasons in kitchen.bad_controls("course", "earnings").items():
+    print(f"  {variable}: {'; '.join(r.split(' — ')[0] for r in reasons)}")
+for variable in ("age", "voucher"):
+    print(f"  {variable}: {sorted(kitchen.classify_variable(variable, 'course', 'earnings'))}")
+```
+
+Six columns besides the treatment and the outcome. `ability` is a test
+score at baseline and the one confounder. `age` affects earnings only.
+`voucher` is a training voucher sent at random, which affects taking the
+course only. `registered` is the job-centre variable of the M-structure.
+`hours` are weekly hours worked after the course, and `car` is whether the
+worker later bought a car.
+
+```{python}
+#| label: kitchen-sim
+rng_k = np.random.default_rng(1209)
+q = 20_000
+ability, grit, trust, health, age = (rng_k.normal(size=q) for _ in range(5))
+voucher = rng_k.binomial(1, 0.5, q)
+registered = (0.9 * trust + 0.9 * health + rng_k.normal(size=q) > 0).astype(int)
+course = (0.7 * ability + 0.9 * trust + 0.8 * voucher - 0.4
+          + rng_k.normal(size=q) > 0).astype(int)
+hours = 30 + 4 * course + 3 * grit + rng_k.normal(0, 3, q)
+earn = (20 + 1.0 * course + 0.25 * (hours - 30) + 2.0 * ability + 1.5 * grit
+        + 1.5 * health + 0.5 * age + rng_k.normal(0, 2, q))
+car = (earn + rng_k.normal(0, 3, q) > 22).astype(int)
+file = pd.DataFrame({"earnings": earn, "course": course, "ability": ability,
+                     "age": age, "voucher": voucher, "registered": registered,
+                     "hours": hours, "car": car})
+
+specs = {
+    "no controls": "",
+    "voucher": "voucher",
+    "ability (the adjustment set)": "ability",
+    "ability, age": "ability + age",
+    "ability, age, voucher": "ability + age + voucher",
+    "ability, age, registered": "ability + age + registered",
+    "ability, age, hours": "ability + age + hours",
+    "ability, age, car": "ability + age + car",
+    "everything in the file": "ability + age + voucher + registered + hours + car",
+}
+sink = pd.DataFrame({
+    name: {"coefficient on course": r.params["course"],
+           "std. error": r.std_errors["course"], "R-squared": r.r2}
+    for name, rhs in specs.items()
+    for r in [sp.regress("earnings ~ course" + (f" + {rhs}" if rhs else ""),
+                         file, robust="hc2")]}).T
+sink.round(3)
+```
+
+```{python}
+#| label: fig-kitchen-sink
+#| fig-cap: "The coefficient on the course under nine sets of controls, with 95% intervals. The true effect is 2.0. The regression with every column in the file has the highest R-squared and the wrong sign."
+#| fig-alt: "Nine points with short horizontal intervals, one per set of controls, and a vertical dashed line at 2.0. No controls is at about 3.3 and voucher alone slightly higher. The three sets containing ability and no bad control are at about 2.0. Adding registered gives about 1.7, adding car about 1.3, adding hours about 0.0, and everything in the file about −0.3."
+#| fig-height: 3.6
+fig, ax = plt.subplots(figsize=(7.4, 3.6))
+shown = sink.iloc[::-1]
+good = {"ability (the adjustment set)", "ability, age", "ability, age, voucher"}
+for row, (name, r) in enumerate(shown.iterrows()):
+    colour = BLUE if name in good else ORANGE
+    ax.plot([r["coefficient on course"] - 1.96 * r["std. error"],
+             r["coefficient on course"] + 1.96 * r["std. error"]], [row, row],
+            color=colour, lw=2)
+    ax.scatter(r["coefficient on course"], row, color=colour, s=30, zorder=3)
+    ax.text(4.05, row, f"R² = {r['R-squared']:.2f}", va="center", fontsize=8.5,
+            color=MUTED)
+ax.axvline(2.0, color=INK, lw=1, ls="--")
+ax.text(2.04, len(shown) - 0.45, "truth: 2.0", fontsize=8.5, color=INK)
+ax.set_yticks(range(len(shown)))
+ax.set_yticklabels(shown.index)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlim(-0.8, 4.9)
+ax.set_ylim(-0.6, len(shown) - 0.1)
+ax.set_xlabel("coefficient on the course, $000")
+fig.tight_layout()
+plt.show()
+```
+
+The true effect is 2.0: 1.0 directly and 1.0 through four extra hours a
+week at 0.25 each. Read @fig-kitchen-sink from the top.
+
+- With **no controls** the estimate is 3.3. Ability confounds.
+- **Ability** alone gives 1.96, within a standard error of the truth. Adding **age** keeps the estimate and
+  nudges the R-squared up: a cause of the outcome alone is a harmless
+  control that buys a little precision, as in
+  @sec-regression-in-experiments.
+- The **voucher** is an instrument: it moves the treatment and has no
+  other route to earnings. As a control it does nothing useful. Added to
+  the valid set it leaves the estimate where it was. Added on its own,
+  with ability left out, it makes the bias slightly *larger* than no
+  controls at all, 3.37 against 3.32. It removes variation in course-taking that was as good
+  as random, and what is left is more dominated by ability.
+  @sec-instrumental-variables puts such a variable to its proper use.
+- **Registered**, the pre-treatment collider, moves the estimate to about
+  1.7.
+- **Car**, a consequence of earnings, moves it to about 1.3.
+- **Hours**, the mediator that is also a collider with grit, moves it to
+  zero.
+- **Everything in the file** gives −0.3 with a standard error of 0.04 and
+  the best fit of the nine. A course that raises earnings by 2,000 dollars
+  is reported to lower them, with a t-statistic near −8.
+
+### What an agent does with twenty columns
+
+An agent handed this file and the instruction "estimate the effect of the
+course on earnings, controlling for confounders" has to decide which
+columns are confounders. It has the column names, their correlations and
+whatever the prompt says. The correlations do not help: every column
+except `age` is correlated with both the course and earnings. Three
+behaviours are common, and each maps to a row of the figure.
+
+- **It includes everything**, and reports the last row. Asked why, it
+  says that more controls reduce omitted-variable bias.
+- **It selects controls by a data-driven rule**: keep what is significant,
+  or what changes the coefficient, or what a lasso retains. These rules
+  favour `hours` and `car`, the strongest predictors of earnings in the
+  file.
+- **It compares specifications and prefers the one that fits best**, or
+  offers the whole set as a robustness table in which the estimate
+  "varies across specifications", with no statement of which
+  specification answers the question.
+
+None of this is fixed by a better estimator. The methods of Part IV take
+a set of covariates as given and assume it is a valid adjustment set.
+Double machine learning with a kitchen-sink covariate list is the
+kitchen-sink regression with a more flexible functional form.
+
+What the agent lacks is the timing and the causal role of each column,
+and those are things the analyst knows and the file does not say. Put
+them in the prompt, and ask for the graph before the regression.
+
+```text
+Before estimating anything, list every column you intend to use and
+classify it: measured before or after the course started, and for each
+pre-treatment column whether it plausibly causes course-taking, earnings,
+or both.
+
+Write the causal graph as an sp.dag string, including unobserved
+variables you think matter, and show me the output of
+.adjustment_sets("course", "earnings") and .bad_controls("course",
+"earnings"). Do not use a column measured after the course started as a
+control or as a sample filter.
+
+Stop there. I will confirm the graph before you run a regression. When
+you do, report the estimate under the adjustment set from the graph, and
+separately any estimate you think I should compare it with, saying which
+columns were added and what role each has in the graph.
+```
+
+The graph the agent writes may be wrong. It is still better than no
+graph: a wrong arrow is a specific claim the analyst can correct, and
+"controlling for confounders" is not.
 
 ## Measurement error in treatment, outcome and confounders
 
+Confounding and selection are about which people are compared. The third
+kind of bias is about what is written in the columns. Every variable in a
+file is a measurement: a self-report, a billing code, a test score, an
+administrative record of something close to what we meant. What the same
+error does depends on which variable it sits in, and the three cases
+differ.
+
+Throughout, **classical measurement error** means that the recorded
+value is the true value plus noise that is unrelated to the true value,
+to the other variables and to the outcome: $W = X + U$. It is the kindest
+form of error, and the simplest to analyse.
+
+### Error in the treatment: attenuation
+
+The treatment is now a quantity: hours of training per week. Each hour
+raises annual earnings by 0.5 thousand dollars. Workers report their
+hours with error. They were asked twice, some weeks apart, and the two
+reports have independent errors.
+
+```{python}
+#| label: hours-data
+rng_w = np.random.default_rng(1215)
+n_w = 3000
+true_hours = rng_w.normal(10, 2, n_w)
+trainees = pd.DataFrame({
+    "earn": 20 + 0.5 * true_hours + rng_w.normal(0, 2, n_w),
+    "hours": true_hours,
+    "reported": true_hours + rng_w.normal(0, 1.5, n_w),
+    "reported2": true_hours + rng_w.normal(0, 1.5, n_w),
+})
+
+with_truth = sp.regress("earn ~ hours", trainees, robust="hc2")
+with_report = sp.regress("earn ~ reported", trainees, robust="hc2")
+pd.DataFrame({"true hours": [with_truth.params["hours"], with_truth.std_errors["hours"]],
+              "reported hours": [with_report.params["reported"],
+                                 with_report.std_errors["reported"]]},
+             index=["slope", "std. error"]).round(3)
+```
+
+With true hours the slope is close to 0.5. With reported hours it is 0.32.
+The error has no direction: reports are too high as often as too low. The
+estimate is nevertheless pulled one way, towards zero. This is
+**attenuation**.
+
+The arithmetic is short. A regression slope is the covariance of the
+regressor with the outcome divided by the variance of the regressor. The
+noise in the report is unrelated to earnings, so it adds nothing to the
+covariance. It does add to the variance. True hours have variance
+$2^2 = 4$ and the error has variance $1.5^2 = 2.25$, so reported hours
+have variance 6.25, of which $4 / 6.25 = 64$ per cent is real. The slope
+is multiplied by that share:
+
+$$
+\text{slope on } W \;=\; \beta \times
+\underbrace{\frac{\operatorname{Var}(X)}{\operatorname{Var}(X) + \operatorname{Var}(U)}}_{\text{reliability}} ,
+\qquad 0.5 \times 0.64 = 0.32 .
+$$
+
+In words: the slope on a noisy measure is the true slope times the share
+of the measure's variance that is signal. That share is the
+**reliability** of the measure. @fig-attenuation shows where the
+flattening comes from. The noise moves each point left or right and
+leaves it at the same height.
+
+```{python}
+#| label: fig-attenuation
+#| fig-cap: "The same 3,000 workers plotted against true hours and against reported hours. Reporting error spreads the cloud sideways and the fitted line flattens."
+#| fig-alt: "Two scatter plots of earnings against hours of training with fitted lines. In the left panel, against true hours, the cloud spans roughly 4 to 16 hours and the line has slope about 0.5. In the right panel, against reported hours, the cloud spans roughly 2 to 18 hours and the line has slope about 0.32; the left panel's line is repeated as a dashed line for comparison."
+#| fig-height: 3.2
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 3.2), sharex=True, sharey=True)
+span = np.array([1.0, 19.0])
+fit_true = ols(trainees.earn, trainees.hours)
+fit_reported = ols(trainees.earn, trainees.reported)
+for ax, column, fit, title in ((axes[0], "hours", fit_true, "True hours"),
+                               (axes[1], "reported", fit_reported, "Reported hours")):
+    ax.scatter(trainees[column], trainees.earn, s=3, color=BLUE, alpha=0.25)
+    ax.plot(span, fit[0] + fit[1] * span, color=ORANGE, lw=2)
+    ax.set_title(f"{title}: slope {fit[1]:.2f}", loc="left", fontsize=10, color=INK)
+    ax.set_xlabel("hours of training per week")
+axes[1].plot(span, fit_true[0] + fit_true[1] * span, color=INK, lw=1, ls="--")
+axes[0].set_ylabel("earnings, $000")
+axes[0].set_xlim(0, 20)
+fig.tight_layout()
+plt.show()
+```
+
+::: {.interactive}
+**Try it: reliability.** Three hundred workers, a true slope of 0.5. The
+slider sets the reliability of the measurement, and the radio button
+chooses which variable is measured with error. The dashed line is the fit
+to error-free data and the orange line the fit to the data as measured.
+With error in hours the orange line rotates towards flat as reliability
+falls. Switch the error to earnings: the cloud spreads vertically, the
+orange line stays on the dashed one, and the standard error grows. The
+noise in this figure is built to be exactly unrelated to hours and
+earnings among these 300 workers, so the formula holds to the last digit.
+In a real sample it holds on average, as the simulation further down
+shows.
+
+```{ojs}
+//| echo: false
+viewof me_where = Inputs.radio(["hours (the treatment)", "earnings (the outcome)"], {value: "hours (the treatment)", label: "Error in"})
+viewof me_rel = Inputs.range([0.2, 1], {value: 0.64, step: 0.02, label: "Reliability"})
+```
+
+```{ojs}
+//| echo: false
+me_base = {
+  const r = rng(1203);
+  const pts = d3.range(300).map(() => ({x: r.normal(10, 2), e: r.normal(0, 2), z: r.normal()}));
+  // make the added noise exactly unrelated to hours and to earnings in these 300 workers
+  const mx = mean(pts.map(p => p.x)), me = mean(pts.map(p => p.e)), mz = mean(pts.map(p => p.z));
+  let sxx = 0, see = 0, sxe = 0, sxz = 0, sez = 0;
+  for (const p of pts) {
+    sxx += (p.x - mx) ** 2; see += (p.e - me) ** 2; sxe += (p.x - mx) * (p.e - me);
+    sxz += (p.x - mx) * (p.z - mz); sez += (p.e - me) * (p.z - mz);
+  }
+  const det = sxx * see - sxe * sxe;
+  const bx = (sxz * see - sez * sxe) / det, be = (sez * sxx - sxz * sxe) / det;
+  const res = pts.map(p => (p.z - mz) - bx * (p.x - mx) - be * (p.e - me));
+  const s = sd(res);
+  return pts.map((p, i) => ({x: p.x, y: 20 + 0.5 * p.x + p.e, z: res[i] / s}));
+}
+me_seen = {
+  const noise = Math.sqrt(1 / me_rel - 1);
+  const sdX = sd(me_base.map(p => p.x)), sdY = sd(me_base.map(p => p.y));
+  return me_base.map(p => me_where === "hours (the treatment)"
+    ? {x: p.x + sdX * noise * p.z, y: p.y}
+    : {x: p.x, y: p.y + sdY * noise * p.z});
+}
+me_ols = pts => {
+  const mx = mean(pts.map(p => p.x)), my = mean(pts.map(p => p.y));
+  let sxx = 0, sxy = 0;
+  for (const p of pts) { sxx += (p.x - mx) ** 2; sxy += (p.x - mx) * (p.y - my); }
+  const slope = sxy / sxx, a = my - slope * mx;
+  let rss = 0;
+  for (const p of pts) rss += (p.y - a - slope * p.x) ** 2;
+  return {slope, a, se: Math.sqrt(rss / (pts.length - 2) / sxx)};
+}
+me_clean = me_ols(me_base)
+me_fit = me_ols(me_seen)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 320,
+  marginLeft: 46,
+  x: {domain: [-2, 22], label: "Hours of training per week, as measured"},
+  y: {domain: [10, 40], label: "Earnings, $000, as measured"},
+  marks: [
+    Plot.dot(me_seen, {x: "x", y: "y", r: 2.5, fill: BLUE, fillOpacity: 0.5, clip: true}),
+    Plot.line([-2, 22].map(x => ({x, y: me_clean.a + me_clean.slope * x})), {x: "x", y: "y", strokeDasharray: "5 4", strokeWidth: 1.5, clip: true}),
+    Plot.line([-2, 22].map(x => ({x, y: me_fit.a + me_fit.slope * x})), {x: "x", y: "y", stroke: ORANGE, strokeWidth: 2.5, clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>slope, error-free (dashed)</small><b>${me_clean.slope.toFixed(3)}</b></div>
+  <div><small>slope, as measured (orange)</small><b>${me_fit.slope.toFixed(3)}</b></div>
+  <div><small>formula predicts</small><b>${(me_where === "hours (the treatment)" ? me_rel * me_clean.slope : me_clean.slope).toFixed(3)}</b></div>
+  <div><small>std. error (orange)</small><b>${me_fit.se.toFixed(3)}</b></div>
+</div>`
+```
+:::
+
+A binary treatment cannot have classical error. Someone who took the
+course can only be misrecorded as not having taken it, and the reverse,
+so the error is negatively related to the truth. The result is still
+attenuation when the misreporting is unrelated to the outcome. In the
+opening example 15 per cent of each group misreported, the two groups
+were the same size, and the difference in means was multiplied by
+$1 - 2 \times 0.15 = 0.7$: from 2.0 to 1.4.
+
+### Error in the outcome: no bias, less precision
+
+Put the same kind of noise in earnings and leave hours alone. The noise is
+unrelated to hours, so it changes neither the covariance of hours with
+earnings nor the variance of hours. It joins the regression's error term.
+The slope is unbiased, and the cost is a larger standard error.
+
+```{python}
+#| label: outcome-error
+rng_o = np.random.default_rng(1208)
+slopes = []
+for _ in range(1000):
+    x = rng_o.normal(10, 2, 500)
+    y = 20 + 0.5 * x + rng_o.normal(0, 2, 500)
+    slopes.append({"no error": ols(y, x)[1],
+                   "error in earnings": ols(y + rng_o.normal(0, 3, 500), x)[1],
+                   "error in hours": ols(y, x + rng_o.normal(0, 1.5, 500))[1]})
+pd.DataFrame(slopes).agg(["mean", "std"]).T.round(3)
+```
+
+Across a thousand samples of 500 workers, noise in earnings leaves the
+average slope at 0.50 and nearly doubles its spread. Noise in hours moves
+the average to 0.32 and, if anything, shrinks the spread: the attenuated
+estimate is the more precise of the two, which is one more case of a
+small standard error around the wrong number.
+
+The good news about outcome error depends on the error being unrelated to
+treatment. If trained workers overstate their earnings, the overstatement
+is part of the estimated effect. Error in a variable that depends on the
+treatment, or on the outcome, is called **differential**, and it can bias
+in either direction. And for a binary outcome even non-differential
+misclassification biases the risk difference towards zero, because a 0 can
+only be misread upward and a 1 only downward.
+
+### Error in a confounder: residual confounding
+
+The third case is the one that passes unnoticed. Go back to the opening
+example, where workers with more drive choose the course and the
+difference in means is 5.0 against a true 2.0. Suppose the file contains a
+measure of drive, an interviewer's rating, which is drive plus classical
+error. We adjust for it.
+
+```{python}
+#| label: residual-confounding
+rng_q = np.random.default_rng(1210)
+y_chosen = earnings(chose)
+pre_period = 15 + 3.0 * drive + rng_q.normal(0, 2, n)   # earnings two years earlier
+
+residual = {}
+for reliability in (1.0, 0.9, 0.8, 0.6, 0.4, 0.2):
+    rating = drive + rng_q.normal(0, np.sqrt(1 / reliability - 1), n)
+    residual[reliability] = {
+        "course coefficient, adjusting for the rating": ols(y_chosen, chose, rating)[1],
+        "negative control: effect on earlier earnings": ols(pre_period, chose, rating)[1]}
+residual = pd.DataFrame(residual).T
+residual.index.name = "reliability of the rating"
+residual.loc["no adjustment"] = [gap(y_chosen, chose), gap(pre_period, chose)]
+residual.round(2)
+```
+
+```{python}
+#| label: fig-residual-confounding
+#| fig-cap: "The course coefficient after adjusting for a noisy measure of the confounder, by the reliability of the measure. Adjusting for a measure with reliability 0.6 removes about half the bias."
+#| fig-alt: "A line falling from about 5.0 at reliability 0, which is no adjustment, to 2.0 at reliability 1. At reliability 0.6 it is about 3.4. A horizontal dashed line marks the true effect of 2.0."
+#| fig-height: 3.0
+curve = residual.iloc[:-1, 0]
+fig, ax = plt.subplots(figsize=(7, 3.0))
+ax.plot([0, *curve.index[::-1]], [residual.iloc[-1, 0], *curve.values[::-1]],
+        color=BLUE, lw=2, marker="o", ms=4)
+ax.axhline(2.0, color=INK, lw=1, ls="--")
+ax.text(0.02, 2.08, "true effect", fontsize=8.5, color=INK)
+ax.text(0.03, residual.iloc[-1, 0] + 0.12, "no adjustment", fontsize=8.5, color=BLUE)
+ax.set_xlabel("reliability of the measured confounder")
+ax.set_ylabel("coefficient on the course")
+ax.set_ylim(1.6, 5.5)
+ax.set_xlim(-0.02, 1.02)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-residual-confounding draws the first column. Only a perfectly
+measured confounder removes the bias. A rating with
+reliability 0.8 leaves the estimate at 2.7, and one with reliability 0.6
+at 3.4, nearly halfway back to the unadjusted 5.0. The regression holds
+the *rating* fixed. Among workers with the same rating, those who took
+the course still have more drive on average, because the rating is partly
+noise and the choice was made on the real thing. The backdoor path is
+narrowed and not closed. What remains is **residual confounding**.
+
+This is why "we controlled for X" settles less than it appears to. The
+column called `motivation` or `health` or `income` is a measurement of
+the variable in the graph, and the graph's promise applies to the
+variable.
+
+The second column of the table is the negative control of the confounding
+section at work. Earnings two years before the course cannot be affected
+by it and depend on drive. The course "raises" them by 3.0 with no
+adjustment, and by an amount that falls to zero only as the rating
+becomes perfect. The detector reads the residual confounding off a
+variable where the true effect is known to be zero. In this simulation it
+even gets the size right: at a reliability of 0.8 the control shows 0.74
+and the course coefficient is off by 0.73. That is because earlier
+earnings depend on drive exactly as later earnings do. With a real
+control the dependence is only similar, and the control detects the
+problem without measuring it.
+
+### SIMEX: add more noise on purpose, then extrapolate back
+
+Attenuation has a known size when the reliability is known, and for a
+linear regression one can divide by it. In a logit or a Poisson model
+there is no such formula. **Simulation-extrapolation**, SIMEX, is a method
+that needs none (Cook and Stefanski 1994). Its idea fits in one sentence.
+We cannot remove the noise from the data, but we can add more, watch what
+that does to the estimate, and follow the trend backwards to the point
+where there would be no noise at all.
+
+It needs one outside fact, the standard deviation of the error. Here it
+comes from the two reports. Their difference contains no true hours, only
+the two errors, so its variance is twice the error variance.
+
+```{python}
+#| label: error-sd
+sigma_u = (trainees.reported - trainees.reported2).std() / np.sqrt(2)
+reliability = 1 - sigma_u ** 2 / trainees.reported.var()
+print(f"estimated error s.d.: {sigma_u:.3f} (truth 1.5)")
+print(f"estimated reliability of one report: {reliability:.3f} (truth 0.64)")
+```
+
+Now the simulation step. For each $\lambda$ in a grid, add fresh noise of
+variance $\lambda\sigma_u^2$ to the reported hours, so that the total
+error variance is $(1 + \lambda)\sigma_u^2$, and fit the regression. Do it
+100 times for each $\lambda$ and average.
+
+```{python}
+#| label: simex-by-hand
+rng_x = np.random.default_rng(1211)
+lambdas = np.array([0.0, 0.5, 1.0, 1.5, 2.0])
+path = [np.mean([ols(trainees.earn,
+                     trainees.reported + np.sqrt(lam) * sigma_u * rng_x.normal(size=n_w))[1]
+                 for _ in range(100 if lam > 0 else 1)])
+        for lam in lambdas]
+
+quadratic = np.polyfit(lambdas, path, 2)             # slope as a curve in lambda
+reciprocal = np.polyfit(lambdas, 1 / np.array(path), 1)   # 1 / slope as a line
+print(pd.Series(path, index=pd.Index(lambdas, name="lambda"), name="slope").round(4).to_string())
+print(f"\nquadratic extrapolated to lambda = -1 : {np.polyval(quadratic, -1):.3f}")
+print(f"reciprocal line extrapolated to -1    : {1 / np.polyval(reciprocal, -1):.3f}")
+```
+
+Each added dose of noise lowers the slope, as the attenuation formula
+says it must. The extrapolation step fits a curve to these five points
+and reads it at $\lambda = -1$, where the total error variance
+$(1 + \lambda)\sigma_u^2$ is zero. @fig-simex shows two curves.
+
+```{python}
+#| label: fig-simex
+#| fig-cap: "SIMEX on the hours data. Filled points: the slope after adding noise of λ times the error variance. The curves are fitted to those points and read at λ = −1, the point of no measurement error."
+#| fig-alt: "A plot of the regression slope against lambda from −1 to 2. Five filled points fall from about 0.32 at lambda 0 to about 0.18 at lambda 2. A quadratic curve through them reaches about 0.43 at lambda −1. A second, more curved line reaches about 0.50 at lambda −1. A horizontal dashed line marks the slope of 0.49 obtained with true hours."
+#| fig-height: 3.3
+lam_grid = np.linspace(-1, 2, 200)
+fig, ax = plt.subplots(figsize=(7, 3.3))
+ax.axvspan(-1.08, 0, color="#f3f4f6", zorder=0)
+ax.plot(lam_grid, np.polyval(quadratic, lam_grid), color=ORANGE, lw=1.8)
+ax.plot(lam_grid, 1 / np.polyval(reciprocal, lam_grid), color=BLUE, lw=1.8)
+ax.scatter(lambdas, path, color=INK, zorder=3, s=30)
+ax.scatter([-1, -1], [np.polyval(quadratic, -1), 1 / np.polyval(reciprocal, -1)],
+           facecolor="white", edgecolor=[ORANGE, BLUE], zorder=3, s=40, lw=1.6)
+ax.axhline(with_truth.params["hours"], color=INK, lw=1, ls="--")
+ax.text(2.0, with_truth.params["hours"] + 0.008, "slope with true hours", ha="right",
+        fontsize=8.5, color=INK)
+ax.text(-0.95, np.polyval(quadratic, -1) - 0.075, "quadratic", color=ORANGE,
+        fontsize=8.5)
+ax.annotate("reciprocal", (-0.8, 1 / np.polyval(reciprocal, -0.8)), xytext=(-0.52, 0.44),
+            color=BLUE, fontsize=8.5, va="center",
+            arrowprops=dict(arrowstyle="-", color=BLUE, lw=0.8))
+ax.text(0.05, path[0] + 0.012, "the data as reported", fontsize=8.5, color=INK)
+ax.text(-0.5, 0.13, "extrapolation", ha="center", fontsize=8.5, color=MUTED)
+ax.text(1.0, 0.13, "simulation: noise added", ha="center", fontsize=8.5, color=MUTED)
+ax.set_xlabel("λ: added error variance, as a multiple of the original")
+ax.set_ylabel("slope on reported hours")
+ax.set_xlim(-1.08, 2.08)
+ax.set_ylim(0.1, 0.56)
+fig.tight_layout()
+plt.show()
+```
+
+The quadratic is the usual default. It recovers a slope of 0.43: a real
+improvement on 0.32 and still short of the 0.49 that true hours give. The points do not lie on
+a parabola. By the attenuation formula the slope at $\lambda$ is
+$\beta \operatorname{Var}(X) / (\operatorname{Var}(X) + (1+\lambda)\sigma_u^2)$,
+whose *reciprocal* is a straight line in $\lambda$. Fitting that line and
+inverting it gives 0.50, close to the slope with true hours. In a linear
+model we happen to know the right curve. In the models SIMEX was built
+for we do not, and the extrapolation is then an approximation whose
+quality cannot be checked from the simulated points alone, since any
+smooth curve fits five points on a gentle arc.
+
+`sp.simex` does the simulation and the extrapolation, and gives standard
+errors.
+
+```{python}
+#| label: simex-sp
+simex_q = sp.simex("earn ~ reported", trainees,
+                   error_sd={"reported": sigma_u}, B=100, seed=12)
+print(simex_q.model_info["path"]["reported"].round(4).to_string())
+print(f"\nnaive slope {simex_q.model_info['naive_params']['reported']:.3f}, "
+      f"SIMEX (quadratic) {simex_q.params['reported']:.3f}, "
+      f"std. error {simex_q.std_errors['reported']:.3f}")
+```
+
+The path and the extrapolated slope match the by-hand version up to the
+random draws. The correction is not free: the standard error is larger
+than the naive one of 0.015. A corrected estimate trades bias for
+variance, and it is only as good as the error standard deviation it was
+given. SIMEX also assumes that the error is classical. It does not help
+with differential error, and it does nothing about a variable that
+measures the wrong concept.
+
 ## In StatsPAI and in Stata
 
+| Task | StatsPAI | Stata |
+|---|---|---|
+| Paths, adjustment sets, variables to keep out | `sp.dag(...)`, `.path_status`, `.adjustment_sets`, `.bad_controls` | none built in |
+| Packaged example graphs | `sp.dag_examples()`, `sp.dag_example(name)` | none |
+| Test for an open backdoor path | `sp.negative_control_outcome` | `regress` of the control outcome on treatment and covariates |
+| Sample selection model | `sp.heckman` | `heckman` |
+| Bounds under selection | `sp.lee_bounds` | `leebounds` (community) |
+| Classical error in a regressor | `sp.simex` | `eivreg`; `simex` (community) |
+
+### The selection model
+
+Both programs offer two estimators of the Heckman model. The two-step
+estimator is the one built by hand above. Maximum likelihood estimates
+both equations at once, and is Stata's default. The file `women12.dta`
+holds the 6,000 rows built above, saved with `women.to_stata()`.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: heckman-both
+ml = sp.heckman(women, y="lnwage", x=["course", "educ"], select="employed",
+                z=["course", "educ", "kids"], method="ml")
+both = pd.DataFrame({
+    "two-step": heck.params, "se": heck.std_errors,
+    "maximum likelihood": ml.params, "se ": ml.std_errors,
+}).loc[["course", "educ", "Intercept"]]
+print(both.round(4))
+print(f"\ntwo-step: lambda {heck.model_info['lambda_coef']:.4f}, "
+      f"rho {heck.model_info['rho']:.4f}, sigma {heck.model_info['sigma']:.4f}")
+print(f"ML      : lambda {ml.model_info['lambda_coef']:.4f}, "
+      f"rho {ml.model_info['rho']:.4f}, sigma {ml.model_info['sigma']:.4f}, "
+      f"log likelihood {ml.model_info['log_likelihood']:.3f}")
+```
+
+## Stata
+
+```stata
+use women12, clear
+heckman lnwage course educ, select(employed = course educ kids) twostep
+heckman lnwage course educ, select(employed = course educ kids)
+```
+
+```text
+Heckman selection model -- two-step estimates   Number of obs     =      6,000
+(regression model with sample selection)              Selected    =      3,179
+                                                      Nonselected =      2,821
+
+                                                Wald chi2(2)      =     436.52
+                                                Prob > chi2       =     0.0000
+
+------------------------------------------------------------------------------
+             | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+lnwage       |
+      course |   .1229473     .02077     5.92   0.000     .0822389    .1636556
+        educ |   .0780757   .0037487    20.83   0.000     .0707284    .0854231
+       _cons |   .9746365    .062722    15.54   0.000     .8517037    1.097569
+-------------+----------------------------------------------------------------
+employed     |
+      course |    .705706   .0351648    20.07   0.000     .6367842    .7746278
+        educ |   .0869693   .0071505    12.16   0.000     .0729545    .1009841
+        kids |  -.7953625   .0284216   -27.98   0.000    -.8510678   -.7396572
+       _cons |  -.8287875    .088963    -9.32   0.000    -1.003152   -.6544232
+-------------+----------------------------------------------------------------
+/mills       |
+      lambda |   .3524582   .0321993    10.95   0.000     .2893488    .4155676
+-------------+----------------------------------------------------------------
+         rho |    0.68638
+       sigma |  .51350452
+------------------------------------------------------------------------------
+
+Heckman selection model                         Number of obs     =      6,000
+(regression model with sample selection)              Selected    =      3,179
+                                                      Nonselected =      2,821
+
+                                                Wald chi2(2)      =     465.98
+Log likelihood = -5403.304                      Prob > chi2       =     0.0000
+
+------------------------------------------------------------------------------
+             | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+lnwage       |
+      course |   .1152076   .0191817     6.01   0.000     .0776122     .152803
+        educ |   .0770642   .0036109    21.34   0.000     .0699869    .0841415
+       _cons |   1.005741   .0548132    18.35   0.000      .898309    1.113173
+-------------+----------------------------------------------------------------
+employed     |
+      course |   .7066943   .0349602    20.21   0.000     .6381736     .775215
+        educ |   .0877659   .0071015    12.36   0.000     .0738472    .1016846
+        kids |  -.8057257   .0274636   -29.34   0.000    -.8595533   -.7518981
+       _cons |  -.8331091    .088355    -9.43   0.000    -1.006282   -.6599364
+-------------+----------------------------------------------------------------
+     /athrho |   .7792787   .0612249    12.73   0.000     .6592801    .8992773
+    /lnsigma |  -.6800619   .0201176   -33.80   0.000    -.7194918   -.6406321
+-------------+----------------------------------------------------------------
+         rho |   .6522925   .0351746                      .5778841    .7159458
+       sigma |   .5065856   .0101913                      .4869997    .5269592
+      lambda |    .330442   .0233889                      .2846005    .3762835
+------------------------------------------------------------------------------
+LR test of indep. eqns. (rho = 0): chi2(1) = 136.57       Prob > chi2 = 0.0000
+```
+
+:::
+
+The two programs agree on both estimators. The two-step coefficient on
+the course is 0.1229 with a standard error of 0.0208 in each, and the
+by-hand coefficient was the same number. Maximum likelihood gives 0.1152
+with 0.0192 in each, at the same log likelihood, −5403.304.
+
+The estimators differ from each other more than the programs do. Maximum
+likelihood uses the normality of the two shocks in full, where the
+two-step estimator uses only what it implies for one conditional mean. If
+the model is right, that makes maximum likelihood the more precise, and
+its standard errors here are smaller. If the model is wrong, it has more
+to be wrong about. Both rest on the exclusion of `kids`. Stata prints the
+employment equation too: the coefficient on `kids` is −0.80, the value in
+the simulation. The estimates of $\rho$ are 0.69 and 0.65, against a true
+0.6. The last line of the maximum-likelihood output tests $\rho = 0$,
+which is the hypothesis that selection is harmless and OLS on the
+employed would have done.
+
+### Measurement error
+
+For a linear regression with one error-prone regressor, Stata has a
+built-in correction that uses the reliability directly: `eivreg`,
+errors-in-variables regression. The reliability comes from the two
+reports, whose correlation estimates it. The community command `simex`
+implements simulation-extrapolation. It is not installed on the machine
+that built this book, so its code is shown without output and was not
+run. The file `trainees12.dta` holds the 3,000 rows built above.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: simex-both
+simex_n = sp.simex("earn ~ reported", trainees,
+                   error_sd={"reported": sigma_u}, B=100, seed=12,
+                   extrapolant="nonlinear", variance="asymptotic")
+jackknife_se = sp.simex("earn ~ reported", trainees, error_sd={"reported": sigma_u},
+                        B=100, seed=12, extrapolant="nonlinear").std_errors["reported"]
+print(f"nonlinear extrapolant, default jackknife std. error: {jackknife_se:.4f}")
+
+pd.DataFrame({
+    "slope on hours": [with_report.params["reported"], simex_q.params["reported"],
+                       simex_n.params["reported"],
+                       with_report.params["reported"] / reliability,
+                       with_truth.params["hours"]],
+    "std. error": [with_report.std_errors["reported"], simex_q.std_errors["reported"],
+                   simex_n.std_errors["reported"], np.nan,
+                   with_truth.std_errors["hours"]],
+}, index=["naive, reported hours", "sp.simex, quadratic", "sp.simex, nonlinear",
+          "naive slope / reliability", "true hours (not available in practice)"]).round(4)
+```
+
+## Stata
+
+```stata
+use trainees12, clear
+regress earn reported
+correlate reported reported2
+eivreg earn reported, reliab(reported `=r(rho)')
+
+* community command (Hardin, Schmiediche and Carroll 2003), not run:
+* generate diff = reported - reported2
+* summarize diff
+* matrix suu = (r(Var) / 2)
+* simex (earn=) (hours: reported), suuinit(suu) seed(12)
+```
+
+```text
+------------------------------------------------------------------------------
+        earn | Coefficient  Std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+    reported |   .3169368   .0148185    21.39   0.000     .2878813    .3459923
+       _cons |   21.90757   .1518771   144.25   0.000     21.60978    22.20536
+------------------------------------------------------------------------------
+
+             | reported report~2
+-------------+------------------
+    reported |   1.0000
+   reported2 |   0.6445   1.0000
+
+Errors-in-variables regression
+
+                     Assumed
+    Variable     reliability
+----------------------------                    Number of obs     =      3,000
+    reported          0.6445                    F(  1,      2998) =     433.96
+           *          1.0000                    Prob > F          =     0.0000
+                                                R-squared         =     0.2054
+                                                Root MSE          =    1.93595
+
+------------------------------------------------------------------------------
+        earn | Coefficient  Std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+    reported |   .4917373   .0236051    20.83   0.000     .4454535    .5380212
+       _cons |    20.1698   .2374424    84.95   0.000     19.70423    20.63536
+------------------------------------------------------------------------------
+```
+
+:::
+
+Stata's naive slope, 0.3169, is the one StatsPAI reports. `eivreg` gives
+0.492. Dividing the naive slope by the reliability gives 0.494 in the
+StatsPAI tab, which is the same correction with the reliability estimated
+another way: 0.642 from the variance of the difference between the two
+reports, against 0.6445 from their correlation. `sp.simex` with the
+nonlinear extrapolant lands in the same place by simulation, and the
+slope with true hours is 0.493. The quadratic extrapolant, the default in
+both `sp.simex` and the Stata `simex` command, gets about two thirds of
+the way from the naive slope to it.
+
+The standard errors need care. `eivreg` treats the reliability as known.
+For `sp.simex` with the nonlinear extrapolant we asked for
+`variance="asymptotic"`. The default jackknife variance is itself
+extrapolated to $\lambda = -1$, with a quadratic unless
+`jackknife_extrapolant` says otherwise, and for the nonlinear fit it
+returns the standard error printed above the table, 0.018, the same as
+for the quadratic fit although the estimate has been extrapolated much
+further. The asymptotic one is 0.026, a little above the 0.024 of
+`eivreg`.
+
 ## Checklist
+
+For each estimate from observational data, before reporting it:
+
+**Confounding**
+
+- [ ] The causal graph is written down, with the unobserved variables in
+  it, and the adjustment set comes from the graph.
+- [ ] Every backdoor path is listed with what closes it. A path closed by
+  nothing is named in the report.
+- [ ] No control was chosen because it changed the estimate, was
+  significant, or raised the R-squared.
+- [ ] If a negative control outcome exists, it was run, and the argument
+  that it shares the outcome's unmeasured causes is stated.
+
+**Selection**
+
+- [ ] The rule that put a row in the file is stated. So is every filter
+  applied afterwards, with the number of rows it removed.
+- [ ] No filter and no control uses a variable measured after treatment.
+- [ ] If inclusion depends on the outcome or on a consequence of the
+  treatment, the report gives bounds, weights or a selection model, and
+  says which assumptions it relies on.
+- [ ] A Heckman model has a variable in the selection equation that is
+  excluded from the outcome equation, with a reason why it does not
+  affect the outcome. The estimate without it is not reported as a
+  result.
+
+**Bad controls**
+
+- [ ] Each control is classified: before or after treatment, and a cause
+  of treatment, of the outcome, or of both.
+- [ ] Mediators, consequences of the outcome and instruments are out of
+  the control set.
+- [ ] A pre-treatment variable with no direct effect on treatment or
+  outcome, and plausible unmeasured causes shared with each, is flagged
+  as a possible collider and the estimate is shown both ways.
+
+**Measurement**
+
+- [ ] For the treatment, the outcome and each confounder, the report says
+  how it was measured and what is known about its error.
+- [ ] Error in the treatment: the direction of the bias is stated, and a
+  correction is applied when the reliability or error variance is known
+  from replicate or validation data.
+- [ ] Error in a confounder: the adjusted estimate is described as
+  subject to residual confounding, and not as "controlled for".
+- [ ] The possibility that the error depends on treatment or outcome has
+  been considered. If it does, no attenuation argument applies.
+
+| Bias | Structure | Does adjustment help? | What it does to the estimate | Tools in this chapter |
+|---|---|---|---|---|
+| Confounding | common cause of treatment and outcome | yes, with a set that closes every backdoor path | either direction | `sp.dag`, `sp.negative_control_outcome` |
+| Selection | conditioning on a common effect | no; the conditioning is the problem | either direction; towards zero when selection is on the outcome alone | `sp.heckman`, `sp.lee_bounds` |
+| Bad control | conditioning on a mediator or a consequence of the outcome | it is caused by adjustment | usually towards zero, not always | `.bad_controls` |
+| M-bias | conditioning on a pre-treatment collider | it is caused by adjustment | either direction, usually small | `.bad_controls` |
+| Error in treatment | recorded treatment is the truth plus noise | no | towards zero, if the error is classical | `sp.simex` |
+| Error in outcome | recorded outcome is the truth plus noise | no | none; less precision, if unrelated to treatment | |
+| Error in confounder | adjusting for a noisy copy | partly | towards the unadjusted estimate | `sp.negative_control_outcome` |
+
+This chapter measured bias against a truth that we wrote into the
+simulations. The next chapter measures it against a truth that an
+experiment supplied: the same job training programme evaluated once by
+randomization and again with comparison groups drawn from surveys.

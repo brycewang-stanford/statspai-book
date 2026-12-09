@@ -1,30 +1,2018 @@
----
-stub: true
----
-
 # The Experimental Benchmark: How Far Off Is Observational Data? {#sec-experimental-benchmark}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+The last three chapters said what an observational study assumes and how it
+can go wrong. This chapter measures how wrong, in a case where the right
+answer is known. In the 1970s a job training programme in the United States
+admitted applicants by lot, so the effect of the programme on earnings can
+be read from a difference in means. LaLonde (1986) then asked what an
+analyst would have concluded without the randomized control group, using
+people from national surveys as the comparison instead. Dehejia and Wahba
+(1999) took the question up again with a subsample and other methods. The
+data have been a testing ground for observational methods ever since.
 
-- **Data:** nsw_dw, nsw_lalonde
-- **Functions:** `sp.ttest`, `sp.regress`, `sp.balance_vs_randomization`, `sp.rwd_rct_concordance`, `sp.dgp_observational`
-- **Stata counterpart:** ttest, regress, teffects
-- **Starting material:** LaLonde (1986), Dehejia and Wahba (1999), notebook 04
-:::
+We do three things with them. We establish the experimental answer and how
+precisely it is known. We replace the randomized controls with survey
+respondents and see how far a comparison of means, and then a regression,
+land from that answer. And we say what such a comparison of an estimate
+with a benchmark can show about a method and what it cannot. Most studies
+have no experiment to check against, so the chapter also builds the
+substitute: a simulation in which we choose the true effect ourselves.
+
+Chapters 14 to 18 each end with a section called "Against the experimental
+benchmark". The numbers and data files they return to are set up here.
+
+```{python}
+#| label: setup
+import itertools
+import textwrap
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
 
 ## The question: did job training raise earnings?
 
+The National Supported Work demonstration (NSW) gave people with poor
+employment records a period of subsidized work experience. Applicants were
+assigned at random either to the programme or to a control group that was
+left to the labour market as it was. The outcome is earnings in 1978, after
+the programme. Earnings in 1974 and 1975 were recorded too, and they are
+from before it.
+
+The causal question is the one of @sec-causal-questions: how much more did
+the trained workers earn in 1978 than they would have earned without the
+programme? In the terms of @sec-potential-outcomes this is the average
+effect on the treated, the ATT, for the people who entered NSW. It is not a
+statement about what the programme would do for an average American
+worker, who was never eligible for it.
+
+### Three files, and one of them is simulated
+
+StatsPAI reaches the data under three names. The stub of an analysis that
+an agent writes first is usually this.
+
+```{python}
+#| label: replica-warning
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    replica = sp.load_dataset("nsw_dw")
+
+for w in caught:                       # StatsPAI warns once per session
+    print(w.category.__name__)
+    print(textwrap.fill(str(w.message), 76))
+print("\nsimulated:", replica.attrs["simulated"])
+```
+
+The default `nsw_dw` is a simulated replica. Its rows are drawn from a
+random number generator calibrated to published summary statistics, and no
+person in it ever existed. It has a use, to which we come back in the
+section on simulation, but an estimate from it is not a finding about NSW.
+The warning says so, once, on the first call in a session, and
+`replica.attrs["simulated"]` is `True` on every call. An agent that runs
+code with warnings filtered, as many do, or that loads the file a second
+time, sees nothing and reports the replica's numbers as LaLonde's. Everything else in this chapter uses real data, and
+the first cell of any analysis of these files should print the flag.
+
+```{python}
+#| label: three-files
+psid_file = sp.load_dataset("nsw_dw", simulated=False)
+cps3_file = sp.load_dataset("nsw_lalonde")
+panel = sp.load_dataset("lalonde_panel")
+
+for name, d in {"nsw_dw, simulated=False": psid_file, "nsw_lalonde": cps3_file,
+                "lalonde_panel": panel}.items():
+    print(f"{name:<24} simulated: {d.attrs['simulated']!s:<6} shape: {d.shape}")
+```
+
+The first two are small cross-sections with a `treat` column.
+
+```{python}
+#| label: two-small-files
+pd.DataFrame({"nsw_dw, simulated=False": psid_file.treat.value_counts(),
+              "nsw_lalonde": cps3_file.treat.value_counts()}).rename_axis("treat")
+```
+
+Each holds 185 trained workers. The rows with `treat = 0` are 2,490 people
+in one file and 429 in the other, and in neither file are they the
+randomized control group. They are survey respondents. So neither of the
+two files that carry the NSW name contains the experiment: each has one arm
+of it. The experimental answer cannot be computed from them, and the
+documentation of `nsw_dw` says as much.
+
+The third file has what is missing. `lalonde_panel` is a panel of 19,204
+people observed in 1975 and 1978, fetched on first use and cached. Its
+`sample` column separates the NSW experiment from two survey samples, and
+`treated` records the random assignment.
+
+```{python}
+#| label: people
+earnings = (panel.pivot(index="id", columns="year", values="re")
+            .rename(columns={1975: "re75", 1978: "re78"}))
+people = (panel[panel.year == 1975].drop(columns=["year", "re"])
+          .merge(earnings, on="id"))
+people["source"] = people["sample"].map({1: "NSW", 2: "CPS", 3: "PSID"})
+
+(people.assign(arm=people.treated.map({1.0: "trained", 0.0: "control"}).fillna("not in the experiment"),
+               dw=people.dwincl.map({1.0: "yes", 0.0: "no"}).fillna("-"))
+ .groupby(["source", "arm", "dw"]).size().rename("people").reset_index()
+ .rename(columns={"dw": "Dehejia-Wahba subsample"}))
+```
+
+The reshaping gives one row per person with earnings in three years:
+`re74` and `re75` before the programme and `re78` after, in dollars a
+year. The NSW rows are the 722 men of LaLonde's experimental sample, 297
+trained and 425 controls. The `dwincl` flag marks the 445 of them that
+Dehejia and Wahba kept, those for whom earnings in 1974 are available: 185
+trained and 260 controls. The other 18,482 people come from two household
+surveys, the Current Population Survey (CPS) and the Panel Study of Income
+Dynamics (PSID). Nobody assigned them to anything.
+
+The 185 trained workers are the same people in all three files, and the
+2,490 PSID respondents of the panel are the comparison rows of `nsw_dw`.
+
+```{python}
+#| label: same-people
+dw = people[(people.source == "NSW") & (people.dwincl == 1)].copy()
+dw["treat"] = dw.treated.astype(int)
+trained, controls = dw[dw.treat == 1].copy(), dw[dw.treat == 0].copy()
+psid = people[people.source == "PSID"].assign(treat=0)
+cps = people[people.source == "CPS"].assign(treat=0)
+
+
+def largest_gap(a, b):
+    """Largest difference between two columns after sorting each."""
+    return np.abs(np.sort(a.to_numpy()) - np.sort(b.to_numpy())).max()
+
+
+print("largest difference in 1978 earnings, in dollars")
+print(f"  trained: panel and nsw_dw       {largest_gap(trained.re78, psid_file.re78[psid_file.treat == 1]):.3f}")
+print(f"  trained: panel and nsw_lalonde  {largest_gap(trained.re78, cps3_file.re78[cps3_file.treat == 1]):.3f}")
+print(f"  PSID:    panel and nsw_dw       {largest_gap(psid.re78, psid_file.re78[psid_file.treat == 0]):.3f}")
+```
+
+The files agree to the cent or to a few cents, which is rounding. From here
+on we work with four groups cut from `people`: `trained` and `controls`
+from the experiment, and `psid` and `cps` from the surveys.
+
+### A first look
+
+```{python}
+#| label: first-look
+groups = {"NSW trained": trained, "NSW controls": controls, "PSID": psid, "CPS": cps}
+first = pd.DataFrame({name: {"people": len(g), "re74": g.re74.mean(), "re75": g.re75.mean(),
+                             "re78": g.re78.mean()} for name, g in groups.items()}).T
+first.round(0).astype(int)
+```
+
+```{python}
+#| label: fig-earnings-paths
+#| fig-cap: "Mean earnings in 1974, 1975 and 1978 in the two arms of the experiment and in the two survey samples."
+#| fig-alt: "Four lines over three years. The NSW trained and NSW control lines start together near 2,100 dollars in 1974, fall to about 1,500 and 1,300 in 1975, and rise to about 6,300 and 4,600 in 1978. The CPS line is nearly flat around 14,000 dollars and the PSID line runs from about 19,400 to 21,600."
+#| fig-height: 3.4
+palette = {"NSW trained": BLUE, "NSW controls": ORANGE, "PSID": GREEN, "CPS": PURPLE}
+fig, ax = plt.subplots(figsize=(7, 3.4))
+for name, row in first.iterrows():
+    ax.plot([1974, 1975, 1978], row[["re74", "re75", "re78"]], marker="o", ms=4.5,
+            color=palette[name], lw=1.8)
+    ax.text(1978.12, row.re78 + (350 if name == "NSW trained" else -350 if name == "NSW controls" else 0),
+            name, color=palette[name], va="center", fontsize=9)
+ax.set_xticks([1974, 1975, 1978])
+ax.set_xlim(1973.8, 1979.3)
+ax.set_ylim(0, 23500)
+ax.set_ylabel("mean earnings, dollars a year")
+ax.yaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-earnings-paths holds the whole chapter in outline. The two arms of the
+experiment start in the same place and part after the programme. The survey
+respondents live somewhere else: they earned seven to twelve times as
+much as the NSW men before the programme and still two to three times as
+much after it. The gap between the blue line and the orange line in 1978 is the
+experimental answer. The gap between the blue line and either of the upper
+lines is what an analyst without the control group would have to work from.
+
 ## The experiment: the NSW randomized evaluation
+
+### Are the arms alike?
+
+Randomization promises that the two arms differ only by chance in anything
+fixed before assignment. As in @sec-randomized-experiments, we check the
+implementation with a balance table.
+
+```{python}
+#| label: tbl-balance-experiment
+#| tbl-cap: "Covariates by arm in the Dehejia-Wahba experimental sample."
+covs = ["age", "educ", "black", "hisp", "married", "nodegree", "re74", "re75"]
+labels = {"age": "Age", "educ": "Years of schooling", "black": "Black",
+          "hisp": "Hispanic", "married": "Married", "nodegree": "No high-school degree",
+          "re74": "Earnings 1974", "re75": "Earnings 1975"}
+sp.balance_table(dw, treat="treat", covariates=covs, labels=labels, output="dataframe")
+```
+
+In @tbl-balance-experiment the men are about 25 years old with ten years
+of schooling. More than
+eight in ten are black, about one in six is married, and most have no
+high-school degree. Mean earnings before the programme are around 2,000
+dollars in 1974 and less in 1975.
+
+The `SMD` column is the standardized mean difference of
+@sec-randomized-experiments. One row can be checked by hand. Of the
+trained, 70.8 per cent have no degree, and of the controls 83.5 per cent.
+The standard deviations of a 0/1 variable with those means are 0.456 and
+0.372. The standardized difference divides the gap by the root of the
+average of the two variances:
+
+$$
+\frac{0.708 - 0.835}{\sqrt{(0.456^2 + 0.372^2)/2}} = \frac{-0.127}{0.416} = -0.30 .
+$$
+
+Under complete randomization a standardized difference has a standard
+error close to $\sqrt{1/n_1 + 1/n_0}$, whatever the covariate.
+
+```{python}
+#| label: smd-function
+def smd(a, b, columns=covs):
+    """Standardized mean differences of group a against group b."""
+    pooled = np.sqrt((a[columns].var() + b[columns].var()) / 2)
+    return (a[columns].mean() - b[columns].mean()) / pooled
+
+
+smd_exp = smd(trained, controls)
+smd_se = np.sqrt(1 / len(trained) + 1 / len(controls))
+print(f"standard error of a standardized difference: {smd_se:.3f}")
+print(f"largest in absolute value: {smd_exp.abs().idxmax()}, {smd_exp[smd_exp.abs().idxmax()]:.3f}")
+```
+
+```{python}
+#| label: fig-smd-experiment
+#| fig-cap: "Standardized mean differences between the trained and the randomized controls. The dashed lines are two standard errors either side of zero."
+#| fig-alt: "Eight dots on a horizontal scale from minus 0.4 to 0.4, one per covariate. Seven lie between minus 0.19 and 0.19, inside or at the edge of the dashed lines at plus and minus 0.19. The dot for no high-school degree is at minus 0.30, outside the left line."
+#| fig-height: 3
+fig, ax = plt.subplots(figsize=(7, 3))
+order = covs[::-1]
+ax.axvline(0, color="#bbbbbb", lw=0.9)
+for edge in (-2 * smd_se, 2 * smd_se):
+    ax.axvline(edge, color=MUTED, lw=0.9, ls="--")
+ax.scatter(smd_exp[order], range(len(order)), color=BLUE, s=42, zorder=3)
+ax.set_yticks(range(len(order)), [labels[c] for c in order])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlim(-0.42, 0.42)
+ax.set_xlabel("standardized mean difference, trained minus controls")
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-smd-experiment seven of the eight differences are within two
+standard errors of zero, and pre-programme earnings in 1974 are almost
+identical in the two arms. One covariate is not within the lines: the
+controls are more likely to lack a degree, by 0.30 of a standard deviation,
+which is about three standard errors.
+
+`sp.balance_vs_randomization` puts the same question to the data in a
+different way. It computes a two-sample test for each covariate, then
+shuffles the treatment labels a thousand times, as if these 445 men had
+been assigned afresh by lot with the same arm sizes, and repeats the tests.
+The column `share_better` is the share of those simulated experiments in
+which the covariate was better balanced than in the data.
+
+```{python}
+#| label: balance-vs-randomization
+yardstick = sp.balance_vs_randomization(dw, "treat", covs, n_sim=1000, random_state=13)
+yardstick.table.round(3)
+```
+
+For most covariates the actual balance sits in the middle of what
+randomization produces. For `nodegree` it does not: nearly every simulated
+experiment balanced it better. The last three rows summarize across
+covariates. The smallest of the eight p-values is smaller than in about 99
+of 100 simulated experiments.
+
+This is worth a moment, because the sample is the benchmark for everything
+that follows. The 445 men are not a complete randomization. They are a
+subset of an experiment, chosen afterwards by whether their 1974 earnings
+are available. The full experimental sample shows the same thing with a
+smaller gap.
+
+```{python}
+#| label: balance-full-sample
+nsw = people[people.source == "NSW"].assign(treat=lambda d: d.treated.astype(int))
+full_yardstick = sp.balance_vs_randomization(nsw, "treat", covs, n_sim=1000, random_state=13)
+pd.DataFrame({
+    "share with no degree, trained": [nsw[nsw.treat == 1].nodegree.mean(), trained.nodegree.mean()],
+    "controls": [nsw[nsw.treat == 0].nodegree.mean(), controls.nodegree.mean()],
+    "share_better": [full_yardstick.table.loc["nodegree", "share_better"],
+                     yardstick.table.loc["nodegree", "share_better"]],
+}, index=["LaLonde sample, 722", "Dehejia-Wahba subsample, 445"]).round(3)
+```
+
+We cannot tell from these files why the arms differ in schooling
+credentials. What we can do is what @sec-regression-in-experiments
+recommends for a chance imbalance in a prognostic covariate: adjust for it
+and see whether the answer moves. It moves a little, as the next section
+shows, and we carry both numbers.
+
+### The experimental estimate, by hand
+
+The estimate is a difference of two means, and its standard error is
+Neyman's from @sec-randomized-experiments: the root of the sum of each
+arm's variance over its size.
+
+```{python}
+#| label: by-hand
+arms = dw.groupby("treat").re78.agg(["size", "mean", "std"])
+arms["variance / n"] = arms["std"] ** 2 / arms["size"]
+arms.round(1)
+```
+
+```{python}
+#| label: by-hand-estimate
+benchmark = arms.loc[1, "mean"] - arms.loc[0, "mean"]
+benchmark_se = np.sqrt(arms["variance / n"].sum())
+print(f"difference in means: {benchmark:,.1f}")
+print(f"standard error:      {benchmark_se:,.1f}")
+print(f"as a share of the control mean: {benchmark / arms.loc[0, 'mean']:.2f}")
+```
+
+The trained earned 6,349 dollars in 1978 and the controls 4,555. The
+difference is 1,794 dollars. The two terms under the root are about
+334,600 and 115,700, their sum is 450,200, and its root is 671. The
+programme raised earnings by 1,794 dollars a year, give or take 671, which
+is 39 per cent of what the controls earned. The documentation of `nsw_dw`
+gives the same figure, 1,794, as the experimental benchmark of Dehejia
+and Wahba.
+
+`sp.ttest` returns the same numbers with an interval, and a regression on
+the treatment dummy with HC2 standard errors is the same calculation, as
+@sec-regression-in-experiments showed.
+
+```{python}
+#| label: experimental-estimates
+exp_t = sp.ttest(dw, "re78", by="treat", unequal=True, reverse=True)
+formula_all = "re78 ~ treat + " + " + ".join(covs)
+exp_adj = sp.regress(formula_all, dw, robust="hc2")
+
+experimental = pd.DataFrame({
+    "estimate": [exp_t.estimate, exp_adj.params["treat"]],
+    "se": [exp_t.se, exp_adj.std_errors["treat"]],
+    "lower": [exp_t.ci[0], exp_adj.conf_int().loc["treat"].iloc[0]],
+    "upper": [exp_t.ci[1], exp_adj.conf_int().loc["treat"].iloc[1]],
+}, index=["difference in means", "adjusted for the eight covariates"])
+experimental.round(0)
+```
+
+The 95 per cent interval for the difference in means runs from 474 to
+3,115 dollars. Adjusting for the eight covariates, including the degree
+variable that was out of balance, gives 1,676 with almost the same
+standard error. The covariates explain little of 1978 earnings among these
+men, so adjustment neither moves the estimate much nor sharpens it. We
+take 1,794 as the benchmark, because it is the number the literature uses
+and it needs no model, and we keep 1,676 beside it.
+
+### The benchmark has a standard error too
+
+It is tempting to treat 1,794 as the truth. It is an estimate from 445
+people. Had the lottery fallen differently, or had a different 445
+applicants turned up, the number would be different. A bootstrap shows by
+how much: draw 185 trained and 260 controls with replacement from their own
+arms, recompute the difference, and repeat.
+
+```{python}
+#| label: fig-benchmark-sampling
+#| fig-cap: "The experimental estimate in 4,000 bootstrap resamples of the two arms. The shaded band is the 95 per cent interval from the t test."
+#| fig-alt: "A bell-shaped histogram centred near 1,800 dollars and spanning roughly minus 200 to 4,000. A shaded band from 474 to 3,115 covers the bulk of it. A solid vertical line marks 1,794 and a dotted line marks zero at the far left edge of the histogram."
+#| fig-height: 3.2
+rng_boot = np.random.default_rng(1301)
+y1, y0 = trained.re78.to_numpy(), controls.re78.to_numpy()
+boot = np.array([rng_boot.choice(y1, len(y1)).mean() - rng_boot.choice(y0, len(y0)).mean()
+                 for _ in range(4000)])
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.axvspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.hist(boot, bins=60, color=BLUE, alpha=0.75)
+ax.axvline(benchmark, color=INK, lw=1.4)
+ax.axvline(0, color=MUTED, lw=0.9, ls=":")
+top = ax.get_ylim()[1]
+ax.text(benchmark + 60, top * 0.95, f"{benchmark:,.0f}", color=INK, fontsize=9)
+ax.text(40, top * 0.95, "no effect", color=MUTED, fontsize=9)
+ax.set_xlabel("difference in mean 1978 earnings, dollars")
+ax.set_ylabel("resamples")
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+
+print(f"bootstrap standard deviation: {boot.std(ddof=1):,.0f}")
+print(f"share of resamples below 1,000: {(boot < 1000).mean():.2f}   above 2,500: {(boot > 2500).mean():.2f}")
+```
+
+The standard deviation of the resampled estimates in @fig-benchmark-sampling
+is the standard error again. The experiment rules out no effect and it
+rules out an effect of 4,000 dollars. It does not distinguish 1,000 from
+2,500: about one resample in nine falls below the first and one in seven
+above the second. An observational estimate of 900 and one of 2,700 are both inside
+the interval, and they would lead to different decisions about the
+programme. Whenever a later chapter says a method "recovers the
+experimental estimate", this width is what the phrase has to be read
+against.
+
+::: {.interactive}
+**Try it: the benchmark, one resample at a time.** Each step resamples the
+two arms of the experiment and adds the new difference in means to the
+histogram. The solid line is the estimate from the actual sample, the
+dashed line the latest resample. Press Play and watch how far single
+resamples fall from 1,794. The histogram fills in and does not narrow:
+its width is set by the 445 people, and more resamples do not add people.
+
+```{python}
+#| echo: false
+ojs_define(bm_draws=boot[:400].round(0).tolist(), bm_point=round(float(benchmark), 1),
+           bm_lo=round(float(exp_t.ci[0]), 1), bm_hi=round(float(exp_t.ci[1]), 1))
+```
+
+```{ojs}
+//| echo: false
+viewof bm_k = scrubber(d3.range(1, 401), {label: "Resamples", delay: 50, initial: 59})
+```
+
+```{ojs}
+//| echo: false
+bm_seen = bm_draws.slice(0, bm_k)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 270,
+  marginLeft: 46,
+  x: {domain: [-1000, 4600], label: "Difference in mean 1978 earnings, trained minus controls (dollars)"},
+  y: {domain: [0, 50], label: "Resamples"},
+  marks: [
+    Plot.rectY([{lo: bm_lo, hi: bm_hi}], {x1: "lo", x2: "hi", y1: 0, y2: 50, fill: BLUE, fillOpacity: 0.08}),
+    Plot.rectY(bm_seen, Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-1000, 4601, 200), fill: BLUE, fillOpacity: 0.8})),
+    Plot.ruleX([bm_point], {strokeWidth: 2}),
+    Plot.ruleX([bm_seen[bm_seen.length - 1]], {stroke: ORANGE, strokeWidth: 2, strokeDasharray: "4 3"}),
+    Plot.ruleX([0], {stroke: MUTED, strokeDasharray: "2 3"}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>estimate from the sample</small><b>${d3.format(",.0f")(bm_point)}</b></div>
+  <div><small>latest resample (dashed)</small><b>${d3.format(",.0f")(bm_seen[bm_seen.length - 1])}</b></div>
+  <div><small>mean of ${bm_k} resamples</small><b>${d3.format(",.0f")(mean(bm_seen))}</b></div>
+  <div><small>standard deviation</small><b>${bm_k > 1 ? d3.format(",.0f")(sd(bm_seen)) : "–"}</b></div>
+  <div><small>share inside the shaded interval</small><b>${(bm_seen.filter(d => d >= bm_lo && d <= bm_hi).length / bm_k).toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+### Which experiment?
+
+There is a second source of doubt about the benchmark, and it is not
+sampling error. The file holds two experimental samples, and they give
+different answers.
+
+```{python}
+#| label: two-benchmarks
+full_t = sp.ttest(nsw, "re78", by="treat", unequal=True, reverse=True)
+rest = nsw[nsw.dwincl == 0]
+rest_t = sp.ttest(rest, "re78", by="treat", unequal=True, reverse=True)
+
+pd.DataFrame({
+    "people": [len(nsw), len(dw), len(rest)],
+    "control mean": [nsw[nsw.treat == 0].re78.mean(), controls.re78.mean(),
+                     rest[rest.treat == 0].re78.mean()],
+    "estimate": [full_t.estimate, exp_t.estimate, rest_t.estimate],
+    "se": [full_t.se, exp_t.se, rest_t.se],
+}, index=["LaLonde sample", "Dehejia-Wahba subsample", "the rest of the LaLonde sample"]).round(0)
+```
+
+In LaLonde's 722 men the difference is 886 dollars. In the 445 that
+Dehejia and Wahba kept it is 1,794, and in the 277 they left out the
+estimate is negative, with a standard error larger than the estimate. Each
+is an experimental estimate for its own group, provided the rule that
+defines the group uses only information from before the programme, as the
+availability of 1974 earnings does. They are estimates of different averages, over different
+men, and the difference between them could be a real difference in
+effects, chance, or both. A method tested against "the NSW benchmark" is
+tested against one of these numbers, and the report has to say which. In
+this book it is the 445 and 1,794, because the trained workers in the two
+shipped files are those 185.
 
 ## Replacing the control group with survey data
 
+### Six workers by hand
+
+Before the data, a case small enough to do on paper. Three workers were
+trained and earn 5, 6 and 7 thousand dollars afterwards, a mean of 6. Three
+were randomized out and earn 3, 4 and 5, a mean of 4. The experimental
+estimate is $6 - 4 = 2$.
+
+Now suppose the three controls were never recorded, and an analyst takes
+three survey respondents instead, who earn 18, 20 and 22, a mean of 20. The
+comparison of means says $6 - 20 = -14$: the programme appears to cost its
+participants fourteen thousand dollars a year.
+
+The two answers differ by $-14 - 2 = -16$. The trained workers are the same
+in both comparisons, so that gap cannot come from them. It is the gap
+between the two comparison groups: $4 - 20 = -16$. The survey respondents
+earn 16 more than the people they are standing in for.
+
+In general, write $\bar Y_T$ for the mean outcome of the trained, $\bar
+Y_C$ for the randomized controls and $\bar Y_S$ for the survey group. Then
+
+$$
+\underbrace{\bar Y_T - \bar Y_S}_{\text{observational comparison}}
+\;-\;
+\underbrace{(\bar Y_T - \bar Y_C)}_{\text{experimental estimate}}
+\;=\;
+\underbrace{\bar Y_C - \bar Y_S}_{\text{difference between the comparison groups}} .
+$$
+
+Read aloud: the error of the observational comparison is the amount by
+which the survey group's outcomes differ from the randomized controls'. The
+right-hand side is the sample version of the selection bias of
+@sec-potential-outcomes, $E[Y(0) \mid D = 1] - E[Y(0) \mid D = 0]$. There
+it could not be computed, because the first term is a counterfactual: what
+the trained would have earned without training. Here the randomized
+controls show us that counterfactual, up to chance. That is what an
+experimental benchmark buys. Selection bias, the quantity every
+observational method has to assume away, becomes a number we can measure.
+
+The identity also holds after any adjustment that treats the two comparison
+groups the same way, and it suggests a second use of the controls. Compare
+the randomized controls directly with the survey group. Nobody in either
+group was trained, so the true effect of "being an NSW control" on earnings
+is zero, and whatever a method reports is its bias. The example in the
+documentation of `lalonde_panel` is a comparison of this kind, and we use
+it below.
+
+### Who the survey respondents are
+
+```{python}
+#| label: tbl-groups
+#| tbl-cap: "Means of the covariates and of 1978 earnings in the four groups."
+shown = covs + ["re78"]
+means = pd.DataFrame({name: g[shown].mean() for name, g in groups.items()})
+means.loc["zero earnings in 1975"] = [(g.re75 == 0).mean() for g in groups.values()]
+means.loc["people"] = [len(g) for g in groups.values()]
+means.rename(index=labels | {"re78": "Earnings 1978"}).round(2)
+```
+
+In @tbl-groups the PSID and CPS respondents are older than the NSW men by
+seven to nine years and have nearly two more years of schooling. About 87 and 71 per cent of
+them are married, against 19 per cent of the trained. A quarter of the PSID
+group and 7 per cent of the CPS group are black, against 84 per cent. They
+earned 14,000 to 19,000 dollars a year before the programme, where the
+trained earned about 2,000. And 60 per cent of the trained had no earnings
+at all in 1975, against a tenth of either survey group.
+
+None of this is a defect in the surveys. They sample the working-age
+population, and NSW recruited people who were shut out of it. The
+programme's eligibility rules selected on exactly the things that predict
+low earnings.
+
+```{python}
+#| label: fig-love
+#| fig-cap: "Standardized mean differences between the trained and three comparison groups. The randomized controls stay near zero; the survey groups are one to two standard deviations away on most covariates."
+#| fig-alt: "A dot plot with eight covariates on the vertical axis and standardized difference from minus 2.2 to 2.7 on the horizontal axis. Orange dots for the randomized controls all lie within 0.3 of zero. Green dots for PSID and purple dots for CPS lie far out: near minus 1.7 and minus 1.8 for earnings in 1974 and 1975, minus 1.8 and minus 1.2 for married, and plus 1.5 and plus 2.4 for black. Only the dots for Hispanic are near zero for all three groups."
+#| fig-height: 3.6
+comparison = {"NSW controls": controls, "PSID": psid, "CPS": cps}
+smds = pd.DataFrame({name: smd(trained, g) for name, g in comparison.items()})
+
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.axvline(0, color="#bbbbbb", lw=0.9)
+for edge in (-0.1, 0.1):
+    ax.axvline(edge, color=MUTED, lw=0.8, ls="--")
+for name in smds.columns:
+    ax.scatter(smds.loc[order, name], range(len(order)), color=palette[name], s=38,
+               zorder=3, label=name)
+ax.set_yticks(range(len(order)), [labels[c] for c in order])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlim(-2.2, 2.7)
+ax.set_xlabel("standardized mean difference, trained minus comparison group")
+ax.legend(frameon=False, fontsize=8.5, loc="lower right", handletextpad=0.2)
+fig.tight_layout()
+plt.show()
+
+smds.round(2)
+```
+
+In @fig-love the dashed lines are at 0.1 in either direction, a common
+rule of thumb for a difference small enough to ignore. The randomized
+controls are inside or near them, with the exception we have discussed.
+Against the PSID the trained differ by more than one standard deviation in
+age, in marriage, in race, and in each year of earlier earnings. A
+standardized difference of 1.7 means the two distributions barely touch.
+
+The randomization yardstick agrees, to the point of having nothing left to
+say.
+
+```{python}
+#| label: balance-psid
+t_psid = pd.concat([trained, psid])
+t_cps = pd.concat([trained, cps])
+psid_yardstick = sp.balance_vs_randomization(t_psid, "treat", covs, n_sim=500, random_state=13)
+psid_yardstick.table[["sim_median", "share_better"]].assign(
+    actual=psid_yardstick.table.actual.map(lambda p: f"{p:.1e}"))
+```
+
+For seven of the eight covariates not one of 500 simulated experiments
+produced an imbalance as large as the one in the data, and the p-values
+have dozens of zeros. As @sec-randomized-experiments warned, these are not
+tests of a hypothesis anyone holds: nobody thinks the trained and the PSID
+respondents were assigned by lot. The table is a measure of distance. It
+says that the comparison is not a slightly imperfect experiment. It is not
+an experiment in any sense.
+
+### Overlap: are there comparable people at all?
+
+Imbalance in means can in principle be adjusted for. A harder problem is
+when part of the comparison group has no counterpart among the trained, or
+the reverse. @sec-target-trial called the requirement positivity: every
+kind of person in the study must have some chance of each treatment.
+Earnings in 1975 show the problem most plainly.
+
+```{python}
+#| label: fig-nsw-overlap
+#| fig-cap: "Earnings in 1975 in the trained group and in the two survey groups, as shares of each group. The first bar of each panel is people with earnings below 2,000 dollars, most of whom earned nothing."
+#| fig-alt: "Three stacked panels of histograms of 1975 earnings from 0 to 50,000 dollars. In the top panel, the trained: about three quarters are in the first bar below 2,000 dollars and almost none are above 10,000. In the PSID panel the first bar holds about 12 per cent and the rest spread widely with a mode near 18,000. In the CPS panel the first bar holds about 18 per cent and the rest spread evenly up to a spike of about 22 per cent just above 24,000 dollars, beyond which there is nothing."
+#| fig-height: 4.6
+bins = np.arange(0, 52000, 2000)
+fig, axes = plt.subplots(3, 1, figsize=(7, 4.6), sharex=True)
+for ax, name in zip(axes, ("NSW trained", "PSID", "CPS")):
+    g = groups[name]
+    ax.hist(g.re75.clip(upper=51999), bins=bins, weights=np.full(len(g), 1 / len(g)),
+            color=palette[name], alpha=0.85)
+    ax.axvline(trained.re75.quantile(0.95), color=INK, lw=0.9, ls=":")
+    ax.set_ylim(0, 0.85)
+    ax.set_yticks([0, 0.4, 0.8])
+    ax.text(0.99, 0.78, name, transform=ax.transAxes, ha="right", color=palette[name], fontsize=10)
+axes[0].text(trained.re75.quantile(0.95) + 500, 0.42, "95 per cent of the trained\nearned less than this",
+             fontsize=8.5, color=INK)
+axes[1].set_ylabel("share of the group")
+axes[2].set_xlabel("earnings in 1975, dollars (values above 50,000 in the last bar)")
+axes[2].xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: overlap-numbers
+p95, top = trained.re75.quantile(0.95), trained.re75.max()
+pd.DataFrame({name: {
+    "share above the trained 95th percentile": (g.re75 > p95).mean(),
+    "share above the highest-earning trained worker": (g.re75 > top).mean(),
+    "share at the group's own maximum, 1978": (g.re78 == g.re78.max()).mean(),
+    "people with zero earnings in 1974 and 1975": int(((g.re74 == 0) & (g.re75 == 0)).sum()),
+} for name, g in groups.items()}).round(3)
+```
+
+@fig-nsw-overlap marks the 95th percentile of the trained, a little under
+7,000 dollars. More than eight in ten of the PSID respondents and about
+seven in ten of the CPS respondents earned more than that in 1975. A quarter of the
+PSID group earned more than the single highest-earning trained worker.
+These people have no counterpart in the programme. Anything we conclude
+about them rests on a model that carries the relation between covariates
+and earnings from where the trained are to where they are not, or the
+other way.
+
+The same table shows a feature of the CPS file that matters for
+regression. A quarter of the CPS respondents share one value of 1978
+earnings, the largest in the file. Their earnings are recorded as a
+ceiling and the amount above it is lost. No trained worker is near it.
+
+There is a hopeful row as well. In the PSID 162 respondents, and in the
+CPS 1,181, had no earnings in either pre-programme year, as most of the
+trained did. The
+comparison groups do contain people who resemble the NSW men. They are a
+small minority of them.
+
+::: {.interactive}
+**Try it: keep only the survey respondents who earned little.** The slider
+sets a ceiling. Survey respondents whose earnings in 1974 or in 1975 exceed
+it are dropped, and the difference in mean 1978 earnings between the 185
+trained workers and the respondents who remain is recomputed. The shaded
+band is the 95 per cent interval of the experiment. Start at the right,
+where a ceiling of 40,000 dollars keeps 2,306 of the 2,490 PSID
+respondents and every CPS respondent, and pull the ceiling down.
+
+```{python}
+#| echo: false
+ceilings = list(range(0, 40001, 1000))
+
+
+def restricted(g):
+    kept = [g[(g.re74 <= c) & (g.re75 <= c)] for c in ceilings]
+    return ([len(k) for k in kept],
+            [round(float(trained.re78.mean() - k.re78.mean()), 1) for k in kept])
+
+
+n_psid, d_psid = restricted(psid)
+n_cps, d_cps = restricted(cps)
+ojs_define(tr_grid={"ceiling": ceilings, "n_psid": n_psid, "d_psid": d_psid,
+                    "n_cps": n_cps, "d_cps": d_cps})
+```
+
+```{ojs}
+//| echo: false
+viewof tr_c = Inputs.range([0, 40000], {value: 40000, step: 1000, label: "Earnings ceiling, 1974 and 1975 (dollars)"})
+```
+
+```{ojs}
+//| echo: false
+tr_rows = tr_grid.ceiling.flatMap((c, i) => [
+  {ceiling: c, group: "PSID", n: tr_grid.n_psid[i], diff: tr_grid.d_psid[i]},
+  {ceiling: c, group: "CPS", n: tr_grid.n_cps[i], diff: tr_grid.d_cps[i]}
+])
+tr_now = tr_rows.filter(d => d.ceiling === tr_c)
+tr_colour = ({PSID: GREEN, CPS: "#8e5bd0"})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 62,
+  marginRight: 44,
+  x: {domain: [0, 40000], label: "Earnings ceiling (dollars)"},
+  y: {domain: [-16000, 6000], label: "Trained minus remaining survey respondents, 1978 earnings (dollars)", grid: true},
+  marks: [
+    Plot.rectY([{lo: bm_lo, hi: bm_hi}], {x1: 0, x2: 40000, y1: "lo", y2: "hi", fill: BLUE, fillOpacity: 0.12}),
+    Plot.ruleY([bm_point], {stroke: BLUE, strokeWidth: 1.5}),
+    Plot.ruleY([0], {strokeOpacity: 0.4}),
+    Plot.line(tr_rows, {x: "ceiling", y: "diff", z: "group", stroke: d => tr_colour[d.group], strokeWidth: 1.8}),
+    Plot.ruleX([tr_c], {strokeDasharray: "3 3", strokeOpacity: 0.6}),
+    Plot.dot(tr_now, {x: "ceiling", y: "diff", fill: d => tr_colour[d.group], r: 5}),
+    Plot.text(tr_rows.filter(d => d.ceiling === 40000), {x: "ceiling", y: "diff", text: "group", dx: 8, textAnchor: "start", fill: d => tr_colour[d.group]})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>experimental estimate</small><b>${d3.format(",.0f")(bm_point)}</b></div>
+  <div><small>PSID respondents kept</small><b>${d3.format(",")(tr_now[0].n)}</b></div>
+  <div><small>trained minus PSID</small><b>${d3.format(",.0f")(tr_now[0].diff)}</b></div>
+  <div><small>CPS respondents kept</small><b>${d3.format(",")(tr_now[1].n)}</b></div>
+  <div><small>trained minus CPS</small><b>${d3.format(",.0f")(tr_now[1].diff)}</b></div>
+</div>`
+```
+
+At a ceiling of 40,000 dollars the comparison is off by 15,000 dollars
+against the PSID and 10,000 against the CPS. The CPS line is flat down to
+about 26,000 because no earnings above that are recorded in that file. As
+the ceiling falls the comparison improves,
+crosses zero near 10,000 dollars, enters the experimental interval, and
+then keeps going: at a ceiling of zero, which keeps only respondents with
+no earnings in either year, both comparisons are above the upper end of
+the interval. No value of the ceiling is the right one, and a
+reader who picked the ceiling that reproduces 1,794 would be using the
+answer to choose the method. Restriction on one variable also leaves the
+other seven covariates as they were.
+:::
+
+The interactive figure is a crude version of what LaLonde did when he cut
+the survey samples down to subsets that looked more like the NSW men, and
+of what @sec-propensity-score does with all the covariates at once.
+
+### The third file is a restricted comparison group
+
+That brings us back to `nsw_lalonde`, the 614-row file with 429 comparison
+rows. Its mean pre-programme earnings are far below those of the full
+survey samples, so it is one of those cut-down groups. Its metadata says
+which survey.
+
+```{python}
+#| label: cps3-check
+print(textwrap.fill(cps3_file.attrs["source_origin"], 76))
+
+def row_keys(d, educ="educ"):
+    return set(zip(d.age.astype(int), d[educ].astype(int), d.re74.round(0),
+                   d.re75.round(0), d.re78.round(0)))
+
+small = row_keys(cps3_file[cps3_file.treat == 0])
+print(f"\ndistinct comparison rows in nsw_lalonde: {len(small)}")
+print(f"  found among the 15,992 CPS rows:  {len(small & row_keys(cps))}")
+print(f"  found among the 2,490 PSID rows:  {len(small & row_keys(psid))}")
+```
+
+The metadata says PSID. The rows say CPS: matching on age, schooling and
+earnings in three years, nearly every comparison row of `nsw_lalonde` is a
+row of the CPS sample, and a handful match PSID rows. We treat the file as
+what its rows show, a subset of 429 CPS respondents, and call it the CPS
+subset. The lesson is general and cheap to apply. A label on a dataset is
+a claim, and where another file allows a check, a join on a few columns
+settles it.
+
+```{python}
+#| label: cps-subset
+cps_subset = cps3_file[cps3_file.treat == 0].rename(columns={"hispanic": "hisp"})
+groups["CPS subset"] = cps_subset
+palette["CPS subset"] = MUTED
+pd.DataFrame({name: g[["age", "married", "re74", "re75", "re78"]].mean()
+              for name, g in groups.items()}).round(2)
+```
+
+The subset is closer to the trained than either full survey sample: mean
+earnings in 1975 are about 2,500 dollars, not 14,000. It is still not
+close. Half of its members are married, and they earned more than twice as
+much as the trained in 1974.
+
 ## Naive comparisons against the experimental answer
+
+### The comparison of means
+
+```{python}
+#| label: naive
+def compare(comp, formula="re78 ~ treat"):
+    """Regress 1978 earnings on a treatment dummy for trained + comparison group."""
+    d = pd.concat([trained, comp.assign(treat=0)])
+    fit = sp.regress(formula, d, robust="hc2")
+    return fit.params["treat"], fit.std_errors["treat"]
+
+
+naive = pd.DataFrame({name: compare(g) for name, g in groups.items() if name != "NSW trained"},
+                     index=["trained minus comparison", "se"]).T
+naive["comparison-group mean"] = [g.re78.mean() for name, g in groups.items() if name != "NSW trained"]
+naive["minus the NSW control mean"] = controls.re78.mean() - naive["comparison-group mean"]
+naive["error of the naive estimate"] = naive["trained minus comparison"] - benchmark
+naive.round(0)
+```
+
+Against the PSID the trained earned 15,205 dollars less, against the CPS
+8,498 less, and against the CPS subset 635 less. The first is the figure
+that the documentation of `nsw_dw` attributes to Dehejia and Wahba for
+this comparison group. The experiment says 1,794 more.
+
+The last two columns are the identity of the six workers: the error of each
+naive estimate equals the difference between the control mean and the
+comparison-group mean, to the dollar. The PSID respondents earned 21,554
+dollars in 1978 and the randomized controls 4,555, so the PSID comparison
+is wrong by 16,999 dollars.
+
+Every one of these wrong answers comes with a small standard error. The
+PSID estimate of minus 15,205 has a standard error of 657, smaller than the
+experiment's. Its 95 per cent interval excludes the experimental estimate
+by more than twenty standard errors. As @sec-potential-outcomes put it,
+bias is not noise: the interval describes how the number would vary over
+repeated samples from the same two populations, and says nothing about
+whether those are the right two populations to compare.
+
+### Adding covariates
+
+The obvious repair is to control for the differences we can see. We add
+the covariates to the regression in four steps: age and schooling, then
+race and marriage, then earnings in 1975, then earnings in 1974.
+
+```{python}
+#| label: adding-covariates
+steps = {
+    "none": "re78 ~ treat",
+    "+ age, schooling": "re78 ~ treat + age + educ + nodegree",
+    "+ race, marriage": "re78 ~ treat + age + educ + nodegree + black + hisp + married",
+    "+ earnings 1975": "re78 ~ treat + age + educ + nodegree + black + hisp + married + re75",
+    "+ earnings 1974": "re78 ~ treat + age + educ + nodegree + black + hisp + married + re75 + re74",
+}
+fits = {(s, name): compare(g, f) for s, f in steps.items()
+        for name, g in groups.items() if name != "NSW trained"}
+est = pd.Series({k: v[0] for k, v in fits.items()}).unstack().loc[list(steps), list(naive.index)]
+se = pd.Series({k: v[1] for k, v in fits.items()}).unstack().loc[list(steps), list(naive.index)]
+est.round(0)
+```
+
+```{python}
+#| label: fig-adding
+#| fig-cap: "The estimated effect of training as covariates are added to the regression, for each comparison group. The band is the 95 per cent interval of the experimental estimate."
+#| fig-alt: "Four lines across five specifications. The line for the randomized controls is flat near 1,700 dollars inside a shaded band from 474 to 3,115. The PSID line starts at minus 15,200, rises to about minus 9,800 and minus 5,900 with demographics, and jumps to about 400 and 750 once earlier earnings enter. The CPS line starts at minus 8,500 and ends near 700. The CPS subset line starts at minus 635 and ends near 1,550."
+#| fig-height: 3.8
+fig, ax = plt.subplots(figsize=(7, 3.8))
+ax.axhspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.axhline(benchmark, color=BLUE, lw=1)
+ax.axhline(0, color="#bbbbbb", lw=0.8)
+xs = np.arange(len(steps))
+for name in est.columns:
+    ax.plot(xs, est[name], marker="o", ms=4.5, color=palette[name], lw=1.6)
+    ax.text(-0.08, est[name].iloc[0] + (1100 if name == "NSW controls" else 0), name,
+            color=palette[name], ha="right", va="center", fontsize=9)
+ax.text(4.45, exp_t.ci[1] + 350, "experimental interval", color=BLUE, ha="right", fontsize=9)
+ax.set_xticks(xs, [s.replace(", ", ",\n").replace("earnings ", "earnings\n") for s in steps], fontsize=8.5)
+ax.set_xlim(-1.15, 4.5)
+ax.set_ylim(-16200, 5200)
+ax.set_ylabel("coefficient on training, dollars")
+ax.yaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-adding has three things to look at. The line for the randomized
+controls is flat. In an experiment the covariates are balanced, so adding
+them does not move the coefficient, which is the result of
+@sec-regression-in-experiments. The lines for the survey groups climb by
+thousands of dollars at each step, because every covariate added is one on
+which the groups differ. And most of the climb happens at one step, when
+earnings in 1975 enter: demographics alone leave the PSID estimate near
+minus 6,000.
+
+With all eight covariates the PSID regression gives 752 dollars, the CPS
+regression 699 and the CPS subset 1,548. All three now have the right
+sign, and all three are inside the experimental interval, though the first
+two are about 1,000 dollars below the experimental estimate.
+
+### Where the 16,000 dollars went
+
+The omitted-variable formula of @sec-regression-in-experiments accounts for
+the move exactly. With several covariates it reads
+
+$$
+\hat\tau_{\text{short}} = \hat\tau_{\text{long}} + \sum_k \hat\beta_k \, \hat\delta_k ,
+$$
+
+where $\hat\beta_k$ is the coefficient on covariate $k$ in the long
+regression and $\hat\delta_k$ is the difference in its mean between the
+trained and the comparison group. Each covariate contributes its imbalance
+times its slope.
+
+```{python}
+#| label: ovb-terms
+long_fit = sp.regress(formula_all, t_psid, robust="hc2")
+delta = trained[covs].mean() - psid[covs].mean()
+terms = pd.DataFrame({"slope in the long regression": long_fit.params[covs],
+                      "trained minus PSID": delta})
+terms["contribution"] = terms.iloc[:, 0] * terms.iloc[:, 1]
+print(terms.rename(index=labels).round(2).to_string())
+print(f"\nlong coefficient {long_fit.params['treat']:,.0f} + contributions {terms.contribution.sum():,.0f}"
+      f" = {long_fit.params['treat'] + terms.contribution.sum():,.0f}, the short coefficient")
+```
+
+Take the row for 1975 earnings. The trained earned about 17,500 dollars
+less than the PSID respondents that year, and in the long regression each
+dollar of 1975 earnings goes with 57 cents more in 1978. The product is
+about minus 10,000 dollars: that much of the naive gap is the regression's
+account of the two groups having started in different places. Earnings in
+1974 take another 4,800. The two earnings variables together account for
+more than nine-tenths of the 16,000 dollars between the short and the long
+coefficient. The six demographic variables, whose contributions partly
+cancel, account for the remaining 1,200.
+
+So the adjusted estimate is the naive one plus a correction of about
+16,000 dollars, and the correction is the product of two things: a gap in
+pre-programme earnings of 17,000 dollars, which is a fact, and a slope,
+which is a model.
+
+### What the regression is assuming
+
+The slope of 0.57 is estimated from everyone in the regression, and more
+than nine-tenths of them are PSID respondents spread over earnings of 0 to
+50,000 dollars and more. The trained sit in one corner.
+
+```{python}
+#| label: fig-extrapolation
+#| fig-cap: "Earnings in 1978 against earnings in 1975 for the PSID respondents and the trained, with the least-squares line fitted to the PSID group and PSID means in bins of 1975 earnings. Thirty PSID respondents with 1975 earnings above 60,000 dollars are outside the frame."
+#| fig-alt: "A scatter of green points for PSID respondents rising from lower left to upper right, with 1975 earnings from 0 to 60,000 dollars. Blue points for the trained are packed into the lower left corner, almost all below 10,000 on the horizontal axis and many on the vertical axis at zero earnings in 1975. A straight line fitted to the PSID points starts near 5,600 at zero and reaches about 56,000 at 60,000. Nine dark squares for binned PSID means lie close to the line along its whole length."
+#| fig-height: 4
+slope, intercept = np.polyfit(psid.re75, psid.re78, 1)
+edges = np.array([-1, 0, 2500, 5000, 10000, 15000, 20000, 30000, 40000, 60000])
+binned = psid.groupby(pd.cut(psid.re75, edges), observed=True).agg(x=("re75", "mean"), y=("re78", "mean"))
+
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.scatter(psid.re75, psid.re78, s=5, color=GREEN, alpha=0.25, lw=0)
+ax.scatter(trained.re75, trained.re78, s=9, color=BLUE, alpha=0.8, lw=0)
+grid = np.array([0, 60000])
+ax.plot(grid, intercept + slope * grid, color=INK, lw=1.3)
+ax.scatter(binned.x, binned.y, marker="s", s=30, color=INK, zorder=4)
+ax.text(36000, 22000, "line fitted to the PSID group,\nwith PSID means by bin", fontsize=8.5, color=INK)
+ax.text(50000, 57000, "PSID", color=GREEN, fontsize=10)
+ax.text(1500, 57000, "NSW trained", color=BLUE, fontsize=10)
+ax.set_xlim(-1500, 60000)
+ax.set_ylim(-1500, 62000)
+ax.set_xlabel("earnings in 1975, dollars")
+ax.set_ylabel("earnings in 1978, dollars")
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+ax.yaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+
+at_zero = pd.DataFrame({name: {"people with no earnings in 1975": int((g.re75 == 0).sum()),
+                               "share of the group": (g.re75 == 0).mean(),
+                               "their mean earnings in 1978": g.re78[g.re75 == 0].mean(),
+                               "their mean age": g.age[g.re75 == 0].mean(),
+                               "share married": g.married[g.re75 == 0].mean()}
+                        for name, g in (("NSW trained", trained), ("NSW controls", controls), ("PSID", psid))})
+print(f"the line's prediction at zero earnings in 1975: {intercept:,.0f}")
+at_zero.round(2)
+```
+
+In @fig-extrapolation the line is fitted to the PSID respondents alone,
+and the squares are their mean 1978 earnings in bins of 1975 earnings. The
+squares follow the line from one end to the other, so a straight line is
+a fair description of the PSID group. At zero it predicts 5,602 dollars,
+and PSID respondents with no earnings in 1975 went on to earn 5,426.
+
+The trouble is of a different kind. Sixty per cent of the trained are at
+that left edge, and one PSID respondent in ten. A linear regression
+answers the question "what would the trained have earned without
+training?" by reading the fitted surface at their covariate values, and
+for most of the trained that reading rests on 249 people out of 2,490.
+The rest of the PSID sample fixes the slopes and contributes nothing that
+resembles an NSW applicant.
+
+Nor are the 249 much like NSW applicants. The table under the figure
+compares them with the randomized controls who also earned nothing in
+1975. The PSID respondents without earnings are on average 40 years old
+and 86 per cent are married. The NSW controls without earnings are 25 and
+14 per cent are married. They went on to earn 4,216 dollars in 1978,
+about 1,200 less than the PSID respondents with the same 1975 earnings. A
+person can have no earnings for a year for many reasons, and the reasons
+that bring a man to a programme like NSW are not those of a typical
+survey respondent. The regression tries to bridge the remaining
+differences with more straight lines, in age, schooling and the rest,
+each fitted across the whole PSID sample. Whether those lines hold in the
+corner where the trained are is not something the regression output can
+show, because so little of the data is there.
+
+One way to see how much rides on the straight line is to let it bend.
+
+```{python}
+#| label: functional-form
+for g in (trained, controls, psid, cps):
+    g["u74"], g["u75"] = (g.re74 == 0).astype(int), (g.re75 == 0).astype(int)
+
+flexible = formula_all + " + I(age**2) + I(re74**2) + I(re75**2) + u74 + u75"
+forms = pd.DataFrame({name: {"linear in the eight covariates": compare(g, formula_all)[0],
+                             "with squares and zero-earnings dummies": compare(g, flexible)[0]}
+                      for name, g in (("NSW controls", controls), ("PSID", psid), ("CPS", cps))})
+forms.round(0)
+```
+
+Squares of age and of the two earnings variables, and dummies for having
+earned nothing in each year, are a modest change that many analysts would
+make without a second thought. The experimental estimate does not notice.
+The PSID estimate falls from 752 to 107 dollars and the CPS estimate rises
+from 699 to 1,151. An analyst with only the survey data has no way of
+knowing which specification to believe.
+
+### The benchmark figure
+
+```{python}
+#| label: fig-nsw-benchmark
+#| fig-cap: "Estimates of the effect of NSW training on 1978 earnings with 95 per cent intervals. The band is the interval of the experimental difference in means. Later chapters add rows to this figure."
+#| fig-alt: "A dot plot with eight rows. The top two rows, the experimental difference in means at 1,794 and the adjusted experimental estimate at 1,676, have intervals of about plus or minus 1,300. Below them, the naive PSID estimate is at minus 15,205 and the naive CPS estimate at minus 8,498, far to the left of a shaded band, and the naive CPS subset estimate is at minus 635 with an interval that reaches into the band. The three regression-adjusted estimates, 752, 699 and 1,548, lie inside the band with intervals that extend below zero."
+#| fig-height: 3.8
+def interval(est_, se_):
+    return est_ - 1.96 * se_, est_ + 1.96 * se_
+
+
+rows = [("Experiment: difference in means", exp_t.estimate, exp_t.se, BLUE),
+        ("Experiment: adjusted", exp_adj.params["treat"], exp_adj.std_errors["treat"], BLUE)]
+for name in ("PSID", "CPS", "CPS subset"):
+    rows.append((f"{name}: difference in means", est.loc["none", name], se.loc["none", name], palette[name]))
+for name in ("PSID", "CPS", "CPS subset"):
+    rows.append((f"{name}: regression, eight covariates", est.loc["+ earnings 1974", name],
+                 se.loc["+ earnings 1974", name], palette[name]))
+benchmark_table = pd.DataFrame(rows, columns=["estimator", "estimate", "se", "colour"]).set_index("estimator")
+
+fig, ax = plt.subplots(figsize=(7, 3.8))
+ax.axvspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.axvline(benchmark, color=BLUE, lw=1)
+ax.axvline(0, color="#bbbbbb", lw=0.8)
+for y, (name, row) in enumerate(benchmark_table.iloc[::-1].iterrows()):
+    lo, hi = interval(row.estimate, row.se)
+    ax.plot([lo, hi], [y, y], color=row.colour, lw=1.6)
+    ax.scatter(row.estimate, y, color=row.colour, s=34, zorder=3)
+ax.set_yticks(range(len(benchmark_table)), benchmark_table.index[::-1])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("estimated effect on 1978 earnings, dollars")
+ax.set_xticks(range(-15000, 5001, 5000))
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+
+benchmark_table[["estimate", "se"]].round(0)
+```
+
+@fig-nsw-benchmark is the figure that the chapters of Part IV extend. Each
+method they introduce, standardization, matching and weighting, doubly
+robust estimation, machine-learning adjustment, is a further row under
+these. The band stays where it is.
+
+`sp.rwd_rct_concordance` condenses each row into a comparison with the
+trial. It takes the trial's estimate and standard error and one
+observational estimate, and reports whether the observational estimate
+falls inside the trial's 95 per cent interval, the difference as a share of
+the trial estimate, and the difference in units of the trial's standard
+error.
+
+```{python}
+#| label: concordance
+def concordance(estimate):
+    c = sp.rwd_rct_concordance(rct_estimate=exp_t.estimate, rct_se=exp_t.se, rwd_estimate=estimate)
+    return {"inside the trial's interval": c.rwd_inside_rct_ci,
+            "relative difference": round(c.relative_difference, 2),
+            "difference / trial se": round(c.zscore_difference, 2)}
+
+
+pd.DataFrame({name: concordance(row.estimate) for name, row in benchmark_table.iloc[2:].iterrows()}).T
+```
+
+The naive PSID estimate is 25 trial standard errors from the trial. The
+three adjusted estimates are inside the interval, at 1.6, 1.6 and 0.4
+standard errors below. The next section is about how much weight the word
+"inside" can bear.
 
 ## What a benchmark comparison can and cannot show
 
+### What it can show: the bias of a named procedure in this sample
+
+A benchmark turns a statement of faith into a measurement. "A comparison of
+means between programme participants and survey respondents is biased" is
+an argument. "It is off by 17,000 dollars, in a setting where the true
+effect is under 2,000" is a fact about these data, and it could not have
+been established without the lottery.
+
+The cleanest form of the measurement uses the randomized controls as if
+they were the treated group. They were not trained, so any "effect" a
+method finds for them is bias.
+
+```{python}
+#| label: placebo
+def placebo(comp, formula):
+    """The same regression with the randomized controls in place of the trained."""
+    d = pd.concat([controls.assign(treat=1), comp.assign(treat=0)])
+    fit = sp.regress(formula, d, robust="hc2")
+    return fit.params["treat"], fit.std_errors["treat"]
+
+
+survey = {"PSID": psid, "CPS": cps, "CPS subset": cps_subset}
+bias = pd.DataFrame({
+    "difference in means": {n: placebo(g, "re78 ~ treat")[0] for n, g in survey.items()},
+    "se ": {n: placebo(g, "re78 ~ treat")[1] for n, g in survey.items()},
+    "regression, eight covariates": {n: placebo(g, formula_all)[0] for n, g in survey.items()},
+    "se": {n: placebo(g, formula_all)[1] for n, g in survey.items()},
+})
+bias.round(0)
+```
+
+The first column repeats the errors of the naive estimates. The third is
+new: with the eight covariates, a regression "finds" that being an NSW
+control lowered earnings by about 1,100 dollars relative to PSID or CPS
+respondents with the same covariates, and by 90 dollars relative to the
+CPS subset. The true value is zero. The standard errors in the last
+column are the right ones for judging these biases. Against the CPS the
+estimated bias is 2.6 standard errors from zero, against the PSID 1.7, and
+against the CPS subset it cannot be told from zero.
+
+That is the honest summary of regression adjustment on these data. It
+removes more than nine-tenths of a 17,000-dollar bias. What is left
+against the full survey samples is about 1,100 dollars, in the direction
+that understates the programme, and that is more than half the size of
+the effect being estimated. Against the CPS subset the regression does
+well, and that comparison group was itself picked to look like the
+trained.
+
+### The benchmark is an estimate, and "inside the interval" is a weak test
+
+`sp.rwd_rct_concordance` asks whether the observational estimate lies
+inside the trial's interval. Three things limit what a yes means.
+
+The interval is wide. It runs from 474 to 3,115 dollars. An observational
+estimate of 500 and one of 3,000 both pass, and one says the programme
+added about a tenth to what its participants would have earned where the
+other says it added two thirds. Passing means "not shown to be wrong by this
+experiment", which is a good deal less than "right".
+
+The check ignores the observational estimate's own uncertainty. Its
+z-score divides the gap by the trial's standard error alone. For two
+estimates from independent samples the standard error of their difference
+would be the root of the sum of the two squared standard errors. Here the
+samples are not independent, since both use the same 185 trained workers,
+and the correct standard error for the gap is the one in the placebo table
+above, which involves only the two comparison groups. For the naive PSID
+estimate that is the root of the sum of the squared standard errors of
+the two comparison-group means:
+
+```{python}
+#| label: se-of-gap
+gap = naive.loc["PSID", "trained minus comparison"] - benchmark
+gap_se = np.sqrt(controls.re78.var() / len(controls) + psid.re78.var() / len(psid))
+print(f"gap {gap:,.0f}, standard error {gap_se:,.0f}, ratio {gap / gap_se:.1f}")
+print(f"concordance z-score, which divides by the trial's standard error: "
+      f"{sp.rwd_rct_concordance(rct_estimate=exp_t.estimate, rct_se=exp_t.se, rwd_estimate=naive.loc['PSID', 'trained minus comparison']).zscore_difference:.1f}")
+```
+
+The gap is 37 of its own standard errors, where the function reports 25.
+With a bias this large nothing turns on the difference. For the adjusted
+estimates it is the placebo table that should be read, and the function's
+verdict is a first screen.
+
+The third limit is the one that matters most in practice.
+
+### Agreement can be found by searching
+
+The eight covariates can enter a linear regression in $2^8 = 256$
+combinations. An analyst who knows the benchmark can run them all. So can
+an agent, in about a second.
+
+```{python}
+#| label: fig-specs
+#| fig-cap: "The coefficient on training in all 256 regressions that use a subset of the eight covariates, trained against PSID. Specifications that include 1975 earnings are in the darker colour. The band is the experimental interval."
+#| fig-alt: "A histogram of 256 regression estimates from minus 16,000 to 2,000 dollars. Light bars for specifications without 1975 earnings spread thinly from minus 15,200 to minus 5,000 and then pile up between minus 2,500 and 1,000. Dark bars for specifications with 1975 earnings cluster between about minus 1,500 and 1,700. A shaded band from 474 to 3,115 at the right edge covers the upper part of both clusters."
+#| fig-height: 3.4
+y_psid = t_psid.re78.to_numpy()
+specs = []
+for k in range(len(covs) + 1):
+    for subset in itertools.combinations(covs, k):
+        X = np.column_stack([np.ones(len(t_psid)), t_psid.treat] + [t_psid[c] for c in subset])
+        specs.append({"covariates": subset, "estimate": np.linalg.lstsq(X, y_psid, rcond=None)[0][1],
+                      "has re75": "re75" in subset})
+specs = pd.DataFrame(specs)
+specs["inside"] = specs.estimate.between(exp_t.ci[0], exp_t.ci[1])
+
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.axvspan(exp_t.ci[0], exp_t.ci[1], color=BLUE, alpha=0.10, lw=0)
+ax.axvline(benchmark, color=BLUE, lw=1)
+edges = np.arange(-16000, 3001, 500)
+ax.hist([specs.estimate[specs["has re75"]], specs.estimate[~specs["has re75"]]], bins=edges,
+        stacked=True, color=[GREEN, "#bfe3d4"])
+ax.text(-15500, 26, "without 1975 earnings", color="#5aa88a", fontsize=9)
+ax.text(-5200, 26, "with 1975 earnings", color=GREEN, fontsize=9)
+ax.set_xlabel("coefficient on training, dollars")
+ax.set_ylabel("specifications")
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+fig.tight_layout()
+plt.show()
+
+print(f"range: {specs.estimate.min():,.0f} to {specs.estimate.max():,.0f}")
+print(f"inside the experimental interval: {specs.inside.sum()} of {len(specs)}")
+best = specs.loc[(specs.estimate - benchmark).abs().idxmin()]
+print(f"closest to the benchmark: {best.estimate:,.0f}, with {', '.join(best.covariates)}")
+```
+
+The 256 estimates in @fig-specs run from minus 15,205 to 1,691. A quarter
+of them, 65, fall inside the experimental interval, and the largest lands
+about a hundred dollars from 1,794. It gets there by leaving out age and
+schooling, two variables on which the trained and the PSID respondents
+differ by most of a standard deviation, and which no one would defend
+omitting.
+
+A specification chosen because it reproduces the benchmark has not been
+tested against the benchmark. It has been fitted to it. The danger is real
+in this literature, because the answer has been public since 1986 and
+every new method is tried on these data by someone who knows what it is
+supposed to return. @sec-forking-paths takes up the general problem. For
+this book the rule is that the specification is written down before the
+experimental estimate is compared, and that the chapter says how many
+specifications were tried.
+
+### One programme, one sample, one estimand
+
+A benchmark result is local in three ways.
+
+**It is about one estimand.** The experiment estimates the average effect
+for the men who entered NSW. A regression on trained workers and PSID
+respondents estimates a coefficient that would equal it if the linear
+model were right and the effect the same for everyone. If the effect
+varies, the coefficient on a treatment dummy is a weighted average of
+effects with weights set by the regression, and it need not be the
+average over the trained. The estimand has then changed along with the
+estimate.
+@sec-outcome-regression and @sec-propensity-score are careful about
+targeting the ATT for this reason. A method can match the benchmark for
+the wrong reason and miss it for the right one.
+
+**It is about one sample of the experiment.** We saw two experimental
+estimates, 1,794 and 886, from overlapping samples. A method tuned to one
+would look worse against the other.
+
+**It is about one setting.** That regression adjustment comes within
+about a thousand dollars here tells us that in these data the eight
+measured covariates, above all earlier earnings, carry most of the
+selection. It does not tell us that eight covariates will be enough in the
+next study, where the people who choose treatment may differ in things
+nobody recorded. A pass is evidence about a method only to the extent that
+the next problem resembles this one in the respect that matters: how much
+of the selection is on measured variables. A fail is local in the same
+way. The benchmark cannot certify exchangeability anywhere but here, and
+@sec-sensitivity asks what to do where no benchmark exists.
+
+::: {.callout-note title="Intuition"}
+A benchmark study is like checking a bathroom scale against a known
+weight. If the scale reads 10 kilograms for a 10-kilogram weight, it is
+not broken at 10 kilograms. That is worth knowing, and it is not a
+certificate for 100 kilograms, or for a different floor. And if the
+"known" weight was itself weighed once on a balance that is good to within
+a few kilograms, a scale that reads 8 has not been shown to be wrong.
+:::
+
+### Asking the agent, and where agents go wrong
+
+Asked to "replicate LaLonde with StatsPAI", an agent meets every hazard of
+this chapter in its first five lines. The ones we have seen:
+
+- **Reporting the simulated replica.** `sp.load_dataset("nsw_dw")` returns
+  simulated rows and a warning. The warning is lost if the session filters
+  warnings, and the numbers that come back look plausible.
+- **Looking for the experiment in a file that does not contain it.** The
+  two shipped NSW files hold the trained and a survey group. An agent asked
+  for the experimental estimate from them will sometimes return the naive
+  difference and call it experimental, or quote 1,794 from memory beside
+  code that cannot produce it.
+- **Trusting a label.** The comparison rows of `nsw_lalonde` are described
+  as PSID in the metadata and match the CPS sample row for row.
+- **Tuning to the answer.** Told the benchmark, an agent will add and drop
+  covariates, trim and re-specify until the estimate is close, and
+  describe the last specification as the analysis.
+- **Reading "inside the interval" as "validated".**
+
+A request that closes these off:
+
+```text
+Use the real NSW data only. Print df.attrs["simulated"] for every dataset
+you load and stop if any is True.
+
+Build the experimental sample from sp.load_dataset("lalonde_panel"):
+sample == 1 and dwincl == 1, treated as the arm. Report the difference in
+mean re78 with its standard error and 95% interval. Do not quote any
+number you did not compute.
+
+Before computing any observational estimate, write the specification
+(comparison group, covariates, functional form, any trimming rule) to
+spec.md. Then run that one specification. Report it beside the
+experimental estimate, and also run it with the NSW controls in place of
+the trained as a placebo. Do not change the specification after seeing
+either result; if you think it should change, say why and ask.
+```
+
+### A checklist for benchmark comparisons
+
+- [ ] Every dataset's `attrs["simulated"]` has been printed, and the
+  experimental and comparison rows have been counted.
+- [ ] The benchmark is reported with its standard error and interval, and
+  the experimental sample it comes from is named.
+- [ ] The estimand of the observational method is the estimand of the
+  experiment, here the effect on the people who were trained.
+- [ ] Balance and overlap between the treated and the comparison group
+  have been shown before any estimate.
+- [ ] The specification was fixed before the comparison with the
+  benchmark, and the number of specifications tried is stated.
+- [ ] The placebo comparison, randomized controls against the comparison
+  group, is reported with its own standard error.
+- [ ] Agreement is described as "not distinguishable from the experiment
+  at this sample size", with the size of gap the experiment could detect.
+- [ ] No claim is made that the method is validated for other data.
+
 ## Known-truth simulation when no experiment exists
+
+NSW is the exception. For most questions nobody ran the experiment, and
+there is nothing to compare an observational estimate with. The substitute
+is to manufacture data in which the true effect is known because we put it
+there, apply the method, and see whether it returns what we put in. The
+book has done this since @sec-causal-questions. Here we set it up as the
+second benchmark that later chapters use.
+
+### A world with a dial for selection
+
+`sp.dgp_observational` generates such data. Reading its source, it draws
+two covariates and then, for each person,
+
+$$
+\Pr(D = 1 \mid x_1, x_2) = \frac{1}{1 + e^{-(c\,x_1 + 0.2\,x_2)}},
+\qquad
+Y = \tau D + 0.5\,x_1 + 0.3\,x_2 + \varepsilon ,
+$$
+
+with $x_1$, $x_2$ and $\varepsilon$ standard normal. In words: people with
+a high $x_1$ are more likely to be treated, and people with a high $x_1$
+have higher outcomes whether treated or not. The argument `confounding` is
+$c$, the strength of the first of those links. The argument `effect` is
+$\tau$, the same for everyone, so the ATE and the ATT are both $\tau$.
+
+```{python}
+#| label: one-world
+world = sp.dgp_observational(n=2000, effect=0.5, confounding=1.0, seed=1313)
+print("true effect:", world.attrs["true_effect"])
+world.groupby("treatment")[["y", "x1", "x2", "propensity_score"]].mean().round(3)
+```
+
+Because the outcome equation is known, the naive comparison can be taken
+apart by hand. The difference in mean $Y$ between treated and untreated is
+$\tau$ plus 0.5 times the difference in mean $x_1$, plus 0.3 times the
+difference in mean $x_2$, plus the difference in mean noise:
+
+```{python}
+#| label: one-world-by-hand
+t, u = world[world.treatment == 1], world[world.treatment == 0]
+dx1, dx2 = t.x1.mean() - u.x1.mean(), t.x2.mean() - u.x2.mean()
+noise = world.y - 0.5 * world.treatment - 0.5 * world.x1 - 0.3 * world.x2
+dnoise = noise[world.treatment == 1].mean() - noise[world.treatment == 0].mean()
+naive_sim = t.y.mean() - u.y.mean()
+print(f"difference in mean x1 {dx1:.3f}, in mean x2 {dx2:.3f}, in mean noise {dnoise:.3f}")
+print(f"0.5 + 0.5 x {dx1:.3f} + 0.3 x {dx2:.3f} + {dnoise:.3f} = "
+      f"{0.5 + 0.5 * dx1 + 0.3 * dx2 + dnoise:.3f}")
+print(f"difference in means: {naive_sim:.3f}")
+```
+
+The treated have an $x_1$ about 0.74 higher than the untreated, which adds
+0.37 to the comparison. The gap in $x_2$ adds 0.05 and chance takes 0.07
+away, and the naive estimate is 0.85 where the truth is 0.5. This is the NSW arithmetic in miniature, with $x_1$ in the
+part of pre-programme earnings and the sign reversed: here the treated are
+the better-off group.
+
+### The same people, randomized
+
+The simulation lets us do what NSW did and more: run the experiment on the
+very same people. The effect is constant, so a person's outcome under the
+other treatment is their observed outcome plus or minus $\tau$. We assign
+treatment afresh by lot and rebuild the outcome.
+
+```{python}
+#| label: randomized-twin
+def randomize(d, rng_):
+    """Treatment assigned by lot to the same people, and the outcomes that follow."""
+    a, y = d.treatment.to_numpy(), d.y.to_numpy()
+    coin = np.zeros(len(d))
+    coin[rng_.choice(len(d), len(d) // 2, replace=False)] = 1
+    return coin, y + d.attrs["true_effect"] * (coin - a)
+
+
+def estimates(d, rng_):
+    a, y = d.treatment.to_numpy(), d.y.to_numpy()
+    coin, y_lot = randomize(d, rng_)
+    X = np.column_stack([np.ones(len(d)), a, d.x1.to_numpy(), d.x2.to_numpy()])
+    return {"naive": y[a == 1].mean() - y[a == 0].mean(),
+            "adjusted for x1, x2": np.linalg.lstsq(X, y, rcond=None)[0][1],
+            "randomized": y_lot[coin == 1].mean() - y_lot[coin == 0].mean()}
+
+
+pd.Series(estimates(world, np.random.default_rng(1314))).round(3)
+```
+
+The randomized comparison gives 0.50 and a regression of $Y$ on treatment
+and the two covariates 0.44, both within sampling noise of the truth, as
+the repeated draws below confirm. The regression succeeds here for a
+reason worth stating plainly: we generated the outcome from a linear
+equation in exactly those covariates, and then fitted that equation. It is
+the estimator's best case.
+
+One world is one draw. The claim that an estimator is biased or unbiased
+is about its average over many, so we repeat at several strengths of
+selection.
+
+```{python}
+#| label: fig-sim-strength
+#| fig-cap: "Mean of three estimators over 300 simulated datasets of 1,000 people at each strength of selection. Vertical bars span the middle 95 per cent of the 300 estimates. The true effect is 0.5."
+#| fig-alt: "Three lines against selection strength from 0 to 3. A dotted horizontal line marks the truth at 0.5. The blue line for the randomized comparison and the green line for the adjusted regression stay on 0.5 throughout. The orange line for the naive comparison starts near 0.56 at zero and rises with a flattening slope to about 1.2 at 3. Vertical bars of about plus or minus 0.14 surround each point."
+#| fig-height: 3.6
+rng_sim = np.random.default_rng(1315)
+strengths = [0, 0.25, 0.5, 1, 1.5, 2, 3]
+sim = {c: pd.DataFrame([estimates(sp.dgp_observational(n=1000, effect=0.5, confounding=c,
+                                                      seed=13000 + 1000 * i + r), rng_sim)
+                        for r in range(300)])
+       for i, c in enumerate(strengths)}
+sim_mean = pd.DataFrame({c: s.mean() for c, s in sim.items()}).T
+sim_lo = pd.DataFrame({c: s.quantile(0.025) for c, s in sim.items()}).T
+sim_hi = pd.DataFrame({c: s.quantile(0.975) for c, s in sim.items()}).T
+
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.axhline(0.5, color=INK, lw=0.9, ls=":")
+colours = {"naive": ORANGE, "adjusted for x1, x2": GREEN, "randomized": BLUE}
+for (name, colour), shift in zip(colours.items(), (-0.03, 0, 0.03)):
+    xs = np.array(strengths) + shift
+    ax.vlines(xs, sim_lo[name], sim_hi[name], color=colour, lw=1, alpha=0.6)
+    ax.plot(xs, sim_mean[name], marker="o", ms=4, color=colour, lw=1.6)
+ax.text(3.08, sim_mean["naive"].iloc[-1], "naive", color=ORANGE, va="center", fontsize=9)
+ax.text(3.08, 0.58, "randomized", color=BLUE, va="center", fontsize=9)
+ax.text(3.08, 0.42, "adjusted", color=GREEN, va="center", fontsize=9)
+ax.text(0.05, 0.36, "true effect 0.5", color=INK, fontsize=8.5)
+ax.set_xlim(-0.15, 3.65)
+ax.set_ylim(0.2, 1.6)
+ax.set_xlabel("strength of selection on x1 (the confounding argument)")
+ax.set_ylabel("estimate")
+fig.tight_layout()
+plt.show()
+
+print(f"mean half-width of the bars: {((sim_hi - sim_lo) / 2).mean().round(2).to_dict()}")
+sim_mean.round(3)
+```
+
+In @fig-sim-strength the randomized comparison sits on the truth at every
+strength, because the lottery does not look at $x_1$. The naive comparison
+leaves it as soon as selection begins and is off by more than the effect
+itself from a strength of 1.5 on. Even at zero the naive mean is a
+little above 0.5: the function keeps a coefficient of 0.2 on $x_2$ in the
+treatment equation whatever `confounding` is, so there is always some
+selection. The vertical bars are sampling noise, about the same for all
+three estimators. More data would shrink the bars and leave the orange
+line where it is.
+
+::: {.interactive}
+**Try it: turn selection up.** The figure generates 5,000 people from the
+same equations as `sp.dgp_observational`, with a true effect of 0.5. The
+first slider is the strength of selection on $x_1$. The second adds
+selection on something that is not in the data, which the next subsection
+explains. The upper panel shows $x_1$ among the treated and the untreated.
+The lower panel shows three estimates against the truth. Move the first
+slider from 0 to 3 and watch which estimates move. Then return it to 1 and
+raise the second.
+
+```{ojs}
+//| echo: false
+viewof ks_c = Inputs.range([0, 3], {value: 1, step: 0.1, label: "Selection on x1"})
+viewof ks_h = Inputs.range([0, 1], {value: 0, step: 0.05, label: "Hidden selection"})
+```
+
+```{ojs}
+//| echo: false
+ks_base = {
+  const r = rng(1313);
+  return d3.range(5000).map(() => ({x1: r.normal(), x2: r.normal(), v: r.uniform(), e: r.normal(), coin: r.bernoulli(0.5)}));
+}
+ks_people = ks_base.map(w => {
+  const p = 1 / (1 + Math.exp(-(ks_c * w.x1 + 0.2 * w.x2)));
+  const d = w.v < p ? 1 : 0;
+  const base = 0.5 * w.x1 + 0.3 * w.x2 + w.e + ks_h * (d - p);
+  return {x1: w.x1, x2: w.x2, d, y: 0.5 * d + base, coin: w.coin, yr: 0.5 * w.coin + base};
+})
+ks_est = {
+  const diff = (key, arm) => mean(ks_people.filter(w => w[arm] === 1).map(w => w[key])) -
+                             mean(ks_people.filter(w => w[arm] === 0).map(w => w[key]));
+  // least squares of y on (1, d, x1, x2) by solving the normal equations
+  const cols = w => [1, w.d, w.x1, w.x2];
+  const A = d3.range(4).map(() => new Array(5).fill(0));
+  for (const w of ks_people) {
+    const z = cols(w);
+    for (let i = 0; i < 4; i++) {
+      for (let j = 0; j < 4; j++) A[i][j] += z[i] * z[j];
+      A[i][4] += z[i] * w.y;
+    }
+  }
+  for (let i = 0; i < 4; i++) {
+    let piv = i;
+    for (let k = i + 1; k < 4; k++) if (Math.abs(A[k][i]) > Math.abs(A[piv][i])) piv = k;
+    [A[i], A[piv]] = [A[piv], A[i]];
+    for (let k = 0; k < 4; k++) {
+      if (k === i) continue;
+      const f = A[k][i] / A[i][i];
+      for (let j = i; j < 5; j++) A[k][j] -= f * A[i][j];
+    }
+  }
+  return {
+    naive: diff("y", "d"),
+    adjusted: A[1][4] / A[1][1],
+    randomized: diff("yr", "coin"),
+    dx1: diff("x1", "d"),
+    share: mean(ks_people.map(w => w.d))
+  };
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190,
+  marginLeft: 46,
+  x: {domain: [-3.5, 3.5], label: "x1"},
+  y: {domain: [0, 520], label: "People"},
+  color: {domain: ["treated", "untreated"], range: [BLUE, ORANGE], legend: true},
+  marks: [
+    Plot.rectY(ks_people.filter(w => w.d === 0), Plot.binX({y2: "count"}, {x: "x1", y1: 0,
+      thresholds: d3.range(-3.5, 3.51, 0.25), fill: () => "untreated", fillOpacity: 0.5})),
+    Plot.rectY(ks_people.filter(w => w.d === 1), Plot.binX({y2: "count"}, {x: "x1", y1: 0,
+      thresholds: d3.range(-3.5, 3.51, 0.25), fill: () => "treated", fillOpacity: 0.5})),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 150,
+  marginLeft: 150,
+  x: {domain: [0, 2.6], label: "Estimate"},
+  y: {domain: ["randomized, same people", "adjusted for x1 and x2", "naive difference in means"], label: null},
+  marks: [
+    Plot.ruleX([0.5], {strokeWidth: 2}),
+    Plot.text([0.5], {x: d => d, frameAnchor: "top", dy: -2, dx: 6, textAnchor: "start", text: () => "truth 0.5"}),
+    Plot.dot([
+      {name: "randomized, same people", v: ks_est.randomized, c: BLUE},
+      {name: "adjusted for x1 and x2", v: ks_est.adjusted, c: GREEN},
+      {name: "naive difference in means", v: ks_est.naive, c: ORANGE}
+    ], {x: "v", y: "name", fill: "c", r: 7})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>share treated</small><b>${ks_est.share.toFixed(2)}</b></div>
+  <div><small>gap in mean x1</small><b>${ks_est.dx1.toFixed(2)}</b></div>
+  <div><small>naive</small><b>${ks_est.naive.toFixed(2)}</b></div>
+  <div><small>adjusted</small><b>${ks_est.adjusted.toFixed(2)}</b></div>
+  <div><small>randomized</small><b>${ks_est.randomized.toFixed(2)}</b></div>
+</div>`
+```
+
+With the first slider at 0 the two histograms lie on top of each other and
+the three estimates are close together. As it rises the histograms
+separate, as the earnings histograms of the trained and the PSID did, and
+the naive estimate walks to the right while the other two stay. The second
+slider moves the adjusted estimate as well, by the amount on the slider.
+The randomized estimate stays within sampling noise of 0.5 at every
+setting: the same coin tosses decide the lottery each time, and they
+consult neither $x_1$ nor anything else.
+:::
+
+### Selection on what was not measured
+
+The adjusted regression has been perfect so far, and the reason is that
+the simulation gave it every variable that drives selection. The argument
+`hidden_confounding` takes that away. It adds to the outcome a term
+$h\,(D - e)$, where $e$ is the person's probability of treatment. The
+quantity $D - e$ is positive for people who took treatment although their
+covariates made it unlikely, and negative for people who declined although
+theirs made it likely. Think of it as motivation: something that pushes a
+person into treatment, raises their outcome either way, and is not in the
+file. By construction no adjustment for $x_1$ and $x_2$ can remove it.
+
+```{python}
+#| label: hidden
+rng_hidden = np.random.default_rng(1316)
+hidden = {h: pd.DataFrame([estimates(sp.dgp_observational(n=1000, effect=0.5, confounding=1.0,
+                                                         seed=17000 + 1000 * i + r,
+                                                         hidden_confounding=h), rng_hidden)
+                           for r in range(300)])
+          for i, h in enumerate([0.0, 0.25, 0.5, 1.0])}
+hidden_mean = pd.DataFrame({h: s.mean() for h, s in hidden.items()}).T.rename_axis("hidden_confounding")
+hidden_mean.round(3)
+```
+
+```{python}
+#| label: fig-hidden
+#| fig-cap: "Three estimators in 300 simulated datasets with selection on a measured covariate (confounding = 1) and on an unmeasured one (hidden_confounding = 0.5). The true effect is 0.5."
+#| fig-alt: "Three overlaid histograms on a scale from 0.2 to 1.8. The blue histogram of randomized estimates is centred on a dotted line at 0.5. The green histogram of adjusted estimates is centred near 1.0. The orange histogram of naive estimates is centred near 1.4. Each is about 0.4 wide and none overlaps the next by more than a bar or two."
+#| fig-height: 3.2
+fig, ax = plt.subplots(figsize=(7, 3.2))
+edges = np.arange(0.2, 1.81, 0.025)
+for name, colour in colours.items():
+    ax.hist(hidden[0.5][name], bins=edges, color=colour, alpha=0.6)
+    ax.text(hidden[0.5][name].mean(), 54, name.split(" for")[0], color=colour, ha="center", fontsize=9)
+ax.axvline(0.5, color=INK, lw=0.9, ls=":")
+ax.set_ylim(0, 59)
+ax.set_xlabel("estimate")
+ax.set_ylabel("simulated datasets")
+fig.tight_layout()
+plt.show()
+```
+
+With `hidden_confounding` at 0.5 the adjusted regression centres on 1.0,
+twice the truth, and @fig-hidden shows its whole sampling distribution
+clear of 0.5. Its standard error is as small as before and its residual
+plots are as clean. In the table the adjusted estimate is off by the value
+of `hidden_confounding` at each row, which is what the function's
+documentation says it will be. The randomized column does not move.
+
+This is the difference between the two kinds of benchmark. In the
+simulation we can make adjustment succeed or fail at will, by deciding
+whether selection runs through measured variables. In NSW that was
+decided by how the programme recruited, and nobody knows the answer in
+full. The experiment is what tells us that, on these data, the measured
+covariates happen to carry most of it.
+
+### What a simulation can and cannot show
+
+A known-truth simulation can show that an estimator is coded correctly,
+that it is unbiased when its assumptions hold, how its standard error
+behaves at a given sample size, and how fast it degrades when a named
+assumption fails by a named amount. Those are properties of the method.
+
+It cannot show that the assumptions hold in a real dataset. The simulated
+world is the analyst's model of selection, and an estimator that is built
+on the same model will pass. The regression above passed because the
+world was linear in two covariates, and it was linear in two covariates
+because we wrote it that way.
+
+::: {.callout-note title="Intuition"}
+An experimental benchmark is an examination set by the world: you do not
+know the answer key, and it may test what you did not revise. A simulation
+is an examination you set for yourself. Passing it shows you can do the
+problems you thought of.
+:::
+
+The simulated replica we set aside at the start belongs here. It is a
+known-truth simulation dressed as NSW: according to its documentation,
+185 rows are drawn to resemble the trained and 2,490 to resemble the PSID,
+and the outcome includes a treatment effect of 1,794 dollars on latent
+earnings before they are floored at zero.
+
+```{python}
+#| label: replica
+print(f"simulated: {replica.attrs['simulated']}")
+replica_naive = sp.regress("re78 ~ treat", replica, robust="hc2")
+replica_adj = sp.regress("re78 ~ treat + age + education + black + hispanic + married + nodegree"
+                         " + re74 + re75", replica, robust="hc2")
+pd.DataFrame({"replica": [replica_naive.params["treat"], replica_adj.params["treat"]],
+              "real data": [est.loc["none", "PSID"], est.loc["+ earnings 1974", "PSID"]]},
+             index=["difference in means", "regression, eight covariates"]).round(0)
+```
+
+On the replica the naive gap is about half the real one and the
+regression returns more than the 1,794 that was built in, where on the
+real data it returns less than the experiment. The two files answer
+different questions. The replica says how an estimator copes with heavy
+imbalance and poor overlap in a world whose equations are in the
+function's source. The real file says how it copes with the selection
+that happened. Only the second is evidence about job training.
 
 ## In StatsPAI and in Stata
 
+The chapter needs two commands, both met in Part II. They are shown here
+on the benchmark rows, with Stata beside them. The data file for Stata
+stacks the four groups, with `grp` equal to 0 for the randomized controls,
+1 for the trained, 2 for PSID and 3 for CPS. It is written once, outside
+the rendered chapter.
+
+```{python}
+#| label: write-dta
+#| eval: false
+stacked = pd.concat([controls.assign(grp=0), trained.assign(grp=1),
+                     psid.assign(grp=2), cps.assign(grp=3)])
+stacked = stacked[["id", "grp", "treat"] + covs + ["re78"]]
+integer = ["id", "grp", "treat", "age", "educ", "black", "hisp", "married", "nodegree"]
+stacked[integer] = stacked[integer].astype(int)
+stacked.to_stata("nsw13.dta", write_index=False)
+```
+
+### The experimental estimate
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-ttest
+print(exp_t.summary())
+```
+
+## Stata
+
+```stata
+use nsw13, clear
+ttest re78 if grp <= 1, by(treat) unequal
+```
+
+```text
+Two-sample t test with unequal variances
+------------------------------------------------------------------------------
+   Group |     Obs        Mean    Std. err.   Std. dev.   [95% conf. interval]
+---------+--------------------------------------------------------------------
+       0 |     260    4554.801    340.0931    5483.836    3885.102    5224.501
+       1 |     185    6349.144    578.4229    7867.402    5207.949    7490.338
+---------+--------------------------------------------------------------------
+Combined |     445    5300.764    314.3629    6631.492     4682.94    5918.588
+---------+--------------------------------------------------------------------
+    diff |           -1794.342    670.9965               -3114.674   -474.0105
+------------------------------------------------------------------------------
+    diff = mean(0) - mean(1)                                      t =  -2.6741
+H0: diff = 0                     Satterthwaite's degrees of freedom =  307.132
+
+    Ha: diff < 0                 Ha: diff != 0                 Ha: diff > 0
+ Pr(T < t) = 0.0039         Pr(|T| > |t|) = 0.0079          Pr(T > t) = 0.9961
+```
+
+:::
+
+The two agree on every digit: 1,794.342 with a standard error of 670.9965
+and Satterthwaite degrees of freedom of 307.132. Stata reports control
+minus trained, so its difference and interval carry the opposite sign;
+`reverse=True` in `sp.ttest` gives trained minus control. The option
+`unequal` matters here more than it did with Thornton's data. The standard
+deviation of earnings is 7,867 among the trained and 5,484 among the
+controls, and the arms differ in size, so the pooled standard error would
+be a different number.
+
+### The naive comparison
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-ttest-psid
+psid_t = sp.ttest(t_psid, "re78", by="treat", unequal=True, reverse=True)
+print(psid_t.summary())
+```
+
+## Stata
+
+```stata
+ttest re78 if grp == 1 | grp == 2, by(treat) unequal
+```
+
+```text
+Two-sample t test with unequal variances
+------------------------------------------------------------------------------
+   Group |     Obs        Mean    Std. err.   Std. dev.   [95% conf. interval]
+---------+--------------------------------------------------------------------
+       0 |   2,490    21553.92     311.731    15555.35    20942.64     22165.2
+       1 |     185    6349.144    578.4229    7867.402    5207.949    7490.338
+---------+--------------------------------------------------------------------
+Combined |   2,675    20502.38    302.2505    15632.52    19909.71    21095.04
+---------+--------------------------------------------------------------------
+    diff |            15204.78    657.0763                13911.79    16497.76
+------------------------------------------------------------------------------
+    diff = mean(0) - mean(1)                                      t =  23.1400
+H0: diff = 0                     Satterthwaite's degrees of freedom =  304.508
+
+    Ha: diff < 0                 Ha: diff != 0                 Ha: diff > 0
+ Pr(T < t) = 1.0000         Pr(|T| > |t|) = 0.0000          Pr(T > t) = 0.0000
+```
+
+:::
+
+The same command on the wrong comparison group gives a t statistic of 23.
+The row for group 1 is identical in the two Stata tables, as it must be,
+and the whole difference between a correct and an absurd answer is in the
+row for group 0. Neither program has any way to tell which table is which.
+
+### The regressions
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-regress
+both = pd.DataFrame({
+    "experiment": [exp_adj.params["treat"], exp_adj.std_errors["treat"], int(exp_adj.nobs)],
+    "trained and PSID": [long_fit.params["treat"], long_fit.std_errors["treat"], int(long_fit.nobs)],
+}, index=["coefficient on treat", "HC2 standard error", "observations"])
+cps_fit = sp.regress(formula_all, t_cps, robust="hc2")
+both["trained and CPS"] = [cps_fit.params["treat"], cps_fit.std_errors["treat"], int(cps_fit.nobs)]
+print(both.round(4).to_string())
+```
+
+## Stata
+
+```stata
+local x age educ black hisp married nodegree re74 re75
+quietly regress re78 treat `x' if grp <= 1, vce(hc2)
+display e(N)
+lincom treat
+quietly regress re78 treat `x' if grp == 1 | grp == 2, vce(hc2)
+display e(N)
+lincom treat
+quietly regress re78 treat `x' if grp == 1 | grp == 3, vce(hc2)
+display e(N)
+lincom treat
+```
+
+`lincom treat` prints the one row of each regression table that we need.
+
+```text
+. quietly regress re78 treat `x' if grp <= 1, vce(hc2)
+
+. display e(N)
+445
+
+. lincom treat
+
+ ( 1)  treat = 0
+
+------------------------------------------------------------------------------
+        re78 | Coefficient  Std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         (1) |   1676.343   677.0491     2.48   0.014     345.6483    3007.037
+------------------------------------------------------------------------------
+
+. quietly regress re78 treat `x' if grp == 1 | grp == 2, vce(hc2)
+
+. display e(N)
+2675
+
+. lincom treat
+
+ ( 1)  treat = 0
+
+------------------------------------------------------------------------------
+        re78 | Coefficient  Std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         (1) |   751.9465   785.3307     0.96   0.338    -787.9728    2291.866
+------------------------------------------------------------------------------
+
+. quietly regress re78 treat `x' if grp == 1 | grp == 3, vce(hc2)
+
+. display e(N)
+16177
+
+. lincom treat
+
+ ( 1)  treat = 0
+
+------------------------------------------------------------------------------
+        re78 | Coefficient  Std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         (1) |   699.1317   618.1657     1.13   0.258    -512.5415    1910.805
+------------------------------------------------------------------------------
+```
+
+:::
+
+Coefficients and HC2 standard errors agree between the two programs to the
+digits Stata prints, on all three samples. The PSID and CPS regressions
+return coefficients on training of 752 and 699 dollars with intervals that
+include zero: an analyst with only those tables would report no detectable
+effect of a programme that the experiment shows raised earnings by about
+1,800 dollars.
+
+Stata's command for the methods of the next chapters is `teffects`, with
+`teffects ra` for regression adjustment, `teffects psmatch` and `teffects
+ipw` for the propensity score, and `teffects aipw` for the doubly robust
+estimator. We do not run it here: each belongs to the chapter that
+explains what it does, and `nsw13.dta` is the file to run it on.
+
 ## How later chapters use this benchmark
+
+The chapters of Part IV each close with a section "Against the
+experimental benchmark". They use what this chapter fixed.
+
+**The target.** The effect of NSW training on 1978 earnings for the 185
+trained men of the Dehejia-Wahba sample: an ATT. The experimental estimate
+is 1,794 dollars, standard error 671, 95 per cent interval 474 to 3,115.
+The covariate-adjusted experimental estimate, 1,676, is reported beside
+it.
+
+**The data.** All real, all with `attrs["simulated"]` equal to `False`.
+
+| Rows | Where they come from | Number |
+|---|---|---|
+| Trained | `lalonde_panel`, `sample == 1`, `dwincl == 1`, `treated == 1`; the `treat == 1` rows of `nsw_dw(simulated=False)` and of `nsw_lalonde` | 185 |
+| Randomized controls | `lalonde_panel`, `sample == 1`, `dwincl == 1`, `treated == 0` | 260 |
+| PSID comparison group | `lalonde_panel`, `sample == 3`; the `treat == 0` rows of `nsw_dw(simulated=False)` | 2,490 |
+| CPS comparison group | `lalonde_panel`, `sample == 2` | 15,992 |
+| CPS subset | the `treat == 0` rows of `nsw_lalonde` | 429 |
+
+The covariates are the eight of this chapter: age, schooling, the two race
+indicators, marriage, the no-degree indicator, and earnings in 1974 and
+1975. The panel is long, and the `people` cell near the top of this
+chapter is the reshaping to one row per person.
+
+**The comparisons.** Each method is run with the trained against a survey
+group and its estimate is added to @fig-nsw-benchmark. The same method is run
+with the randomized controls in place of the trained, where the right
+answer is zero. The specification is stated before the comparison.
+
+**The simulation.** `sp.dgp_observational` with a true effect of 0.5, at
+`confounding` values from 0 to 3, with and without `hidden_confounding`,
+and the randomized twin built by `randomize` above.
+
+What each chapter does with them:
+
+- @sec-outcome-regression replaces the single linear regression of this
+  chapter with standardization: a model of earnings fitted to the
+  comparison group and averaged over the covariates of the trained, which
+  targets the ATT directly and makes the extrapolation of
+  @fig-extrapolation explicit.
+- @sec-propensity-score models who is trained instead of what they earn,
+  and uses the result to find or weight the survey respondents who
+  resemble the trained. The overlap problem of @fig-nsw-overlap is its main
+  subject, and its test is whether the balance of @fig-love can be made to
+  look like the randomized controls'.
+- @sec-doubly-robust combines the two models and compares four estimators
+  against the experiment on the same rows.
+- @sec-double-ml lets flexible learners choose the functional form that
+  this chapter varied by hand, and uses the simulation, where the truth is
+  known, to check the procedure.
+- @sec-heterogeneous-effects asks whether the effect differs across the
+  trained, and uses the experimental sample itself as the benchmark for
+  subgroup estimates.
+
+The next chapter begins with the simplest of these. If the job of a
+regression is to predict what the treated would have had without
+treatment, it can be made to do that job explicitly: predict under each
+treatment, then average.
