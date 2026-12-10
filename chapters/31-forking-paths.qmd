@@ -205,6 +205,43 @@ more, because the even-numbered and odd-numbered units are different data.
 The damage depends on how many paths there are and on how different they
 are from one another.
 
+The same 2,000 datasets show what the search does to the p-value itself.
+When nothing happened, the p-value of a valid test is equally likely to
+fall anywhere between 0 and 1, and that flat shape is what "5 per cent of
+the time" means.
+
+```{python}
+#| label: fig-fork-minp
+#| fig-cap: "The p-value reported in 2,000 simulated datasets with no treatment effect, in bins of width 0.05. Left: the planned analysis. Right: the smallest p-value among the 36 paths. The dashed line is the 5 per cent per bin of a p-value that means what it says; the orange bar is p below 0.05."
+#| fig-alt: "Two histograms of p-values between 0 and 1 in twenty bins. Left, the planned analysis: all bars lie between about 4 and 6 per cent, along a dashed line at 5 per cent, and the first bar, p below 0.05, is 5 per cent. Right, the smallest of 36 paths: the first bar is 32 per cent, the next 18, then 14, 11 and 6, falling to under 1 per cent by 0.5, with almost nothing above 0.6."
+minp_planned = sims[("all", False, False, "all")].to_numpy()
+minp_best = sims.min(axis=1).to_numpy()
+minp_edges = np.linspace(0, 1, 21)
+fig, axes = plt.subplots(1, 2, figsize=(7.8, 3.0), sharey=True)
+for ax, pv, title in zip(axes, (minp_planned, minp_best), ("the planned analysis", "the smallest of the 36 paths")):
+    share = np.histogram(pv, bins=minp_edges)[0] / len(pv) * 100
+    ax.bar(minp_edges[:-1], share, width=0.05, align="edge", color=[ORANGE] + [MUTED] * 19, alpha=0.85, edgecolor="white", lw=0.5)
+    ax.axhline(5, color=INK, ls="--", lw=1)
+    ax.text(0.03, share[0] + 0.8, f"{share[0]:.0f}%", fontsize=9, color=ORANGE)
+    ax.set_title(title, fontsize=9.5, color=INK, loc="left")
+    ax.set_xlabel("p-value reported")
+axes[0].set_ylabel("simulated datasets, per cent")
+axes[1].text(0.98, 6, "a p-value that means what it says", fontsize=8.5, color=INK, ha="right")
+fig.tight_layout()
+plt.show()
+
+print(f"smallest of 36: median {np.median(minp_best):.2f}; below 0.5 in {(minp_best < 0.5).mean():.0%} of datasets; "
+      f"largest {minp_best.max():.2f}")
+```
+
+The planned p-value in the left panel of @fig-fork-minp is flat. The
+smallest of 36 is not a p-value in that sense at all. Its typical value is
+0.10, it is below one half in 99 per cent of the datasets, and its largest
+value in 2,000 datasets is 0.66. Reporting it as if it were the left panel is the whole error:
+the number is computed correctly, and it is then read against the wrong
+distribution. The honest p-value built later in the chapter reads it
+against the right one.
+
 ::: {.interactive}
 **Try it: how many chances, and how alike?** Suppose an analyst can run $K$
 specifications on data with no effect, and the test statistics of any two
@@ -427,6 +464,64 @@ answer, since the truth is zero, and it matches `sp.feols` to the last
 digit shown, which confirms that the fast code computes what the library
 does.
 
+@fig-fork-tree puts the two results on one map. Each of the seven decisions
+splits every path that reached it, so 3 paths become 48, then 192, and by
+the last decision 4,608. The planned specification and the one the search
+reported are two leaves of the same tree. They part at the first decision,
+the outcome, and they do not share a single choice after it.
+
+```{python}
+#| label: fig-fork-tree
+#| fig-cap: "The garden of this chapter as a tree. Every path from the root on the left to a leaf on the right is one specification; the number of paths after each decision is printed above. The black path is the planned specification and the orange path the one with the smallest p-value."
+#| fig-alt: "A tree that fans out from one point on the left through seven decisions. The counts along the top read 1, 3, 48, 192, 576, 1,152, 2,304 and 4,608. After the second decision the branches are too many to tell apart and merge into bands. An orange path runs along the top edge, through the third outcome, to a leaf at the upper right. A black path runs through the first outcome to a leaf near the bottom. The two paths separate at the first decision."
+from matplotlib.collections import LineCollection
+
+tree_options = {
+    "outcome": ["y", "y_alt", "y_rate"],
+    "controls": [" ".join(CONTROLS[i] for i in c) or "none" for c in CONTROL_SETS],
+    "fe": list(FIXED), "sample": list(SAMPLES),
+    "outliers": ["keep", "drop beyond 3 sd"], "weights": ["none", "population"], "se_type": ["robust", "cluster"],
+}
+tree_counts = np.cumprod([1] + [len(v) for v in tree_options.values()])          # 1, 3, 48, ..., 4,608
+
+def tree_path(spec):
+    """Height of one specification's node after each decision."""
+    node, heights = 0, [0.5]
+    for (choice, options), total in zip(tree_options.items(), tree_counts[1:]):
+        node = node * len(options) + options.index(spec[choice])
+        heights.append((node + 0.5) / total)
+    return heights
+
+fig, ax = plt.subplots(figsize=(7.8, 3.9))
+for step, options in enumerate(tree_options.values()):
+    parents, children = tree_counts[step], tree_counts[step + 1]
+    left = np.repeat((np.arange(parents) + 0.5) / parents, len(options))
+    right = (np.arange(children) + 0.5) / children
+    segments = np.stack([np.column_stack([np.full(children, step), left]),
+                         np.column_stack([np.full(children, step + 1), right])], axis=1)
+    ax.add_collection(LineCollection(segments, colors=MUTED, linewidths=0.6 if children < 100 else 0.2,
+                                     alpha=0.6 if children < 100 else 0.25))
+for spec, color, label in ((best.iloc[0], ORANGE, "smallest p"), (planned, INK, "planned")):
+    heights = tree_path(spec)
+    ax.plot(range(8), heights, color=color, lw=2)
+    ax.text(7.08, heights[-1], label, color=color, fontsize=9, va="center")
+for step, total in enumerate(tree_counts):
+    ax.text(step, 1.04, f"{total:,}", ha="center", fontsize=9, color=INK)
+ax.text(-0.3, 1.04, "paths", ha="right", fontsize=9, color=MUTED)
+tree_names = {"fe": "fixed effects", "se_type": "standard errors"}
+ax.set_xticks(np.arange(7) + 0.5)
+ax.set_xticklabels([f"{tree_names.get(c, c)}\n× {len(o)}" for c, o in tree_options.items()], fontsize=8.5)
+ax.tick_params(axis="x", length=0)
+ax.set_yticks([])
+ax.spines["left"].set_visible(False); ax.spines["bottom"].set_visible(False)
+ax.set_xlim(-0.75, 7.9); ax.set_ylim(-0.02, 1.1)
+fig.tight_layout()
+plt.show()
+```
+
+A reader shown only the orange leaf cannot tell it from a tree with one
+path. The count above the last column is what the paragraph left out.
+
 ### Which choices did the work
 
 ```{python}
@@ -470,6 +565,42 @@ rejects about 5 per cent of the time across datasets.) Most of the
 significant results, 251 of 342, live in the corners where robust standard
 errors meet missing unit effects, and then the choice of outcome
 and sample decides which corner looks best.
+
+```{python}
+#| label: fig-fork-corners
+#| fig-cap: "Share of specifications with p below 0.05 on the null panel, in per cent, by fixed effects, standard errors and outcome. Each cell holds 192 specifications. The false positives sit in a few cells, not across the grid."
+#| fig-alt: "A grid of 24 cells, four rows of fixed effects by two blocks of three outcomes, clustered standard errors on the left and robust on the right. The row with unit and year effects is 0 in all six cells. With clustered errors only two cells are above zero: 7 per cent for y_alt with unit effects and 23 per cent for y_rate with region and year effects. With robust errors, y_alt is 15, 16 and 19 per cent without unit and year effects, and y_rate is 2 per cent with unit effects, 46 per cent with region and year effects and 48 per cent with none. The y column is 0 everywhere except 2 per cent with robust errors and no fixed effects."
+from matplotlib.colors import LinearSegmentedColormap
+
+corner = (grid.assign(significant=grid.p < 0.05)
+          .pivot_table(index="fe", columns=["se_type", "outcome"], values="significant", aggfunc="mean") * 100)
+corner = corner.loc[["unit + year", "unit", "region + year", "none"],
+                    [(s, o) for s in ("cluster", "robust") for o in ("y", "y_alt", "y_rate")]]
+fig, ax = plt.subplots(figsize=(6.8, 3.0))
+ax.imshow(corner.to_numpy(), cmap=LinearSegmentedColormap.from_list("share", ["#f4f4f4", ORANGE]),
+          vmin=0, vmax=corner.to_numpy().max(), aspect="auto")
+for i in range(corner.shape[0]):
+    for j in range(corner.shape[1]):
+        ax.text(j, i, f"{corner.iat[i, j]:.0f}", ha="center", va="center", fontsize=9.5, color=INK,
+                weight="bold" if corner.iat[i, j] > 5 else None)
+ax.axvline(2.5, color="white", lw=4)
+ax.text(1, -0.75, "clustered by unit", ha="center", fontsize=9.5, color=INK)
+ax.text(4, -0.75, "robust", ha="center", fontsize=9.5, color=INK)
+ax.set_xticks(range(6)); ax.set_xticklabels([outcome for _, outcome in corner.columns])
+ax.set_yticks(range(4)); ax.set_yticklabels([f"FE: {fe}" for fe in corner.index])
+ax.tick_params(length=0)
+ax.spines["left"].set_visible(False); ax.spines["bottom"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-fork-corners adds the outcome to the crossing. With robust standard
+errors and no unit effects, nearly half of the `y_rate` specifications are
+significant, 46 and 48 per cent, and the headline of the search came from
+one of those two cells. The row with unit and year effects is empty, and
+the `y` column nearly so. A search does not spread its false positives
+evenly over the garden. It finds the cells where the test is wrong and
+reports from there.
 
 A search does not need a bad analyst. It needs one weak option on the menu,
 and it will find it.
