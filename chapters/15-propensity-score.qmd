@@ -150,6 +150,47 @@ Four jobless and ten employed untrained men become, in weighted counts,
 $4 \times 1 = 4$ and $10 \times 0.2 = 2$, two to one, as among the
 trained.
 
+@fig-ps-pseudo draws the three groups, with one circle for each man and
+the area of the circle for his weight. The reweighted group in the bottom
+row is called a **pseudo-population**: nobody in it is new, but the men
+who had a job have been shrunk until the group has the composition of the
+trained.
+
+```{python}
+#| label: fig-ps-pseudo
+#| fig-cap: "What the weights do to the twenty men. Each circle is a man and its area is his weight. Top: the six trained. Middle: the fourteen untrained as they are. Bottom: the same fourteen with weights p/(1 - p), which are 1 for a man with no job and 0.2 for a man who had one."
+#| fig-alt: "Three rows of circles. The top row, trained, has four blue circles for men with no job and two orange circles for men who had a job, with the note 4 to 2 and mean earnings 8.00. The middle row, not trained as they are, has four blue and ten orange circles of the same size, with the note 4 to 10 and mean earnings 9.43. The bottom row, not trained and weighted, has the same four blue circles and ten orange circles shrunk to a fifth of the area, with the note 4 to 2 and mean earnings 6.00."
+#| fig-height: 3.1
+pp_rows = [("trained", toy[toy.treat == 1], False),
+           ("not trained, as they are", toy[toy.treat == 0], False),
+           ("not trained, weighted", toy[toy.treat == 0], True)]
+
+fig, ax = plt.subplots(figsize=(8, 3.1))
+for pp_i, (pp_name, pp_d, pp_weighted) in enumerate(pp_rows):
+    pp_wt = (pp_d.p_train / (1 - pp_d.p_train)).to_numpy() if pp_weighted else np.ones(len(pp_d))
+    pp_had_job = (pp_d.group == "had a job").to_numpy()
+    ax.scatter(np.arange(len(pp_d)) + 0.6 * pp_had_job, np.full(len(pp_d), 2 - pp_i), s=330 * pp_wt,
+               color=np.where(pp_had_job, ORANGE, BLUE), edgecolor="white", linewidth=1.2, zorder=3)
+    ax.text(15.4, 2 - pp_i, f"{pp_wt[~pp_had_job].sum():.0f} to {pp_wt[pp_had_job].sum():.0f};  "
+            f"mean earnings {np.average(pp_d.earnings, weights=pp_wt):.2f}", va="center", fontsize=9, color=INK)
+ax.text(1.5, 2.55, "no job last year", color=BLUE, fontsize=9, ha="center")
+ax.text(5.1, 2.55, "had a job", color=ORANGE, fontsize=9, ha="center")
+ax.set_yticks([2, 1, 0])
+ax.set_yticklabels([r[0] for r in pp_rows])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.set_xticks([])
+ax.set_xlim(-0.8, 23.5)
+ax.set_ylim(-0.6, 2.9)
+for side in ["left", "bottom"]:
+    ax.spines[side].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+The trained earn 8 on average. Unweighted, the untrained earn 9.43, and
+the difference is the crude $-1.43$. Weighted, they earn 6, and the
+difference is 2.
+
 These are ATT weights. The weights of @sec-target-trial, $1/p$ for the
 treated and $1/(1-p)$ for the untreated, make both groups look like the
 whole population and estimate the ATE. Here the treated are left alone
@@ -422,6 +463,44 @@ weight, and the stratified estimate is negative. Five blocks are too
 coarse for these data. Finer blocks help, and the limit of ever finer
 blocks is the next method.
 
+```{python}
+#| label: fig-ps-blocks
+#| fig-cap: "The five blocks of the eight-covariate score. Left: the number of trained men and of PSID respondents in each block, on a log scale. Right: the difference in mean 1975 earnings between the trained and the PSID respondents inside each block, which would be near zero in every block if the blocks compared like with like."
+#| fig-alt: "Two bar charts over five blocks of the propensity score, from 0.00 to 0.34 up to 0.89 to 0.94. Left, on a log scale: the trained number 37, 37, 38, 38 and 35, and the PSID respondents 2,436, 30, 14, 6 and 4. Right: the difference in 1975 earnings in thousands of dollars is minus 14.7 in the first block, minus 1.7 and minus 1.1 in the next two, and minus 0.1 and plus 0.1 in the last two."
+#| fig-height: 3.3
+fig, axes = plt.subplots(1, 2, figsize=(8, 3.3))
+bk_x = np.arange(len(blocks8))
+axes[0].bar(bk_x - 0.2, blocks8.trained, width=0.4, color=BLUE)
+axes[0].bar(bk_x + 0.2, blocks8.PSID, width=0.4, color=ORANGE)
+for bk_i, bk_r in blocks8.iterrows():
+    axes[0].text(bk_i - 0.2, bk_r.trained * 1.15, f"{bk_r.trained:.0f}", ha="center", fontsize=8.5, color=BLUE)
+    axes[0].text(bk_i + 0.2, bk_r.PSID * 1.15, f"{bk_r.PSID:,.0f}", ha="center", fontsize=8.5, color=ORANGE)
+    bk_gap = bk_r["difference in re75k"]
+    axes[1].text(bk_i, bk_gap - 0.9 if bk_gap < -0.5 else 0.4, f"{bk_gap:.1f}", ha="center", fontsize=8.5, color=INK)
+axes[0].set_yscale("log")
+axes[0].set_ylim(1, 9000)
+axes[0].set_ylabel("men in the block (log scale)")
+axes[0].text(4.4, 3500, "trained", color=BLUE, fontsize=9, ha="right")
+axes[0].text(4.4, 1700, "PSID", color=ORANGE, fontsize=9, ha="right")
+axes[1].bar(bk_x, blocks8["difference in re75k"], width=0.6, color=MUTED)
+axes[1].axhline(0, color=INK, lw=0.8)
+axes[1].set_ylim(-17, 2)
+axes[1].set_ylabel("1975 earnings, trained minus PSID\n(thousands of dollars)")
+for ax in axes:
+    ax.set_xticks(bk_x)
+    ax.set_xticklabels([f"{a:.2f}-\n{b:.2f}" for a, b in zip(blocks8["score from"], blocks8["to"])], fontsize=8.5)
+    ax.set_xlabel("block: range of the propensity score")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-ps-blocks puts the two failures side by side. On the left, the
+blocks were cut to hold equal numbers of trained men, and the PSID
+respondents in them fall from 2,436 to 4. On the right, the first block
+is nowhere near balanced, so its comparison is not within a level of the
+score in any useful sense. The blocks that are balanced are the ones with
+almost nobody to compare with.
+
 ### Weighting
 
 Give each comparison person the weight $e/(1-e)$ directly, as in the
@@ -481,6 +560,65 @@ earnings. Its standard error, properly computed, is large, and it moves
 when the model moves, because a small change in a fitted probability near
 1 is a large change in $e/(1-e)$. That is what the two rows show: a
 thousand dollars between two reasonable models.
+
+@fig-ps-trim shows where the large weights are. The weight is a function
+of the score alone, and it is nearly flat until the score passes one half
+and then climbs without limit. Almost all the PSID respondents sit at the
+flat end. The few who resemble the trained sit on the steep part, and
+that is where the weight of the comparison group is.
+
+```{python}
+#| label: fig-ps-trim
+#| fig-cap: "Extreme weights and trimming, with the richer score. Left: each PSID respondent's weight against his score; the area of a point also shows the weight, and the dotted curve is e/(1 - e). Right: what is left if everyone, trained or not, with a score above a cut-off is dropped."
+#| fig-alt: "Two panels. Left: orange points along a curve that stays below 3 up to a score of 0.7 and then rises steeply; eight points lie to the right of a dashed vertical line at 0.9, with weights from about 12 to 68. Right: against the cut-off, running from 1.0 down to 0.5, a blue line for trained men kept falls from 185 to 156 at 0.95, 103 at 0.9 and 44 at 0.5, and an orange line for the effective PSID sample rises from 10 to 18 at 0.95, 75 at 0.9 and 133 at 0.5."
+#| fig-height: 3.5
+tr_c = obs[obs.treat == 0]
+tr_w = tr_c.ps14 / (1 - tr_c.ps14)
+tr_rows = []
+for tr_cut in [1.0, 0.95, 0.9, 0.8, 0.7, 0.6, 0.5]:
+    tr_left = tr_w[tr_c.ps14 <= tr_cut]
+    tr_rows.append({"drop scores above": tr_cut, "PSID men dropped": int((tr_c.ps14 > tr_cut).sum()),
+                    "trained men kept": int((obs.ps14[obs.treat == 1] <= tr_cut).sum()),
+                    "effective PSID sample": tr_left.sum() ** 2 / (tr_left ** 2).sum()})
+tr_table = pd.DataFrame(tr_rows)
+
+fig, axes = plt.subplots(1, 2, figsize=(8, 3.5), gridspec_kw={"width_ratios": [1.25, 1]})
+tr_e = np.linspace(0.001, 0.99, 300)
+axes[0].plot(tr_e, tr_e / (1 - tr_e), color=INK, lw=0.9, ls=":", zorder=2)
+axes[0].scatter(tr_c.ps14, tr_w, s=10 + 6 * tr_w, color=ORANGE, alpha=0.55, linewidth=0, zorder=3)
+axes[0].axvline(0.9, color=MUTED, lw=1, ls="--")
+axes[0].text(0.89, 60, "a cut-off at 0.9", color=MUTED, fontsize=8.5, ha="right")
+axes[0].text(0.05, 12, "weight = e / (1 - e)", color=INK, fontsize=8.5)
+axes[0].set_xlim(0, 1)
+axes[0].set_ylim(0, 75)
+axes[0].set_xlabel("propensity score of the PSID respondent")
+axes[0].set_ylabel("weight")
+axes[1].plot(tr_table["drop scores above"], tr_table["trained men kept"], color=BLUE, lw=2, marker="o", ms=4)
+axes[1].plot(tr_table["drop scores above"], tr_table["effective PSID sample"], color=ORANGE, lw=2, marker="o", ms=4)
+axes[1].invert_xaxis()
+axes[1].set_ylim(0, 195)
+axes[1].set_xlabel("drop everyone with a score above")
+axes[1].set_ylabel("men")
+axes[1].text(0.93, 168, "trained men kept", color=BLUE, fontsize=8.5)
+axes[1].text(0.88, 38, "effective PSID sample", color=ORANGE, fontsize=8.5)
+fig.tight_layout()
+plt.show()
+print(f"PSID men with a score above 0.9: {(tr_c.ps14 > 0.9).sum()}, holding "
+      f"{100 * tr_w[tr_c.ps14 > 0.9].sum() / tr_w.sum():.0f}% of the weight")
+print(tr_table.round({"effective PSID sample": 1}).to_string(index=False))
+```
+
+Eight survey respondents out of 2,490 have a score above 0.9, and they
+hold 71 per cent of the weight. The usual response is **trimming**: drop
+everyone, trained or not, whose score lies beyond a cut-off, and estimate
+on the rest. The right panel shows the exchange. A cut-off at 0.9 removes
+those eight men and raises the effective comparison sample from 10 to 75.
+It also removes 82 of the 185 trained men, the ones with nobody to be
+compared with. What is left is a better-supported estimate of a different
+quantity, the effect on the trained men who have counterparts, and the
+choice of cut-off is one more decision that has to be made before the
+outcome is read. A caliper, later in this chapter, makes the same exchange
+for matching.
 
 ### Matching
 
@@ -1083,6 +1221,40 @@ print(grid.to_string(index=False, formatters={"caliper": "{:g}".format, "estimat
 ```
 
 ```{python}
+#| label: fig-ps-caliper
+#| fig-cap: "Matching with and without a caliper. Each point is one of the 185 trained men: across, his propensity score; up, the distance to his nearest PSID match, on a log scale. Without a caliper all are kept. The lines are calipers of 0.01 and 0.002. Sixteen men whose match has exactly the same score are drawn at the bottom edge."
+#| fig-alt: "A scatter of 185 points with the trained man's score from 0 to 1 across and the distance to his match from 0.000006 to 0.03 up, on a log scale. Two horizontal orange lines mark calipers of 0.01, labelled 138 of 185 kept, and 0.002, labelled 66 of 185 kept. The 47 grey points above the upper line all have scores above 0.5 and cluster between 0.8 and 0.94. The 72 green points between the lines lie mostly between scores of 0.25 and 0.93. The 66 blue points below the lower line are spread over the whole range."
+#| fig-height: 3.5
+_, cal_pairs = match_att(obs, "ps8")
+cal_gap = np.abs(cal_pairs.score - cal_pairs.match_score).clip(lower=6e-6)
+cal_band = np.select([cal_gap <= 0.002, cal_gap <= 0.01], [0, 1], default=2)
+
+fig, ax = plt.subplots(figsize=(8, 3.5))
+for cal_b, cal_colour in [(0, BLUE), (1, GREEN), (2, "#b9bdc4")]:
+    ax.scatter(cal_pairs.score[cal_band == cal_b], cal_gap[cal_band == cal_b], s=16, color=cal_colour,
+               linewidth=0, zorder=3)
+for cal_width in [0.01, 0.002]:
+    ax.axhline(cal_width, color=ORANGE, lw=1.3)
+    ax.text(0.01, cal_width * 1.18, f"caliper {cal_width:g}: {(cal_gap <= cal_width).sum()} of 185 kept",
+            color=ORANGE, fontsize=8.5)
+ax.set_yscale("log")
+ax.set_ylim(4e-6, 0.06)
+ax.set_xlim(0, 1)
+ax.set_xlabel("propensity score of the trained man")
+ax.set_ylabel("distance to his nearest match (log scale)")
+fig.tight_layout()
+plt.show()
+print("mean score of the trained men: refused at 0.01, "
+      f"{cal_pairs.score[cal_band == 2].mean():.2f}; kept only at 0.01, {cal_pairs.score[cal_band == 1].mean():.2f}; "
+      f"kept at 0.002, {cal_pairs.score[cal_band == 0].mean():.2f}")
+```
+
+@fig-ps-caliper shows who goes. The 47 men refused by a caliper of 0.01,
+in grey, all have scores above one half, and their mean score is 0.82.
+The bad matches are not scattered among the trained. They are at the top
+of the score, where the survey has the fewest men to offer.
+
+```{python}
 #| label: ojs-caliper
 #| echo: false
 ojs_define(
@@ -1536,7 +1708,7 @@ did it avoid the empty blocks?
 ::: {.callout-tip collapse="true" title="Solution"}
 
 ```{python}
-#| label: exr-finer-blocks
+#| label: ex-finer-blocks
 finer = []
 for k in [5, 10, 20, 40]:
     b = stratify(obs, "ps8", blocks=k)
@@ -1592,7 +1764,7 @@ of 1,759, which was 35 dollars from the experiment?
 ::: {.callout-tip collapse="true" title="Solution"}
 
 ```{python}
-#| label: exr-top-ten
+#| label: ex-top-ten
 for name, score in [("eight covariates", "ps8"), ("richer model", "ps14")]:
     heaviest = ipw_att(obs, score)[2].sort_values(ascending=False).index
     print(f"{name:<17}: all {ipw_att(obs, score)[0]:6,.0f}   "
@@ -1643,7 +1815,7 @@ arms. (c) Explain.
 ::: {.callout-tip collapse="true" title="Solution"}
 
 ```{python}
-#| label: exr-known-score
+#| label: ex-known-score
 #| warning: false
 def weighted_difference(y, a, e):
     w1, w0 = a / e, (1 - a) / (1 - e)
@@ -1685,10 +1857,7 @@ The estimated score is a worse estimate of the truth, which is 0.5, and
 a better tool, because the job of the weights is to balance the sample in
 hand. This is the result that makes sense of the whole chapter's loop of
 fitting and checking balance: the target was never the true probability.
-It also explains a line in the Stata comparison. Standard errors that
-treat the weights as known are in general too large for a correctly
-specified score, not too small. The gain is confined to covariates that
-predict the outcome. Estimating the score on a variable that predicts
+The gain is confined to covariates that predict the outcome. Estimating the score on a variable that predicts
 nothing balances noise, and on one that predicts only treatment it does
 harm, which is @exr-ps-instrument.
 
@@ -1715,7 +1884,7 @@ fits treatment better, and which gives the better estimate?
 ::: {.callout-tip collapse="true" title="Solution"}
 
 ```{python}
-#| label: exr-instrument
+#| label: ex-instrument
 #| warning: false
 def expit(v):
     return 1 / (1 + np.exp(-v))
@@ -1799,7 +1968,7 @@ start to prevent them.
 ::: {.callout-tip collapse="true" title="Solution"}
 
 ```{python}
-#| label: exr-agent-report
+#| label: ex-agent-report
 #| warning: false
 from scipy import stats
 
