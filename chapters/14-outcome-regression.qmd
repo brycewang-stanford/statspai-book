@@ -1705,3 +1705,568 @@ Before reporting an effect from an outcome model:
 
 Standardization put all its trust in a model for the outcome. The next
 chapter makes the opposite bet and models the treatment.
+
+## Exercises
+
+The solutions are folded shut under each exercise. Write your own answer
+before opening one. Exercises marked *by hand* need a pencil, those marked
+*compute* continue the code of this chapter, those marked *simulation*
+build a small world in which the truth is known, and the one marked *agent*
+is about a session with a coding agent.
+
+::: {#exr-std-four-cells}
+
+## By hand: four cells, three questions
+
+A telephone quitline follows 200 smokers for a year. Of the 80 heavy
+smokers, 20 quit; of the 120 light smokers, 60 quit. Mean weight gain in
+kilograms is
+
+|               | quit | did not quit |
+|---------------|-----:|-------------:|
+| heavy smokers |    5 |            2 |
+| light smokers |    3 |            2 |
+
+Assume that within each row quitting was as good as random.
+
+\(a\) Compute the crude difference between all quitters and all others.
+(b) Standardize to all 200 people, to the 80 who quit and to the 120 who
+did not. (c) The crude difference equals one of the three. Is that a
+coincidence? (d) Compute the inverse probability weights of
+@sec-target-trial for the four cells and check that the weighted
+difference is the answer to one part of (b).
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) The quitters are 20 heavy and 60 light smokers, so their mean gain is
+$(20 \times 5 + 60 \times 3)/80 = 3.5$. The others gained 2 in both rows.
+The crude difference is 1.5 kg.
+
+\(b\) Quitting adds 3 kg for a heavy smoker and 1 kg for a light one. The
+three populations mix the two kinds differently.
+
+- Everyone is 40 per cent heavy: $0.4 \times 3 + 0.6 \times 1 = 1.8$, the
+  ATE.
+- The quitters are 25 per cent heavy: $0.25 \times 3 + 0.75 \times 1 =
+  1.5$, the ATT.
+- Those who did not quit are 50 per cent heavy: $0.5 \times 3 + 0.5
+  \times 1 = 2.0$, the effect on the untreated.
+
+\(c\) It is not a coincidence, and it is not the usual case either. The
+crude difference compares what the quitters gained with what the others
+gained. To be the ATT, the others' mean has to equal what the quitters
+would have gained without quitting. Here it does: people who do not quit
+gain 2 kg whether they are heavy or light smokers, so the mix of the
+comparison group does not matter. Smoking intensity is related to who
+quits and to the *effect* of quitting, but not to the outcome without
+quitting. For the ATT there is then nothing to adjust for. For the ATE
+there is, because the quitters' mean of 3.5 describes a group that is a
+quarter heavy smokers, and the population is 40 per cent. A covariate can
+be a confounder for one estimand and not for another. In @fig-hundred the
+two orange points are at different heights, and there the crude difference
+matched nothing.
+
+\(d\) The probabilities of the treatment received are 0.25 and 0.75 for
+heavy smokers and 0.5 and 0.5 for light ones, so the weights are 4, 1.33, 2
+and 2. Weighted, the quitters count as $20 \times 4 = 80$ heavy and $60
+\times 2 = 120$ light, the mix of the whole population, and their mean is
+$(80 \times 5 + 120 \times 3)/200 = 3.8$. The others have a weighted mean
+of 2. The difference is 1.8, the ATE.
+
+:::
+
+::: {#exr-std-one-coefficient}
+
+## Compute: one coefficient for two effects
+
+An analyst fits a regression to the 200 people of @exr-std-four-cells:
+weight gain on an indicator for quitting and an indicator for heavy
+smoking, with no product term. The chapter says that in such a model the
+coefficient on treatment equals the standardized effect.
+
+\(a\) Before running anything, which of 1.5, 1.8 and 2.0 do you expect?
+(b) Build the 200 rows, fit the model, and fit it again with the product
+term, standardizing each. (c) Explain the coefficient of the first model
+as a weighted average of 3 and 1.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-one-coefficient
+quitline = pd.DataFrame({"heavy": [1, 1, 0, 0], "quit": [1, 0, 1, 0],
+                         "people": [20, 60, 60, 60], "gain": [5.0, 2.0, 3.0, 2.0]})
+callers = quitline.loc[quitline.index.repeat(quitline.people)]          # one row per person
+one_slope = sp.regress("gain ~ quit + heavy", callers)
+print(f"coefficient on quit, no product term: {one_slope.params['quit']:.4f}")
+print(f"standardized from the same model    : {standardize('gain ~ quit + heavy', callers, treatment='quit'):.4f}")
+print(f"standardized, with the product term : {standardize('gain ~ quit * heavy', callers, treatment='quit'):.4f}")
+
+p_quit = callers.groupby("heavy").quit.mean()
+ols_weight = callers.groupby("heavy").size() * p_quit * (1 - p_quit)
+print("weights on light and heavy:", (ols_weight / ols_weight.sum()).round(3).tolist())
+```
+
+\(a\) and (b) None of them. The coefficient is 1.67, which is not the
+effect on everyone, on the quitters or on the others. The chapter's
+statement is true and does not help: the coefficient *is* the standardized
+effect of this model, as the second line shows. The model is wrong. It
+says quitting adds the same amount for everyone, and in these data it adds
+3 kg for some and 1 kg for others. With the product term the model can
+represent the four cell means exactly, and standardization returns 1.8.
+
+\(c\) Least squares with one coefficient for treatment averages the
+effects of the strata with weights proportional to $n_s\,p_s(1 - p_s)$,
+where $n_s$ is the size of the stratum and $p_s$ the share treated in it.
+Those are $80 \times 0.25 \times 0.75 = 15$ for the heavy smokers and
+$120 \times 0.5 \times 0.5 = 30$ for the light, so the weights are one
+third and two thirds and the coefficient is $3 \times 1/3 + 1 \times 2/3 =
+1.67$. The weights favour strata where treatment is split evenly, because
+that is where the comparison is most precise. They answer the question
+"which average can be estimated best" and not "what happens to this
+population".
+
+So the checklist line "not a coefficient, unless the model is linear and
+treatment has no product terms" needs a rider. Without product terms the
+coefficient and the standardized effect agree with each other, and both
+are the ATE only if the effect really is the same for everyone or the
+share treated is the same in every stratum, as in a blocked experiment
+with one coin. The safe habit is the one of @sec-regression-in-experiments:
+let the effect differ, then average over the population you mean.
+
+:::
+
+::: {#exr-std-which-assumption}
+
+## Which assumption fails?
+
+The chapter rests on conditional exchangeability, positivity and a
+correctly specified outcome model. For each story about the NHEFS analysis
+of weight change, say which of the three fails, if any, whether the
+standardized estimate is biased, and whether anything in the output would
+show it.
+
+\(a\) Nobody who smoked more than 60 cigarettes a day kept smoking: all
+such people in the file quit.
+
+\(b\) Some people quit because a doctor had found an illness that also
+makes people lose weight. The illness is not in the file.
+
+\(c\) Weight gain falls with age along a curve, and the model has age as a
+straight line. Quitters and non-quitters have the same age distribution.
+
+\(d\) The same curve and the same straight-line model, but quitters are
+on average ten years older.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Positivity. For those people there is no observed outcome without
+quitting, and the model supplies one by extending the fitted curve in
+`smokeintensity` beyond 60. Whether that biases the estimate depends on
+whether the curve keeps its shape out there, which the data cannot say.
+Nothing in the regression output shows it. A table of the range of each
+covariate by `qsmk` does. (In the file the heaviest continuing smoker
+reports 60 cigarettes a day and the heaviest quitter 80, so the story is
+true of one person.)
+
+\(b\) Conditional exchangeability. Among people with the same measured
+covariates, the quitters include more of the ill, who would have gained
+less whatever they did. The estimate is biased downwards, and the right
+panel of @fig-known-truth says what to expect from the output: a narrow
+interval around the wrong number. No check on the measured variables
+finds this. @sec-sensitivity is the place to go.
+
+\(c\) The outcome model is misspecified, and there is little or no bias.
+This is the case where intuition misleads: a wrong model is not always a
+wrong estimate. The straight line is too high for some ages and too low
+for others, but it is wrong by the same amounts for quitters and
+non-quitters, because both groups sit at the same ages, and the errors
+cancel in the difference. The widget below @fig-extrapolate showed it with
+the gap set to zero. This is also why adjusting for a covariate in a
+randomized experiment does not need the model to be right.
+
+\(d\) The outcome model is misspecified, and now it matters. The line for
+the non-quitters is fitted mostly to younger people and then used to
+predict for the older quitters, and the other way round, which is
+@fig-extrapolate. Positivity may hold in the strict sense, with both groups
+present at every age, and the estimate is still biased, because a wrong
+shape and a difference in covariates are both present. The output shows
+nothing. A plot of residuals against age by group would, and so would
+comparing the estimate with one from a model that has age squared.
+
+:::
+
+::: {#exr-std-shortcuts}
+
+## Compute: two shortcuts
+
+\(a\) The chapter says that centring the covariate in a product term
+makes the coefficient on treatment equal the average of the arrows. Refit
+the nine-covariate model `formula` with `qsmk` multiplied by
+`smokeintensity` minus its mean, and read the coefficient on `qsmk`. Then
+centre at the mean among the quitters instead. Which estimands are these?
+
+\(b\) The chapter warns against "predictions at the means". For the
+mortality model `logit`, compute the risk of death for one imaginary
+person who has the mean of every column of the design matrix, with `qsmk`
+set to 1 and to 0, and compare with the standardized risks `risk_quit`
+and `risk_not`. Why does the first shortcut work and the second fail?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-shortcuts
+for name, centre in [("everyone", nh.smokeintensity.mean()),
+                     ("the quitters", nh.smokeintensity[nh.qsmk == 1].mean())]:
+    centred = sp.regress(formula.replace("qsmk:smokeintensity", "qsmk:cigs_c"),
+                         nh.assign(cigs_c=nh.smokeintensity - centre))
+    print(f"centred at the mean of {name:<12} ({centre:.2f}): coefficient on qsmk {centred.params['qsmk']:.4f}")
+print(f"standardized: ATE {arrows.mean():.4f}, ATT {arrows[nh.qsmk == 1].mean():.4f}\n")
+
+D = patsy.dmatrix(death_formula.split("~")[1], nh, return_type="dataframe")
+average_person = D.mean()                                   # the mean of every column
+others = average_person.drop("qsmk") @ logit.params[average_person.index].drop("qsmk")
+for q, standardized_risk in [(1, risk_quit), (0, risk_not)]:
+    print(f"qsmk = {q}: risk of the average person {expit(others + logit.params['qsmk'] * q):.4f}, "
+          f"average risk {standardized_risk:.4f}")
+```
+
+\(a\) Centred at the mean of everyone, 20.53 cigarettes, the coefficient
+on `qsmk` is 3.5174, the standardized ATE to every digit. Centred at the
+quitters' mean, 18.60, it is 3.4277, the ATT. The coefficient on treatment
+is always the effect for a person at zero on the product's covariate.
+Centring chooses who that person is.
+
+\(b\) The imaginary average person has a risk of death of 11.9 per cent if
+they quit and 11.6 per cent if they do not. The average risks over the
+1,566 real people are 18.8 and 18.5 per cent. The shortcut is wrong by
+seven percentage points on each risk.
+
+The first shortcut works because the linear model's effect is a straight
+line in cigarettes, and the average of a straight line over people is the
+line at the average person. The second fails because the logistic curve is
+not straight. Most of these people have a low risk and a few old ones have
+a very high risk. The risk at the average age is far below the average of
+the risks, for the reason drawn in @fig-scurve: the midpoint of a chord
+does not lie on the curve. The first shortcut would fail in the same way
+in a logistic or Poisson model, where no centring makes a coefficient into
+an average effect. Here the *difference* of the two at-the-means risks,
+0.3 of a point, happens to be close to the standardized one, because the
+effect is nearly nothing. That is no reason to trust it elsewhere.
+
+:::
+
+::: {#exr-std-odds-experiment}
+
+## Simulation: an odds ratio in an experiment
+
+Simulate a randomized experiment with 100,000 people: a fair coin for
+treatment $A$, a covariate $X \sim N(0, 1)$ that the coin ignores, and a
+binary outcome with $\Pr(Y = 1) = \operatorname{expit}(-1 + A + 2X)$. Fit
+two logistic regressions, `y ~ a` and `y ~ a + x`. For each, report the
+exponential of the coefficient on `a`, and standardize: the risk if all
+were treated, the risk if none were, their difference and the ratio of
+their odds.
+
+\(a\) There is no confounding. Why do the two coefficients differ? (b)
+Which of the numbers in your table would you report as "the effect of
+treatment in this population"? (c) An agent's summary says "adjusting for
+x strengthened the effect from 1.8 to 2.7". Rewrite the sentence.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-odds-experiment
+rng_or = np.random.default_rng(1406)
+n_or = 100_000
+rct = pd.DataFrame({"a": rng_or.binomial(1, 0.5, n_or), "x": rng_or.normal(0, 1, n_or)})
+rct["y"] = rng_or.binomial(1, expit(-1 + 1.0 * rct.a + 2.0 * rct.x))
+
+or_rows = {}
+for f in ["y ~ a", "y ~ a + x"]:
+    r = sp.logit(f, rct)
+    p1 = np.asarray(r.predict(rct.assign(a=1))).mean()
+    p0 = np.asarray(r.predict(rct.assign(a=0))).mean()
+    or_rows[f] = {"exp(coefficient)": np.exp(r.params["a"]), "risk if all treated": p1,
+                  "risk if none": p0, "risk difference": p1 - p0,
+                  "odds ratio of the two risks": odds(p1) / odds(p0)}
+pd.DataFrame(or_rows).T.round(3)
+```
+
+\(a\) The model with `x` recovers the odds ratio that was built in,
+$e^1 = 2.72$: among people with the same $x$, treatment multiplies the
+odds by that factor. The model without `x` gives a smaller number, and it
+is not biased either. It estimates the odds ratio for the population as a
+whole, which is smaller because the odds ratio is not collapsible. People
+differ in baseline risk through $x$, and averaging risks over them pulls
+the two population risks towards each other on the log-odds scale. The
+stronger the predictor left out, the larger the gap. Nothing has been
+confounded and nothing has been corrected.
+
+\(b\) The two standardized risks, and a contrast of them. Read the last
+four columns: the two models, with coefficients far apart, give nearly
+the same risks, the same risk difference and the same marginal odds
+ratio. Standardization asks both models the same question, and they
+agree. The coefficients answered two different questions.
+
+\(c\) "Adjusting" suggests that the first number was contaminated and the
+second is clean. A version that says what was computed, with the numbers
+of the table:
+
+```text
+In this randomized experiment treatment raises the risk of the outcome
+from 0.36 to 0.50. The marginal odds ratio is 1.8. Among people with the
+same value of x the odds ratio is 2.7; the two differ because the odds
+ratio is not collapsible, not because of confounding.
+```
+
+In an observational study the two reasons are mixed. When a covariate is
+added to a logistic model and the coefficient on treatment moves, part of
+the movement may be confounding removed and part is this. Comparing
+standardized risks from the two models separates them, because the
+second part does not affect standardized risks.
+
+:::
+
+::: {#exr-std-unequal-groups}
+
+## Simulation: the cancellation that was an accident
+
+In the curved world of @fig-extrapolate the straight-line model put the
+effect on the treated near 3 and the effect on the untreated below zero,
+and their average, the effect on everyone, at 1.18 when the truth is 1.
+The chapter called that an accident of equal group sizes. Check it. Write
+a generator like `curved_world` that takes the share treated, and for
+shares of 50, 30, 20 and 10 per cent average the three straight-line
+estimates over 500 samples of 600. What happens to each column, and why?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-unequal-groups
+def curved_draw(r, share, n=600, gap=1.6, curve=0.6):
+    a = r.binomial(1, share, n)
+    x = r.normal(a * gap, 1)
+    return pd.DataFrame({"y": 1.0 * a + x + curve * x ** 2 + r.normal(0, 1, n), "a": a, "x": x})
+
+def line_in_each_group(d):
+    Z = np.column_stack([np.ones(len(d)), d.x])
+    t = d.a.to_numpy() == 1
+    arrow = Z @ (np.linalg.lstsq(Z[t], d.y[t], rcond=None)[0]
+                 - np.linalg.lstsq(Z[~t], d.y[~t], rcond=None)[0])
+    return {"effect on the treated": arrow[t].mean(), "effect on the untreated": arrow[~t].mean(),
+            "effect on everyone": arrow.mean()}
+
+rng_sizes = np.random.default_rng(1407)
+pd.DataFrame({f"{share:.0%} treated": pd.DataFrame([line_in_each_group(curved_draw(rng_sizes, share))
+                                                     for _ in range(500)]).mean()
+              for share in [0.5, 0.3, 0.2, 0.1]}).T.round(2)
+```
+
+The first two columns do not move. The effect on the treated is 2.5 and
+the effect on the untreated is $-0.5$ at every share, because each is an
+average over one group of the gap between two fitted lines, and neither
+the lines nor the groups' positions depend on how many people are in each
+group. The truth is 1 for both.
+
+The effect on everyone is the average of those two numbers with the group
+shares as weights. At one half it is $(2.54 - 0.54)/2 = 1.00$: the two
+errors, $+1.5$ and $-1.5$, cancel on average. At 30 per cent
+treated it is 0.39, at 20 per cent 0.08, and at 10 per cent it is $-0.23$:
+a treatment that adds 1 to everyone is reported as harmful. Nothing about
+the model or the overlap got worse from the first row to the last. The
+errors were always there, and equal group sizes hid them.
+
+Two things to take from it. A good-looking ATE is not evidence that the
+outcome model is right: ask for the effect on the treated and on the
+untreated separately, and distrust an average whose two halves are far
+apart for no reason you can name. And observational studies usually have
+unequal groups. In the NSW comparison of this chapter the trained are 7
+per cent of the rows against the PSID.
+
+:::
+
+::: {#exr-std-placebo-outcome}
+
+## Compute: a placebo outcome
+
+The chapter's placebo put the randomized controls in place of the trained.
+That needs an experiment. A placebo that needs none uses an outcome
+measured before treatment, on which training cannot have had an effect.
+Take earnings in 1975 as the outcome. With `att_by_regression` as a
+pattern, estimate the "effect" of training on `re75` for the trained men
+against the PSID and against the CPS, adjusting for the other seven
+covariates (leave `re75` out of the covariates), with and without squares
+of age, schooling and 1974 earnings.
+
+\(a\) What should the estimates be? (b) What do you find? (c) Does the
+result condemn the estimates of @fig-ra-benchmark, which adjusted for
+`re75`?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-placebo-outcome
+pre = ["age", "educ", "black", "hisp", "married", "nodegree", "re74"]
+pre_squares = ["I(age**2)", "I(educ**2)", "I(re74**2)"]
+pre_rows = []
+for comparison_name, comparison in [("PSID", psid), ("CPS", cps)]:
+    for spec, covs in [("linear", pre), ("with squares", pre + pre_squares)]:
+        r = sp.g_computation(pd.concat([trained, comparison]), y="re75", treat="treat",
+                             covariates=covs, estimand="ATT", by_arm=True, se_method="analytic")
+        pre_rows.append({"comparison group": comparison_name, "model": spec, "'effect' on re75": r.estimate,
+                         "se": r.se, "in standard errors": r.estimate / r.se})
+print(pd.DataFrame(pre_rows).round({"'effect' on re75": 0, "se": 0, "in standard errors": 1}).to_string(index=False))
+print(f"\nmean 1975 earnings of the trained: {trained.re75.mean():,.0f} dollars")
+```
+
+\(a\) Zero. Training began after 1975. If the seven covariates were
+enough to make the survey respondents comparable with the trained men,
+the model fitted to the respondents would predict the trained men's 1975
+earnings correctly on average.
+
+\(b\) All four estimates are far from zero: between about $-1,300$ and
+$-2,000$ dollars, each of them roughly four or five standard errors out. The
+trained men earned 1,532 dollars in 1975. The models say that survey
+respondents with the same age, schooling, race, marital status and 1974
+earnings earned about twice that. Adding squares does not help, and
+against the PSID it makes the placebo worse. The trained men differ from
+their statistical twins in something the seven covariates do not hold,
+and it shows up as low earnings just before the programme. That is how
+the men were recruited: NSW took people who were out of work. A fall in
+earnings just before enrolment is common enough in training programmes to
+have a name, Ashenfelter's dip.
+
+\(c\) Not directly. The estimates of @fig-ra-benchmark adjust for `re75`,
+the very variable that fails here, and a placebo cannot test a variable
+that is in the adjustment set. What the result does show is how these
+data behave when one relevant covariate is left out: an error of 1,300 to
+2,000 dollars, as large as the effect being sought, with a small standard
+error and nothing in the regression output to flag it. Whether 1975
+earnings are the last such variable is the question. How long a man had
+been out of work when he enrolled, and why he enrolled, are not in the
+file. The placebo that could be run gives no reassurance about the ones
+that could not.
+
+A placebo outcome is cheap and needs no experiment, so it belongs in
+every analysis of this kind. Choose the outcome before looking: one that
+the treatment cannot affect and that shares the causes of the real
+outcome.
+
+:::
+
+::: {#exr-std-agent-report}
+
+## Agent: review a report
+
+You ask a coding agent for "the effect of quitting smoking on weight
+change in NHEFS, adjusted for confounders, allowing the effect to vary".
+It returns this.
+
+> I fitted a linear regression of `wt82_71` on `qsmk` and the available
+> health variables: the nine baseline covariates with squares, systolic
+> and diastolic blood pressure, and the change in cigarettes smoked per
+> day. To allow heterogeneity I interacted `qsmk` with smoking intensity
+> and with age. N = 1,533. The effect of quitting is 3.06 kg (robust SE
+> 1.87, p = 0.10), not significant at the 5 per cent level. As a check I
+> predicted each person's weight change with and without quitting: the
+> mean difference is 3.89 kg (paired t-test, SE 0.02, p < 0.001), which
+> confirms a positive effect.
+
+Find five problems. Then write the instruction you would have given at
+the start to prevent them.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+The agent's model can be rerun, which is the first thing to do with a
+report like this.
+
+```{python}
+#| label: ex-agent-report
+f_agent = formula + " + qsmk:age + smkintensity82_71 + sbp + dbp"
+used = nh.dropna(subset=["sbp", "dbp", "smkintensity82_71"])
+agent_fit = sp.regress(f_agent, used, robust="hc1")
+agent_arrows = agent_fit.predict(used.assign(qsmk=1)) - agent_fit.predict(used.assign(qsmk=0))
+print(f"rows used: {len(used):,} of {len(nh):,}")
+print(f"coefficient on qsmk: {agent_fit.params['qsmk']:.2f} (SE {agent_fit.std_errors['qsmk']:.2f})")
+print(f"mean of the arrows : {agent_arrows.mean():.2f}; 't-test' SE {agent_arrows.std(ddof=1) / np.sqrt(len(used)):.3f}")
+print(nh.groupby("qsmk")[["smkintensity82_71", "sbp", "dbp"]].mean().round(1).to_string())
+
+honest = formula + " + qsmk:age"
+print(f"\nbaseline covariates only, same two products: coefficient on qsmk "
+      f"{sp.regress(honest, nh).params['qsmk']:.2f}, standardized {standardize(honest, nh, treatment='qsmk'):.2f}")
+```
+
+1. **The coefficient on `qsmk` is reported as the effect.** With products
+   of `qsmk` with intensity and age in the model, 3.06 is the predicted
+   effect for a person aged zero who smoked zero cigarettes. Its standard
+   error of 1.87 is large because that point is far from all the data, and
+   "not significant" is a statement about that imaginary person.
+2. **Covariates measured after treatment.** Blood pressure was taken in
+   1982. The change in cigarettes a day between 1971 and 1982 is nearly
+   the treatment itself: it averages $-18.6$ for quitters and $+0.2$ for
+   the others. Holding it fixed asks what quitting does to weight among
+   people whose smoking changed by the same amount, which is not the
+   question. These are the bad controls of @sec-bias.
+3. **Thirty-three people vanished.** The added variables have missing
+   values, and the regression dropped those rows without a word. Whether
+   a measurement was taken in 1982 is itself something that happens after
+   treatment.
+4. **The t-test on predictions.** The two prediction columns are functions
+   of the same fitted coefficients, not 1,533 independent pairs. Their
+   difference varies from person to person only because cigarettes and age
+   do. The "standard error" of 0.02 measures that spread and nothing
+   about sampling. The chapter's bootstrap and delta-method standard
+   errors for a standardized effect are near 0.48, twenty times larger.
+5. **Two numbers, no estimand.** The report gives 3.06 and 3.89 and treats
+   the second as a check on the first. They are different objects from
+   the same fit, and neither is labelled as the ATE, the ATT or anything
+   else. The 3.89 is at least an average over people, but of a model with
+   the wrong covariates. With baseline covariates only and the same two
+   product terms, the standardized effect is 3.53, close to the chapter's
+   3.52, and the coefficient on `qsmk` is 2.91.
+
+Also missing: any look at overlap, and a second specification.
+
+```text
+Estimate the average effect of qsmk on wt82_71 for the 1,566 people with
+a measured weight change: the mean if all had quit minus the mean if none
+had (the ATE). Also report the effect on those who quit (the ATT).
+
+Covariates: only variables measured in 1971. List each with its year
+before fitting. Do not use sbp, dbp, wt82 or any variable with "82" in
+its name. If a covariate has missing values, stop and tell me how many
+rows would be lost; do not drop rows silently.
+
+Model: the outcome regression may include products of qsmk with
+covariates. Whatever the model, report the standardized effect
+(sp.g_computation, or sp.margins with the default average marginal
+effect), not the coefficient on qsmk. If you show a coefficient, say at
+which covariate values it applies.
+
+Standard error: bootstrap of the whole procedure (n_boot=1000, with the
+seed) or the delta method from sp.margins. No tests on columns of
+predictions.
+
+Before estimating, print the range of each continuous covariate by qsmk.
+Report N, the two standardized means, the difference and its 95%
+interval. Then fit one richer model fixed in advance (a separate
+regression in each arm, by_arm=True) and report it beside the first.
+```
+
+:::
