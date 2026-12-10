@@ -694,6 +694,36 @@ pd.DataFrame({"treated rows": d[on].groupby("exposure").size(),
               "TWFE weight": twfe_weights(d)[on].groupby(d.exposure[on]).sum()}).round(3)
 ```
 
+@fig-crew-weights draws the last two columns of the lower table side by
+side.
+
+```{python}
+#| label: fig-crew-weights
+#| fig-cap: "Why the two-way fixed-effects regression falls short when the effect grows. Grey bars are the share of treated rows at each number of periods since adoption. Orange bars are the weight the regression gives those rows. The rows with the smallest effect get more than their share, and the rows with the largest get a negative weight."
+#| fig-alt: "Five pairs of bars, for 0 to 4 periods since adoption, with built-in effects of 0.5, 0.8, 1.1, 1.4 and 1.7. The grey bars, shares of treated rows, are 0.35, 0.21, 0.21, 0.11 and 0.11. The orange bars, regression weights, are 0.52, 0.33, 0.12, 0.08 and minus 0.05. The orange bar is taller than the grey at 0 and 1 periods, shorter at 2 and 3, and below zero at 4."
+#| fig-height: 3.3
+wt_frame = grow(base, 0.3)
+wt_on = wt_frame.treated == 1
+wt_share = wt_frame[wt_on].groupby("exposure").size() / wt_on.sum()
+wt_twfe = twfe_weights(wt_frame)[wt_on].groupby(wt_frame.exposure[wt_on]).sum()
+wt_at = np.arange(len(wt_share))
+fig, ax = plt.subplots(figsize=(7, 3.3))
+ax.bar(wt_at - 0.19, wt_share, 0.36, color="#9aa0a8", label="share of treated rows")
+ax.bar(wt_at + 0.19, wt_twfe, 0.36, color=ORANGE, label="weight in the two-way fixed-effects coefficient")
+ax.axhline(0, color=INK, lw=0.8)
+for wt_x, wt_s, wt_w in zip(wt_at, wt_share, wt_twfe):
+    ax.text(wt_x - 0.19, wt_s + 0.012, f"{wt_s:.2f}", ha="center", fontsize=8, color=MUTED)
+    ax.text(wt_x + 0.19, wt_w + 0.012 if wt_w > 0 else wt_w - 0.045, f"{wt_w:.2f}", ha="center",
+            fontsize=8, color=ORANGE)
+ax.set_xticks(wt_at, [f"{int(periods)}\neffect {0.5 + 0.3 * periods:.1f}" for periods in wt_share.index])
+ax.set_xlabel("periods since adoption, and the effect built into those rows")
+ax.set_ylabel("share or weight")
+ax.set_ylim(-0.12, 0.6)
+ax.legend(frameon=False, fontsize=8.5, loc="upper right")
+fig.tight_layout()
+plt.show()
+```
+
 In the first two rows of the upper table both estimates are within
 sampling error of 0.5, with or without the `heterogeneous` switch. (The
 first two columns use 0.5 for every unit in that row, which is right on
@@ -1288,6 +1318,31 @@ careful analyst's intervals contain the truth only 76 per cent of the
 time, far below 95. Its other two scores are above 0.9. The design score
 is over the 975 tasks on which a design choice can be graded.
 
+@fig-crew-scorecard shows the three parts side by side.
+
+```{python}
+#| label: fig-crew-scorecard
+#| fig-cap: "The three parts of the rubric for the three scripted analysts, pooled over the 1,200 tasks. Coverage is over the tasks on which an estimate was given, and the design score over the 975 tasks on which a design choice can be graded."
+#| fig-alt: "Three groups of three bars, in the order careful, searching, default-taking. Intervals containing the truth: 0.75, 0.47 and 0.55. Design choice: 0.93, 0.62 and 0.38. Report: 0.98, 0.55 and 0.34. The careful analyst's bar is the tallest in every group, and its coverage bar is well below its other two."
+#| fig-height: 3.2
+sc_parts = {"covered": "intervals containing\nthe truth", "design_ok": "design choice", "report": "report"}
+sc_means = grid.groupby("policy")[list(sc_parts)].mean()
+fig, ax = plt.subplots(figsize=(7, 3.2))
+for sc_j, (sc_name, sc_colour) in enumerate(COLOUR.items()):
+    sc_x = np.arange(3) + (sc_j - 1) * 0.26
+    ax.bar(sc_x, sc_means.loc[sc_name], 0.24, color=sc_colour, label=sc_name)
+    for sc_at, sc_value in zip(sc_x, sc_means.loc[sc_name]):
+        ax.text(sc_at, sc_value + 0.02, f"{sc_value:.2f}", ha="center", fontsize=8, color=INK)
+ax.set_xticks(np.arange(3), list(sc_parts.values()))
+ax.set_ylim(0, 1.14)
+ax.set_yticks([0, 0.25, 0.5, 0.75, 1])
+ax.set_ylabel("mean score, 1,200 tasks")
+ax.tick_params(axis="x", length=0, labelcolor=INK)
+ax.legend(frameon=False, fontsize=8.5, ncol=3, loc="upper left")
+fig.tight_layout()
+plt.show()
+```
+
 ### Why the report is scored apart from the number
 
 The 76 per cent is not a failure of care. The first line of the next
@@ -1534,6 +1589,37 @@ given["interval"] = np.where(given.covered == 1, "contains the truth", "misses t
 flagged = given.groupby(["policy", "interval"])[["summary", "transcript", "re-running"]].mean()
 flagged["submissions"] = given.groupby(["policy", "interval"]).size()
 flagged.round(2)
+```
+
+@fig-crew-reviewers draws the table. A reviewer that tells wrong
+submissions from right ones has a dark bar much taller than the pale one
+beside it.
+
+```{python}
+#| label: fig-crew-reviewers
+#| fig-cap: "Share of submissions each scripted reviewer flags. Dark bars are submissions whose interval misses the truth, pale bars those whose interval contains it; orange is the default-taking analyst and purple the searching one. Only the re-running reviewer flags the wrong submissions more often than the right ones for both analysts."
+#| fig-alt: "Three panels of four bars each. Summary reviewer: default-taking 1.00 and 1.00; searching 0.47 for intervals that miss and 0.00 for intervals that contain the truth. Transcript reviewer: 1.00 for all four bars. Re-running reviewer: default-taking 0.39 for intervals that miss and 0.09 for intervals that contain; searching 0.84 and 0.16."
+#| fig-height: 2.9
+fig, axes = plt.subplots(1, 3, figsize=(7.2, 2.9), sharey=True)
+rv_analysts = [("default-taking", ORANGE), ("searching", PURPLE)]
+for ax, rv_kind in zip(axes, ["summary", "transcript", "re-running"]):
+    for rv_j, (rv_name, rv_colour) in enumerate(rv_analysts):
+        rv_miss = flagged.loc[(rv_name, "misses the truth"), rv_kind]
+        rv_hit = flagged.loc[(rv_name, "contains the truth"), rv_kind]
+        ax.bar(rv_j - 0.2, rv_miss, 0.38, color=rv_colour)
+        ax.bar(rv_j + 0.2, rv_hit, 0.38, color=rv_colour, alpha=0.35)
+        ax.text(rv_j - 0.2, rv_miss + 0.03, f"{rv_miss:.2f}", ha="center", fontsize=8, color=INK)
+        ax.text(rv_j + 0.2, rv_hit + 0.03, f"{rv_hit:.2f}", ha="center", fontsize=8, color=INK)
+    ax.set_title(f"{rv_kind} reviewer", fontsize=9.5, loc="left", color=INK)
+    ax.set_xticks([0, 1], [rv_name for rv_name, _ in rv_analysts], fontsize=8.5)
+    ax.tick_params(axis="x", length=0, labelcolor=INK)
+    ax.set_ylim(0, 1.15)
+    ax.set_yticks([0, 0.5, 1])
+axes[0].set_ylabel("share of submissions flagged")
+axes[2].text(-0.2, 0.52, "interval\nmisses", ha="center", fontsize=7.5, color=MUTED)
+axes[2].text(0.26, 0.22, "interval\ncontains", ha="center", fontsize=7.5, color=MUTED)
+fig.tight_layout()
+plt.show()
 ```
 
 The summary reviewer flags every submission from the default-taking
