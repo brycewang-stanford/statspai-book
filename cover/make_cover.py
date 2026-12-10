@@ -3,15 +3,13 @@
 `python cover/make_cover.py` also draws the Chinese cover, cover-zh.svg and
 cover-zh.png, from the same layout with the strings in ZH.
 
-Top half: the StatsPAI mark and wordmark, then the title, on cream. Bottom half: a dark "agent console". A research
-question goes in, the agent's StatsPAI tool calls run in order, and an
-event-study plot comes out: flat, noisy estimates before treatment and a clear
-jump after it. The numbers are illustrative, not from any dataset.
+Top half: the StatsPAI mark and wordmark, then the title, on cream. Bottom
+half, on dark: the Claude Code and Codex marks above an event-study plot with
+flat, noisy estimates before treatment and a clear jump after it. The numbers are illustrative, not from any dataset.
 """
 
 from __future__ import annotations
 
-import base64
 import re
 import subprocess
 from pathlib import Path
@@ -19,7 +17,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 W, H = 1600, 2400
 CREAM, INK, MUTED, VERM = "#f4efe4", "#1c2333", "#8b8f99", "#c8452c"
-PANEL2, DIM, VERM_L = "#283147", "#7d8497", "#e8664a"   # tones on the dark panel
+DIM, VERM_L = "#7d8497", "#e8664a"   # tones on the dark panel
 SANS = "'Helvetica Neue', Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', sans-serif"
 MONO = "Menlo, 'JetBrains Mono', monospace"
 
@@ -29,8 +27,6 @@ TITLE_LEAD, TITLE_TRACK = 170, -4      # baseline step and letter-spacing of the
 SUBTITLE = "Empirical Analysis in Python with StatsPAI"
 TAGLINE = ("One import, every design", "Checked against Stata and R")
 AUTHORS = ["Bryce Wang", "Scott Rozelle"]
-PROMPT = "Did the policy work? Check the design, then estimate."
-TREATMENT = "treatment"
 
 # Chinese cover: the same picture with these strings in place of the English ones
 ZH = dict(
@@ -38,15 +34,20 @@ ZH = dict(
     TITLE_LEAD=182, TITLE_TRACK=2,
     SUBTITLE="Python 实证分析与 StatsPAI 应用",
     TAGLINE=("一行导入，覆盖每种研究设计", "与 Stata 和 R 交叉核验"),
-    PROMPT="这项政策有效吗？先检查研究设计，再做估计。",
-    TREATMENT="处理",
 )
-TRACE = ["detect_design", "preflight ✓", "callaway_santanna", "honest_did ✓"]
 # (logo file in cover/logos, fill colour or None to keep the file's own, name)
 AGENTS = [("claude.svg", None, "Claude Code"), ("openai.svg", CREAM, "Codex")]
 LOGO = 150          # logo height on the cover, px
-# the StatsPAI mark, cut from StatsPAI Inc.'s cream avatar (avatar_A) onto transparency
-MARK, MARK_H = "statspai.png", 124      # file in cover/logos; height on the cover, px
+# The StatsPAI mark, redrawn as vectors from StatsPAI Inc.'s 1080px avatar (the
+# coordinates are that file's pixels), in its own blue and black:
+# seven nodes on a three-row grid, bars between them, a clear ring round each node.
+MARK_DOTS = {"tl": (382.7, 315.5), "tr": (696.3, 315.5), "ml": (293.1, 539.5),
+             "mc": (539.5, 539.5), "mr": (785.9, 539.5), "bl": (382.7, 763.5),
+             "br": (696.3, 763.5)}
+MARK_BARS = [("tl", "tr"), ("tl", "ml"), ("ml", "mc"), ("mc", "mr"), ("mr", "br"), ("bl", "br")]
+MARK_R, MARK_GAP, MARK_BAR = 40.7, 57.3, 52      # node radius, clear ring, bar width
+MARK_H = 112                                     # height on the cover, px
+MARK_NODE, MARK_LINK = "#2340f5", "#15161a"     # brand blue nodes, near-black bars
 
 PANEL_TOP = 1010
 
@@ -56,7 +57,7 @@ EST = {-6: 0.04, -5: -0.06, -4: 0.03, -3: -0.02, -2: 0.05, -1: 0.0,
 HALF = {k: (0.0 if k == -1 else 0.13 + 0.025 * abs(k)) for k in EST}
 
 # plot box
-X0, X1, Y0, Y1 = 170, 1430, 1600, 2040      # Y0 top, Y1 bottom
+X0, X1, Y0, Y1 = 170, 1430, 1390, 1990      # Y0 top, Y1 bottom
 VMIN, VMAX = -0.35, 1.55
 
 
@@ -68,21 +69,32 @@ def py(v: float) -> float:
     return Y1 - (v - VMIN) / (VMAX - VMIN) * (Y1 - Y0)
 
 
-def mark(x: float, y: float, h: float) -> str:
-    """Embed the StatsPAI mark (a PNG) at height h, keeping its aspect ratio."""
-    data = (HERE / "logos" / MARK).read_bytes()
-    w, hh = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
-    uri = "data:image/png;base64," + base64.b64encode(data).decode()
-    return (f'<image x="{x}" y="{y}" width="{h * w / hh:.1f}" height="{h}" '
-            f'href="{uri}" xlink:href="{uri}"/>')
+def mark(x: float, y: float, h: float) -> tuple[str, float]:
+    """The StatsPAI mark with its top-left corner at (x, y), h tall; returns (svg, width)."""
+    xs = [cx for cx, _ in MARK_DOTS.values()]
+    ys = [cy for _, cy in MARK_DOTS.values()]
+    x0, y0 = min(xs) - MARK_R, min(ys) - MARK_R
+    vw, vh = max(xs) + MARK_R - x0, max(ys) + MARK_R - y0
+    w = h * vw / vh
+    holes = "".join(f'<circle cx="{cx}" cy="{cy}" r="{MARK_GAP}"/>' for cx, cy in MARK_DOTS.values())
+    bars = "".join(f'<line x1="{MARK_DOTS[a][0]}" y1="{MARK_DOTS[a][1]}" '
+                   f'x2="{MARK_DOTS[b][0]}" y2="{MARK_DOTS[b][1]}"/>' for a, b in MARK_BARS)
+    nodes = "".join(f'<circle cx="{cx}" cy="{cy}" r="{MARK_R}"/>' for cx, cy in MARK_DOTS.values())
+    return (f'<svg x="{x}" y="{y}" width="{w:.1f}" height="{h}" viewBox="{x0} {y0} {vw} {vh}">'
+            f'<mask id="mark-rings" maskUnits="userSpaceOnUse" x="0" y="0" width="1080" height="1080">'
+            f'<rect width="1080" height="1080" fill="#fff"/><g fill="#000">{holes}</g></mask>'
+            f'<g mask="url(#mark-rings)" stroke="{MARK_LINK}" stroke-width="{MARK_BAR}">{bars}</g>'
+            f'<g fill="{MARK_NODE}">{nodes}</g></svg>'), w
 
 
 def header(s: list[str]) -> None:
-    # lockup: the mark, then the wordmark with its rule, centred on the mark
-    s.append(mark(132, 92, MARK_H))
-    s.append(f'<text x="310" y="168" font-family="{SANS}" font-size="40" '
-             f'letter-spacing="10" font-weight="700" fill="{INK}">STATSPAI</text>')
-    s.append(f'<rect x="312" y="192" width="120" height="6" fill="{VERM}"/>')
+    # lockup: the mark, then the wordmark, its capitals centred on the mark
+    top = 96
+    svg, w = mark(132, top, MARK_H)
+    s.append(svg)
+    s.append(f'<text x="{132 + w + 32:.0f}" y="{top + MARK_H / 2 + 22:.0f}" font-family="{SANS}" '
+             f'font-size="62" font-weight="700" letter-spacing="-1" fill="{INK}">'
+             f'StatsPAI</text>')
     for i, runs in enumerate(TITLE):
         body = "".join(f'<tspan fill="{col}">{txt}</tspan>' for txt, col in runs)
         s.append(f'<text x="128" y="{440 + i * TITLE_LEAD}" font-family="{SANS}" '
@@ -116,22 +128,6 @@ def console(s: list[str]) -> None:
         s.append(f'<text x="{x + LOGO + 34}" y="{top + LOGO / 2 + 24:.0f}" font-family="{SANS}" '
                  f'font-size="68" font-weight="700" letter-spacing="-1" fill="{CREAM}">{name}</text>')
         x += 690
-    # prompt bubble
-    s.append(f'<rect x="140" y="1300" width="1320" height="104" rx="52" fill="{PANEL2}"/>')
-    s.append(f'<text x="190" y="1366" font-family="{SANS}" font-size="38" fill="{CREAM}">'
-             f'<tspan fill="{VERM_L}" font-weight="700">›</tspan>'
-             f'<tspan dx="20">{PROMPT}</tspan></text>')
-    # agent trace: tool calls joined by arrows
-    parts = []
-    for i, step in enumerate(TRACE):
-        if i:
-            parts.append(f'<tspan dx="14" fill="{DIM}">→</tspan><tspan dx="14">')
-        else:
-            parts.append('<tspan>')
-        parts.append(step.replace("✓", f'</tspan><tspan fill="{VERM_L}">✓</tspan><tspan>')
-                     + '</tspan>')
-    s.append(f'<text x="190" y="1478" font-family="{MONO}" font-size="28" '
-             f'fill="#c9ccd4">{"".join(parts)}</text>')
 
 
 def plot(s: list[str]) -> None:
@@ -140,8 +136,6 @@ def plot(s: list[str]) -> None:
     xt = (px(-1) + px(0)) / 2
     s.append(f'<line x1="{xt:.1f}" y1="{Y0 - 50}" x2="{xt:.1f}" y2="{Y1 + 20}" '
              f'stroke="{CREAM}" stroke-width="3" stroke-dasharray="14 12" opacity="0.35"/>')
-    s.append(f'<text x="{xt + 22:.1f}" y="{Y0 - 20}" font-family="{SANS}" '
-             f'font-size="30" font-style="italic" fill="{DIM}">{TREATMENT}</text>')
     post = [k for k in EST if k >= 0]
     top = " ".join(f"{px(k):.1f},{py(EST[k] + HALF[k]):.1f}" for k in post)
     bot = " ".join(f"{px(k):.1f},{py(EST[k] - HALF[k]):.1f}" for k in reversed(post))
@@ -178,8 +172,7 @@ def footer(s: list[str]) -> None:
 
 
 def draw(stem: str) -> None:
-    s = [f'<svg xmlns="http://www.w3.org/2000/svg" '
-         f'xmlns:xlink="http://www.w3.org/1999/xlink" width="{W}" height="{H}" '
+    s = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
          f'viewBox="0 0 {W} {H}">',
          f'<rect width="{W}" height="{H}" fill="{CREAM}"/>',
          f'<rect x="0" y="0" width="34" height="{H}" fill="{INK}"/>']   # spine-side band
