@@ -676,6 +676,48 @@ regressions earlier in the chapter used `post`, which is also 1 only after
 contaminated baseline year moves them much less. The fraction of the
 adoption year under the law is in a separate variable, `cdl`.
 
+```{python}
+#| label: fig-tab-coding
+#| fig-cap: "The same data and estimator under the two codings: event-study estimates of the effect on the log homicide rate, with 95 per cent intervals. The open circle is the baseline year, zero by construction. The orange ring marks the calendar year in which the law took effect: the first treated year in the left panel, a pre-treatment year in the right."
+#| fig-alt: "Two event-study panels with the same vertical axis. Left, first treated year equal to effyear: four pre-treatment points between minus 0.01 and plus 0.06 with intervals that include zero, then five post-treatment points between 0.09 and 0.14; the first of them, ringed in orange, is plus 0.097. Right, first treated year equal to effyear plus one: the ringed point is now two years before treatment, at minus 0.097 with an interval below zero, the other pre-treatment points lie between minus 0.04 and minus 0.11, and the four post-treatment points lie between 0.00 and 0.03 with intervals that include zero."
+es_coding = {}
+for label, shift in [("first treated year = effyear", 0), ("first treated year = effyear + 1", 1)]:
+    d_shift = castle.assign(g=np.where(castle.effyear.notna(), castle.effyear + shift, 0).astype(int))
+    dyn_shift = sp.aggte(sp.callaway_santanna(d_shift, y="l_homicide", g="g", t="year", i="sid"), type="dynamic").detail
+    es_coding[label] = dyn_shift[dyn_shift.relative_time.between(-5, 4 - shift)]
+
+fig, axes = plt.subplots(1, 2, figsize=(7.8, 3.2), sharey=True)
+for ax, (label, e), shift in zip(axes, es_coding.items(), (0, 1)):
+    tone = np.where(e.relative_time < 0, MUTED, BLUE)
+    ax.vlines(e.relative_time, e.ci_lower, e.ci_upper, color=tone, lw=2)
+    ax.scatter(e.relative_time, e.att, color=tone, zorder=3)
+    ax.scatter([-1], [0], facecolor="white", edgecolor=INK, zorder=4)                   # the baseline year
+    adoption = e[e.relative_time == (0 if shift == 0 else -2)].iloc[0]                  # the calendar year effyear
+    ax.scatter([adoption.relative_time], [adoption.att], s=150, facecolor="none", edgecolor=ORANGE, lw=1.8, zorder=5)
+    ax.annotate(f"the adoption year\n{adoption.att:+.3f}", (adoption.relative_time, adoption.att),
+                xytext=(adoption.relative_time + (-0.4 if shift == 0 else 0.4), 0.215 if shift == 0 else -0.215),
+                ha="right" if shift == 0 else "left", va="center", fontsize=8.5, color=ORANGE,
+                arrowprops={"arrowstyle": "-", "color": ORANGE, "lw": 0.8})
+    ax.axhline(0, color=INK, lw=0.8)
+    ax.axvline(-0.5, color=MUTED, lw=0.8, ls=":")
+    ax.set_title(label, fontsize=9.5, color=INK, loc="left")
+    ax.set_xlabel("years since the coded first treated year")
+    ax.set_xticks(range(-5, 5))
+axes[0].set_ylabel("effect on log homicide rate")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-tab-coding shows the subtraction. In the left panel the adoption year
+is the first treated year and carries an estimate of $+0.097$. In the right
+panel the same calendar year sits two places before treatment, the year
+after it has become the baseline, and the same change appears as $-0.097$
+on the other side of zero. Every later point is measured from the new
+baseline and drops by about that much. The right panel also fails the
+check an event study exists for: a pre-treatment point well away from
+zero. Read without the left panel, it looks like a pre-trend. It is the
+effect of the law's first months, filed under the wrong year.
+
 An analyst who ran one coding in Python and the other in Stata would
 conclude that the programs disagree and might spend a day reading source
 code. The numbers were pointing at a decision about the design that had not
@@ -821,6 +863,50 @@ level of the $G$-only one. What depends only on the number of clusters does
 not move. With few clusters the convention matters however many
 observations there are.
 :::
+
+```{python}
+#| label: fig-tab-conventions
+#| fig-cap: "How far apart two programs can be from convention alone, against the number of clusters, for a panel with eleven periods per cluster like the castle data. Each curve is the gap, in per cent, between applying a convention and not applying it. The dots mark 50 clusters."
+#| fig-alt: "Three curves against the number of clusters from 5 to 100. The gap from using t with G minus 1 degrees of freedom in place of the normal falls from 31 per cent at 6 clusters to 15 per cent at 10, 2.5 per cent at 50 and about 1 per cent at 100. The gap from the factor G over G minus 1 falls from 10 per cent at 6 clusters to 5 per cent at 10 and 1.0 per cent at 50. The gap from counting absorbed effects is a flat line at 4.9 per cent for every number of clusters."
+from scipy import stats as sps
+
+G_grid = np.arange(5, 101)
+n_grid = 11 * G_grid                                              # eleven years per cluster
+convention_gaps = {
+    "t with G − 1 against normal (interval width)": (sps.t.ppf(0.975, G_grid - 1) / sps.norm.ppf(0.975), ORANGE, 0.7),
+    "absorbed effects counted in k, or not": (np.sqrt((n_grid - 12) / (n_grid - (G_grid + 11))), BLUE, 0.7),
+    "factor G / (G − 1) applied, or not": (np.sqrt(G_grid / (G_grid - 1)), GREEN, -1.9),
+}
+fig, ax = plt.subplots(figsize=(6.8, 3.3))
+for label, (ratio, color, nudge) in convention_gaps.items():
+    gap_pct = 100 * (ratio - 1)
+    ax.plot(G_grid, gap_pct, color=color, lw=2, label=label)
+    ax.scatter([50], [gap_pct[G_grid == 50][0]], color=color, zorder=3)
+    ax.text(52, gap_pct[G_grid == 50][0] + nudge, f"{gap_pct[G_grid == 50][0]:.1f}%", fontsize=8.5, color=color)
+ax.axvline(50, color=MUTED, lw=0.8, ls=":")
+ax.set_xlabel("clusters, G")
+ax.set_ylabel("gap between two conventions, per cent")
+ax.set_ylim(-1.5, 32)
+ax.legend(frameon=False, fontsize=8.5, loc="upper right")
+fig.tight_layout()
+plt.show()
+
+print(pd.DataFrame({short: 100 * (ratio[np.isin(G_grid, [6, 10, 20, 50, 100])] - 1)
+                    for short, (ratio, _, _) in zip(("t against normal", "absorbed effects", "G / (G − 1)"), convention_gaps.values())},
+                   index=pd.Index([6, 10, 20, 50, 100], name="clusters")).round(1).to_string())
+```
+
+@fig-tab-conventions is the same arithmetic drawn against the number of
+clusters. Two of the gaps are about the clusters and vanish as they grow:
+at 50 clusters the choice of reference distribution is worth 2.5 per cent
+of an interval's width and the factor $G/(G-1)$ 1 per cent of a standard
+error, and at 10 clusters they are worth 15 and 5 per cent. The third does
+not depend on the number of clusters at all. Whether absorbed effects are
+counted depends on the number of periods per cluster, and with eleven it is
+4.9 per cent for 10 states or for 100. So a gap of 5 per cent between two
+clustered standard errors on a long, wide panel points at the absorbed
+effects, and a gap that large on a short panel with few clusters could be
+any of the three.
 
 ### The usual suspects
 
@@ -982,6 +1068,64 @@ code runs, because the hash of the data file no longer matches. This is
 what a replication reviewer needs and what a folder of scripts cannot
 provide: evidence that the data in the package are the data behind the
 numbers.
+
+```{python}
+#| label: fig-tab-verify
+#| fig-cap: "What the verifier compares, for the archive as built and for the copy with one changed cell. First the hash of every file against the hash recorded in MANIFEST.json, then whether the script runs, then the rerun's estimate and standard error against the recorded ones. A failure stops the steps after it."
+#| fig-alt: "A table drawn as a figure, with seven files in rows and two archives in columns. For the archive as built, all seven files are marked as matching their recorded hash, the script exits with code 0, 1 of 1 recorded results matches to a relative tolerance of 1e-08, and the status is verified. For the archive with one cell changed, data/dataset.csv is marked in orange as differing, with a hash that begins 542e2141 in place of the recorded de0593ec, the other six files match, the two later steps are marked not reached, and the status is integrity failed."
+import hashlib
+
+def hashes_now(path):
+    """The verifier's first step, redone by hand: the SHA-256 of every file as it is in the archive now."""
+    z = zipfile.ZipFile(path)
+    return {f["path"]: hashlib.sha256(z.read(f["path"])).hexdigest() for f in manifest["files"]}
+
+hash_recorded = {f["path"]: f["sha256"] for f in manifest["files"]}
+packs_checked = {"as built": (hashes_now(pack.output_path), verdict),
+                 "one cell changed": (hashes_now(tampered), sp.verify_replication_pack(tampered))}
+steps_checked = list(hash_recorded) + ["the script runs", "estimate and s.e. match"]
+
+fig, ax = plt.subplots(figsize=(7.8, 3.9))
+ax.axis("off")
+for x, name in zip((0.42, 0.72), packs_checked):
+    ax.text(x, 0.6, f"archive {name}", fontsize=9, color=INK, va="bottom", weight="bold")
+for r, step in enumerate(steps_checked):
+    is_file = r < len(hash_recorded)
+    y = -r - (0 if is_file else 0.5)
+    ax.text(0, y, step, fontsize=9, color=INK, va="center", family="monospace" if is_file else None)
+    for x, (now, v) in zip((0.42, 0.72), packs_checked.values()):
+        if is_file:
+            same = now[step] == hash_recorded[step]
+            shown = (f"{now[step][:8]}… " if step == "data/dataset.csv" else "") + ("= recorded hash" if same else "≠ recorded")
+            ax.text(x, y, shown, fontsize=8.5, va="center", color=GREEN if same else ORANGE, weight=None if same else "bold")
+        elif "rerun" not in v:
+            ax.text(x, y, "not reached", fontsize=8.5, va="center", color=MUTED, style="italic")
+        elif step == "the script runs":
+            ax.text(x, y, f"exit code {v['rerun']['returncode']}", fontsize=8.5, va="center", color=GREEN)
+        else:
+            ax.text(x, y, f"{v['comparison']['n_matched']} of {v['comparison']['n_packed']}, to {v['comparison']['rtol']:.0e}",
+                    fontsize=8.5, va="center", color=GREEN)
+ax.plot([0, 1], [-len(hash_recorded) + 0.25] * 2, color="#bbbbbb", lw=0.8)
+ax.text(0, -len(steps_checked) - 0.6, "status", fontsize=9, va="center", color=INK)
+for x, (now, v) in zip((0.42, 0.72), packs_checked.values()):
+    ax.text(x, -len(steps_checked) - 0.6, v["status"].replace("_", " "), fontsize=9.5, va="center", weight="bold",
+            color=GREEN if v["status"] == "verified" else ORANGE)
+ax.set_xlim(0, 1.02); ax.set_ylim(-len(steps_checked) - 1.2, 1.3)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-tab-verify sets the two runs side by side. The verifier makes three
+comparisons in order: each file's hash now against the hash written in
+`MANIFEST.json` when the archive was built, the script's exit code against
+zero, and each recorded estimate and standard error against the rerun's, to
+a relative tolerance of $10^{-8}$. The changed archive differs from the
+original in one row of the figure. Six files still match, and the data
+file's hash no longer begins `de0593ec`, so the script is never run. The
+order matters. A rerun on changed data would produce a mismatch in the
+numbers, and the reader would then have to work out whether the code or the
+data was responsible. Checking the files first answers that before the
+question arises.
 
 Running the verification is cheap enough to do every time the paper's
 results change. An agent can be given it as the last step of any task that
