@@ -862,8 +862,10 @@ difference between the two. Half of each person's own outcome, own
 training effect included, was inside the prediction that was subtracted
 from it. With $k$ neighbours the share is $1/k$, and the treatment
 learner does the same on its side with a share of $1/20$. The estimate
-comes out as the truth times $(1 - 1/k)/(1 - 1/20)$, and the simulation
-agrees with that formula to within 0.002.
+comes out as the truth times $(1 - 1/k)/(1 - 1/20)$ for $k$ up to 20, and
+the simulation agrees with that formula to within 0.002. (@exr-dml-two-leaks
+takes up what happens when the outcome learner uses more neighbours than
+the treatment learner.)
 
 This is **overfitting bias**: the learner has seen the outcome it is
 asked to predict. It is not special to nearest neighbours. A forest with
@@ -1703,3 +1705,565 @@ Before reporting a DML estimate:
 DML estimates one number for everyone. The next chapter uses the same
 learners to ask for whom the effect is larger.
 
+## Exercises
+
+The solutions are folded shut under each exercise. Write your own answer
+before opening one. Exercises marked *by hand* need a pencil, those marked
+*compute* continue the code of this chapter, the one marked *simulation*
+builds a small dataset in which the truth is known, and the one marked
+*agent* is about a session with a coding agent.
+
+::: {#exr-dml-three-effects}
+
+## By hand: three numbers called the effect
+
+Three hundred people are in two cells.
+
+| Cell | People | Trained | Share trained $p$ | Mean if untrained | Effect |
+|---|---|---|---|---|---|
+| A | 200 | 100 | 0.5 | 12 | 1 |
+| B | 100 | 80 | 0.8 | 6 | 4 |
+
+\(a\) Compute the difference in means between all trained and all
+untrained. (b) Compute the average effect over everyone (the ATE), the
+average effect over the trained (the ATT), and what the regression of
+residual on residual returns. (c) The programme expands in cell B until
+all 100 people there are trained. Which of the three numbers in (b) can
+still be estimated from the data, and what does the residual regression
+return now?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) The trained earn $(100 \times 13 + 80 \times 10)/180 = 11.67$ on
+average and the untrained $(100 \times 12 + 20 \times 6)/120 = 11.00$. The
+difference is 0.67, below the effect in either cell. The trained come
+disproportionately from cell B, where earnings are low.
+
+\(b\) The ATE is $(200 \times 1 + 100 \times 4)/300 = 2.00$. The ATT is
+$(100 \times 1 + 80 \times 4)/180 = 2.33$. The residual regression weights
+each cell by its size times $p(1-p)$: $200 \times 0.25 = 50$ for A and
+$100 \times 0.16 = 16$ for B, so it returns
+$(50 \times 1 + 16 \times 4)/66 = 1.73$. Cell B holds a third of the
+people and 44 per cent of the trained, and it gets 24 per cent of the
+weight, because a coin that lands the same way four times in five carries
+less information than a fair one.
+
+\(c\) With everyone in cell B trained, $p = 1$ there and $p(1-p) = 0$. The
+treatment residual is zero for all 100 people, cell B drops out, and the
+residual regression returns 1, the effect in cell A. It is now the answer
+to a question about cell A only. Neither the ATE nor the ATT can be
+estimated: both need the effect in cell B, and with no untrained person
+there the data say nothing about what its people would have earned
+without training. This is overlap failing, and the estimator gives no
+error when it happens. It changes the population it speaks for. With a
+learner in place of cells the same thing happens by degrees, wherever
+$\hat m(X)$ is close to 0 or 1, which is why the checklist asks for the
+fitted propensities and for the estimand by name. @exr-dml-estimands does
+this calculation with continuous covariates.
+
+:::
+
+::: {#exr-dml-what-is-repaired}
+
+## What does DML repair?
+
+For each analysis of a training programme, say which row of the table of
+assumptions in this chapter is in question, and whether an orthogonal
+score, cross-fitting, a better learner, or none of them deals with it.
+
+\(a\) Earnings without training are predicted by a forest tuned by
+cross-validation, and the effect is the mean gap between the trained
+workers' earnings and their predictions.
+
+\(b\) Workers who are more determined both enrol more often and earn more.
+Nothing in the file measures determination.
+
+\(c\) The analyst adds earnings in the six months after the programme to
+the controls. The out-of-fold $R^2$ of the outcome learner rises from 0.4
+to 0.7.
+
+\(d\) The analyst adds the caseworker's referral to the controls. Referred
+workers almost always enrol and others almost never do. A referral has no
+effect of its own on earnings.
+
+\(e\) In a randomized trial the out-of-fold $R^2$ of the treatment learner
+is slightly negative.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Good enough learners. This is the plug-in estimator, and the
+forest's regularization bias goes into the effect one for one
+(@fig-dml-naive). The orthogonal score is the repair: with a second
+learner for treatment, the same forest's error enters only multiplied by
+the error of the other. Cross-fitting is needed as well once the forest
+predicts the people it was trained on.
+
+\(b\) Unconfoundedness, and none of the three helps. Determination is not
+a function of the columns in the file, so no learner can reconstruct it,
+and the estimate keeps the bias with a standard error that gives no sign
+of it. What can be done is in @sec-sensitivity.
+
+\(c\) Pre-treatment controls, and none of them helps. Later earnings are
+affected by training and share the causes of the outcome. The learner
+uses them because they predict, and the fit improves while the estimate
+gets worse, as with `spend` in this chapter. A higher $R^2$ is evidence
+about prediction only. The control has to be removed by someone who knows
+when it was measured.
+
+\(d\) Overlap, and none of them helps. The tempting argument is that a
+control which predicts treatment well must be worth having. Here it
+removes nearly all of the coin: within levels of referral almost everyone
+does the same thing, the treatment residual is close to zero, and the
+estimate rests on the few workers who went against their referral. The
+standard error grows. Nothing is gained in return, because a variable
+with no effect on earnings and no connection to their other causes was
+not confounding anything. If referral is related to determination, the
+answer changes: then it belongs with the controls, and the price in
+overlap has to be paid.
+
+\(e\) Nothing is in question. In a trial the true $m(X)$ is one number, so
+there is nothing for a learner to find, and an $R^2$ of zero out of fold
+is the right answer. A clearly positive $R^2$ would be the worrying
+result, a sign that assignment depended on covariates. The chapter's
+advice applies: use the known probability (@exr-dml-known-share).
+
+:::
+
+::: {#exr-dml-two-leaks}
+
+## By hand, then compute: two leaks
+
+The chapter found that without cross-fitting, a nearest-neighbour outcome
+learner with $k$ neighbours and a treatment learner with 20 give the
+truth times $(1 - 1/k)/(1 - 1/20)$.
+
+\(a\) By that formula, what does the estimate centre on with 4 neighbours
+for the outcome and 20 for treatment? (b) Apply the same reasoning to 4
+neighbours for both learners, and to 20 for the outcome with 4 for
+treatment. (c) Check all three in the 200 simulated datasets, with
+`world`, `arrays` and `knn_predict`. One of the three predictions fails.
+Which, and what does that say about skipping cross-fitting when "both
+learners are the same"?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) $(1 - 1/4)/(1 - 1/20) = 0.75/0.95 = 0.79$.
+
+\(b\) The same reasoning gives $0.75/0.75 = 1$ for 4 and 4, and
+$0.95/0.75 = 1.27$ for 20 and 4.
+
+```{python}
+#| label: ex-two-leaks
+def leak_world(seed, pairs):
+    """Partialling out with both learners trained on the people they predict."""
+    Xw, yw, dw = arrays(world(1000, seed))
+    ks = sorted({k for pair in pairs for k in pair})
+    l_in, m_in = knn_predict(Xw, yw, Xw, ks), knn_predict(Xw, dw, Xw, ks)
+    return {f"outcome {ky}, treatment {kd}":
+            ((yw - l_in[ky]) @ (dw - m_in[kd])) / ((dw - m_in[kd]) @ (dw - m_in[kd]))
+            for ky, kd in pairs}
+
+leaks = pd.DataFrame([leak_world(s, [(4, 20), (4, 4), (2, 2), (20, 4)]) for s in WORLDS])
+leaks.agg(["mean", "std"]).round(3).T
+```
+
+\(c\) With 4 and 20 the mean is 0.79, as predicted. With 4 and 4 it is
+close to 1, as predicted, and the same holds with 2 and 2, where each
+prediction is half made of the person's own value. With 20 and 4 the
+formula says 1.27 and the simulation says 1.00.
+
+The equal case can be worked out exactly. A prediction from $k$
+neighbours that include the person is $1/k$ of the person's own value
+plus $(1 - 1/k)$ of the mean of the other $k - 1$. The residual is
+therefore $(1 - 1/k)$ times the residual from a learner with $k - 1$
+neighbours that left the person out. With the same $k$ on both sides,
+both residuals are scaled by the same factor, the factor cancels in the
+ratio of the estimate and in its standard error, and what is left is an
+estimator in which nobody's prediction used their own outcome. Equal
+leaks cancel.
+
+The formula fails for 20 and 4 because it treats the two leaks as the
+only things that changed. The two residuals also share noise: each
+person's treatment residual contains the coins of their nearest
+neighbours, and the outcome residual contains those neighbours' outcomes,
+which carry the same coins. Following that through, the estimate centres
+on the truth times $(1 - 1/k_Y)/(1 - 1/\max(k_Y, k_D))$, which is 0.79, 1,
+1 and 1 for the four rows. The estimate is pulled down when the outcome
+learner leaks more than the treatment learner, and it is not pushed up in
+the opposite case.
+
+None of this is a reason to skip cross-fitting. It took a learner whose
+leak is exactly $1/k$ to do the algebra. A forest's leak depends on the
+depth of its trees and on how well each nuisance can be predicted, and
+an analyst who fits a forest to the outcome and a logit to treatment has
+unequal leaks without having chosen them. @exr-dml-forest-seen shows that
+case.
+
+:::
+
+::: {#exr-dml-forest-seen}
+
+## Compute: a forest that has seen the answers
+
+The chapter says that with a forest and no cross-fitting "the residuals
+are far too small and nothing in the output says so". Show it on `sim`,
+with a forest of 200 fully grown trees (`min_samples_leaf=1`) for the
+outcome. Compute the partialling-out estimate, its standard error and the
+standard deviation of both residuals four ways: the forest for both
+nuisances or the forest for the outcome with a linear regression for
+treatment, each cross-fitted with `dml_plr` or fitted and predicted on
+the same people. (a) By how much do the residuals shrink without
+cross-fitting? (b) Which of the four estimates is badly wrong, and why
+that one? (c) What does its standard error say?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-forest-seen
+def residual_fit(y_res, d_res):
+    theta = (y_res @ d_res) / (d_res @ d_res)
+    psi = (y_res - theta * d_res) * d_res
+    return theta, np.sqrt(np.mean(psi ** 2) / np.mean(d_res ** 2) ** 2 / len(y_res))
+
+deep = RandomForestRegressor(n_estimators=200, min_samples_leaf=1, random_state=0)
+line = LinearRegression()
+y_seen, d_seen = y - deep.fit(X, y).predict(X), d - deep.fit(X, d).predict(X)   # no cross-fitting
+d_line = d - line.fit(X, d).predict(X)
+_, _, y_out, d_out = dml_plr(y, d, X, deep, deep)                               # cross-fitted
+_, _, _, d_line_out = dml_plr(y, d, X, deep, line)
+
+pd.DataFrame({
+    "forest for both, cross-fitted": [*residual_fit(y_out, d_out), y_out.std(), d_out.std()],
+    "forest for both, same people": [*residual_fit(y_seen, d_seen), y_seen.std(), d_seen.std()],
+    "forest and line, cross-fitted": [*residual_fit(y_out, d_line_out), y_out.std(), d_line_out.std()],
+    "forest and line, same people": [*residual_fit(y_seen, d_line), y_seen.std(), d_line.std()]},
+    index=["estimate", "se", "sd of outcome residual", "sd of treatment residual"]).T.round(3)
+```
+
+\(a\) Out of fold, the forest's outcome residual has a standard deviation
+of 1.21. On the people it was trained on it is 0.44, a little over a
+third. The noise in the simulated earnings has a standard deviation of 1,
+so no honest prediction can leave a residual smaller than that: the
+forest has memorized more than half of each person's noise. The treatment
+residual shrinks in the same proportion, from 0.49 to 0.18. A straight
+line has three coefficients and cannot memorize anyone: its residual is
+0.46 either way.
+
+\(b\) The forest for both nuisances gives 0.97 without cross-fitting,
+against 0.99 with it. The two leaks are about equal and nearly cancel, as
+in @exr-dml-two-leaks. The fourth row does not cancel. The outcome
+residual has lost almost two thirds of its size, each person's own
+training effect included, and the treatment residual has lost nothing.
+The estimate is 0.34 where the truth is 1. This is the combination an
+analyst reaches for first: a flexible learner for the outcome, a logit or
+a linear model for the propensity score, and `fit` followed by `predict`
+on the same rows.
+
+\(c\) The standard error of the fourth row is 0.028, less than half of
+the others, so the report would read 0.34 with an interval from 0.29 to
+0.40. The scores are built from the same shrunken residuals, so the
+standard error shrinks with them. Nothing printed distinguishes this row
+from a precise estimate of a small effect. The check that works is to
+compare each learner's in-sample residual with its out-of-fold residual,
+or simply never to compute the first.
+
+One caution about the second row. The near-cancellation is a property of
+this dataset, in which the forest overfits both nuisances to a similar
+degree. It is not a licence. With a treatment that is easier or harder to
+predict than the outcome the leaks differ, and cross-fitting costs one
+argument.
+
+:::
+
+::: {#exr-dml-estimands}
+
+## Simulation: one dataset, three right answers
+
+Simulate 4,000 people with two covariates. The probability of training
+rises with the first covariate, and the effect of training falls with
+it, from about 3 for people who are rarely trained to about 1 for people
+who usually are:
+
+$$
+m(X) = \frac{1}{1 + e^{\,1 - 1.5 X_1}}, \qquad
+\tau(X) = 1 + \frac{2}{1 + e^{\,2 X_1}}, \qquad
+Y = \tau(X)\,D + X_1 + 0.5\,X_2 + \varepsilon .
+$$
+
+\(a\) From the simulation's own columns, compute the ATE, the ATT and the
+average of $\tau$ weighted by $m(1-m)$. (b) Estimate the effect with
+`sp.dml` three times: `model="plr"`, and `model="irm"` with
+`score="ATE"` and with `score="ATTE"`, using boosted trees for both
+nuisances. (c) An agent runs the partially linear model and reports its
+estimate as "the average treatment effect". The estimate has a small
+standard error and the learners fit well. What is wrong?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-estimands
+rng_het = np.random.default_rng(1705)
+n_het = 4000
+x1, x2 = rng_het.normal(size=n_het), rng_het.normal(size=n_het)
+m_het = 1 / (1 + np.exp(1 - 1.5 * x1))                 # P(train | x)
+tau_het = 1 + 2 / (1 + np.exp(2 * x1))                 # effect of training at x
+d_het = rng_het.binomial(1, m_het)
+het = pd.DataFrame({"x1": x1, "x2": x2, "d": d_het,
+                    "y": tau_het * d_het + x1 + 0.5 * x2 + rng_het.normal(size=n_het)})
+
+truth = {"plr": np.average(tau_het, weights=m_het * (1 - m_het)),
+         "ATE": tau_het.mean(), "ATTE": tau_het[d_het == 1].mean()}
+rows = {}
+for name, options in (("plr", {"model": "plr"}), ("ATE", {"model": "irm", "score": "ATE"}),
+                      ("ATTE", {"model": "irm", "score": "ATTE"})):
+    fit_het = sp.dml(het, y="y", treat="d", covariates=["x1", "x2"], ml_g="gbm", ml_m="gbm",
+                     random_state=0, **options)
+    rows[name] = {"target in this sample": truth[name], "estimate": fit_het.estimate, "se": fit_het.se}
+print(f"{d_het.mean():.0%} trained")
+pd.DataFrame(rows).T.round(3)
+```
+
+\(a\) The ATE is 2.00 and the ATT is 1.55. The trained are mostly people
+with a high first covariate, for whom the effect is small, so the effect
+on those who were trained is below the effect on everyone. The average
+weighted by $m(1-m)$ is 1.78. It lies between the two because the weight
+is largest where the probability of training is near one half, and
+people from both groups are found there.
+
+\(b\) Each estimate is within one standard error of its own target: 1.76
+for the partially linear model, 2.04 for the ATE and 1.50 for the ATT.
+The three differ from one another by several standard errors. No
+estimate is wrong. They answer three questions.
+
+\(c\) The number is a good estimate of the variance-weighted effect and
+was given the name of another quantity. It is 0.24 below the ATE of this
+population, more than five of its own standard errors, and no diagnostic
+of the fit can show it, because the learners did their work well. The
+partially linear model returns the ATE only if the effect is the same for
+everyone, which is an assumption about the world that the model does not
+test. The repair is a decision taken before estimation: a question about
+a policy for everyone needs `model="irm"` with `score="ATE"`, a question
+about the people the programme reached needs `score="ATTE"`, and the
+partially linear model should be reported under its own name. When the
+three estimates disagree as they do here, the disagreement is itself a
+finding: effects vary with something related to treatment, the subject
+of @sec-heterogeneous-effects.
+
+:::
+
+::: {#exr-dml-known-share}
+
+## Compute: use the known probability
+
+In the NSW experiment, `model="irm"` with boosted trees for both
+nuisances returned 243 dollars with a standard error of 1,910. The
+chapter ended that passage with "when the assignment probability is
+known, use it". Do so: run the same model on `experiment` with
+`ml_m=DummyClassifier(strategy="prior")`, which predicts the share
+trained in the training folds for everyone, and `n_rep=15`. Compare the
+result with the first attempt and with the difference in means. What
+changed, and what did not need to?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-known-share
+from sklearn.dummy import DummyClassifier
+
+known = sp.dml(experiment, y="re78", treat="treat", covariates=nsw_x, model="irm",
+               ml_g="gbm", ml_m=DummyClassifier(strategy="prior"), n_rep=15, random_state=0)
+splits = known.model_info["theta_all_reps"]
+print(f"boosting for the propensity:  {aipw.estimate:,.0f} (SE {aipw.se:,.0f})")
+print(f"known share, median of 15:    {known.estimate:,.0f} (SE {known.se:,.0f}); "
+      f"splits from {min(splits):,.0f} to {max(splits):,.0f}")
+print(f"difference in means:          {exp_t.estimate:,.0f} (SE {exp_t.se:,.0f})")
+print(f"fitted propensities from {known.model_info['diagnostics']['pscore_min']:.3f} "
+      f"to {known.model_info['diagnostics']['pscore_max']:.3f}")
+```
+
+With the known share the interactive model gives 1,497 dollars with a
+standard error of 741, in place of 243 with 1,910. The standard error is
+close to the experiment's own 671, and the estimate is 300 dollars from
+the difference in means, well inside either interval. The fitted
+propensity is 0.416 for everyone, so nothing is clipped and nobody's
+outcome is divided by a number near zero.
+
+Only the treatment learner changed. The data, the outcome learner and
+the score are the same, and the first attempt's distance of 1,550
+dollars from the benchmark, with a standard error nearly three times as
+large, came from asking boosted trees to explain a coin. The fifteen
+splits still run from 1,116 to 1,867, which is the outcome learner's
+noise: with 445 people it predicts earnings no better than the mean does,
+so the adjustment adds a little variance and removes none. In a trial of
+this size with covariates this weak, the difference in means is hard to
+improve on.
+
+The general point is about which nuisance is known. In an experiment
+$m(X)$ is part of the design, and estimating it can only add noise. An
+instruction to an agent that analyses a trial should give the assignment
+probabilities and say that they are not to be estimated.
+
+:::
+
+::: {#exr-dml-placebo}
+
+## Compute: a placebo outcome
+
+Training began after 1975, so it cannot have changed earnings in 1975.
+Estimate the "effect" of training on `re75` with the partially linear
+model, controlling for the six demographic covariates, `re74` and `u74`,
+with straight lines and with boosted trees, and `n_rep=5`. Do it for the
+trained against the randomized controls and for the trained against the
+PSID respondents. (a) What should the estimates be if the controls are
+enough for unconfoundedness? (b) What do you find? (c) Does the more
+flexible learner help, and what does that say about where the problem
+lies?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-placebo
+earlier = ["age", "educ", "black", "hisp", "married", "nodegree", "re74", "u74"]
+rows = {}
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    for group, data in (("randomized controls", experiment), ("PSID", with_psid)):
+        for learner_name, learner in (("straight lines", "linear"), ("boosting", "gbm")):
+            pl = sp.dml(data, y="re75", treat="treat", covariates=earlier,
+                        ml_g=learner, ml_m=learner, n_rep=5, random_state=0)
+            rows[group, learner_name] = {
+                "'effect' on 1975 earnings": pl.estimate, "se": pl.se,
+                "lowest split": min(pl.model_info["theta_all_reps"]),
+                "highest split": max(pl.model_info["theta_all_reps"])}
+pd.DataFrame(rows).T.round(0).astype(int)
+```
+
+\(a\) Zero, apart from noise. A cause cannot work backwards, so any
+"effect" on 1975 earnings is a difference between the groups that the
+controls did not remove.
+
+\(b\) Against the randomized controls the estimates are about 200 dollars
+with standard errors near 230, as a coin guarantees. Against the PSID
+they are $-2{,}767$ with straight lines and $-3{,}058$ with boosting,
+each more than four standard errors from zero. Given the same
+demographics and the same 1974 earnings, the men who were about to enter
+the programme earned some 3,000 dollars less in 1975 than the survey
+respondents. People enrol in a training programme when their earnings
+have just fallen.
+
+\(c\) Boosting does not help: its estimate is a little further from zero,
+and all five of its splits are negative by 2,500 dollars or more. The
+failure is in the comparison and is the same for any functional form. The
+two groups were on different paths before the programme, for reasons that
+demographics and one earlier year of earnings do not capture.
+
+The placebo tests the adjustment set without 1975 earnings, and the
+chapter's analysis includes them, so this is not a direct test of the
+estimates in @fig-dml-benchmark. It does show what kind of comparison
+this is. If one more year of earnings history was needed to account for a
+gap of 3,000 dollars, the claim that the eight covariates leave nothing
+of importance out is weak, and a learner cannot make it stronger.
+@sec-sensitivity returns to this placebo as a negative control outcome
+and asks how large the remaining bias could be.
+
+:::
+
+::: {#exr-dml-agent-report}
+
+## Agent: review a report
+
+You give a coding agent the file of NSW trainees and PSID respondents and
+ask for "the effect of training on 1978 earnings, using double machine
+learning". It returns this.
+
+> I used double machine learning with all 14 available covariates. A
+> random forest predicts earnings (R² = 0.93) and a logistic regression
+> predicts treatment; I fitted both on the full sample and regressed the
+> residuals. I compared four learners for the outcome and kept the
+> forest, which gave the most stable and significant result. The average
+> treatment effect is 2,310 dollars (SE 410, p < 0.001, random_state =
+> 42). Because the forest captures non-linearities and interactions
+> automatically, the estimate is robust to confounding.
+
+Find at least five problems. Then write the instruction you would have
+given at the start to prevent them.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+1. **No cross-fitting, with unequal leaks.** Both learners were fitted
+   and used on the same rows. The forest has seen each outcome it
+   predicts and the logistic regression cannot memorize anyone, which is
+   the fourth row of @exr-dml-forest-seen: a shrunken outcome residual, a
+   full-sized treatment residual, and a standard error that shrinks with
+   the first. Neither the estimate nor the 410 can be used.
+2. **An in-sample $R^2$ offered as a diagnostic.** An $R^2$ of 0.93 from a
+   forest on its own training rows measures memory. The out-of-fold fit
+   of both learners is what the checklist asks for, and for the
+   treatment learner no fit is reported at all.
+3. **Controls chosen by availability.** The file used in this chapter has
+   eight pre-treatment covariates. "All 14 available" means that other
+   columns went in, and nobody checked when they were measured or whether
+   one of them is a consequence of training or of earnings.
+4. **The learner was chosen by the estimate.** "Most stable and
+   significant" says that four specifications were compared by their
+   results. Three are unreported. @fig-dml-search shows what such a
+   search finds when there is nothing to find.
+5. **One split.** A single seed is reported, and in an estimator without
+   cross-fitting the seed only fixes the forest. With cross-fitting,
+   single splits moved the trial estimate by 1,400 dollars
+   (@fig-dml-splits).
+6. **The wrong name for the estimand.** Residual on residual estimates
+   the variance-weighted effect of the partially linear model
+   (@exr-dml-estimands). With 185 trainees and 2,490 survey respondents
+   the question is about the trained, an ATT, and most of the comparison
+   group has a fitted propensity near zero, which the report never looks
+   at.
+7. **"Robust to confounding."** A flexible learner removes the need to
+   guess a functional form for the measured covariates. It does nothing
+   about a variable that is not in the file, and the placebo of
+   @exr-dml-placebo suggests that something is missing here.
+
+An instruction that prevents most of this:
+
+```text
+Estimate the effect of NSW training on 1978 earnings for the trained
+(an ATT) against the PSID comparison group.
+
+Fixed in advance; do not change these and do not try alternatives:
+- controls: age, educ, black, hisp, married, nodegree, re74, re75, and
+  dummies for zero earnings in 1974 and 1975. No other column.
+- sp.dml with model="irm", score="ATTE", n_rep=15, random_state=0.
+  Never fit a learner and predict on the same rows.
+- candidate learners for each nuisance: "linear" and "gbm". Choose one
+  for the outcome and one for the treatment by out-of-fold prediction
+  error, before computing any effect estimate.
+
+Report, in this order: the out-of-fold R-squared of both learners for
+every candidate; the quantiles of the fitted propensity and the share
+clipped; the estimate from each of the 15 splits and their median with
+its standard error; the partially linear model with re75 as a placebo
+outcome (dropping re75 and its dummy from the controls); a sensitivity
+analysis for an unmeasured confounder.
+
+List every specification you ran, with its estimate. Do not describe the
+result as robust to confounding. If a step fails or you want to deviate
+from this list, stop and tell me.
+```
+
+:::
