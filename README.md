@@ -7,7 +7,11 @@
 Source of the online book, built with [Quarto](https://quarto.org/).
 All 34 chapters and the four appendices are written; the book is still being revised.
 Read it at <https://brycewang-stanford.github.io/statspai-book/>.
+The Chinese edition (`zh/`) covers the whole book.
 
+- Jupyter notebooks: [`notebooks/`](notebooks/) holds the code of every chapter
+  and appendix as a notebook, in English and in Chinese (`notebooks/zh/`),
+  generated from the `.qmd` sources by `python tools/notebooks.py`.
 - Table of contents: [`OUTLINE.md`](OUTLINE.md), generated from `tools/outline.py`
   (edit the outline there, then run `python tools/outline.py`; stubs with
   real text are never overwritten).

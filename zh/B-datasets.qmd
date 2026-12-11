@@ -1,0 +1,518 @@
+---
+lang: zh
+zh-source: "a3d88f9"
+---
+
+# 附录 B　本书使用的数据集 {#sec-zh-datasets .unnumbered}
+
+[English](B-datasets.qmd) | **简体中文**
+
+本附录中的每一张表，都是由代码打印出来的：代码或者询问已安装的软件包，或者读取各章的源文件。软件包一方是 StatsPAI 的 `sp.list_datasets()` 目录，以及每个数据框所带的 `attrs` 字典；在各章源文件中，代码搜索的是载入数据的调用。只有一列是手写的，它在最后一张表里，表题对此有说明。
+
+有一个习惯比这里的任何一张表都重要。好几个著名的数据集名称默认返回的是**模拟复制品**（simulated replica）：由一个按已发表估计值校准过的随机数生成器抽出的行，其中没有一个人、一个县或一个国家真实存在过。数据框自己会说明它是哪一种。先把这个标记打印出来。
+
+```{python}
+#| label: setup
+import inspect
+import re
+import warnings
+from pathlib import Path
+
+import pandas as pd
+import statspai as sp
+
+pd.set_option("display.width", 200, "display.max_colwidth", 70)
+print("StatsPAI", sp.__version__)
+
+df = sp.load_dataset("card_1995")
+print("是否为模拟数据：", df.attrs["simulated"])        # 任何分析的第一行
+```
+
+```{python}
+#| label: helpers
+#| code-fold: true
+#| code-summary: "代码：读取目录，载入本机已有的数据集，并搜索各章"
+catalogue = sp.list_datasets().set_index("name")
+
+# 载入所有无需下载的数据集。下载型数据集只有在缓存中已有一份校验过的副本时
+# 才会载入，本页从不下载。
+frames, not_loaded = {}, []
+with warnings.catch_warnings(record=True) as first_loads:
+    warnings.simplefilter("always")               # 留下关于复制品的警告，供后面的单元格使用
+    for name, row in catalogue.iterrows():
+        if row.delivery == "shipped":
+            frames[name] = sp.load_dataset(name)
+        elif row.available_offline:
+            frames[name] = sp.load_dataset(name, download=False)
+        else:
+            not_loaded.append(name)
+
+# 哪些章载入了哪个数据集：在各章源文件中搜索相应的调用。
+# 搜索的是英文版各章；中文版各章的代码与之相同。
+chapter_files = sorted(p for p in Path("../chapters").glob("[0-9][0-9]-*.qmd") if "stub: " "true" not in p.read_text()[:200])
+sec_id = {p: re.search(r"^# .*\{#(sec-[\w-]+)\}", p.read_text(), re.M).group(1) for p in chapter_files}
+
+
+def ref(p):
+    """指向中文版对应一章的链接。"""
+    return f"[第 {int(p.name[:2])} 章]({p.name})"
+
+
+def python_cells(text):
+    return "\n".join(re.findall(r"```\{python\}\n(.*?)\n```", text, re.S))
+
+
+def chapters_using(pattern):
+    """可执行的 Python 单元格与该模式匹配的那些章，以链接形式给出。"""
+    hits = [ref(p) for p in chapter_files if re.search(pattern, python_cells(p.read_text()))]
+    return "、".join(hits) if hits else "未使用"
+
+
+def used(name):
+    """载入该数据集的那些章：直接写出名称，或者通过一个变量载入。
+
+    通过变量载入，是指一个单元格调用 load_dataset(identifier)，并且其中含有
+    带引号的名称，例如 `for name in ["a", "b"]: sp.load_dataset(name)`。
+    """
+    literal = rf"load_dataset\(\s*['\"]{name}['\"]|sp\.datasets\.{name}\("
+    hits = []
+    for p in chapter_files:
+        cells = re.findall(r"```\{python\}\n(.*?)\n```", p.read_text(), re.S)
+        if any(re.search(literal, c)
+               or (re.search(r"load_dataset\(\s*[A-Za-z_]", c) and re.search(rf"['\"]{name}['\"]", c))
+               for c in cells):
+            hits.append(ref(p))
+    return "、".join(hits) if hits else "未使用"
+
+
+def show(table):
+    """把数据框打印成 Markdown 表格，这样其中的链接可以生效。"""
+    print(table.to_markdown(index=False))
+```
+
+## 随包数据集
+
+**随包**（bundled）数据集随软件包一起提供，不联网也能载入。目录把它记为 `delivery == "shipped"`。下表列出每一个随包数据集，给出在生成本页的机器上，不带参数的 `sp.load_dataset(name)` 所返回数据框的形状和 `simulated` 标记，以及代码载入了它的那些章。
+
+```{python}
+#| label: tbl-zh-data-bundled
+#| tbl-cap: "已安装的 StatsPAI 中的随包数据集，不带参数载入。"
+#| tbl-colwidths: [18,17,11,9,23,22]
+#| output: asis
+#| echo: false
+shipped = catalogue[catalogue.delivery == "shipped"]
+show(pd.DataFrame({
+    "名称": [f"`{n}`" for n in shipped.index],
+    "目录中的设计": shipped.design.to_list(),
+    "行 × 列": [f"{frames[n].shape[0]:,} × {frames[n].shape[1]}" for n in shipped.index],
+    "`attrs[\"simulated\"]`": [str(frames[n].attrs["simulated"]) for n in shipped.index],
+    "来源研究": shipped.paper.to_list(),
+    "章": [used(n) for n in shipped.index],
+}))
+```
+
+“来源研究”一列是目录的 `paper` 字段。它给出与数据集相关联的那项研究，而这并不总是数据行的出处。`lee_2008_senate` 是随 `rdrobust` 分发的美国参议院选举数据（Cattaneo、Frandsen 和 Titiunik 2015），而不是 Lee 所用的众议院选举数据；它的 `attrs["notes"]` 说明了这一点，[第 21 章](21-regression-discontinuity.qmd)对此有解释。通过循环变量载入也计入最后一列：[第 25 章](25-synthetic-control.qmd)就是这样载入 `basque_terrorism` 的，只是为了打印它的标记。
+
+`sp.load_dataset("name")` 和 `sp.datasets.name()` 是同一个载入函数，本书两种写法都用。各章中有四处调用传入了一个参数，用来选出该章需要的那些行。下面的搜索找出这些调用，并逐一运行。
+
+```{python}
+#| label: loader-arguments
+calls = sorted(set(re.findall(r"(?:sp\.load_dataset\(\"\w+\"|sp\.datasets\.\w+\()[^)\n]*=[^)\n]*\)",
+                              "\n".join(python_cells(p.read_text()) for p in chapter_files))))
+for call in calls:
+    try:                                          # 不在缓存中的下载型文件，这里不会去下载
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            d = eval(call.replace(")", ", download=False)") if "jel_medicaid" in call else call)
+        print(f"{call:<58} {d.shape[0]:>6,} 行   模拟：{d.attrs['simulated']}")
+    except Exception as err:
+        print(f"{call:<58} 未载入（{type(err).__name__}）")
+```
+
+Thornton 数据的完整个案样本，就是[第 4 章](04-potential-outcomes.qmd)到[第 6 章](06-regression-in-experiments.qmd)所用的 2,834 人。SASP 的分析样本是[第 22 章](22-panel-data.qmd)的平衡面板。`simulated=False` 的 `nsw_dw` 是[第 13 章](13-experimental-benchmark.qmd)所描述的真实文件，包含 185 名受训男性和 2,490 名 PSID 受访者；`sample="2x2"` 则是[第 23 章](23-difference-in-differences.qmd)开篇所用的县级面板。
+
+`attrs` 里不只有这个标记。对于真实的数据摘录，它们给出来源；其中有几个还给出了 StatsPAI 自己的测试拿来与 Stata 或已发表表格相对照的估计值。
+
+```{python}
+#| label: attrs-example
+for key, value in frames["castle_doctrine"].attrs.items():
+    print(f"{key:<38} {str(value)[:86]}")
+```
+
+`stata_csdid_simple_gvar_effyear` 这一行，就是[第 24 章](24-staggered-did.qmd)分别从 `sp.callaway_santanna` 和 `csdid` 得到的那一对数字：0.110383 和 0.0387242。[第 32 章](32-tables-replication.qmd)把它与 `stata_csdid_simple_gvar_effyear_plus1`（同一个估计量，只是把首次处理年份往后推一年编码）放在一起重新运行，又在 Stata 中再次运行了四个 `stata_twfe_` 模型中的三个（除 `stata_twfe_full` 之外的全部）：它打印出的估计值和标准误，与这三对数字在小数点后七位上一致。
+
+## 下载数据集
+
+**下载**（fetched）数据集是真实数据：StatsPAI 在第一次被要求载入时从其公开来源下载它，与记录在案的 SHA-256 哈希值核对，然后保存在缓存中（除非环境变量 `STATSPAI_DATA_DIR` 另有指定，否则缓存位于 `~/.cache/statspai/datasets`）。目录的 `available_offline` 一列说明缓存中是否已有一份校验过的副本。列出目录不会下载任何东西。
+
+生成本页时，我们只载入了缓存中已有的下载数据集，并使用 `download=False`：它在需要联网时会报错，而不是去联网。最后一列说明载入的是哪几个。
+
+```{python}
+#| label: tbl-zh-data-fetched
+#| tbl-cap: "下载数据集。"
+#| tbl-colwidths: [13,9,24,24,14,16]
+#| output: asis
+#| echo: false
+fetched = catalogue[catalogue.delivery == "fetched"]
+rows = []
+for n, r in fetched.iterrows():
+    d = frames.get(n)
+    rows.append({
+        "名称": f"`{n}`",
+        "目录中的行数": f"{r.n_obs:,}",
+        "来源研究": r.paper,
+        "`attrs` 中记录的许可协议": d.attrs.get("licence", "") if d is not None else "未载入",
+        "章": used(n),
+        "本页是否载入": (f"是：{d.shape[0]:,} × {d.shape[1]}，simulated 为 {d.attrs['simulated']}"
+                         if d is not None else "否：不在缓存中；只有目录元数据"),
+    })
+show(pd.DataFrame(rows))
+```
+
+```{python}
+#| label: fetched-urls
+for n in fetched.index:
+    if n in frames:
+        a = frames[n].attrs
+        print(f"{n:<14} sha256 {a['sha256'][:12]}  {a['source_url']}")
+```
+
+五个中有三个在本书中用到。`lalonde_panel` 收录了国家支持工作（National Supported Work）实验，是第四部分用得最多的文件；`jel_medicaid` 和 `bacon_divorce` 支撑了[第 23 章](23-difference-in-differences.qmd)以及[第 24 章](24-staggered-did.qmd)的一部分。`rust_bus` 和 `china_shock` 属于本书没有涉及的方法。
+
+有一个随包数据集名称还有一个下载型的真实版本。`mpdta` 返回的是模拟复制品；`sp.load_dataset("mpdta", simulated=False)` 则下载原始的县级面板。目录在 `real_variant` 一列中列出这类版本。
+
+```{python}
+#| label: real-variants
+for n, text in catalogue.real_variant.dropna().items():
+    print(f"{n:<8} {text}")
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    try:
+        real_mpdta = sp.load_dataset("mpdta", simulated=False, download=False)
+        print(f"\nmpdta, simulated=False：{real_mpdta.shape}，模拟：{real_mpdta.attrs['simulated']}，"
+              f"列 {list(real_mpdta.columns)}")
+    except Exception as err:                       # 本机缓存中没有
+        print(f"\nmpdta, simulated=False：未载入（{type(err).__name__}）")
+```
+
+真实的 `mpdta` 比复制品多一列，并且其中的 `treat` 列含义不同，它的 `attrs["notes"]` 说明了这一点。[第 24 章](24-staggered-did.qmd)使用复制品（并标明是复制品），只用来核对算术；[第 32 章](32-tables-replication.qmd)用它画了一张事件研究图，以展示图形如何由一个结果生成，同样标明是复制品。
+
+### 固定一个数据集
+
+下载型文件可能在其来源处发生变化。`sp.load_dataset` 接受一个 `sha256=` 参数，取值为 `df.attrs["sha256"]` 开头至少十二个字符；哈希值不同的数据会被拒绝。
+
+```{python}
+#| label: pin
+pinned = "lalonde_panel" if "lalonde_panel" in frames else None
+if pinned:
+    digest = frames[pinned].attrs["sha256"][:12]
+    same = sp.load_dataset(pinned, sha256=digest, download=False)
+    print(f"sp.load_dataset('{pinned}', sha256='{digest}') -> {same.shape}")
+    try:
+        sp.load_dataset(pinned, sha256="0" * 12, download=False)
+    except Exception as err:
+        print(f"哈希值错误时：{type(err).__name__}: {str(err).splitlines()[0][:110]}")
+```
+
+### 本书自行下载的文件
+
+有三章需要 StatsPAI 没有提供的数据行。其中两章用 `urlretrieve` 下载，只下载一次并保留一份本地副本；[第 31 章](31-forking-paths.qmd)则用 `pd.read_csv` 直接从地址读取一个 CSV 文件。下面的列表是在各章源文件中搜索数据文件网址的结果。
+
+```{python}
+#| label: tbl-zh-data-downloads
+#| tbl-cap: "各章代码下载的数据文件。"
+#| tbl-colwidths: [30,70]
+#| output: asis
+#| echo: false
+rows = []
+for p in chapter_files:
+    for url in sorted(set(re.findall(r"https?://[^\s\"')]+\.(?:dta|zip|csv)", python_cells(p.read_text())))):
+        rows.append({"章": ref(p), "地址（照录该章原文）": f"<{url}>"})
+show(pd.DataFrame(rows))
+```
+
+`thornton_hiv.dta` 是 Thornton 实验的完整复现文件，来自 Cunningham 的 *Causal Inference: The Mixtape* 的代码仓库。随包的 `thornton_hiv` 保留了其中 17 列：[第 5 章](05-randomized-experiments.qmd)所用的分配、基线变量和结果。[第 8 章](08-broken-experiments.qmd)需要的随访结果（例如购买的安全套数量）以及 `site` 列，只在完整文件中才有。`asciiqob.zip` 是 1980 年人口普查的摘录，包含 329,509 名男性，由 Angrist 和 Pischke 随 *Mostly Harmless Econometrics* 一同分发。[第 20 章](20-instrumental-variables.qmd)之所以用它，是因为随包的 `angrist_krueger_1991` 是一个 5,000 行的模拟复制品。
+
+`null_panel.csv` 不是一项研究。它是一个模拟面板，包含 60 个单位、20 年，来自配套仓库 p-hacking-lab；其构造方式使政策变量 `treat` 不出现在生成结果的任何方程中。真实效应恰好为零，[第 31 章](31-forking-paths.qmd)正是因此而用它：在其中找到的每一个“显著”估计值都是假阳性。CSV 文件不带 `attrs`，因此数据框上没有任何东西表明它是模拟的。这一点由该章说明。
+
+`sp.load_dataset` 还接受 `"provider:name"` 的写法，用于其他软件包维护的数据（`"wooldridge:wage1"`、`"causaldata:castle"`、`"rdatasets:AER/CPS1985"`）。StatsPAI 没有随包提供其中任何数据，本书也没有用到它们。
+
+### 把数据交给 Stata
+
+Stata 有 `use`（打开磁盘上的文件）和 `webuse`（打开 Stata 自己服务器上的示例）。本书只用前者。在大多数章里，Stata 代码块用 `use name, clear` 打开一个文件，其中保存的是 Python 分析所用的那些行，因此两个程序看到的是同样的行，包括所有筛选以及在 Python 中构造的列。这个文件由 Python 用 `df.to_stata("name.dta", write_index=False)` 写出。这些 `.dta` 文件是工作文件：仓库的 `.gitignore` 排除了 `chapters/*.dta`，因此想运行 Stata 代码的读者需要先写出这个文件。
+
+各章展示这一步的方式并不都一样。下表列出 Stata 代码块打开的每一个文件，以及该章源文件对文件出处的说法。它是通过在每一章中搜索文件名和 `to_stata` 得到的。
+
+- *给出了那一行*：该章含有带这个文件名的 `to_stata` 调用，或者在标有 `#| eval: false` 的单元格中，或者在引用的一行中，或者在注释中。
+- *有文字说明*：正文提到了这个文件并说明其中是哪些行，但没有完整给出调用。
+- *没有说明*：文件名只出现在 Stata 代码块中。
+- *下载所得*：这个文件不是由 Python 写出的。它就是该章下载的那个文件，Stata 代码块重复了该章的筛选。
+- *由 Stata 写出*：该章前面的一条 Stata 命令保存了它。
+
+```{python}
+#| label: tbl-zh-data-dta
+#| tbl-cap: "各章 Stata 代码块打开的 Stata 文件，以及各章源文件对该文件的说法。"
+#| tbl-colwidths: [30,70]
+#| output: asis
+#| echo: false
+def provenance(name, text, stata_code):
+    outside = re.sub(r"```stata\n.*?\n```", "", text, flags=re.S)
+    if re.search(rf"to_stata\([^)\n]*{name}\.dta", text):
+        return "line shown"
+    if re.search(rf"(keep|saving)\({name}\b|^\s*save {name}\b", stata_code, re.M):
+        return "written by Stata"
+    if re.search(rf"https?://\S*{name}\.dta", python_cells(text)):
+        return "downloaded"
+    return "described" if f"{name}.dta" in outside else "not described"
+
+
+provenance_zh = {"line shown": "给出了那一行", "written by Stata": "由 Stata 写出",
+                 "downloaded": "下载所得", "described": "有文字说明", "not described": "没有说明"}
+
+rows, no_file = [], []
+for p in chapter_files:
+    text = p.read_text()
+    found = re.findall(r"```stata\n(.*?)\n```", text, re.S)
+    blocks = "\n".join(found)
+    names = list(dict.fromkeys(re.findall(r"^\s*use (\w+)(?:\.dta)?, clear", blocks, re.M)))
+    if names:
+        rows.append({"章": ref(p),
+                     "用 `use` 打开的文件": "，".join(f"`{n}.dta`（{provenance_zh[provenance(n, text, blocks)]}）"
+                                                for n in names)})
+    elif found:
+        no_file.append(ref(p))
+show(pd.DataFrame(rows))
+```
+
+```{python}
+#| label: dta-no-file
+#| output: asis
+#| echo: false
+print("以下各章的 Stata 代码块在所展示的代码中没有打开任何文件，因此不在表中："
+      + "、".join(no_file) + "。")
+```
+
+## 模拟数据
+
+模拟复制品具有一项著名研究的列名，大致具有其已发表的估计值，却没有它的任何数据。它可以用来检查代码能否运行、算术是否正确。从它得到的估计值并不是关于那项研究的发现。下表给出目录中每个名称的标记（读自不带参数的调用所返回数据框的 `attrs`），以及在有真实数据时返回真实数据的那个调用。
+
+```{python}
+#| label: tbl-zh-data-simulated
+#| tbl-cap: "目录中每个条目的 `simulated` 标记，复制品在前。"
+#| tbl-colwidths: [26,12,20,24,18]
+#| output: asis
+#| echo: false
+rows = []
+for n, r in catalogue.iterrows():
+    d = frames.get(n)
+    flag = d.attrs["simulated"] if d is not None else r.simulated
+    assert bool(flag) == bool(r.simulated), n                    # 数据框与目录一致
+    rows.append({
+        "`sp.load_dataset(name)`": f"`{n}`",
+        "`simulated`": f"**{flag}**" if flag else str(flag),
+        "不带参数的调用返回什么": r.source,
+        "改用真实数据": (f"`{r.real_variant.split(':')[0]}`" if isinstance(r.real_variant, str)
+                         else ("StatsPAI 中没有" if flag else "本身即真实数据")),
+        "标记读自": "载入的数据框" if d is not None else "目录（未载入）",
+    })
+show(pd.DataFrame(rows).sort_values("`simulated`", ascending=False, key=lambda s: s.str.contains("True")))
+```
+
+关于这张表，有四点会在各章中出现。
+
+- **除非另作指定，`nsw_dw` 是复制品。** 不带参数的调用返回模拟的行；`simulated=False` 返回真实样本。[第 13 章](13-experimental-benchmark.qmd)一开始就讲这一点，而第四部分的每一章都改从 `lalonde_panel` 中取 NSW 的数据行。
+- **`angrist_krueger_1991`、`basque_terrorism` 和 `german_reunification` 在软件包中没有真实版本。** [第 20 章](20-instrumental-variables.qmd)下载了真实的人口普查摘录。[第 25 章](25-synthetic-control.qmd)用过一次德国的复制品（并加了标注），以展示拟合失败的情形；巴斯克的复制品则没有用于任何结果。
+- **`mpdta` 是复制品**，有一个下载型的真实版本。
+- **`california_prop99` 是两样不同的东西。** 目录中的条目是 @abadie2010synthetic 的真实面板，同名的顶层函数则不是。
+
+```{python}
+#| label: prop99-two
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    top_level = sp.california_prop99()
+catalogued = sp.load_dataset("california_prop99")
+for label, d in [("sp.california_prop99()", top_level),
+                 ('sp.load_dataset("california_prop99")', catalogued)]:
+    print(f"{label:<38} 模拟：{d.attrs['simulated']!s:<6} 列：{list(d.columns)}")
+```
+
+复制品会附带一条警告，而这条警告很容易丢失。本页开头的代码保留了第一次载入目录时出现的每一条警告。下面先给出这些警告，再给出第二次载入同样的名称时出现了什么。
+
+```{python}
+#| label: replica-warning
+import textwrap
+
+replica_warnings = [w for w in first_loads if "simulated" in str(w.message).lower()]
+print(f"首次载入这 {len(frames)} 个数据集：{len(replica_warnings)} 条关于模拟数据的警告")
+if replica_warnings:
+    print(textwrap.fill(str(replica_warnings[0].message), 78, initial_indent="  ", subsequent_indent="  "))
+
+with warnings.catch_warnings(record=True) as again:
+    warnings.simplefilter("always")
+    second = {n: sp.load_dataset(n) for n in catalogue.index[catalogue.simulated & (catalogue.delivery == "shipped")]}
+print(f"\n再次载入这 {len(second)} 个复制品：{len(again)} 条警告")
+print("每个数据框上的标记：", {n: bool(d.attrs["simulated"]) for n, d in second.items()})
+```
+
+在同一会话中第二次载入时没有任何提示；在一个过滤掉警告的会话中，任何一次载入也都没有提示，而大多数智能体正是这样运行代码的。标记则每一次都在数据框上。
+
+`sp.datasets` 中有一些载入函数没有列在目录里，它们是下面这些。
+
+```{python}
+#| label: uncatalogued
+extra = [n for n in dir(sp.datasets)
+         if not n.startswith("_") and inspect.isfunction(getattr(sp.datasets, n))
+         and getattr(sp.datasets, n).__module__.startswith("statspai.datasets")
+         and n not in catalogue.index
+         and not any(q.default is q.empty and q.kind in (q.POSITIONAL_ONLY, q.POSITIONAL_OR_KEYWORD)
+                     for q in inspect.signature(getattr(sp.datasets, n)).parameters.values())
+         and n != "list_datasets"]
+for n in extra:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            d = getattr(sp.datasets, n)()
+        print(f"sp.datasets.{n}()：{d.shape}，模拟：{d.attrs.get('simulated')}")
+    except Exception as err:
+        print(f"sp.datasets.{n}()：未在此调用（{type(err).__name__}）")
+```
+
+### 数据生成函数
+
+真相已知的模拟与复制品是两回事，本书是有意使用它的：在答案由我们自己选定的情况下检验一个估计量。StatsPAI 的生成函数都以 `sp.dgp_*` 命名。每个函数都接受一个 `seed`，返回的每个数据框都在 `attrs` 中记录了构造它时所用的真相（`sp.dgp_bartik` 则返回一个由若干表格组成的字典）。下表对每个生成函数各调用一次，取 `seed=1`，其余参数取默认值。
+
+```{python}
+#| label: tbl-zh-data-dgp
+#| tbl-cap: "已安装的 StatsPAI 中的数据生成函数，以 `seed=1` 调用。"
+#| tbl-colwidths: [19,31,10,22,18]
+#| output: asis
+#| echo: false
+rows = []
+for n in sorted(x for x in dir(sp) if x.startswith("dgp_")):
+    f = getattr(sp, n)
+    out = f(seed=1)
+    truth = ({k: v for k, v in out.attrs.items()
+              if k.startswith("true") and not callable(v) and len(str(v)) < 45}
+             if isinstance(out, pd.DataFrame) else {})
+    truth = ", ".join(f"`{k}` = {v}" for k, v in truth.items())
+    rows.append({
+        "函数": f"`sp.{n}`",
+        "生成什么": (f.__doc__ or "").strip().split("\n")[0].rstrip("."),
+        "返回": (f"{out.shape[0]:,} × {out.shape[1]}" if isinstance(out, pd.DataFrame) else type(out).__name__),
+        "`attrs` 中记录的真相": truth or "见文档字符串",
+        "章": chapters_using(rf"sp\.{n}\("),
+    })
+show(pd.DataFrame(rows))
+```
+
+其中两个函数有用来设定问题难度的参数，各章也用到了这些参数。`sp.dgp_observational` 有 `confounding`（第一个协变量驱动处理的强度）和 `hidden_confounding`（它加入一个同时影响处理和结果的原因，并把它排除在文件之外）。`sp.dgp_cluster_rct` 有 `icc`，即[第 7 章](07-cluster-block-power.qmd)的组内相关系数。[第 31 章](31-forking-paths.qmd)以 `effect=0.0` 调用 `sp.dgp_did` 2,000 次，以统计一个只有少数几个选择的分析者有多常发现一个并不存在的效应。
+
+```{python}
+#| label: dgp-signatures
+for n in ["dgp_observational", "dgp_cluster_rct"]:
+    print(f"sp.{n}{inspect.signature(getattr(sp, n))}\n")
+```
+
+`sp.dag_simulate(name)` 从一个有名称的因果图生成数据，用于[第 11 章](11-causal-graphs.qmd)的对撞因子例子。它不在 `attrs` 中记录真相；真相写在它的文档字符串里。
+
+```{python}
+#| label: dag-simulate
+for name in re.findall(r"- ``'(\w+)'``", sp.dag_simulate.__doc__):
+    d = sp.dag_simulate(name, n=1000, seed=1)
+    print(f"sp.dag_simulate('{name}')：列 {list(d.columns)}，attrs {d.attrs}")
+print("使用于：", re.sub(r"\[(.*?)\]\(.*?\)", r"\1", chapters_using(r"sp\.dag_simulate\(")))
+```
+
+本书中的大多数模拟不是由这些函数生成的。它们是写在章节里的几行 NumPy 代码，种子和真实效应在单元格中一目了然，因为每一个模拟要说明的都是一种特定的机制：[第 10 章](10-target-trial.qmd)的体弱患者，[第 26 章](26-g-methods.qmd)的诊所，[第 23 章](23-difference-in-differences.qmd)的模拟国家。
+
+## 哪些数据集带有实验基准
+
+本书的规则是：只要存在实验，就把估计值与实验相比较（[第 1 章](01-causal-questions.qmd)、[第 13 章](13-experimental-benchmark.qmd)）。实验基准需要一个包含随机化处理组和随机化对照组的文件。上面的真实数据集中有两个满足这一点。
+
+```{python}
+#| label: benchmark-arms
+thornton = sp.datasets.thornton_hiv(complete_case=True)
+print("thornton_hiv，完整个案：按随机分配的激励（any）统计人数")
+print(thornton.groupby("any").size().rename({0: "无激励", 1: "有激励"}).to_string())
+
+if "lalonde_panel" in frames:
+    panel = frames["lalonde_panel"]
+    people = panel[panel.year == 1975].assign(
+        source=lambda d: d["sample"].map({1: "NSW experiment", 2: "CPS survey", 3: "PSID survey"}),
+        arm=lambda d: d.treated.map({1.0: "trained", 0.0: "control"}).fillna("not randomized"),
+        dw=lambda d: d.dwincl.map({1.0: "yes", 0.0: "no"}).fillna("-"))
+    print("\nlalonde_panel：按样本、随机分配的组别和 Dehejia-Wahba 子样本统计人数")
+    print(people.groupby(["source", "arm", "dw"]).size().rename("people").to_string())
+```
+
+- **`thornton_hiv`** 自始至终是一项随机实验：以抽签方式分配领取 HIV 检测结果的现金激励 [@thornton2008demand]。它是[第 4 章](04-potential-outcomes.qmd)到[第 6 章](06-regression-in-experiments.qmd)以及[第 18 章](18-heterogeneous-effects.qmd)的数据。[第 8 章](08-broken-experiments.qmd)和[第 20 章](20-instrumental-variables.qmd)使用上面列出的同一实验的更完整的文件，后者把它作为工具变量经过随机分配的情形。
+- **`lalonde_panel`** 在 `sample == 1` 的那些行中包含国家支持工作实验：`treated` 列就是随机分配。在 `dwincl == 1` 的行中，是 185 名受训男性和 260 名随机对照者，他们 1978 年平均收入之差为 1,794 美元，这就是[第 13 章](13-experimental-benchmark.qmd)的基准。同一个文件还包含 CPS 和 PSID 的调查受访者，观察性分析用他们来代替对照组。
+
+带有 NSW 名称的两个随包文件并不包含这项实验。两者都只有受训男性和一个调查比较组，没有随机对照组。
+
+```{python}
+#| label: nsw-one-arm
+real_dw = sp.load_dataset("nsw_dw", simulated=False)
+for label, d in [('nsw_dw, simulated=False', real_dw), ("nsw_lalonde", frames["nsw_lalonde"])]:
+    print(f"{label:<24} treat = 1: {int((d.treat == 1).sum()):>4}   treat = 0: {int((d.treat == 0).sum()):>5}"
+          f"   模拟：{d.attrs['simulated']}")
+
+# nsw_lalonde 的比较行是谁的行？按年龄、受教育年限和三年的收入匹配。
+def row_keys(d):
+    return set(zip(d.age.astype(int), d.educ.astype(int), d.re74.round(0), d.re75.round(0), d.re78.round(0)))
+
+if "lalonde_panel" in frames:
+    wide = panel.pivot(index="id", columns="year", values="re").rename(columns={1975: "re75", 1978: "re78"})
+    one_row = panel[panel.year == 1975].merge(wide, on="id")
+    small = row_keys(frames["nsw_lalonde"].query("treat == 0"))
+    print(f"\nnsw_lalonde 的 source_origin：{frames['nsw_lalonde'].attrs['source_origin'][:66]}")
+    print(f"nsw_lalonde 中互不相同的比较行：{len(small)}")
+    print(f"  在 lalonde_panel 的 CPS 行中找到：  {len(small & row_keys(one_row[one_row['sample'] == 2]))}")
+    print(f"  在 lalonde_panel 的 PSID 行中找到： {len(small & row_keys(one_row[one_row['sample'] == 3]))}")
+```
+
+在这两个文件中，`treat = 0` 标记的都是调查受访者，因此按 `treat` 计算的均值之差是朴素的观察性比较，而不是实验估计值。最后几行重复了[第 13 章](13-experimental-benchmark.qmd)中的一项检查。`nsw_lalonde` 的元数据称其比较行为 PSID-1。按年龄、受教育年限和三个年份的收入匹配后，它们几乎全都是 `lalonde_panel` 中 CPS 样本的行，只有少数几行与 PSID 的行相匹配。
+
+目录中再没有别的真实数据集是实验。`nhefs` 是一项观察性的随访研究，没有人知道它的正确答案。`card_1995`、`lee_2008_senate`、`castle_doctrine`、`sasp_panel`、`california_prop99` 以及那些下载型的双重差分面板，至多是自然实验：各章为它们的设计提供论证，却无法拿随机化的结果来检验这些设计。
+
+在没有实验的地方，各章自己构造一个。下表列出各章中所有标题为“与实验基准比较”的小节（通过搜索各章源文件找到），并在旁边给出该小节所陈述的基准来源。
+
+```{python}
+#| label: tbl-zh-data-benchmarks
+#| tbl-cap: "标题为“与实验基准比较”的各小节，以及每一节拿什么作对照。第三列是根据各小节手写的。"
+#| tbl-colwidths: [18,42,40]
+#| output: asis
+#| echo: false
+benchmark_source = {
+    "sec-outcome-regression": "真实：`lalonde_panel` 中的 NSW 实验。另有 `sp.dgp_observational`，真实效应 0.5",
+    "sec-propensity-score": "真实：`lalonde_panel` 中的 NSW 实验，并以随机对照组作为安慰剂组",
+    "sec-doubly-robust": "真实：`lalonde_panel` 中的 NSW 实验，并以随机对照组作为安慰剂组",
+    "sec-double-ml": "真实：`lalonde_panel` 中的 NSW 实验",
+    "sec-heterogeneous-effects": "真实：`lalonde_panel` 的 NSW 实验样本，用于子群和校准",
+    "sec-instrumental-variables": "真实：Thornton 的实验，取自下载的 `thornton_hiv.dta`；工具变量经过随机分配",
+    "sec-regression-discontinuity": "没有实验：窄窗口内的真实 `lee_2008_senate` 数据行，当作随机化来分析",
+    "sec-difference-in-differences": "模拟：各州先按掷硬币、再按选择进行扩张；真实效应 −10",
+    "sec-staggered-did": "模拟：推行时点随机化的诊所推广",
+    "sec-synthetic-control": "没有实验：在真实的 `california_prop99` 面板上做空间安慰剂，作为随机化检验",
+    "sec-g-methods": "模拟：分配概率已知的序贯随机试验",
+    "sec-survival": "模拟：一项含未测量体弱程度、风险比已知为 0.5 的随机试验",
+    "sec-off-policy": "模拟：来自随机化策略的日志，以及一项模拟的 A/B 测试",
+}
+rows = []
+for p in chapter_files:
+    headings = re.findall(r"^## (Against the experimental benchmark[^\n]*)", p.read_text(), re.M)
+    titles_zh = (re.findall(r"^## 与实验基准(?:比较|对照)：([^\n]*)", Path(p.name).read_text(), re.M)
+                 if headings else [])                     # 中文版同一章的小节标题
+    assert len(titles_zh) == len(headings), p.name
+    for heading, title_zh in zip(headings, titles_zh):
+        rows.append({"章": ref(p),
+                     "小节标题": title_zh,
+                     "基准": benchmark_source[sec_id[p]]})
+assert len(rows) == len(benchmark_source)          # 新增的基准小节必须在这里加以描述
+show(pd.DataFrame(rows))
+```
+
+[第 19 章](19-sensitivity.qmd)没有这个标题的小节，用的是同样的 NSW 数据行：它的敏感性范围画在[第 13 章](13-experimental-benchmark.qmd)的基准图之下，那里的正确答案是已知的。在[第 21 章](21-regression-discontinuity.qmd)和[第 25 章](25-synthetic-control.qmd)中，“基准”一词的用法不同。那里没有任何东西经过随机化，相应小节考察的是该设计声称自己类似于实验的说法。
+
+我们自己模拟出来的基准，所能证明的不如别人实际做过的实验。它表明：在一个按估计量的假设构造的世界里，估计量能找回真相；或者在一个专为打破这些假设而构造的世界里，估计量如何失效。它对真实数据是否满足这些假设什么也没有说。本书的真实基准有两个，即 NSW 实验和 Thornton 的实验，而两者本身也都是带有标准误的估计值。

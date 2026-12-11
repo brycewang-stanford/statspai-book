@@ -1,0 +1,855 @@
+---
+lang: zh
+zh-source: "cf16ef8"
+---
+
+# 附录 D　StatsPAI MCP 工具参考 {#sec-zh-mcp-reference .unnumbered}
+
+[English](D-mcp-reference.qmd) | **简体中文**
+
+本附录列出 StatsPAI MCP 服务器的工具，并展示智能体调用其中一个工具时得到的回复。[第 2 章](02-setup.qmd)连接了服务器，并一步步跟踪了一次调用。[第 3 章](03-first-analysis.qmd)展示了智能体的第一次会话。[第 33 章](33-directing-agents.qmd)讨论如何根据回复采取行动。本页供查阅之用。
+
+下文没有一处是凭记忆写下的。表格由已安装的服务器返回的工具列表生成，每个回复都由构建本书时运行的代码单元打印出来。这些代码单元与服务器交谈的方式与[第 2 章](02-setup.qmd)相同：`mcp_server.handle_request` 接收一条 JSON 文本形式的请求并返回回复，在同一个进程内完成，中间没有智能体。
+
+```{python}
+#| label: setup
+import json
+import re
+import warnings
+from pathlib import Path
+
+import statspai as sp
+from statspai.agent import mcp_server
+
+def mcp(method, params=None):
+    """向服务器发送一条请求，返回其回复中的 result。"""
+    request = {"jsonrpc": "2.0", "id": 1, "method": method}
+    if params is not None:
+        request["params"] = params
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")     # 回复自己带有警告
+        return json.loads(mcp_server.handle_request(json.dumps(request)))["result"]
+
+def call(tool, **arguments):
+    """一次 tools/call。返回结构化回复，即智能体读取的部分。"""
+    return mcp("tools/call", {"name": tool, "arguments": arguments})["structuredContent"]
+
+mr_server = mcp("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                               "clientInfo": {"name": "book", "version": "0"}})
+print(mr_server["serverInfo"]["name"], mr_server["serverInfo"]["version"])
+```
+
+```{python}
+#| label: mr-helpers
+#| echo: false
+def show(reply, fields=None):
+    """把回复打印为 JSON。`fields` 按顺序保留整个顶层字段。"""
+    kept = reply if fields is None else {k: reply[k] for k in fields}
+    print("```json\n" + json.dumps(kept, indent=2, ensure_ascii=False) + "\n```")
+    if fields is not None:
+        left = [k for k in reply if k not in fields]
+        if left:
+            print("\n此处略去的同一回复中的字段："
+                  + "、".join(f"`{k}`" for k in left) + "。\n")
+
+def md(text):
+    """转义来自 schema 的文本，使 Markdown 按原样显示它。"""
+    return re.sub(r"([\\`*_{}\[\]<>|~^$@#'\"-])", r"\\\1", str(text))
+
+def one_line(text, limit=170):
+    """工具描述的第一句；过长时在词的边界截断。"""
+    text = " ".join(text.split())
+    m = re.search(r"(?<!al)(?<!e\.g)(?<!i\.e)\.(?=\s+[A-Z0-9'\"]|$)", text)
+    text = text[: m.end()] if m else text
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + " ..."
+```
+
+本页打印的每个回复都是 StatsPAI 1.49.0 的真实回复，由其上方的代码单元产生。回复较长时，略去整个字段，并在代码块下方列出这些字段的名称。没有任何字段经过编辑。`d_...` 和 `r_...` 这样的句柄由服务器分配，每次运行都不相同。
+
+贯穿本页的这次会话，正是智能体应当遵循的流程。
+
+| 步骤 | 工具 | 接收 | 返回 |
+|---|---|---|---|
+| 1 | `load_data` | 一个文件、一个软件包自带的数据集或一张小型内联表 | `data_id` |
+| 2 | 一个估计量工具，带 `as_handle=true` | `data_id` 和模型设定 | 估计值、一个 `report` 块、`result_id` |
+| 3 | `audit_result` | `result_id` | 一个结论和一份检查清单 |
+| 4 | `sensitivity_from_result` | `result_id`，以及所选方法另外需要的参数 | 该拟合的敏感性 |
+| 5 | `bibtex` | 引用键 | 经过核实的 BibTeX 条目 |
+
+第一个代码单元读取工具列表。`sp.all_schemas()` 返回 StatsPAI 注册表中每个函数的 schema。注册表是一个更大的目录，工具就从中选出。
+
+```{python}
+#| label: mr-catalogue
+tools = {t["name"]: t for t in mcp("tools/list")["tools"]}
+registry = {s["name"] for s in sp.all_schemas()}
+
+print(f"默认配置档提供的工具：      {len(tools)}")
+print(f"注册表中的函数：            {len(registry)}")
+print(f"是注册表函数的工具：        {len(set(tools) & registry)}")
+print(f"不在注册表中的工具：        {len(set(tools) - registry)}")
+
+_ = mcp_server.set_tool_profile("full")
+mr_full = {t["name"] for t in mcp("tools/list")["tools"]}
+_ = mcp_server.set_tool_profile("curated")          # 恢复默认配置档
+print(f"\n--profile full 下的工具：    {len(mr_full)}，"
+      f"其中注册表函数：{len(mr_full & registry)}")
+print(f"没有对应工具的注册表函数：  {len(registry - mr_full)}")
+```
+
+大多数工具就是一个同名的 StatsPAI 函数，所以 `regress` 工具就是 `sp.regress`。其余的工具不在注册表中。下面的代码单元列出它们，并标出其中仍然是软件包函数的那些。
+
+```{python}
+#| label: mr-server-only
+import textwrap
+
+mr_extra = sorted(set(tools) - registry)
+print(textwrap.fill(", ".join(mr_extra), 78))
+print("\n同时也是函数 sp.<name> 的：", [t for t in mr_extra if hasattr(sp, t)])
+```
+
+除 `causal` 外，它们都只存在于服务器上：它们加载数据、处理句柄，或把几个函数串成一次调用。第一段输出的后半部分解释了[第 2 章](02-setup.qmd)中的 847 个工具：即使是完整配置档也只列出了注册表的一部分，其余函数要通过 `call_function` 调用。
+
+下面每一节都以一张四列的表开头。名称、描述和必需参数读自工具的 schema。描述是 schema 描述的第一句，过长时在词的边界截断并以“...”结尾。表中给出的是这一句的中文译文；如果服务器返回的句子与我们翻译的那一句不同，表中就显示英文原文。最后一列是我们加的：本书讲授该方法的章节；没有章节调用该工具的函数时，记为一条短横线。把工具分到五节中，也是我们的安排。
+
+```{python}
+#| label: mr-mapping
+#| code-fold: true
+#| code-summary: "各节的划分与每个工具对应的章节（我们的映射）"
+MR_SECTIONS = {
+    "Data": ["load_data", "describe_data", "transform_data", "detect_design"],
+    "Estimator": ["regress", "feols", "match", "ebalance", "dml", "iv", "ivreg",
+                  "rdrobust", "did", "callaway_santanna", "sun_abraham", "synth",
+                  "sdid", "causal", "pipeline_did", "pipeline_iv", "pipeline_rd"],
+    "Finding": ["search_functions", "describe_function", "call_function",
+                "recommend", "route_estimator", "from_stata", "from_r"],
+    "Diagnostic": ["preflight", "check_identification", "audit", "audit_result",
+                   "bacon_decomposition", "vcov_from_result", "cross_validate",
+                   "brief", "brief_result", "interpret_result", "plot_from_result"],
+    "Sensitivity": ["sensitivity", "sensitivity_from_result", "honest_did",
+                    "honest_did_from_result", "spec_curve"],
+    "Citation": ["bibtex"],
+}
+# 工具 -> （章节 id，该章源文件必须包含的字符串）
+MR_CHAPTER = {
+    "load_data": ("sec-first-analysis", "load_data"),
+    "transform_data": ("sec-directing-agents", "transform_data"),
+    "from_stata": ("sec-translation-table", "sp.from_stata"),
+    "from_r": ("sec-translation-table", "sp.from_r"),
+    "detect_design": ("sec-directing-agents", "sp.detect_design"),
+    "regress": ("sec-first-analysis", "sp.regress"),
+    "feols": ("sec-panel-data", "sp.feols"),
+    "match": ("sec-propensity-score", "sp.match"),
+    "ebalance": ("sec-propensity-score", "sp.ebalance"),
+    "dml": ("sec-double-ml", "sp.dml"),
+    "iv": ("sec-instrumental-variables", "sp.iv"),
+    "ivreg": ("sec-instrumental-variables", "sp.ivreg"),
+    "pipeline_iv": ("sec-instrumental-variables", "sp.anderson_rubin_test"),
+    "rdrobust": ("sec-regression-discontinuity", "sp.rdrobust"),
+    "pipeline_rd": ("sec-regression-discontinuity", "sp.rddensity"),
+    "did": ("sec-difference-in-differences", "sp.did"),
+    "callaway_santanna": ("sec-staggered-did", "sp.callaway_santanna"),
+    "sun_abraham": ("sec-staggered-did", "sp.sun_abraham"),
+    "pipeline_did": ("sec-staggered-did", "sp.honest_did"),
+    "bacon_decomposition": ("sec-staggered-did", "sp.bacon_decomposition"),
+    "synth": ("sec-synthetic-control", "sp.synth"),
+    "sdid": ("sec-synthetic-control", "sp.sdid"),
+    "search_functions": ("sec-setup", "sp.search_functions"),
+    "describe_function": ("sec-setup", "sp.describe_function"),
+    "call_function": ("sec-setup", "call_function"),
+    "recommend": ("sec-directing-agents", "sp.recommend"),
+    "preflight": ("sec-directing-agents", "sp.preflight"),
+    "audit": ("sec-directing-agents", "sp.audit"),
+    "audit_result": ("sec-directing-agents", "sp.audit"),
+    "sensitivity": ("sec-sensitivity", "sp.sensemakr"),
+    "sensitivity_from_result": ("sec-sensitivity", "sp.sensemakr"),
+    "honest_did": ("sec-difference-in-differences", "sp.honest_did"),
+    "honest_did_from_result": ("sec-difference-in-differences", "sp.honest_did"),
+    "spec_curve": ("sec-forking-paths", "sp.spec_curve"),
+    "bibtex": ("sec-tables-replication", "sp.bibtex"),
+}
+mr_placed = [t for names in MR_SECTIONS.values() for t in names]
+print(f"{len(mr_placed)} 个工具放进了 {len(MR_SECTIONS)} 张表，"
+      f"其中 {len(MR_CHAPTER)} 个对应某一章")
+print("在工具列表中但不在任何表中：", sorted(set(tools) - set(mr_placed)) or "无")
+print("在表中但不在工具列表中：", sorted(set(mr_placed) - set(tools)) or "无")
+```
+
+```{python}
+#| label: mr-table-helper
+#| echo: false
+# 每个工具描述第一句的中文译文，连同所译的英文原句。服务器的原句若有变化，表中显示英文原句。
+MR_ZH_DESC = {
+    "load_data": ("Load data and get a data_id handle with shape, dtypes, missing counts, head and a numeric summary.",
+                  "加载数据，得到一个 data_id 句柄，并附带形状、各列类型、缺失值计数、前几行和数值摘要。"),
+    "describe_data": ("Profile a dataset (data_id, data_path or inline data): shape, dtypes, missing counts, head, numeric summary and -- for a handle -- the lineage of transforms that ...",
+                      "概览一个数据集（data_id、data_path 或内联数据）：形状、各列类型、缺失值计数、前几行、数值摘要，以及（对句柄而言）各次变换的谱系 ..."),
+    "transform_data": ("Derive a new dataset from a data_id (or data_path / inline data) by applying `operations` in order, and return a new data_id with the lineage recorded.",
+                       "对一个 data_id（或 data_path / 内联数据）依次应用 `operations`，派生出一个新数据集，返回一个新的 data_id，并记录谱系。"),
+    "detect_design": ("Auto-detect the study design (panel / cross-section / RD / IV-style) from column shapes and types.",
+                      "根据各列的形态和类型，自动识别研究设计（面板 / 截面 / 断点回归 / 工具变量式）。"),
+    "regress": ("Fit an OLS regression; classical SEs unless robust= or cluster=.",
+                "拟合 OLS 回归；除非给出 robust= 或 cluster=，否则使用经典标准误。"),
+    "feols": ("OLS with high-dimensional fixed effects (R fixest / Stata reghdfe syntax): 'y ~ x1 + x2 | unit + year'.",
+              "带高维固定效应的 OLS（R fixest / Stata reghdfe 语法）：'y ~ x1 + x2 | unit + year'。"),
+    "match": ("Matching estimator dispatcher (ATT by default): nearest-neighbour on the propensity score or Mahalanobis distance, Abadie-Imbens nnmatch, CEM, optimal / full matching, ...",
+              "匹配估计量的调度入口（默认估计 ATT）：基于倾向得分或马氏距离的最近邻匹配、Abadie-Imbens nnmatch、CEM、最优 / 完全匹配 ..."),
+    "ebalance": ("Hainmueller (2012) entropy balancing.",
+                 "Hainmueller (2012) 熵平衡。"),
+    "dml": ("Double/debiased machine learning (Chernozhukov et al. 2018) with cross-fitting: partially linear (plr), interactive (irm, binary treatment), and the IV versions (pliv, ...",
+            "带交叉拟合的双重/去偏机器学习（Chernozhukov et al. 2018）：部分线性（plr）、交互（irm，二元处理），以及工具变量版本（pliv ..."),
+    "iv": ("Instrumental-variables dispatcher: 2SLS, LIML, Fuller or GMM via method=, with first-stage, weak-IV (effective F) and endogeneity diagnostics.",
+           "工具变量的调度入口：通过 method= 选择 2SLS、LIML、Fuller 或 GMM，附带第一阶段、弱工具变量（有效 F）和内生性诊断。"),
+    "ivreg": ("2SLS instrumental-variables regression with first-stage F diagnostics; classical SEs unless robust=.",
+              "2SLS 工具变量回归，附带第一阶段 F 诊断；除非给出 robust=，否则使用经典标准误。"),
+    "rdrobust": ("Sharp or fuzzy regression-discontinuity with robust bias-corrected CIs (Calonico-Cattaneo-Titiunik 2014).",
+                 "精确或模糊断点回归，给出稳健的偏差校正置信区间（Calonico-Cattaneo-Titiunik 2014）。"),
+    "did": ("Difference-in-differences dispatcher.",
+            "双重差分的调度入口。"),
+    "callaway_santanna": ("Staggered DID (Callaway-Sant'Anna 2021): group-time ATT with doubly-robust, IPW, or regression-adjusted estimators.",
+                          "交错 DID（Callaway-Sant'Anna 2021）：组别-时期 ATT，使用双重稳健、IPW 或回归调整估计量。"),
+    "sun_abraham": ("Sun-Abraham (2021) interaction-weighted event study for staggered adoption (Stata eventstudyinteract, fixest sunab).",
+                    "用于交错采纳的 Sun-Abraham (2021) 交互加权事件研究（Stata eventstudyinteract、fixest sunab）。"),
+    "synth": ("Synthetic control (Abadie et al.) and its variants through one entry: classic SCM with placebo inference, synthetic DiD, augmented / penalized SCM, generalized SC ...",
+              "通过同一个入口提供合成控制（Abadie et al.）及其变体：带安慰剂推断的经典 SCM、合成 DiD、增广 / 惩罚 SCM、广义 SC ..."),
+    "sdid": ("Synthetic difference-in-differences (Arkhangelsky et al. 2021): unit and time weights, one treated unit or block.",
+             "合成双重差分（Arkhangelsky et al. 2021）：个体权重和时间权重，一个处理个体或一组处理个体。"),
+    "causal": ("End-to-end causal workflow: diagnose -> recommend estimator -> fit -> run robustness -> return result.",
+               "端到端的因果工作流：诊断 -> 推荐估计量 -> 拟合 -> 运行稳健性检验 -> 返回结果。"),
+    "pipeline_did": ("End-to-end DID workflow: preflight -> did/CS estimator -> audit -> honest-DID sensitivity -> bacon decomposition -> brief.",
+                     "端到端的 DID 工作流：preflight -> did/CS 估计量 -> 审计 -> honest-DID 敏感性 -> bacon 分解 -> 简报。"),
+    "pipeline_iv": ("End-to-end IV workflow: ivreg -> first-stage F (effective + Olea-Pflueger) -> Anderson-Rubin CI -> e-value.",
+                    "端到端的工具变量工作流：ivreg -> 第一阶段 F（有效 F + Olea-Pflueger） -> Anderson-Rubin 置信区间 -> E 值。"),
+    "pipeline_rd": ("End-to-end RD workflow: rdrobust -> rdplot (PNG image) -> rddensity (McCrary) -> rdsensitivity (bandwidth).",
+                    "端到端的断点回归工作流：rdrobust -> rdplot（PNG 图像） -> rddensity（McCrary） -> rdsensitivity（带宽）。"),
+    "search_functions": ("Search the StatsPAI function registry by task keywords or a short phrase (e.g. 'staggered adoption event study', 'weak instrument robust CI').",
+                         "按任务关键词或一个短语（例如 'staggered adoption event study'、'weak instrument robust CI'）搜索 StatsPAI 函数注册表。"),
+    "describe_function": ("Full machine-readable metadata for one registered StatsPAI function: JSON-Schema parameters (types, defaults, enums), assumptions, pre-conditions, failure modes, ...",
+                          "一个已注册 StatsPAI 函数的完整机器可读元数据：JSON-Schema 参数（类型、默认值、枚举值）、假设、前提条件、失效模式 ..."),
+    "call_function": ("Run ANY registered StatsPAI function by name with keyword arguments -- the escape hatch for the ~1,200 functions that are not individually listed as tools. `arguments` ...",
+                      "按名称、以关键字参数运行任何一个已注册的 StatsPAI 函数：这是那约 1,200 个没有单独列为工具的函数的通道。`arguments` ..."),
+    "recommend": ("Method advisor: given a dataset + research question, recommends a ranked list of estimators with reasoning, precondition checks, and a full suggested workflow.",
+                  "方法顾问：给定数据集和研究问题，推荐一份排好序的估计量清单，附带理由、前提条件检查和一套完整的建议工作流。"),
+    "route_estimator": ("Route a research question to estimator calls without data.",
+                        "不需要数据，把一个研究问题转为估计量调用。"),
+    "from_stata": ("Translate a single Stata command to a verified StatsPAI tool-call payload.",
+                   "把一条 Stata 命令翻译成经过核实的 StatsPAI 工具调用载荷。"),
+    "from_r": ("Translate a single R / fixest / felm / did expression to a verified StatsPAI tool-call payload.",
+               "把一个 R / fixest / felm / did 表达式翻译成经过核实的 StatsPAI 工具调用载荷。"),
+    "preflight": ("Pre-fit identification checks for a method; verdict PASS, WARN or FAIL.",
+                  "拟合前针对某个方法的识别检查；结论为 PASS、WARN 或 FAIL。"),
+    "check_identification": ("Design-level identification diagnostics: bad controls, overlap, cohort sizes, IV first-stage F, clustering.",
+                             "设计层面的识别诊断：坏控制变量、重叠、队列规模、工具变量第一阶段 F、聚类。"),
+    "audit": ("Reviewer-grade audit on a result.",
+              "对一个结果做审稿人级别的审计。"),
+    "audit_result": ("Reviewer-grade audit of a fitted result (result_id from an as_handle=true call): every robustness check the literature expects for the design, with status ...",
+                     "对一个拟合结果（来自 as_handle=true 调用的 result_id）做审稿人级别的审计：文献对该设计要求的每一项稳健性检查，连同状态 ..."),
+    "bacon_decomposition": ("Goodman-Bacon (2021) decomposition: breaks the two-way fixed-effects DID estimator into its 2x2 comparison weights.",
+                            "Goodman-Bacon (2021) 分解：把双向固定效应 DID 估计量拆成各个 2x2 比较的权重。"),
+    "vcov_from_result": ("Standard errors of a cached fit (result_id) under another vce: re-runs the fit's own call with only vce= changed, so the SEs equal a direct refit.",
+                         "缓存拟合（result_id）在另一种 vce 下的标准误：只改动 vce=，重新运行该拟合自身的调用，因此标准误与直接重新拟合相同。"),
+    "cross_validate": ("Cross-validate ONE estimand across INDEPENDENT engines (StatsPAI, pyfixest, linearmodels, DoubleML, R's fixest, Stata) and report whether they agree (AGREE / PARTIAL / ...",
+                       "在相互独立的多个引擎（StatsPAI、pyfixest、linearmodels、DoubleML、R 的 fixest、Stata）上交叉验证同一个估计目标，并报告它们是否一致（AGREE / PARTIAL / ..."),
+    "brief": ("One-line brief of a fitted result (estimand, estimate, SE, CI, N).",
+              "拟合结果的一行简报（估计目标、估计值、标准误、置信区间、N）。"),
+    "brief_result": ("Return the one-line agent-friendly brief for a fitted result.",
+                     "返回一个拟合结果便于智能体读取的一行简报。"),
+    "interpret_result": ("Natural-language interpretation of a fitted result (result_id): the estimate, its uncertainty and what the design does / does not identify, grounded in the result's own ...",
+                         "用自然语言解读一个拟合结果（result_id）：估计值、其不确定性，以及设计能识别 / 不能识别什么，依据是该结果自身的 ..."),
+    "plot_from_result": ("Render a fitted result's diagnostic plot (event study, rdplot, synth gap, balance, ROC) as a PNG image block.",
+                         "把拟合结果的诊断图（事件研究、rdplot、合成控制差距、平衡性、ROC）绘制为 PNG 图像块。"),
+    "sensitivity": ("Unified sensitivity analysis for observational causal estimates -- supports Oster (2019) delta/R-max, Cinelli-Hazlett (2020) omitted-variable bias bounds, and E-values ...",
+                    "观察性因果估计的统一敏感性分析：支持 Oster (2019) 的 delta/R-max、Cinelli-Hazlett (2020) 的遗漏变量偏误界，以及 E 值 ..."),
+    "sensitivity_from_result": ("Sensitivity of a cached fit (result_id).",
+                                "缓存拟合（result_id）的敏感性。"),
+    "honest_did": ("Rambachan-Roth (2023) 'honest' DID sensitivity analysis.",
+                   "Rambachan-Roth (2023) 的 'honest' DID 敏感性分析。"),
+    "honest_did_from_result": ("Rambachan-Roth (2023) honest CIs on a fitted DID / event-study result; betas and sigma are read off the result.",
+                               "对一个已拟合的 DID / 事件研究结果计算 Rambachan-Roth (2023) honest 置信区间；betas 和 sigma 从结果中读取。"),
+    "spec_curve": ("Specification-curve analysis (Simonsohn et al. 2020): enumerates every combination of model choices the user declares defensible, runs them all, and returns the ...",
+                   "设定曲线分析（Simonsohn et al. 2020）：列举用户声明为站得住的模型选择的每一种组合，全部运行，并返回 ..."),
+    "bibtex": ("Verified BibTeX entries from paper.bib, the only source for citations: NEVER invent one.",
+               "来自 paper.bib 的经过核实的 BibTeX 条目，这是引用的唯一来源：绝不编造条目。"),
+}
+MR_ZH_ARG = {
+    "data_path": ("Absolute path of a data file on the server.", "服务器上数据文件的绝对路径。"),
+    "data_id": ("Data handle (d_...) from load_data; replaces data_path.", "来自 load_data 的数据句柄（d_...）；取代 data_path。"),
+    "data_records": ("Small inline table as row objects.", "以行对象形式给出的小型内联表。"),
+    "data_csv": ("Small inline table as CSV text.", "以 CSV 文本形式给出的小型内联表。"),
+    "data_columns": ("Load only these columns.", "只加载这些列。"),
+    "data_sample_n": ("Uniform random subsample of this many rows (seed 0).", "抽取这么多行的均匀随机子样本（种子为 0）。"),
+    "result_id": ("Handle of an earlier fit made with as_handle=true.", "此前以 as_handle=true 所做拟合的句柄。"),
+    "as_handle": ("Cache the fit and return its result_id.", "缓存拟合并返回其 result_id。"),
+    "detail": ("Payload depth; agent is the fullest.", "载荷的详细程度；agent 最完整。"),
+    "max_output_bytes": ("Result byte budget (default 262144; 0 = none).", "结果的字节预算（默认 262144；0 = 不限）。"),
+}
+
+def mr_zh(table, key, text):
+    """所译原句与服务器的句子一致时返回译文，否则返回服务器的原句。"""
+    source, zh = table.get(key, (None, None))
+    return zh if source == text else text
+
+def tool_table(section):
+    rows = ["| 工具 | 作用 | 必需参数 | 讲授章节 |",
+            "|" + "|".join("-" * w for w in (20, 52, 16, 12)) + "|"]
+    for name in MR_SECTIONS[section]:
+        if name not in tools:
+            continue
+        t = tools[name]
+        required = ", ".join(f"`{a}`" for a in t["inputSchema"].get("required", [])) or " "
+        chapter = mr_links[MR_CHAPTER[name][0]] if name in MR_CHAPTER else "—"
+        rows.append(f"| `{name}` | {md(mr_zh(MR_ZH_DESC, name, one_line(t['description'])))} | {required} | {chapter} |")
+    print("\n".join(rows))
+
+# 我们指向的每一章，其源文件是否包含我们所指的函数？（读取英文版各章的源文件）
+mr_files = {}
+mr_links = {}
+for mr_f in sorted(Path("../chapters").glob("*.qmd")):
+    mr_m = re.search(r"^# .*\{#(sec-[\w-]+)\}", mr_f.read_text(), re.M)
+    if mr_m:
+        mr_files[mr_m.group(1)] = mr_f.read_text()
+        mr_num = mr_f.stem.split("-")[0]
+        mr_links[mr_m.group(1)] = (f"[第 {int(mr_num)} 章]({mr_f.name})" if mr_num.isdigit()
+                                   else f"[附录 {mr_num}]({mr_f.name})")
+mr_checked = {t: (sec in mr_files and needle in mr_files[sec])
+              for t, (sec, needle) in MR_CHAPTER.items()}
+```
+
+```{python}
+#| label: mr-mapping-check
+print(f"对照各章源文件核对章节引用："
+      f"{sum(mr_checked.values())} / {len(mr_checked)} 处提到了该函数")
+print("未找到：", [t for t, ok in mr_checked.items() if not ok] or "无")
+```
+
+“必需参数”一栏为空，表示 schema 没有按名称要求任何参数。这样的工具仍然需要一个作用对象，即一个数据源或一个 `result_id`，而这些参数是所有工具共用的。
+
+## 数据工具
+
+```{python}
+#| label: mr-tbl-data
+#| echo: false
+#| output: asis
+tool_table("Data")
+```
+
+### 每个工具都接受的参数
+
+除了自己的参数，每个工具都接受同样十个用于数据、句柄和输出的参数。下表从 `load_data` 的 schema 中读取它们的类型和描述，并统计 schema 中列出每个参数的工具数。其中两个只有少数工具列出，表下的代码单元给出了这些工具的名称。
+
+```{python}
+#| label: mr-tbl-shared
+#| echo: false
+#| output: asis
+mr_shared = ["data_path", "data_id", "data_records", "data_csv", "data_columns",
+             "data_sample_n", "result_id", "as_handle", "detail", "max_output_bytes"]
+mr_rows = ["| 参数 | 类型 | schema 描述 | 列出它的工具 |",
+           "|" + "|".join("-" * w for w in (18, 22, 48, 12)) + "|"]
+for mr_a in mr_shared:
+    mr_p = tools["load_data"]["inputSchema"]["properties"][mr_a]
+    mr_type = mr_p["type"] + (": " + ", ".join(mr_p["enum"]) if "enum" in mr_p else "")
+    mr_n = sum(mr_a in t["inputSchema"]["properties"] for t in tools.values())
+    mr_rows.append(f"| `{mr_a}` | {mr_type} | {md(mr_zh(MR_ZH_ARG, mr_a, mr_p['description']))} | {mr_n} / {len(tools)} |")
+print("\n".join(mr_rows))
+```
+
+```{python}
+#| label: mr-listed-by
+for mr_a in ["data_columns", "data_sample_n"]:
+    print(f"{mr_a:<14} 列出它的工具：", ", ".join(sorted(
+        t for t in tools if mr_a in tools[t]["inputSchema"]["properties"])))
+```
+
+无论是否列出，每个工具都接受它们。用 `data_sample_n` 调用回归，回归就在一个随机子样本上运行，其来源信息也会注明这一点。
+
+```{python}
+#| label: mr-sample-n
+mr_card = call("load_data", dataset="card_1995")
+mr_sub = call("regress", data_id=mr_card["data_id"], formula="educ ~ nearc4",
+              data_sample_n=500, detail="minimal")
+print("n_obs:", mr_sub["n_obs"], "| data_provenance 中的 sample_n：", mr_sub["data_provenance"]["sample_n"])
+```
+
+这一点关系到权限。[第 33 章](33-directing-agents.qmd)给 `transform_data` 加了一条 `ask` 规则，使每一次筛选都经过人的眼睛，同时指出这条规则拦不住以这种方式抽取的子样本。记录却能留下它：就是上面的 `sample_n` 字段。
+
+服务器自己关于这些参数的参考说明是资源 `statspai://arguments`。它的开头一行规定了前四个参数的规则。
+
+```{python}
+#| label: mr-arguments-rule
+print(mcp_server.common_arguments_reference().splitlines()[2])
+```
+
+十个参数中有三个决定了一次会话的形态。
+
+- **`data_id`** 代表服务器已经持有的一张表。智能体传递句柄，数据行就不必再次发送。
+- **`as_handle`** 要求估计量工具保留拟合结果并返回一个 `result_id`。后续工具接收这个句柄，用它取代数据和列名。
+- **`detail`** 设定回复返回多少内容。估计量一节测量了它的三个级别。
+
+### 加载数据：句柄及其来源信息
+
+`load_data` 接收一个文件路径、一张内联表或一个软件包自带数据集的名称。我们加载 Card 的受教育数据，即[第 3 章](03-first-analysis.qmd)和[第 20 章](20-instrumental-variables.qmd)所用的数据集。
+
+```{python}
+#| label: mr-load
+#| output: asis
+loaded = call("load_data", dataset="card_1995")
+show(loaded, ["data_id", "data_uri", "n_rows", "n_cols", "columns", "missing",
+              "data_provenance", "simulated", "next_step"])
+```
+
+其中有三处要读。
+
+- **`data_id`** 是句柄。之后对这些数据行的每次调用都传递它。
+- **`simulated`** 为 `false`：这些是真实数据摘录中的行。StatsPAI 附带了一些知名数据集的模拟复制品，对于那些数据集，这个字段为 `true`。智能体的总结应当转述这一点。
+- **`data_provenance`** 说明数据行来自何处。对于软件包自带的数据集，它是加载调用和 StatsPAI 的版本。
+
+软件包自带的 `mpdta` 面板就是复制品之一，它的回复也是这么说的。
+
+```{python}
+#| label: mr-simulated
+print("mpdta 的 simulated：", call("load_data", dataset="mpdta")["simulated"])
+```
+
+略去的字段中有两个，`head` 和 `numeric_summary`，分别装着前五行数据以及每一列的均值、标准差和取值范围。正如[第 2 章](02-setup.qmd)所警告的，它们会进入智能体的上下文，从而发送给模型的服务商。`detail` 并不会去掉它们：
+
+```{python}
+#| label: mr-load-minimal
+mr_min = call("load_data", dataset="card_1995", detail="minimal")
+print("minimal 回复中有 head：", "head" in mr_min, "| 其中的行数：", len(mr_min["head"]))
+```
+
+处理保密数据时，在智能体加载文件之前，先查清你的数据使用协议允许什么。
+
+对于磁盘上的文件，来源信息是文件的指纹。下面的代码单元把[第 2 章](02-setup.qmd)中六名工人的表写入一个临时文件夹，再按路径加载它。
+
+```{python}
+#| label: mr-provenance-file
+import tempfile
+
+with tempfile.TemporaryDirectory() as mr_tmp:
+    mr_csv = Path(mr_tmp) / "earnings.csv"
+    mr_csv.write_text("earnings,trained\n21,1\n25,1\n26,1\n18,0\n20,0\n19,0\n")
+    mr_prov = call("load_data", data_path=str(mr_csv))["data_provenance"]
+print(json.dumps({k: v for k, v in mr_prov.items() if k != "source"}, indent=2))
+```
+
+没有打印的 `source` 字段是文件的路径。`sha256` 是文件字节的校验和：校验和相同的两个结果，是在同一个文件上拟合的。
+
+由另一个句柄生成的句柄带着自己的历史。`transform_data` 依次应用一列操作，并返回一个新的 `data_id`。这里它保留不住在南方的男性。
+
+```{python}
+#| label: mr-transform
+#| output: asis
+subset = call("transform_data", data_id=loaded["data_id"],
+              operations=[{"op": "query", "expr": "south == 0"}])
+show(subset, ["data_id", "parent_id", "operations", "n_rows", "data_provenance"])
+```
+
+`operations` 字段记录了每一步之前和之后的行数。在新句柄上的拟合会在自己的 `data_provenance` 中重复整条链，一直追溯到 `root`：
+
+```{python}
+#| label: mr-lineage
+#| output: asis
+mr_fit_subset = call("regress", data_id=subset["data_id"],
+                     formula="lwage ~ educ + exper", detail="minimal")
+show(mr_fit_subset, ["data_provenance", "replay"])
+```
+
+当智能体报告一个基于“清理后样本”的估计值时，应该读的就是这个字段。`lineage` 列表说明哪些行被删掉了、用的是什么表达式，最近的一步排在最前。
+
+## 估计量工具
+
+```{python}
+#| label: mr-tbl-estimator
+#| echo: false
+#| output: asis
+tool_table("Estimator")
+```
+
+另有七个工具用于寻找估计量，或把请求转给某个估计量。它们都不完全属于本附录五个标题中的任何一个；我们把它们列在这里，因为每一个最终都落到一次估计量调用上。`call_function` 是通往那些没有专属工具的注册表函数的途径。
+
+```{python}
+#| label: mr-tbl-finding
+#| echo: false
+#| output: asis
+tool_table("Finding")
+```
+
+### 返回句柄的拟合
+
+我们以离大学的远近作为工具变量估计受教育的回报，这是[第 20 章](20-instrumental-variables.qmd)的分析，并要求返回一个句柄。
+
+```{python}
+#| label: mr-ivreg
+#| output: asis
+mr_controls = "exper + expersq + black + south + smsa"
+fit = call("ivreg", data_id=loaded["data_id"],
+           formula=f"lwage ~ {mr_controls} + (educ ~ nearc4)",
+           robust="hc1", as_handle=True)
+show(fit, ["estimand", "estimate", "se", "ci", "n_obs", "focal_term",
+           "focal_term_rule", "result_id", "result_uri", "replay"])
+```
+
+`estimate`、`se` 和 `ci` 就是[第 20 章](20-instrumental-variables.qmd)中的数字：0.132，常用区间从 0.037 到 0.228。`replay` 是重现这次拟合的 Python 调用，与[第 3 章](03-first-analysis.qmd)中一样。`result_id` 是后面三节要用的句柄。
+
+### report 块
+
+带有 `report` 字段的估计量回复已经读过自己的诊断结果，并说明应当报告哪个区间。
+
+```{python}
+#| label: mr-report
+#| output: asis
+show({"report": fit["report"]})
+```
+
+第一阶段 F 为 17.5。低于 104.7 时，使用临界值 1.96 的常用区间覆盖率过低 [@lee2022valid]，因此这个块用 Anderson-Rubin 区间 0.042 到 0.260 取代了它。常用的数字原样保留在 `conventional` 之下。[第 20 章](20-instrumental-variables.qmd)推导了这两个区间。
+
+`status` 取四个值之一。StatsPAI 的源代码对它们的定义如下；服务器在每次会话开始时发给智能体的说明，规定了对每个值该怎么做。
+
+```{python}
+#| label: mr-status-doc
+mr_doc = sp.core._report.recommended_report.__doc__
+print(re.search(r"\* ``status``.*?interval\);", mr_doc, re.S).group(0))
+print()
+print(re.search(r"What to report:.*?(?=\n\n)", mr_server["instructions"], re.S).group(0))
+```
+
+每种状态都可以用软件包附带的数据产生。下面四次调用是在真实数据集上的真实拟合（每个数据集都打印了 `simulated`）。选它们是为了展示这四个值，其中没有一个是推荐的分析：最后一个是对城堡法面板所做的双重差分调用，正是[第 24 章](24-staggered-did.qmd)所剖析的那一类。
+
+```{python}
+#| label: mr-four-status
+mr_calls = [   # 标签、数据集、工具、参数
+    ("discontinuity", "lee_2008_senate", "rdrobust", dict(y="y", x="x")),
+    ("instrument nearc4", "card_1995", "ivreg",
+     dict(formula=f"lwage ~ {mr_controls} + (educ ~ nearc4)", robust="hc1")),
+    ("instrument nearc2", "card_1995", "ivreg",
+     dict(formula=f"lwage ~ {mr_controls} + (educ ~ nearc2)", robust="hc1")),
+    ("staggered adoption", "castle_doctrine", "did",
+     dict(y="l_homicide", treat="post", time="year", id="sid")),
+]
+mr_fits = {}
+for mr_label, mr_name, mr_tool, mr_args in mr_calls:
+    mr_data = call("load_data", dataset=mr_name)
+    mr_fits[mr_label] = call(mr_tool, data_id=mr_data["data_id"], as_handle=True, **mr_args)
+    print(f"{mr_name:<16} simulated: {mr_data['simulated']}")
+```
+
+```{python}
+#| label: mr-tbl-status
+#| echo: false
+#| output: asis
+def mr_interval(ci):
+    return "无" if ci is None else f"{ci[0]:.3f} 到 {ci[1]:.3f}"
+
+MR_FIT_ZH = {"discontinuity": "断点", "instrument nearc4": "工具变量 nearc4",
+             "instrument nearc2": "工具变量 nearc2", "staggered adoption": "交错采纳"}
+mr_rows = ["| 拟合 | 数据 | 工具 | `report.status` | `report.ci_method` | `report.ci` | 顶层 `ci` |",
+           "|" + "|".join("-" * w for w in (16, 16, 9, 12, 18, 14, 14)) + "|"]
+for mr_label, mr_name, mr_tool, mr_args in mr_calls:
+    mr_r = mr_fits[mr_label]
+    mr_rep = mr_r["report"]
+    mr_rows.append(f"| {MR_FIT_ZH[mr_label]} | `{mr_name}` | `{mr_tool}` | {mr_rep['status']} | "
+                   f"{md(mr_rep['ci_method'] or '无')} | {mr_interval(mr_rep['ci'])} | "
+                   f"{mr_interval(mr_r['ci'])} |")
+print("\n".join(mr_rows))
+```
+
+最后两列正是设置这个块的原因。在 `adjusted` 一行中两者不同，应当报告的是 `report.ci`。在 `refuse` 一行中，顶层 `ci` 仍然有值：2SLS 的算术照样产生了一个区间，而报告说这个区间不应使用。只读 `estimate` 和 `ci` 的智能体还是会报告它。下面是 `refuse` 块，以及 `caution` 块的 `basis`。
+
+```{python}
+#| label: mr-refuse
+#| output: asis
+mr_refused = mr_fits["instrument nearc2"]["report"]
+show({k: mr_refused[k] for k in ["status", "estimate", "ci", "basis", "refuse", "conventional"]})
+```
+
+```{python}
+#| label: mr-caution
+for mr_line in mr_fits["staggered adoption"]["report"]["basis"]:
+    print("-", mr_line)
+```
+
+`caution` 表示某项诊断被触发了，而这个块拿不出更好的区间，所以 `report.ci` 就是常规区间，`basis` 则是必须随它一起报告的警示。没有任何规则覆盖的结果根本没有 `report` 字段，下一节的 `regress` 拟合就是如此。[第 33 章](33-directing-agents.qmd)讨论如何针对每种状态采取行动。
+
+### next_calls：接下来运行什么
+
+回复会提出后续调用，参数已经填好。
+
+```{python}
+#| label: mr-next
+#| output: asis
+show({"next_calls": fit["next_calls"]})
+```
+
+每一项都有 `ready`。它为 `true` 时，该项可以原样发送。这三项都是如此。我们一个字符也不改，发送第三项。
+
+```{python}
+#| label: mr-dispatch
+audit_before = call("audit_result", result_id=fit["result_id"])   # 留给审计一节使用
+mr_item = fit["next_calls"][2]
+mr_follow = call(mr_item["tool"], **mr_item["arguments"])
+print("工具：", mr_item["tool"], "| 在默认工具列表中：", mr_item["tool"] in tools)
+print("ar_ci:", mr_follow["ar_ci"], "| ar_vcov:", mr_follow["ar_vcov"])
+```
+
+这段输出中有两处值得再看一眼。这个工具不在默认列表中，服务器照样运行了它。而且这个区间与 report 块中的区间接近但不相等，因为这次调用使用经典方差，而 report 块用的是 HC1。提议的调用是一个起点，它的参数仍要由你来核对。
+
+当某一项无法按原样运行时，`ready` 为 `false`，`missing_arguments` 指出需要补充什么。不带 `as_handle` 的同一次拟合就展示了这一点：没有存储的结果可供 `audit_result` 读取。
+
+```{python}
+#| label: mr-not-ready
+#| output: asis
+mr_no_handle = call("ivreg", data_id=loaded["data_id"],
+                    formula=f"lwage ~ {mr_controls} + (educ ~ nearc4)", robust="hc1")
+show({"next_calls": mr_no_handle["next_calls"][:1]})
+```
+
+### 返回多少内容：detail
+
+`detail` 有三个级别。下面的代码单元在每个级别上拟合同一个模型，并测量回复的大小。
+
+```{python}
+#| label: mr-detail
+for mr_level in ["minimal", "standard", "agent"]:
+    mr_r = call("ivreg", data_id=loaded["data_id"], detail=mr_level,
+                formula=f"lwage ~ {mr_controls} + (educ ~ nearc4)", robust="hc1")
+    print(f"{mr_level:<9} {len(mr_r):>2} 个字段 {len(json.dumps(mr_r)):>7,} 个字符   "
+          f"coefficients: {'coefficients' in mr_r!s:<5}  report: {'report' in mr_r!s:<5}  "
+          f"next_calls: {'next_calls' in mr_r}")
+```
+
+`report` 块只在默认级别 `agent` 出现。在 `standard` 和 `minimal` 级别都没有它。为节省上下文而调低 `detail` 的会话，得到的是常规区间，却看不到任何迹象表明本应优先报告另一个区间。较低的级别用于中间步骤，绝不要用于将要报告其数字的那次拟合。
+
+### 调用失败时
+
+失败的调用同样返回一个回复。这里工具变量的名字拼错了。
+
+```{python}
+#| label: mr-error
+#| output: asis
+mr_bad = call("ivreg", data_id=loaded["data_id"],
+              formula=f"lwage ~ {mr_controls} + (educ ~ nearc9)")
+show(mr_bad, ["error_kind", "error_payload"])
+```
+
+`error_kind` 是一个固定的词，智能体可以据此分支处理；`recovery_hint` 提出修复的办法。它只是一个提议。提示建议使用最接近的列名，在这里是对的；但如果想要的那一列根本不在文件中，它就错了。
+
+## 诊断与审计工具
+
+```{python}
+#| label: mr-tbl-diagnostic
+#| echo: false
+#| output: asis
+tool_table("Diagnostic")
+```
+
+其中四个并不诊断任何东西，放在这里只因为这是最接近的标题：`brief`、`brief_result` 和 `interpret_result` 用文字复述拟合结果，`plot_from_result` 把它画出来。
+
+### 拟合之前：preflight
+
+`preflight` 检查数据是否具备某个方法所需的形态。第一次调用针对两个工具变量中较弱的那个。第二次针对 report 块标为 `caution` 的那个城堡法拟合。
+
+```{python}
+#| label: mr-preflight
+mr_pre = call("preflight", data_id=loaded["data_id"], method="ivreg",
+              formula="lwage ~ exper + (educ ~ nearc2)")
+print("verdict:", mr_pre["verdict"], "|", mr_pre["summary"])
+for mr_c in mr_pre["checks"]:
+    print(f"  {mr_c['status']:<8} {mr_c['name']}")
+
+mr_castle = call("load_data", dataset="castle_doctrine")
+mr_pre_did = call("preflight", data_id=mr_castle["data_id"], method="did",
+                  y="l_homicide", treat="post", time="year", id="sid")
+print("\nverdict:", mr_pre_did["verdict"], "|", mr_pre_did["summary"])
+print("该拟合的 report.status：", mr_fits["staggered adoption"]["report"]["status"])
+```
+
+结论（verdict）是 `PASS`、`WARN` 或 `FAIL`。对工具变量，四项检查关于列和样本量，第五项对第一阶段发出警告。对面板，每项检查都通过了，而随后的拟合恰恰是事前趋势检验拒绝原假设的那一个。`PASS` 说明调用能够运行；至于假设是否成立，它说明不了多少。
+
+### 拟合之后：audit_result
+
+`audit_result` 接收一次拟合的句柄，返回论文读者会要求的那些检查，每项标为 `passed`、`failed`、`missing` 或 `not_applicable`。下面是受教育回报那次拟合的审计。
+
+```{python}
+#| label: mr-audit
+#| output: asis
+audit = call("audit_result", result_id=fit["result_id"])
+show(audit, ["method_family", "verdict", "summary", "coverage"])
+```
+
+```{python}
+#| label: tbl-zh-mr-audit-checks
+#| tbl-cap: "上面回复中的 `checks` 字段，每项检查一行。每项检查还带有一个 `question` 和一个 `rationale`。"
+#| echo: false
+#| output: asis
+mr_rows = ["| 检查 | 状态 | 数值 | 建议的函数 |",
+           "|" + "|".join("-" * w for w in (26, 22, 12, 40)) + "|"]
+for mr_c in audit["checks"]:
+    mr_v = f"{mr_c['value']:.2f}" if isinstance(mr_c["value"], float) else ""
+    mr_rows.append(f"| `{mr_c['name']}` | {md(mr_c['status'])} | {mr_v} | "
+                   f"{('`' + mr_c['suggest_function'] + '`') if mr_c['suggest_function'] else ''} |")
+print("\n".join(mr_rows))
+```
+
+`verdict` 把 report 块重述为一条指令。拟合带有 report 块时，它的 `action` 是四个词之一，每种状态对应一个。下面的代码单元审计上一节的四个拟合。
+
+```{python}
+#| label: mr-verdicts
+for mr_r in mr_fits.values():
+    mr_v = call("audit_result", result_id=mr_r["result_id"])["verdict"]
+    print(f"report.status {mr_r['report']['status']:<13} ->  verdict.action {mr_v['action']}")
+```
+
+把结论和清单结合起来读，不要数勾。@tbl-zh-mr-audit-checks 中的两行说明了原因。弱工具变量检查为 `passed`，因为 17.5 的 F 越过了 10 这道筛选线；而对同一拟合的结论却是替换区间，因为 17.5 远低于 104.7。两者为不同的问题使用不同的阈值。
+
+第三项检查为 `passed`，则另有原因。本页前面我们发送了提议的 `anderson_rubin_test` 调用，审计记录下了它已经运行过。我们在发送之前刚刚审计过这次拟合，因此可以比较前后两种状态；下面是这项检查的全文。
+
+```{python}
+#| label: mr-audit-note
+#| output: asis
+for mr_when, mr_a in [("发送后续调用之前", audit_before), ("发送之后", audit)]:
+    mr_status = {c["name"]: c["status"] for c in mr_a["checks"]}["anderson_rubin_ci"]
+    print(f"- {mr_when}：`anderson_rubin_ci` 为 {mr_status}，`coverage` 为 {mr_a['coverage']}")
+print()
+show({"checks[2]": audit["checks"][2]})
+```
+
+`note` 说明这个勾的含义：某项分析运行过了。只要智能体运行了建议的函数，不管结果如何，`coverage` 都会上升。
+
+没有 report 块的拟合会得到另外两个 action 之一。下面的代码单元在一个没有 report 的对象上调用构建结论的函数，一次没有失败的检查，一次有一项失败。
+
+```{python}
+#| label: mr-actions
+from statspai.smart.audit import _verdict
+
+for mr_failed in (0, 1):
+    print(f"失败的检查数：{mr_failed}  ->", _verdict(object(), mr_failed))
+```
+
+`no_rule` 表示没有报告规则覆盖该结果，`review_failed_checks` 表示没有规则覆盖且至少一项检查失败。下面是[第 3 章](03-first-analysis.qmd)中的普通回归。
+
+```{python}
+#| label: mr-audit-ols
+#| output: asis
+ols = call("regress", data_id=loaded["data_id"],
+           formula=f"lwage ~ educ + {mr_controls}", robust="hc1", as_handle=True)
+ols_audit = call("audit_result", result_id=ols["result_id"])
+show(ols_audit, ["verdict", "summary", "multiplicity"])
+```
+
+这次拟合没有 `report` 字段（下面打印了 `"report" in ols`），所以结论的 action 是 `no_rule`，可读的只有那些检查。
+
+`multiplicity` 统计本次会话中对这个结果变量拟合过的模型设定数；它的 `scope` 字段确切说明了统计的是什么。这里它是 2，因为数据一节中对非南方男性的回归使用了同一个结果变量。下面的代码单元不要求句柄，又拟合了两组控制变量，然后要求句柄拟合第三组，并审计其中第一个和最后一个拟合。
+
+```{python}
+#| label: mr-multiplicity
+print('"report" in ols:', "report" in ols)
+for mr_formula in ["lwage ~ educ", "lwage ~ educ + exper + expersq"]:
+    call("regress", data_id=loaded["data_id"], formula=mr_formula, robust="hc1", detail="minimal")
+mr_last = call("regress", data_id=loaded["data_id"], robust="hc1", as_handle=True,
+               formula="lwage ~ educ + exper + expersq + black")
+for mr_label, mr_r in [("第一次 OLS 拟合，再审计一次", ols), ("最后做的拟合", mr_last)]:
+    mr_m = call("audit_result", result_id=mr_r["result_id"])["multiplicity"]
+    print(f"{mr_label}  specifications_tried: {mr_m['specifications_tried']}")
+```
+
+这个数字属于某个结果，在拟合该结果时就固定下来：它统计截至该结果为止尝试过的模型设定，包括那些没有要求句柄的拟合。因此，一次搜索中的最后一个拟合带着整个搜索的长度。[第 31 章](31-forking-paths.qmd)从 Python 读取同一个计数器，展示了 `sp.reset_spec_counter`，并要求在每份报告中给出这个数字。
+
+## 敏感性工具
+
+```{python}
+#| label: mr-tbl-sensitivity
+#| echo: false
+#| output: asis
+tool_table("Sensitivity")
+```
+
+`sensitivity_from_result` 从句柄出发工作。对于给 OLS 系数定界的两种方法，它还需要知道是哪个系数；缺了这一条，它就用 `next_calls` 所用的同一个 `missing_arguments` 字段作答。
+
+```{python}
+#| label: mr-sens-missing
+#| output: asis
+show(call("sensitivity_from_result", result_id=ols["result_id"], method="cinelli_hazlett"))
+```
+
+指明处理变量之后，它对 OLS 估计的受教育回报返回 @cinelli2020making 的遗漏变量分析，[第 19 章](19-sensitivity.qmd)讲授了这一方法。
+
+```{python}
+#| label: mr-sens
+#| output: asis
+sens = call("sensitivity_from_result", result_id=ols["result_id"],
+            method="cinelli_hazlett", treat="educ", data_id=loaded["data_id"])
+show(sens, ["treat", "estimate", "se", "rv_q", "rv_qa", "robustness", "interpretation",
+            "citation_key", "source_result_id"])
+```
+
+`rv_q` 是稳健性值：一个未观测的混杂因素必须解释受教育年限和工资两者残差变异中的这一份额，才能把估计值拉到零。略去的字段中最要紧的是 `benchmark_table`，它把已测量的协变量与这个数字并列。回复还带有一个单词的 `robustness` 标签。[第 19 章](19-sensitivity.qmd)解释了为什么不应把这个词当作研究发现来引用。
+
+默认方法 `evalue` 的适用范围比句柄工作流所暗示的要窄。下面的代码单元对本页的每个拟合发送默认调用，即只给一个 `result_id`，别的什么也不给。
+
+```{python}
+#| label: mr-sens-evalue
+for mr_label, mr_r in [("ols", ols), ("instrument nearc4", fit)] + [
+        (k, v) for k, v in mr_fits.items() if k in ("discontinuity", "staggered adoption")]:
+    mr_ev = call("sensitivity_from_result", result_id=mr_r["result_id"])
+    print(f"{mr_label:<19}", mr_ev.get("error", "ran").splitlines()[0][:118])
+```
+
+它们没有一个能只凭句柄运行。回归拟合不属于该方法读取的那个类；对另外两个，它要求提供 `sd`，即结果变量的标准差，因为它们的估计值以结果变量自身的尺度表示。每条错误都指出了需要传递什么。
+
+`honest_did_from_result` 是双重差分的对应工具。它从存储的拟合中读出事件研究系数，返回[第 23 章](23-difference-in-differences.qmd)讲授的 @rambachan2023more 区间。在 report 块标为 `caution` 的城堡法拟合上：
+
+```{python}
+#| label: mr-honest
+#| output: asis
+honest = call("honest_did_from_result", result_id=mr_fits["staggered adoption"]["result_id"])
+show(honest, ["method", "restriction", "event_time", "rows", "max_rejecting_M", "source_result_id"])
+```
+
+每一行是效应在界 `M` 之下的一个区间，`M` 限定趋势可以弯折多远。`max_rejecting_M` 是区间仍然排除零的最大界。
+
+## 引用工具
+
+```{python}
+#| label: mr-tbl-citation
+#| echo: false
+#| output: asis
+tool_table("Citation")
+```
+
+只有一个工具。它的存在是为了防止一种错误：引用一篇并不存在的文献。`bibtex` 逐字返回 StatsPAI 自带参考文献库中的条目。估计量的回复已经在 `citations` 中列出了其方法的引用键。我们请求这些键、report 块背后那篇论文的键，以及一个不存在的键。
+
+```{python}
+#| label: mr-bibtex
+#| output: asis
+mr_keys = fit["citations"]["keys"] + ["lee2022valid", "card2030schooling"]
+cited = call("bibtex", keys=mr_keys)
+show(cited)
+```
+
+已知的键返回一个完整的条目。
+
+```{python}
+#| label: mr-bibtex-entry
+print(cited["bibtex"]["lee2022valid"])
+```
+
+未知的键返回空值，并列在 `unknown_keys` 之下。工具不会编造条目。它确实会列出 `suggestions`，即名称相近的现有键。这里没有一个是本来想要的那篇文献；建议的键在使用之前，也要像其他键一样加以核对。
+
+由此得出智能体应守的规则。只有当这个工具（或 Python 中的 `sp.bibtex`）把一个引用键解析为条目时，这个键才能写进论文。工具没有收录的文献，用文字写出其名称并列出来交给人，由人根据 DOI 从出版方的记录中获取条目。[附录 C](C-templates.qmd)中的项目说明写明了这条规则；[第 32 章](32-tables-replication.qmd)用 `sp.bibtex` 引用一篇论文所用的方法，并用一句话给出了同一条规则。
+
+本书自己的参考文献也遵循同一条规则，只是多允许一个来源，这写在文件开头的注释中。下面的代码单元读取本书的 `references.bib`，向工具请求其中的每个键，并打印开头的注释。
+
+```{python}
+#| label: mr-book-bib
+mr_bib = Path("../references.bib")
+if mr_bib.exists():
+    mr_book_keys = re.findall(r"^@\w+\{([^,]+),", mr_bib.read_text(), re.M)
+    mr_unknown = call("bibtex", keys=mr_book_keys, detail="minimal")["unknown_keys"]
+    print(f"references.bib 中的键：{len(mr_book_keys)}")
+    print(f"工具返回的键：        {len(mr_book_keys) - len(mr_unknown)}")
+    print(f"工具没有收录的键：    {len(mr_unknown)}")
+    print()
+    print("\n".join(l for l in mr_bib.read_text().splitlines()[:6] if l.startswith("%")))
+```
+
+工具返回的键是取自 StatsPAI 的条目。其余的是 StatsPAI 参考文献库没有收录的文献；对于这些文献，开头的注释指明了本书允许的唯一另一个来源。

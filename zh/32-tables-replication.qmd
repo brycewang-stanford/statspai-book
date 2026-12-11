@@ -1,0 +1,1220 @@
+---
+lang: zh
+zh-source: "2a050d3"
+---
+
+# 第 32 章　表格、复现与 Stata 交叉核验 {#sec-zh-tables-replication .unnumbered}
+
+[English](32-tables-replication.qmd) | **简体中文**
+
+回归返回结果时，一个估计值并没有完成。它要以表格或图形的形式送到读者面前，要有人能够检查它，而一年之后，还要有人（很可能就是你自己）能够把它重新做出来。这些都不是统计学，而已发表的实证研究中出的错，大多出在这里：表格里的一个数字是从错误的那次运行中抄来的，两个程序对同一个标准误的计算方式不同，引用了一篇并不存在的文献，一个脚本已经无法运行。
+
+智能体改变了这部分工作的分量。手工录入表格又慢又容易出错，而智能体几秒钟就能生成一张排好版的表格。它同样能生成一张数字来历不明的表格，引用一篇从未写过的论文，并在没有运行 Stata 的情况下声称某个结果“与 Stata 一致”。每一种情况的补救办法都相同：表格、引用和一致性声明都从可以检查的对象生成，而绝不从智能体写出的文字生成。
+
+本章跟随一项小研究，从估计值一直走到归档。它先制作一张出版用表格，从结果对象画图，在 Stata 中运行同样的模型，考察对本书所用的这个库来说“经过 Stata 验证”意味着什么，再细看两个程序看似不一致的案例，最后以一个能自我检验的复现包结束。
+
+```{python}
+#| label: setup
+import json
+import os
+import tempfile
+import textwrap
+import warnings
+import zipfile
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+warnings.filterwarnings("ignore")
+BLUE, ORANGE, INK, MUTED, GREEN = "#257de0", "#f47230", "#1c2333", "#666666", "#2a9d6f"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+```
+
+```{ojs}
+//| echo: false
+import { pnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 出版用表格：sp.regtable 与 esttab
+
+贯穿本章的例子是 @cheng2013does。2005 年至 2009 年间，美国有 21 个州通过了“城堡法”（castle doctrine），这类法律放宽了个人可以使用致命武力自卫的情形。问题是凶杀案是否因此增加。数据是 50 个州 2000 年至 2010 年的面板，结果变量是凶杀率的对数，`post` 在一个州的法律生效之后的年份取 1。
+
+```{python}
+#| label: castle
+castle = sp.load_dataset("castle_doctrine")
+print(f"{len(castle)} 行：{castle.state.nunique()} 个州，{int(castle.year.min())} 至 {int(castle.year.max())} 年；"
+      f"{castle.groupby('state').post.max().sum():.0f} 个州采用了该法律")
+
+CONTROLS = ["l_police", "unemployrt", "poverty", "l_income", "l_prisoner", "l_lagprisoner",
+            "blackm_15_24", "whitem_15_24", "blackm_25_44", "whitem_25_44", "l_exp_subsidy", "l_exp_pubwelfare"]
+by_state = {"CRV1": "sid"}
+m1 = sp.feols("l_homicide ~ post | sid + year", data=castle, vcov=by_state)
+m2 = sp.feols("l_homicide ~ post | sid + year", data=castle, weights="popwt", vcov=by_state)
+m3 = sp.feols(f"l_homicide ~ post + {' + '.join(CONTROLS)} | sid + year", data=castle, weights="popwt", vcov=by_state)
+```
+
+这是三个双向固定效应回归：不加权、按人口加权、加权并加入随时间变化的控制变量。它们沿用论文最初的几个设定，只做了一处简化：论文的处理变量是一年中法律有效的时间所占的比例，而我们用的是 0/1 的 `post`，因此估计值与已发表的数字接近而不完全相同。它们也不是定论。采用时点是交错的，所以[第 24 章](24-staggered-did.qmd)的那些告诫同样适用，下文还会回到这一点。在这里，它们正是我们需要的东西：三个拟合好的模型，可以放进一张表。
+
+### 一张表必须说明什么
+
+读回归表的人不会看到代码。对每一列，表格都必须在不借助正文的情况下回答五个问题：
+
+1. 结果变量是什么，单位是什么？
+2. 系数是多少，不确定性有多大？
+3. 固定了什么：哪些控制变量，哪些固定效应？
+4. 不确定性是怎样计算的：用的是哪种标准误，在什么层级上聚类？
+5. 有多少个观测，是否加权？
+
+`sp.regtable` 接收拟合好的模型，并据此构建表格。
+
+```{python}
+#| label: regtable
+table = sp.regtable(
+    m1, m2, m3,
+    keep=["post"], coef_labels={"post": "城堡法"},
+    add_rows={"人口权重": ["", "是", "是"], "随时间变化的控制变量": ["", "", "是"]},
+    title="城堡法与凶杀率的对数",
+    notes=["标准误按州聚类。"],
+)
+print(table)
+```
+
+固定效应和聚类的那几行是函数加上的，它从模型中读出了这些信息。权重和控制变量的那几行是我们提供的，因为权重是拟合时的一个参数，而“控制变量”是我们给十二个选择不打印的系数起的名字。表中其余的一切都是计算出来的，而这正是关键所在。如果样本改变、模型重新拟合，表格会随之改变。
+
+解读：城堡法通过之后，凶杀率比该州自身此前的水平和全国趋势所预测的高出约 7% 到 8%。按人口加权时，标准误为 0.033，因此区间大约从 1% 到 14%。
+
+### 一张表，多种格式
+
+同一个对象可以按期刊或合作者需要的格式输出自己。
+
+```{python}
+#| label: regtable-latex
+print(table.to_latex())
+```
+
+`table.to_markdown()`、`to_html()`、`to_word("table1.docx")` 和 `to_excel("table1.xlsx")` 的用法相同，而 `sp.regtable(..., filename="table1.tex")` 会直接写出文件。在像本书这样的 Quarto 文档中，给 `sp.regtable` 传入 `quarto_label="main"`，`table.to_quarto()` 就会返回一张可以交叉引用的表格。
+
+有了这一工具，就可以得出两条规则。
+
+- **表格中的数字一个也不手工录入。** 论文中的一个数值，如果无法追溯到生成它的那行代码，就无法核实。请智能体“把这些结果做成表”时，应当把拟合好的对象交给它，并告诉它调用制表函数，而不是让它去排版从日志里读到的数字。
+- **正文中的数字也不手工录入。** 上文中写着 0.033 的那句话，在真正的稿件中应当由 `m2.std_errors` 生成。Quarto 和 LaTeX 都支持行内数值；养成这个习惯只需几分钟，却能消除论文正文与表格之间最常见的不一致。
+
+### 多个结果变量、安慰剂与期刊格式
+
+论文的主表通常涵盖不止一个结果变量。@cheng2013does 还报告了证伪检验。盗窃和机动车盗窃是自卫法律不应影响的犯罪，因此，如果在它们身上出现“效应”，就说明采用该法律的各州还发生了别的变化。列分组标题（column spanner）按结果变量把各列分组。
+
+```{python}
+#| label: panels
+def twfe(outcome):
+    return [sp.feols(f"{outcome} ~ post | sid + year", data=castle, vcov=by_state),
+            sp.feols(f"{outcome} ~ post | sid + year", data=castle, weights="popwt", vcov=by_state)]
+
+outcomes = sp.regtable(
+    *twfe("l_homicide"), *twfe("l_larceny"), *twfe("l_motor"),
+    column_spanners=[("凶杀", 2), ("盗窃", 2), ("机动车盗窃", 2)],
+    model_labels=["不加权", "加权"] * 3,
+    keep=["post"], coef_labels={"post": "城堡法"}, stats=["N"],
+)
+print(outcomes)
+```
+
+安慰剂结果变量的表现符合预期。盗窃的估计值接近零，机动车盗窃的估计值为正但不精确，没有一个能与零区分开。`sp.paper_tables` 更进一步：它把通常的一组表格（主要结果、异质性、稳健性、安慰剂）组装起来，星号水平、统计量和注释按期刊名称设定。请把模板当作起点，并对照该期刊当前的格式指南加以核对：例如，下面的 `aer` 模板会打印星号。
+
+```{python}
+#| label: paper-tables
+bundle = sp.paper_tables(main=[m1, m2, m3], placebo=twfe("l_larceny") + twfe("l_motor"), template="aer",
+                         keep=["post"], coef_labels={"post": "城堡法"})
+print("模板：", ", ".join(sp.PAPER_TABLE_TEMPLATES))
+print(bundle.to_text()[:900])
+```
+
+### Stata 中的对应做法
+
+Stata 需要同样的几行。数据以文件形式交给 Stata，这些文件由拟合模型的那个会话写出，因此两个程序读取的是同一个分析文件：
+
+```python
+castle.to_stata("castle.dta", write_index=False)
+```
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: regtable-short
+print(sp.regtable(m1, m2, m3, keep=["post"], coef_labels={"post": "城堡法"}, stats=["N", "r2"]))
+```
+
+## Stata: esttab
+
+社区程序包 `estout` 中的 `esttab` 是由来已久的标准。用 `eststo` 存储模型，再把它们一起制成表格。
+
+```stata
+local ctrl l_police unemployrt poverty l_income l_prisoner l_lagprisoner ///
+    blackm_15_24 whitem_15_24 blackm_25_44 whitem_25_44 l_exp_subsidy l_exp_pubwelfare
+eststo clear
+quietly eststo: reghdfe l_homicide post, absorb(sid year) vce(cluster sid)
+quietly eststo: reghdfe l_homicide post [aweight=popwt], absorb(sid year) vce(cluster sid)
+quietly eststo: reghdfe l_homicide post `ctrl' [aweight=popwt], absorb(sid year) vce(cluster sid)
+esttab, keep(post) se b(3) star(* 0.10 ** 0.05 *** 0.01) ///
+    coeflabels(post "Castle doctrine law") stats(N r2, fmt(0 3) labels("N" "R-squared")) nomtitles
+```
+
+```text
+------------------------------------------------------------
+                      (1)             (2)             (3)
+------------------------------------------------------------
+Castle doc~w        0.069           0.076**         0.080**
+                  (0.056)         (0.033)         (0.031)
+------------------------------------------------------------
+N                     550             550             550
+R-squared           0.910           0.934           0.939
+------------------------------------------------------------
+Standard errors in parentheses
+* p<0.10, ** p<0.05, *** p<0.01
+```
+
+`esttab using table1.tex, replace booktabs` 输出 LaTeX。
+
+## Stata: etable
+
+从第 17 版起，Stata 有了自己的制表命令：回归表用 `etable`，其他表格用 `collect`。
+
+```stata
+estimates store m1    // after each reghdfe, as above
+etable, estimates(m1 m2 m3) keep(post) ///
+    cstat(_r_b, nformat(%9.3f)) cstat(_r_se, nformat(%9.3f) sformat("(%s)")) ///
+    mstat(N) showstars showstarsnote stars(.10 "*" .05 "**" .01 "***")
+```
+
+```text
+-------------------------------------
+     l_homicide l_homicide l_homicide
+-------------------------------------
+post      0.069   0.076 **   0.080 **
+        (0.056) (0.033)    (0.031)
+N           550     550        550
+-------------------------------------
+*** p<.01, ** p<.05, * p<.1
+```
+
+`collect export table1.docx` 输出 Word，`.tex`、`.xlsx` 和 `.html` 的用法相同。
+
+:::
+
+三张表都打印出 0.069、0.076 和 0.080，标准误也相同。不过，排好版的表格在三位小数上一致，只是很弱的证据；后面有一节会把这些数字比较到九位小数。
+
+### 星号
+
+上面的表格采用了大多数经济学期刊的惯例：低于 0.10 一颗星，低于 0.05 两颗星，低于 0.01 三颗星。科学界的大部分其他领域，以及 Stata 的 `esttab` 的默认设置，使用的是 0.05、0.01 和 0.001。同一个系数出现在不同的表格里，星号的数目就可能不同。
+
+::: {.interactive}
+**动手试一试：同一个估计值，两种星号惯例。** 设定估计值及其标准误。起始值是表中第 2 列的数值。
+
+```{ojs}
+//| echo: false
+viewof st_b = Inputs.range([-0.2, 0.2], {value: 0.076, step: 0.001, label: "估计值"})
+viewof st_se = Inputs.range([0.005, 0.1], {value: 0.033, step: 0.001, label: "标准误"})
+```
+
+```{ojs}
+//| echo: false
+st = {
+  const z = st_b / st_se;
+  const p = 2 * (1 - pnorm(Math.abs(z)));
+  const stars = cuts => "*".repeat(cuts.filter(c => p < c).length) || "无";
+  return {z, p, econ: stars([0.10, 0.05, 0.01]), other: stars([0.05, 0.01, 0.001]), lo: st_b - 1.96 * st_se, hi: st_b + 1.96 * st_se};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 120,
+  marginLeft: 20,
+  x: {domain: [-0.4, 0.4], label: "估计值与 95% 区间"},
+  y: {axis: null, domain: [-1, 1]},
+  marks: [
+    Plot.ruleX([0], {stroke: MUTED}),
+    Plot.ruleY([0], {x1: st.lo, x2: st.hi, stroke: BLUE, strokeWidth: 4}),
+    Plot.dot([[st_b, 0]], {fill: BLUE, r: 7})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>估计值 / 标准误</small><b>${st.z.toFixed(2)}</b></div>
+  <div><small>p 值</small><b>${st.p < 0.001 ? st.p.toExponential(1) : st.p.toFixed(3)}</b></div>
+  <div><small>阈值 .10 / .05 / .01 下的星号</small><b>${st.econ}</b></div>
+  <div><small>阈值 .05 / .01 / .001 下的星号</small><b>${st.other}</b></div>
+  <div><small>95% 区间</small><b>${st.lo.toFixed(3)} 到 ${st.hi.toFixed(3)}</b></div>
+</div>`
+```
+
+在起始值下，这个估计值在一种惯例下有两颗星，在另一种惯例下只有一颗。把标准误从 0.033 移到 0.039，就会少一颗星，而区间（真正的信息所在）几乎没有变化。这个小工具使用正态分布。上面的表格使用自由度为 49（比州的数目少一）的 $t$ 分布，所以一个靠近阈值的估计值，仅仅因为这一选择就可能多一颗或少一颗星：第 3 列（0.080，标准误 0.031）在这里有三颗星，在表中只有两颗。星号把一个连续的量变成三四个区间，而区间的边界只是惯例。如果表格里有星号，注释就必须说明所用的阈值，并且应当同时给出区间或标准误。有些期刊要求作者完全不用星号，所以请查看你所投期刊的格式指南。
+:::
+
+## 从结果生成图形
+
+图形遵循和表格相同的规则：它由代码从结果对象画出。对一组回归来说，通常的图形是系数图。
+
+```{python}
+#| label: fig-zh-tab-coef
+#| fig-cap: "表中三个设定下城堡法对凶杀率对数的估计效应，以及 95% 置信区间。由拟合好的模型画出。"
+#| fig-alt: "三条水平区间，每个估计值处有一个点。不加权：0.069，区间约从 -0.04 到 0.18，跨过竖直的零线。按人口加权：0.076，区间约从 0.01 到 0.14。加权并加入控制变量：0.080，区间约从 0.02 到 0.14。"
+fig, ax = sp.coefplot(m1, m2, m3, model_names=["不加权", "加权", "加权，含控制变量"],
+                      variables=["post"], figsize=(7.2, 2.6), colors=[MUTED, BLUE, ORANGE])
+ax.set_yticklabels(["城堡法"])
+ax.set_xlabel("对凶杀率对数的效应")
+ax.set_title("")
+ax.legend(loc="center left", bbox_to_anchor=(1.01, 0.5), frameon=False, fontsize=8.5)
+fig.tight_layout()
+plt.show()
+```
+
+`sp.coefplot` 从模型中读取估计值和区间，并使用每个模型自己的参考分布，因此图形和表格不会彼此脱节。
+
+对于涉及时点的设计，读者要找的图是事件研究图。本章的第三个数据集 `mpdta`，结构与 @callaway2021difference 研究最低工资上调时所用的县级就业面板相同；StatsPAI 附带的这份是模拟的复制品。
+
+```{python}
+#| label: fig-zh-tab-event
+#| fig-cap: "mpdta 复制品上 Callaway–Sant'Anna 估计量给出的事件研究：按最低工资上调后的年数划分的、对县就业对数的平均效应，以及 95% 区间。图形由存放在结果对象中的表格画出。"
+#| fig-alt: "七个带竖直区间的点，横轴是处理后的年数，从 -4 到 +3，省略了作为参照的 -1。三个处理前的点都在零附近约 0.01 以内，区间包含零。四个处理后的点位于 -0.028 和 -0.046 之间，除最后一个外，区间都在零以下。"
+mp = sp.load_dataset("mpdta")
+cs = sp.callaway_santanna(mp, y="lemp", g="first_treat", t="year", i="countyreal")
+dynamic = sp.aggte(cs, type="dynamic")
+es = dynamic.detail
+
+fig, ax = plt.subplots(figsize=(6.2, 3.1))
+colors = np.where(es.relative_time < 0, MUTED, BLUE)
+ax.vlines(es.relative_time, es.ci_lower, es.ci_upper, color=colors, lw=2)
+ax.scatter(es.relative_time, es.att, color=colors, zorder=3)
+ax.axhline(0, color=INK, lw=0.8)
+ax.axvline(-0.5, color=MUTED, lw=0.8, ls=":")
+ax.set_xlabel("最低工资上调后的年数"); ax.set_ylabel("对就业对数的效应")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: event-data
+es.round(4)
+```
+
+处理前的各点以事件时间 −1 作为共同的基期。R 的 `did` 和 Stata 的 `csdid` 默认使用变动的基期，对同样的数据会打印出不同的处理前数字，这又是一项应当在图注中写明的惯例。
+
+这张表就是图形的数据。把它保存在图片旁边（`es.to_csv("figure2.csv")`）是一个小习惯，却能帮助检查论文的人：读者不必从图片上读数，就能核对某个画出来的数值。结果对象也能自己画图；`dynamic.plot()` 给出 @fig-zh-tab-event 的默认版本，此外还有针对具体设计的绘图函数：`sp.rdplot`（[第 21 章](21-regression-discontinuity.qmd)）和 `sp.love_plot` 从数据画图，`sp.synthplot` 从结果画图，每一个都返回 matplotlib 对象，可以重新设置样式。
+
+## 用 stata-code 在 Stata 中运行同一个模型
+
+第二套实现是最便宜的一项认真的检验。如果两个由不同的人编写的程序，从同样的数据得到同样的数字，就排除了一整类错误：写错的公式、错误的默认设置、任一程序中的缺陷。如果两者不同，那就在审稿人发现之前有所收获。
+
+通过 `stata-code` MCP 服务器，智能体可以直接运行 Stata（[第 2 章](02-setup.qmd)）。它发出一段命令，取回一个结构化的结果：运行是否成功、日志，以及以全精度数字表示的 `r()` 和 `e()` 的内容。最后这一部分很重要。比较结果应当用存储的数值，它们有十六位数字，而不是用日志，日志只显示七位。
+
+下面是三个城堡法模型在 Stata 中的运行（Stata/MP 18.0，`reghdfe` 6.13.1；本章别处还用到了 `csdid` 1.81 和 `esttab` 2.1.4），打印到九位小数。在书页上说明问题，九位小数就够了；智能体则应当从结构化结果中读取 `e(b)` 和 `e(V)`。
+
+```stata
+use castle.dta, clear
+local ctrl l_police unemployrt poverty l_income l_prisoner l_lagprisoner ///
+    blackm_15_24 whitem_15_24 blackm_25_44 whitem_25_44 l_exp_subsidy l_exp_pubwelfare
+quietly reghdfe l_homicide post, absorb(sid year) vce(cluster sid)
+estimates store m1
+quietly reghdfe l_homicide post [aweight=popwt], absorb(sid year) vce(cluster sid)
+estimates store m2
+quietly reghdfe l_homicide post `ctrl' [aweight=popwt], absorb(sid year) vce(cluster sid)
+estimates store m3
+estimates table m1 m2 m3, keep(post) b(%12.9f) se(%12.9f)
+```
+
+```text
+-----------------------------------------------------------
+    Variable |      m1             m2             m3
+-------------+---------------------------------------------
+        post |  0.069398434    0.075533245    0.079634890
+             |  0.055859636    0.033193607    0.030875582
+-----------------------------------------------------------
+                                               Legend: b/se
+```
+
+比较则用代码完成：
+
+```{python}
+#| label: stata-compare
+stata = {"不加权": (0.069398434, 0.055859636),
+         "加权": (0.075533245, 0.033193607),
+         "加权，含控制变量": (0.079634890, 0.030875582)}
+rows = []
+for (label, (b_stata, se_stata)), m in zip(stata.items(), (m1, m2, m3)):
+    b, se = m.params["post"], m.std_errors["post"]
+    rows.append({"模型": label, "StatsPAI 估计值": b, "Stata 估计值": b_stata,
+                 "相对差异": abs(b - b_stata) / abs(b_stata),
+                 "StatsPAI 标准误": se, "Stata 标准误": se_stata,
+                 "标准误的相对差异": abs(se - se_stata) / se_stata})
+pd.DataFrame(rows).set_index("模型").style.format(
+    {c: "{:.9f}" for c in ("StatsPAI 估计值", "Stata 估计值", "StatsPAI 标准误", "Stata 标准误")}
+    | {"相对差异": "{:.1e}", "标准误的相对差异": "{:.1e}"})
+```
+
+相对差异在 $10^{-8}$ 的量级或更小，这正是 Stata 打印九位小数所带来的舍入。就实际用途而言，两个程序算出的是相同的数字，估计值和聚类标准误都是如此。
+
+有三个习惯能让这样的交叉核验物有所值。
+
+- **同样的字节。** 只导出一次分析文件，两个程序都读取这个文件。用两种语言分别重建样本，检验的是数据清理，这是一项有用但不同的检验，而且它会让此后的每一处不一致都变得含糊不清。
+- **先写下预期。** `stata-code` 接受随运行一起提交的预期值（样本量、某个系数的符号或数值），如果预期没有满足就报告失败。在运行之前写下“N 应为 550，系数应为 0.0755”，就把比较变成了一项可能失败的检验，也能阻止智能体为返回的任何结果找理由。
+- **比较将要报告的东西。** 系数一致，并不能说明标准误一致；两者都一致，也不能说明使用不同参考分布的置信区间一致。论文中出现的每一个数字都要检查。
+
+
+## StatsPAI 是如何被检验的：证据等级 T1 至 T4
+
+你自己做的交叉核验覆盖的是你论文中的模型。在它背后有一个更大的问题：对于其他的一切，这个库值得多大程度的信任？“这个程序包经过了 Stata 验证”这种句子听起来像是答案，其实不是。一个程序包有几百个函数，每个函数都有各种选项，而一项检验只覆盖一个函数、一组选项、一个数据集。
+
+StatsPAI 的做法是把证据附在函数上，让你可以查询。它区分四种主要的证据，并有意把它们分开。（程序包还记录另外两种证据，分别用于基于模拟的筛查和覆盖率检查。）
+
+| 等级 | 证明了什么 | 能支持什么 |
+|---|---|---|
+| **T1** 已知真值 | 在一个确切知道正确答案的设计上，函数返回了这个答案 | 方法的实现是正确的 |
+| **T2** 跨语言 | 在完全相同的数据上，估计值和标准误与某个指定的 Stata 或 R 命令的结果相等，误差在事先确定的容差之内 | 对该配置而言，“与 Stata 一致”或“与 R 一致” |
+| **T3** 种子等价 | 对于随机化算法，在许多随机种子上，结果与参照实现的差异在给定的范围之内 | 分布上的一致，而非逐个数字的一致 |
+| **T4** 披露 | 一项有记录的不一致（参照实现之间的，或与参照实现的）及其原因 | 不说明任何一致性；它告诉你在哪里不要期待一致 |
+
+只有 T2 是与其他软件一致的声明。在 Stata 或 R 中没有对应实现的方法可以达到 T1，却永远达不到 T2。随机森林最多只能达到 T3，因为两个使用不同随机数生成器的实现不会逐位一致。T4 是对已知差异的诚实记录。
+
+```{python}
+#| label: parity-status
+for name in ("feols", "ivreg", "callaway_santanna", "rdrobust", "causal_survival", "regtable"):
+    print(sp.parity_status(name))
+```
+
+`feols`、`ivreg`、`callaway_santanna` 和 `rdrobust` 都已与一个指定的参照实现做过比较，相对误差低于百万分之一，实际上还远低于此。[第 27 章](27-survival.qmd)用到的 `causal_survival` 只有已知真值的证据：它还没有与参照软件比较过。`regtable` 不做任何计算，所以这个问题对它并不以同样的形式出现。
+
+```{python}
+#| label: fig-zh-tab-parity
+#| fig-cap: "StatsPAI 1.49.0 的估计量函数及其他已注册名称所附带的证据，按等级划分。只有两条蓝色的条形是与其他软件的比较：几乎都是 Stata 或 R，少数是另一个 Python 程序包。"
+#| fig-alt: "五条水平条形。与参照软件逐位一致：529 个函数。在有记录的较宽容差内一致：77 个。只有已知真值：471 个。重现了已发表的数字：54 个。尚无数值证据：715 个。"
+summary = sp.parity_summary()
+grades = [("bit-exact", "与参照软件一致，误差 ≤ 1e-6", BLUE), ("aligned", "在有记录的较宽容差内一致", BLUE),
+          ("analytical-only", "恢复了已知真值；无参照软件", GREEN),
+          ("external-replication", "重现了已发表的数字", GREEN), ("unverified", "尚无数值证据", MUTED)]
+fig, ax = plt.subplots(figsize=(6.8, 2.7))
+for i, (key, label, color) in enumerate(grades[::-1]):
+    n = summary["by_status"][key]
+    ax.barh(i, n, color=color, height=0.62)
+    ax.text(n + 8, i, str(n), va="center", fontsize=9, color=INK)
+ax.set_yticks(range(5)); ax.set_yticklabels([g[1] for g in grades[::-1]], fontsize=8.5)
+ax.set_xlabel("已注册的名称数"); ax.set_xlim(0, 800)
+fig.tight_layout()
+plt.show()
+
+est = summary["denominators"]["estimator"]
+print(f"StatsPAI {sp.__version__}：{est['total']:,} 个估计量函数中，有 {est['cross_language']} 个与"
+      f"其他软件做过比较（{est['cross_language_fraction']:.0%}）；{est['verified']:,} 个有某种数值证据。")
+```
+
+就软件文档而言，@fig-zh-tab-parity 不同寻常之处在于，它最长的那一条写的是“尚无”。在 715 个未经验证的名称中，除 10 个以外都根本不是估计量（结果类、绘图辅助函数、数据加载函数），这就是打印出来的那行文字使用较窄计数口径的原因。无论用哪种口径，这张图支持的都是一个具体的句子，仅此而已：大约一半的估计量函数已经与其他软件核对过，除了少数几个的参照是另一个 Python 程序包以外，其他软件都是 Stata 或 R。它并不支持“StatsPAI 与 Stata 一致”。
+
+等级属于函数。而你需要的检验属于你所做的那次调用，带着它特定的权重、固定效应和方差选项。`sp.validation_scope` 接收一个拟合结果，读取它的配置，并报告有哪些测试运行过这一配置。
+
+```{python}
+#| label: validation-scope
+scope = sp.validation_scope(m2)
+print("配置：", scope["configuration"])
+print("状态：", scope["status"])
+for output, info in scope["outputs"].items():
+    for ev in info["evidence"]:
+        print(f"  {output:>8} [{ev['kind']}] {ev['compares']}")
+        print(f"           {ev['artifact']}")
+```
+
+对于第 2 列那个加权、聚类的双向固定效应模型，估计值和标准误都有 T2 证据覆盖，其中一项是在这个数据集上与 Stata 做的测试。假如我们要求的是一个没有任何测试运行过的配置，状态会如实说明，而上一节的交叉核验就是填补这个空缺的办法。
+
+对一篇论文来说，实用的规则很简短。对于你比较过的数字，或者对于你能指出其 T2 证据的函数和配置，可以说“与 Stata 一致”。否则就说明做了什么：哪个程序，哪个版本，哪条命令。
+
+## 当 StatsPAI 与 Stata 不一致时
+
+两个程序迟早会给出不同的数字。几乎在所有情况下，两者都没有错。它们被问的是不同的问题，要做的工作是找出问题在哪里分岔。查找按固定的顺序进行，从最便宜的检查到最昂贵的检查。
+
+1. **数据相同吗？** 先比较观测数。对缺失值的不同处理、只在一个程序中施加的筛选条件，或者丢掉了若干行的合并，能解释大多数不一致。
+2. **模型相同吗？** 比较系数列表。因子变量的基准水平不同，一个程序省略了常数项，交互项的展开方式不同。
+3. **设计的编码相同吗？** 在因果设计中，答案可能取决于日期或组别是如何编码的。
+4. **方差的惯例相同吗？** 估计值一致而标准误不一致。
+5. **算法设置相同吗？** 收敛容差、初始值、随机种子、自助法抽样。
+6. **缺陷。** 只有在排查完前五项之后才考虑。
+
+本章的数据为第三项和第四项各提供了一个清楚的例子。
+
+### 同一个估计量，不同的编码：0.110 还是 0.019
+
+交错采用需要为它构建的估计量，而 Callaway–Sant'Anna 估计量需要知道每个州的首个处理时期。数据中有 `effyear`，即法律生效的年份。首个处理年是 `effyear`，还是它的下一年？
+
+```{python}
+#| label: coding
+rows = []
+for label, shift in [("首个处理年 = effyear", 0), ("首个处理年 = effyear + 1", 1)]:
+    d = castle.assign(g=np.where(castle.effyear.notna(), castle.effyear + shift, 0).astype(int))
+    att = sp.aggte(sp.callaway_santanna(d, y="l_homicide", g="g", t="year", i="sid"), type="simple")
+    rows.append({"编码": label, "ATT": att.estimate, "标准误": att.se})
+pd.DataFrame(rows).set_index("编码").style.format("{:.7f}")
+```
+
+```stata
+use castle.dta, clear
+generate g0 = cond(missing(effyear), 0, effyear)
+generate g1 = cond(missing(effyear), 0, effyear + 1)
+quietly csdid l_homicide, ivar(sid) time(year) gvar(g0) method(dripw)
+estat simple
+quietly csdid l_homicide, ivar(sid) time(year) gvar(g1) method(dripw)
+estat simple
+```
+
+```text
+Average Treatment Effect on Treated
+------------------------------------------------------------------------------
+             | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         ATT |    .110383   .0387242     2.85   0.004     .0344849    .1862811
+------------------------------------------------------------------------------
+
+Average Treatment Effect on Treated
+------------------------------------------------------------------------------
+             | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         ATT |   .0194028   .0383886     0.51   0.613    -.0558375    .0946432
+------------------------------------------------------------------------------
+```
+
+效应是 11%、$p = 0.004$，还是 2%、$p = 0.61$。在任一种编码下，两个程序彼此都一致到六位数字。不一致存在于两种编码之间。
+
+差别为什么这么大？大多数法律是在年中生效的。这个估计量把之后的每一年与处理前的最后一年作比较。如果把 `effyear` 编码为首个处理年，基准就是法律生效的前一年。如果把它的下一年编码为首个处理年，基准就变成 `effyear` 本身，于是 `effyear − 1` 与 `effyear` 之间相对于从未处理各州的全部变化（在这些数据中为 0.097）会从之后的每一个效应中减去。对于只有部分年份生效的情形，这个变化是很大的，因为平均而言，法律在采用当年有效的时间略少于半年。它究竟是早期效应、预期效应还是巧合，正是编码在不声不响中决定的事情。本章前面的 TWFE 回归用的是 `post`，它同样只在 `effyear` 之后才取 1，但这些回归是与之前所有年份的平均值作比较，所以一个受到污染的基准年对它们的影响要小得多。采用当年中法律有效的时间比例在另一个变量 `cdl` 中。
+
+```{python}
+#| label: fig-zh-tab-coding
+#| fig-cap: "同样的数据和估计量在两种编码下的结果：对凶杀率对数效应的事件研究估计值，以及 95% 区间。空心圆是基准年，按构造为零。橙色圆环标出法律生效的那个日历年：在左图中它是首个处理年，在右图中它是一个处理前年份。"
+#| fig-alt: "两幅纵轴相同的事件研究图。左图，首个处理年等于 effyear：四个处理前的点位于 -0.01 和 +0.06 之间，区间包含零，随后是五个处理后的点，位于 0.09 和 0.14 之间；其中第一个用橙色圆环标出，为 +0.097。右图，首个处理年等于 effyear 加一：带圆环的点现在位于处理前两年，为 -0.097，区间在零以下；其他处理前的点位于 -0.04 和 -0.11 之间；四个处理后的点位于 0.00 和 0.03 之间，区间包含零。"
+es_coding = {}
+for label, shift in [("首个处理年 = effyear", 0), ("首个处理年 = effyear + 1", 1)]:
+    d_shift = castle.assign(g=np.where(castle.effyear.notna(), castle.effyear + shift, 0).astype(int))
+    dyn_shift = sp.aggte(sp.callaway_santanna(d_shift, y="l_homicide", g="g", t="year", i="sid"), type="dynamic").detail
+    es_coding[label] = dyn_shift[dyn_shift.relative_time.between(-5, 4 - shift)]
+
+fig, axes = plt.subplots(1, 2, figsize=(7.8, 3.2), sharey=True)
+for ax, (label, e), shift in zip(axes, es_coding.items(), (0, 1)):
+    tone = np.where(e.relative_time < 0, MUTED, BLUE)
+    ax.vlines(e.relative_time, e.ci_lower, e.ci_upper, color=tone, lw=2)
+    ax.scatter(e.relative_time, e.att, color=tone, zorder=3)
+    ax.scatter([-1], [0], facecolor="white", edgecolor=INK, zorder=4)                   # 基准年
+    adoption = e[e.relative_time == (0 if shift == 0 else -2)].iloc[0]                  # 日历年 effyear
+    ax.scatter([adoption.relative_time], [adoption.att], s=150, facecolor="none", edgecolor=ORANGE, lw=1.8, zorder=5)
+    ax.annotate(f"采用当年\n{adoption.att:+.3f}", (adoption.relative_time, adoption.att),
+                xytext=(adoption.relative_time + (-0.4 if shift == 0 else 0.4), 0.215 if shift == 0 else -0.215),
+                ha="right" if shift == 0 else "left", va="center", fontsize=8.5, color=ORANGE,
+                arrowprops={"arrowstyle": "-", "color": ORANGE, "lw": 0.8})
+    ax.axhline(0, color=INK, lw=0.8)
+    ax.axvline(-0.5, color=MUTED, lw=0.8, ls=":")
+    ax.set_title(label, fontsize=9.5, color=INK, loc="left")
+    ax.set_xlabel("距编码的首个处理年的年数")
+    ax.set_xticks(range(-5, 5))
+axes[0].set_ylabel("对凶杀率对数的效应")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-tab-coding 显示了这一减法。在左图中，采用当年是首个处理年，其估计值为 $+0.097$。在右图中，同一个日历年位于处理前两个位置，它的下一年成了基准，同样的变化以 $-0.097$ 出现在零的另一侧。之后的每一个点都从新的基准起算，大约都下降了这么多。右图还没有通过事件研究存在的意义所在的那项检查：有一个处理前的点明显偏离零。不看左图单看右图，它像是一个事前趋势。其实它是法律最初几个月的效应，被归到了错误的年份。
+
+一个在 Python 中运行一种编码、在 Stata 中运行另一种编码的分析者，会断定两个程序不一致，并可能花一整天去读源代码。这些数字指向的，是一个关于设计、却没有明确做出的决定。它属于研究方案（[第 10 章](10-target-trial.qmd)）：处理从什么时候开始？
+
+### 同一个估计值，不同的标准误
+
+第二个数据集是 @card1995using 中的年轻男性样本，在这个样本中，成长于一所四年制大学附近被用作受教育年限的工具变量（[第 20 章](20-instrumental-variables.qmd)）。
+
+```{python}
+#| label: card
+card = sp.load_dataset("card_1995")
+IV = "lwage ~ exper + expersq + black + south + smsa + (educ ~ nearc4)"
+fits = {
+    "sp.ivreg，默认": sp.ivreg(IV, data=card),
+    "sp.ivreg，small=False": sp.ivreg(IV, data=card, small=False),
+    "sp.ivreg，robust='hc1'": sp.ivreg(IV, data=card, robust="hc1"),
+    "sp.ivreg，robust='hc0'": sp.ivreg(IV, data=card, robust="hc0"),
+}
+ours = pd.DataFrame({k: {"教育回报": v.params["educ"], "标准误": v.std_errors["educ"]} for k, v in fits.items()}).T
+ours.style.format("{:.7f}")
+```
+
+```stata
+* written from Python with card.to_stata("card.dta", write_index=False)
+use card.dta, clear
+ivregress 2sls lwage exper expersq black south smsa (educ = nearc4)
+ivregress 2sls lwage exper expersq black south smsa (educ = nearc4), small
+ivregress 2sls lwage exper expersq black south smsa (educ = nearc4), vce(robust)
+```
+
+```text
+. ivregress 2sls lwage exper expersq black south smsa (educ = nearc4)
+------------------------------------------------------------------------------
+       lwage | Coefficient  Std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+        educ |   .1322888    .049176     2.69   0.007     .0359057    .2286719
+
+. ivregress 2sls lwage exper expersq black south smsa (educ = nearc4), small
+------------------------------------------------------------------------------
+       lwage | Coefficient  Std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+        educ |   .1322888   .0492332     2.69   0.007     .0357546    .2288231
+
+. ivregress 2sls lwage exper expersq black south smsa (educ = nearc4), vce(robust)
+------------------------------------------------------------------------------
+             |               Robust
+       lwage | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+        educ |   .1322888   .0485213     2.73   0.006     .0371888    .2273889
+```
+
+每一次运行给出的教育回报都是 0.1322888。标准误有四个不同的值，我们的每一个都与 Stata 的某一个相同（Stata 的第四次运行 `vce(robust) small` 给出 .0485779，上面没有列出）：
+
+| Stata | StatsPAI | 标准误 | 惯例 |
+|---|---|---|---|
+| `ivregress 2sls` | `sp.ivreg(..., small=False)` | 0.049176 | 除以 $n$；正态分布 |
+| `ivregress 2sls, small` | `sp.ivreg(...)` | 0.049233 | 除以 $n - k$；$t$ 分布 |
+| `ivregress 2sls, vce(robust)` | `sp.ivreg(..., robust="hc0")` | 0.048521 | 稳健，无小样本校正因子 |
+| `ivregress 2sls, vce(robust) small` | `sp.ivreg(..., robust="hc1")` | 0.048578 | 稳健，乘以 $n / (n - k)$ |
+
+两个程序的默认设置不同。除非另行指定，Stata 的 `ivregress` 报告大样本统计量；`sp.ivreg` 则像 Stata 自己的 `regress` 那样施加自由度校正。在 3,010 个观测下，差异出现在第四位有效数字，不改变任何结论。但这仍然是复现者会看到的差异，而“标准误略有出入”是谁都不想在审稿意见中看到的一句话。在表注中写明所用的惯例，它就不再是问题。
+
+这些小的校正因子值得能够心算，因为从差距的大小就能认出是哪一种惯例。
+
+::: {.interactive}
+**动手试一试：两种惯例之间的差距有多大？** 设定观测数、估计的系数个数，以及（对聚类标准误而言）聚类数。每个因子是某一种惯例相对于最朴素的版本给标准误乘上的倍数。
+
+- **HC1 对 HC0**：$\sqrt{n / (n - k)}$，稳健标准误上的小样本校正因子。
+- **聚类，仅 G**：$\sqrt{G / (G - 1)}$。
+- **聚类，G 与 k**：$\sqrt{\frac{G}{G - 1} \cdot \frac{n - 1}{n - k}}$，其中每一个系数都计入 $k$。
+- **t 对正态**：自由度为 $G - 1$ 的 $t$ 分布的 97.5% 分位数临界值，除以 1.96。这个因子加宽的是区间，而不是标准误。
+
+```{ojs}
+//| echo: false
+viewof cv_n = Inputs.range([30, 5000], {value: 550, step: 10, label: "观测数 n"})
+viewof cv_k = Inputs.range([1, 120], {value: 61, step: 1, label: "系数个数 k（含固定效应）"})
+viewof cv_g = Inputs.range([5, 200], {value: 50, step: 1, label: "聚类数 G"})
+```
+
+```{ojs}
+//| echo: false
+cv = {
+  const n = cv_n, k = Math.min(cv_k, cv_n - 2), G = Math.min(cv_g, cv_n);
+  const rowsOut = [
+    {name: "HC1 对 HC0", f: Math.sqrt(n / (n - k))},
+    {name: "聚类，仅 G", f: Math.sqrt(G / (G - 1))},
+    {name: "聚类，G 与 k", f: Math.sqrt(G / (G - 1) * (n - 1) / (n - k))},
+    {name: "t 对正态", f: tcrit(G - 1) / 1.959964}
+  ];
+  return {n, k, G, rows: rowsOut};
+}
+// t 分布的 97.5% 分位数，用关于 1/df 的标准级数展开计算
+function tcrit(df) {
+  const z = 1.959964, g1 = (z ** 3 + z) / 4, g2 = (5 * z ** 5 + 16 * z ** 3 + 3 * z) / 96,
+        g3 = (3 * z ** 7 + 19 * z ** 5 + 17 * z ** 3 - 15 * z) / 384;
+  return z + g1 / df + g2 / df ** 2 + g3 / df ** 3;
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 200,
+  marginLeft: 140,
+  marginRight: 60,
+  x: {label: "标准误或区间宽度的放大因子", domain: [1, Math.max(1.12, d3.max(cv.rows, d => d.f) * 1.02)]},
+  y: {label: null, domain: cv.rows.map(d => d.name)},
+  marks: [
+    Plot.barX(cv.rows, {y: "name", x1: 1, x2: "f", fill: ORANGE}),
+    Plot.text(cv.rows, {y: "name", x: "f", text: d => "+" + (100 * (d.f - 1)).toFixed(1) + "%", dx: 6, textAnchor: "start"})
+  ]
+})
+```
+
+起始值对应城堡法回归：550 个观测，把州效应和年份效应都计入后有 61 个系数，50 个聚类。在这里，小样本校正因子是否计入州效应，会使聚类标准误改变约 5%：对第 1 列，`areg` 报告 0.0586，而 `xtreg, fe` 和 `reghdfe` 报告 0.0559。（`reghdfe` 和 `sp.feols` 只计入未嵌套在聚类之中的 12 个系数；把 $k$ 分别设为 12 和 61，就能看到两个因子。）这一个选择，通常就是这些命令对同一个模型给出不同聚类标准误的原因。把观测数提高到 3,000、系数取七个（像 Card 回归那样），HC1 因子就缩小到约 0.1%，正是我们在那里看到的差距大小，而计入 $k$ 的聚类因子则降到只含 $G$ 的那个因子的水平。只取决于聚类数的因子不会变动。聚类很少时，无论观测有多少，惯例都很重要。
+:::
+
+```{python}
+#| label: fig-zh-tab-conventions
+#| fig-cap: "仅仅由于惯例，两个程序的结果能相差多远：横轴为聚类数，面板中每个聚类有十一期，与城堡法数据相同。每条曲线是采用与不采用某一惯例之间的差距（%）。圆点标出 50 个聚类处。"
+#| fig-alt: "三条以聚类数（从 5 到 100）为横轴的曲线。用自由度为 G 减 1 的 t 分布代替正态分布所带来的差距，从 6 个聚类时的 31% 降到 10 个聚类时的 15%、50 个聚类时的 2.5% 和 100 个聚类时的约 1%。因子 G/(G-1) 带来的差距从 6 个聚类时的 10% 降到 10 个聚类时的 5% 和 50 个聚类时的 1.0%。是否计入被吸收的效应所带来的差距是一条水平线，在任何聚类数下都是 4.9%。"
+from scipy import stats as sps
+
+G_grid = np.arange(5, 101)
+n_grid = 11 * G_grid                                              # 每个聚类十一年
+convention_gaps = {
+    "自由度为 G − 1 的 t 对正态（区间宽度）": (sps.t.ppf(0.975, G_grid - 1) / sps.norm.ppf(0.975), ORANGE, 0.7),
+    "被吸收的效应是否计入 k": (np.sqrt((n_grid - 12) / (n_grid - (G_grid + 11))), BLUE, 0.7),
+    "是否乘以因子 G / (G − 1)": (np.sqrt(G_grid / (G_grid - 1)), GREEN, -1.9),
+}
+fig, ax = plt.subplots(figsize=(6.8, 3.3))
+for label, (ratio, color, nudge) in convention_gaps.items():
+    gap_pct = 100 * (ratio - 1)
+    ax.plot(G_grid, gap_pct, color=color, lw=2, label=label)
+    ax.scatter([50], [gap_pct[G_grid == 50][0]], color=color, zorder=3)
+    ax.text(52, gap_pct[G_grid == 50][0] + nudge, f"{gap_pct[G_grid == 50][0]:.1f}%", fontsize=8.5, color=color)
+ax.axvline(50, color=MUTED, lw=0.8, ls=":")
+ax.set_xlabel("聚类数 G")
+ax.set_ylabel("两种惯例之间的差距（%）")
+ax.set_ylim(-1.5, 32)
+ax.legend(frameon=False, fontsize=8.5, loc="upper right")
+fig.tight_layout()
+plt.show()
+
+print(pd.DataFrame({short: 100 * (ratio[np.isin(G_grid, [6, 10, 20, 50, 100])] - 1)
+                    for short, (ratio, _, _) in zip(("t 对正态", "被吸收的效应", "G / (G − 1)"), convention_gaps.values())},
+                   index=pd.Index([6, 10, 20, 50, 100], name="聚类数")).round(1).to_string())
+```
+
+@fig-zh-tab-conventions 是把同样的算术对聚类数画出来。其中两个差距与聚类有关，随着聚类增多而消失：在 50 个聚类时，参考分布的选择相当于区间宽度的 2.5%，因子 $G/(G-1)$ 相当于标准误的 1%；在 10 个聚类时，两者分别是 15% 和 5%。第三个差距完全不取决于聚类数。是否计入被吸收的效应，取决于每个聚类的期数，在十一期的情况下，无论是 10 个州还是 100 个州，它都是 4.9%。所以，在一个又长又宽的面板上，两个聚类标准误之间 5% 的差距指向被吸收的效应；而在一个聚类很少的短面板上，这么大的差距可能来自三者中的任何一个。
+
+### 常见嫌疑
+
+当估计值本身不同时，原因几乎总在下面这张清单里。
+
+| 症状 | 查看 |
+|---|---|
+| $N$ 不同 | 缺失值；`if` 条件；`reghdfe` 和 `sp.feols` 会丢弃而 `areg` 会保留的单例组（singleton）；按行计数的 `fweight` |
+| $N$ 相同，系数不同 | 因子变量的基准类别；一个程序丢掉了某个共线变量；只在一个程序中使用了权重，或者权重变量不同 |
+| 系数相同，标准误不同 | 权重类型（`aweight` 对 `pweight`）；小样本校正因子；被吸收的效应是否计入；HC0、HC1、HC2 还是 HC3；聚类的层级 |
+| 标准误相同，p 值或区间不同 | $t$ 对正态；自由度用 $n - k$ 还是 $G - 1$ |
+| 迭代估计量的细小差异 | 收敛容差；初始值；优化器 |
+| 每次运行结果都不同 | 没有设定随机种子；自助法或交叉拟合的抽样 |
+| 因果估计值相差甚远 | 处理时点的编码；对照组（从未处理还是尚未处理）；基期；预期效应 |
+
+拿到两个不同的数字时，智能体倾向于解释而不是调查：对于 5% 的差距，它会说“不同程序包之间存在细小差异是正常的”，而这个差距既不小，也不正常。应当要求它按上面的清单逐项排查，并对每一步报告它所比较的两个数值。
+
+## 引用所用的方法：sp.bibtex
+
+语言模型会编造看起来正确却并不存在的参考文献：真实的作者、可信的标题、一份本可能刊登它的期刊。参考文献列表是论文中最容易造假、也最不容易在读者尝试追查之前被发现的部分。
+
+防范的办法与表格相同。引用是检索出来的，而不是写出来的。实现某种已发表方法的估计量知道那是哪篇论文，并返回它的键（key），而 `sp.bibtex` 从一个经过审核的参考文献文件中解析这些键。
+
+```{python}
+#| label: cite
+print(cs.cite())
+```
+
+```{python}
+#| label: bibtex
+keys = [sp.bib_for(cs)["key"]]
+print(keys)
+print(sp.bibtex(keys))
+```
+
+`result.cite()` 返回拟合结果背后那个方法在估计量中内置的条目，`sp.bib_for` 返回它的键，`sp.bibtex` 则把任意一组键解析为经过审核的条目，这里带有 DOI。第二种才是应当粘贴到论文中的条目。没有东西可返回时会发生什么，同样重要：
+
+```{python}
+#| label: cite-missing
+print(m1.cite())
+try:
+    sp.bibtex(["wooldridge2010panel"])
+except KeyError as err:
+    print(str(err)[:260])
+```
+
+对于带固定效应的普通最小二乘法，没有哪一篇论文可以单独引用，函数也如实这样说。对于它没有的键，它会报错，并给出相近的匹配。它不会自己编写条目。这种拒绝正是它的功能所在：无法核实的参考文献就不提供。
+
+本书的参考文献也是这样建立的。参考文献库中的每一个条目都来自这个经过验证的文件，或者来自出版商对某个 DOI 的记录，没有一条是凭记忆录入的。对于你自己的论文，交给智能体的规则只有一行：*只引用 `sp.bibtex` 返回的键或按 DOI 获取的条目，并单独列出任何无法解析的文献。*
+
+## 从第一天起就有复现包
+
+复现包通常是在投稿前一周，从一个已经膨胀了两年的目录中拼凑出来的。这是最难的做法。脚本引用的文件已经被移走，论文中的图形来自一个后来被改过的笔记本单元格，也没有人记得用的是哪个版本的数据。
+
+另一种做法是从第一天起就把复现包作为分析的一项输出，每当结果改变就重新构建。`sp.replication_pack` 接收拟合结果、数据和生成它们的脚本，写出一个归档文件。
+
+```{python}
+#| label: pack
+work = tempfile.mkdtemp()
+script = textwrap.dedent('''
+    import pandas as pd
+    import statspai as sp
+
+    df = pd.read_csv("data/dataset.csv")
+    fit = sp.feols("l_homicide ~ post | sid + year", data=df, weights="popwt", vcov={"CRV1": "sid"})
+    print(sp.regtable(fit, keep=["post"]))
+''')
+pack = sp.replication_pack(m2, os.path.join(work, "castle_pack.zip"), data=castle, code=script,
+                           title="Castle doctrine and homicide: column 2", strict=True)
+print(f"{os.path.basename(pack.output_path)}：{len(pack.warnings)} 条警告")
+for name in zipfile.ZipFile(pack.output_path).namelist():
+    print("  ", name)
+```
+
+八个文件，每一个都回答了复现者会问的一个问题。
+
+| 文件 | 它回答的问题 |
+|---|---|
+| `data/dataset.csv`、`data/manifest.json` | 确切地说，是哪些数据？清单记录了表的形状、各列、它们的类型，以及表内容的指纹，即每个结果都携带的 `data_hash` |
+| `code/script.py` | 运行的是什么？ |
+| `env/requirements.txt` | 用的是哪些程序包的哪些版本？ |
+| `results/results.json` | 作者运行时，它得出了哪些数字？ |
+| `lineage.json` | 每个结果是由哪一次函数调用、在哪些数据上得出的？ |
+| `MANIFEST.json` | 归档构建之后，其中有没有任何东西被改动过？每个文件的哈希值，以及平台和版本 |
+| `README.md` | 我怎样运行它？ |
+
+```{python}
+#| label: pack-results
+archive = zipfile.ZipFile(pack.output_path)
+manifest = json.loads(archive.read("MANIFEST.json"))
+print({k: manifest[k] for k in ("statspai_version", "python_version", "platform", "n_results_with_provenance")})
+print(archive.read("results/results.json").decode()[:420])
+```
+
+### 能自我检验的复现包
+
+归档是一项承诺：代码能重现这些结果。这项承诺可以检验。`sp.verify_replication_pack` 把归档解压到一个干净的目录中，对照记录的哈希值检查每一个文件，运行脚本，再把重新运行得到的每一个估计值和标准误与记录的数值比较。
+
+```{python}
+#| label: verify
+verdict = sp.verify_replication_pack(pack.output_path)
+print(verdict.summary())
+```
+
+验证通过：文件完好，脚本运行了，重新运行重现了记录的结果。现在假设在复现包构建之后，数据中的一个数字被改动了，原因可能是一次意外、一次“小修正”，或者从数据源重新下载了一份不同的数据。
+
+```{python}
+#| label: tamper
+broken = os.path.join(work, "unpacked")
+archive.extractall(broken)
+data_file = os.path.join(broken, "data", "dataset.csv")
+d = pd.read_csv(data_file)
+d.loc[0, "l_homicide"] += 0.5                      # 15,950 个单元格中的一个
+d.to_csv(data_file, index=False)
+
+import shutil
+tampered = shutil.make_archive(os.path.join(work, "castle_pack_changed"), "zip", broken)
+print(sp.verify_replication_pack(tampered).summary())
+```
+
+只改了一个单元格，验证就在第一步失败了，在任何代码运行之前，因为数据文件的哈希值不再匹配。这正是复现审查者需要的，也是一个装满脚本的文件夹无法提供的：证据表明，包中的数据就是这些数字背后的数据。
+
+```{python}
+#| label: fig-zh-tab-verify
+#| fig-cap: "验证程序比较了什么，分别针对按原样构建的归档和改动了一个单元格的副本。先把每个文件的哈希值与 MANIFEST.json 中记录的哈希值比较，然后看脚本能否运行，最后把重新运行得到的估计值和标准误与记录的数值比较。某一步失败，其后的步骤就不再进行。"
+#| fig-alt: "一张画成图形的表格，七个文件排成行，两个归档排成列。对按原样构建的归档，七个文件都标为与记录的哈希值一致，脚本以退出码 0 结束，记录的 1 个结果中有 1 个在 1e-08 的相对容差内一致，状态为 verified。对改动了一个单元格的归档，data/dataset.csv 用橙色标为不一致，其哈希值以 542e2141 开头，而记录的是 de0593ec；其他六个文件一致，后面两步标为未执行到，状态为 integrity failed。"
+import hashlib
+
+def hashes_now(path):
+    """手工重做验证程序的第一步：归档中每个文件当前的 SHA-256。"""
+    z = zipfile.ZipFile(path)
+    return {f["path"]: hashlib.sha256(z.read(f["path"])).hexdigest() for f in manifest["files"]}
+
+hash_recorded = {f["path"]: f["sha256"] for f in manifest["files"]}
+packs_checked = {"按原样构建": (hashes_now(pack.output_path), verdict),
+                 "改动了一个单元格": (hashes_now(tampered), sp.verify_replication_pack(tampered))}
+steps_checked = list(hash_recorded) + ["脚本能够运行", "估计值与标准误一致"]
+
+fig, ax = plt.subplots(figsize=(7.8, 3.9))
+ax.axis("off")
+for x, name in zip((0.42, 0.72), packs_checked):
+    ax.text(x, 0.6, f"{name}的归档", fontsize=9, color=INK, va="bottom", weight="bold")
+for r, step in enumerate(steps_checked):
+    is_file = r < len(hash_recorded)
+    y = -r - (0 if is_file else 0.5)
+    ax.text(0, y, step, fontsize=9, color=INK, va="center", family="monospace" if is_file else None)
+    for x, (now, v) in zip((0.42, 0.72), packs_checked.values()):
+        if is_file:
+            same = now[step] == hash_recorded[step]
+            shown = (f"{now[step][:8]}… " if step == "data/dataset.csv" else "") + ("= 记录的哈希值" if same else "≠ 记录值")
+            ax.text(x, y, shown, fontsize=8.5, va="center", color=GREEN if same else ORANGE, weight=None if same else "bold")
+        elif "rerun" not in v:
+            ax.text(x, y, "未执行到", fontsize=8.5, va="center", color=MUTED, style="italic")
+        elif step == "脚本能够运行":
+            ax.text(x, y, f"退出码 {v['rerun']['returncode']}", fontsize=8.5, va="center", color=GREEN)
+        else:
+            ax.text(x, y, f"{v['comparison']['n_packed']} 个中 {v['comparison']['n_matched']} 个一致，容差 {v['comparison']['rtol']:.0e}",
+                    fontsize=8.5, va="center", color=GREEN)
+ax.plot([0, 1], [-len(hash_recorded) + 0.25] * 2, color="#bbbbbb", lw=0.8)
+ax.text(0, -len(steps_checked) - 0.6, "状态", fontsize=9, va="center", color=INK)
+for x, (now, v) in zip((0.42, 0.72), packs_checked.values()):
+    ax.text(x, -len(steps_checked) - 0.6, v["status"].replace("_", " "), fontsize=9.5, va="center", weight="bold",
+            color=GREEN if v["status"] == "verified" else ORANGE)
+ax.set_xlim(0, 1.02); ax.set_ylim(-len(steps_checked) - 1.2, 1.3)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-tab-verify 把两次运行并排列出。验证程序按顺序做三项比较：每个文件当前的哈希值与构建归档时写进 `MANIFEST.json` 的哈希值比较，脚本的退出码与零比较，每个记录的估计值和标准误与重新运行的结果比较，相对容差为 $10^{-8}$。改动过的归档与原归档只在图中的一行上不同。六个文件仍然一致，数据文件的哈希值不再以 `de0593ec` 开头，所以脚本根本没有运行。这个顺序很重要。在改动过的数据上重新运行，会在数字上产生不一致，读者随后还得弄清楚该负责的是代码还是数据。先检查文件，就在这个问题出现之前回答了它。
+
+运行验证的成本很低，每当论文的结果改变时都可以运行一次。可以把它交给智能体，作为任何涉及分析的任务的最后一步，并给出明确的标准：复现包通过验证之前，任务就没有完成。
+
+## 满足 AEA 数据与代码政策
+
+美国经济学会（AEA）要求有条件接受的论文的作者提供重现其结果所需的数据和代码，存放在 openICPSR 上的 AEA 数据与代码库（AEA Data and Code Repository）中，AEA 数据编辑（Data Editor）的团队会在发表之前检查复现包能否运行、能否重现论文。许多其他期刊也采用了类似的规定。现行文本见 [AEA 的数据与代码政策页面](https://www.aeaweb.org/journals/data/data-code-policy)，它会不时修改，所以请在投稿时阅读。按我们的理解，它的要求分为四组，上面的复现包覆盖了其中一部分，而没有覆盖另一部分。
+
+| 按我们的理解，政策要求什么 | `sp.replication_pack` 提供了什么 | 你还需要做什么 |
+|---|---|---|
+| 从原始数据到每一张表和每一幅图的全部代码 | 你传入的脚本 | 让这个脚本完整：清理、分析，以及从每一张表和每一幅图到生成它的程序的清楚对应 |
+| 数据，或者获取数据的确切说明 | 带哈希值的分析文件 | 对于受限或需要许可的数据，写一份数据可得性声明：谁持有数据，如何申请，需要多长时间，费用多少。确认你有权再分发你所包含的内容 |
+| 采用标准格式的 README | 一份关于如何运行归档的简短说明 | 按社会科学数据编辑（Social Science Data Editors）的模板写出完整的 README：数据来源及其引用、软件和硬件要求、预计运行时间、表格与程序的清单 |
+| 能够重现的结果 | 一组记录的结果和一个验证程序 | 在一台干净的机器上运行验证，而不只是在你自己的机器上 |
+
+在这个阶段，大多数延误都由三点造成，三者都是越早处理越省事。
+
+- **原始数据及其来源。** 复现包从分析文件开始。审查者则从原始文件开始，并且需要把前者变成后者的代码。保持原始数据只读，把每一步转换都写成代码，并记录每个数据来源是从哪里、在什么时候获得的。
+- **不能共享的数据。** 保密数据和需要许可的数据并不能让论文免于这项政策。它们改变的是存放的内容：代码、一份足够精确以便他人照着去做的数据获取程序说明，以及在可能的情况下，一份让代码能够运行的合成数据或公开数据摘录。
+- **随机性与环境。** 为任何带随机性的步骤设定并记录种子。固定程序包的版本。如果某个结果需要几天才能算完，就要说明这一点，并提供中间文件。
+
+前面各章都以针对某一种设计的检查清单结束。这一份是针对整篇论文的。
+
+## 检查清单
+
+1. **表格或图形中的每一个数字都来自代码。** 表格由 `sp.regtable` 或它在 Stata 中的对应命令从结果对象构建，正文中引用的数字是生成的，而不是手工录入的。
+2. **每张表都回答了那五个问题。** 结果变量及其单位，估计值及其不确定性，固定了什么，标准误是怎样计算的，有多少个观测以及是否加权。
+3. **写明星号的阈值，或者不用星号。** 始终给出区间或标准误。
+4. **每幅图的数据都保存在图的旁边。**
+5. **主要结果在第二个程序中运行过，** 用的是同一个分析文件，并用存储的数值比较到至少六位数字。比较本身放在复现包里。
+6. **一致性声明是具体的。** 写“与 Stata 的 `reghdfe`（版本、日期）一致到 $10^{-8}$”，而不是“经过 Stata 验证”。对于库函数，引用证据等级及其覆盖的范围。
+7. **不一致按顺序追查过：** 数据、模型、设计的编码、方差惯例、算法设置。所用的惯例在表注中写明。
+8. **隐藏在编码中的设计决定是明确的。** 处理从什么时候开始，比较组是谁，哪一期是基期。
+9. **参考文献是检索出来的，而不是编写出来的。** 每一个条目都来自经过验证的参考文献库或 DOI 查询；无法解析的条目单独列出。
+10. **复现包现在就存在，** 每当结果改变就重新构建，并在一个干净的环境中通过自身的验证。
+11. **README 和数据可得性声明已经写好，** 符合目标期刊的现行政策，包括哪些内容不能共享以及如何获取它们。
+
+## 习题
+
+每道习题的解答都折叠在题目下方。先写出自己的答案，再打开解答。标有*笔算*的习题需要纸和笔，标有*计算*的习题接着本章的代码往下做，标有*模拟*的那道题构建一个已知真值的小例子，标有*智能体*的那道题讨论的是与编程智能体的一次会话。解答只使用 Python。凡是提到 Stata 命令的地方，其输出就是本章已经打印出来的那些。
+
+::: {#exr-zh-tab-which-convention}
+
+## 笔算：从差距认出惯例
+
+\(a\) 对于城堡法表格的第 1 列，`sp.feols` 和 `reghdfe` 报告的聚类标准误为 0.0559。一位合作者的日志显示的系数相同，标准误却是 0.0586。共有 $n = 550$ 个观测和 $G = 50$ 个州。如果不计 49 个州虚拟变量，回归有 12 个系数；如果计入，则有 61 个。计算 $\sqrt{G/(G-1)}$，以及 $k = 12$ 和 $k = 61$ 时的 $\sqrt{(n-1)/(n-k)}$。是哪一种惯例上的差异造成了这个差距？(b) 在 Card 回归中，有两个标准误是 0.049176 和 0.049233，$n = 3{,}010$。如果其中一个把残差方差除以 $n$，另一个除以 $n - k$，那么 $k$ 是多少？(c) 第 3 列的估计值为 0.07963，标准误为 0.03088。双侧 1% 的临界值，正态分布为 2.576，自由度为 49 的 $t$ 分布为 2.680。在 0.10、0.05 和 0.01 的阈值下，这个估计值在两种分布下各得几颗星？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+\(a\) 差距是一个比值：$0.0586 / 0.0559 = 1.048$。三个因子分别是 $\sqrt{50/49} = 1.010$、$\sqrt{549/538} = 1.010$ 和 $\sqrt{549/489} = 1.060$。两个程序都使用第一个因子。后两个因子之比为 $\sqrt{538/489} = 1.049$，正是这个差距。合作者用的命令像 `areg` 那样，把被吸收的州效应算作估计的系数，而 `reghdfe` 和 `sp.feols` 不这样算，因为嵌套在聚类之中的效应在聚类方差中不消耗自由度。@exr-zh-tab-areg 把两者都算了出来。
+
+注意第一个因子说明了什么：在 50 个聚类下，1% 的差距指向 $G/(G-1)$ 或者 $k$ 较小时的 $(n-1)/(n-k)$，而 5% 的差距不可能来自其中任何一个。
+
+\(b\) 两者之比为 $0.049233 / 0.049176 = 1.00116$，其平方为 1.00232。令 $n / (n - k) = 1.00232$，得到 $n - k = 3{,}010 / 1.00232 = 3{,}003$，所以 $k = 7$：常数项、受教育年限、工作经验及其平方，以及三个指示变量。
+
+\(c\) 比值为 $0.07963 / 0.03088 = 2.579$。它高于 2.576，所以在正态分布下得三颗星；低于 2.680，所以在自由度为 49 的 $t$ 分布下得两颗星。两张表中的估计值及其标准误完全相同。t 统计量上 0.003 的差额，就决定了是否“在 1% 水平上显著”，这是一个很好的理由：打印标准误，在注释中写明参考分布，并且在正文中不给星号任何分量。
+
+:::
+
+::: {#exr-zh-tab-ladder}
+
+## 概念：查找顺序中的哪一步？
+
+一位同事在 Stata 和 StatsPAI 中运行了“同一个模型”。对下面每一种症状，说出它指向本章查找顺序六个步骤中的哪一步，以及你会先比较什么。
+
+\(a\) Stata 报告 528 个观测，StatsPAI 报告 550 个。
+
+\(b\) 系数一致到七位数字。聚类标准误相差 5%。
+
+\(c\) 系数和标准误都一致到七位数字。95% 区间在第三位小数上不同。
+
+\(d\) 一个 Callaway–Sant'Anna 估计值在一个程序中为 0.110，在另一个程序中为 0.019，用的是同样的 550 行数据。
+
+\(e\) 两个程序在各自排好版的表格中都打印出 0.076 (0.033)，同事据此断定它们一致。
+
+\(f\) 修正之后，两个程序一致到九位数字，同事据此断定这个估计值是正确的。
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+\(a\) 第 1 步，数据。在两个计数相等之前，比较别的任何东西都没有意义。找出那 22 行：在两个程序中列出模型中每个变量的缺失值，并检查是否有 `if` 条件、合并，或者某条命令丢弃的单例组。
+
+\(b\) 第 4 步，方差惯例，而差距的大小指出了嫌疑对象。在 50 个聚类、十一年的情况下，5% 正是是否把被吸收的效应计入 $k$ 所造成的差距大小（@exr-zh-tab-which-convention）。在阅读任何源代码之前，先比较每个程序报告的自由度校正因子。
+
+\(c\) 还是第 4 步，它的最后一部分：参考分布。一个程序使用正态分布的临界值 1.960，另一个使用自由度为 $G - 1$ 的 $t$ 分布，50 个聚类时为 2.010。表注应当说明用的是哪一个。
+
+\(d\) 第 3 步，设计的编码。同一个估计量的两个实现之间出现这么大的差距，几乎从来不是数值问题。手工比较两个程序对某一个州所给定的首个处理时期。
+
+\(e\) 这个结论不成立。三位打印出来的小数无法显示小于 0.0005 的差异，而这相当于这个标准误的 1.5%。0.0326 和 0.0334 这两个标准误都打印成 0.033，而它们的差距比 Card 回归中除以 $n$ 与除以 $n - k$ 之间的差异还大。应当比较存储的数值，至少比较到六位数字。
+
+\(f\) 这个结论也不成立，而且是更危险的错误。一致到九位数字，说明两个程序从同一个文件算出了同一个东西。它排除了任一实现中的失误。但它丝毫不能说明这个东西是不是正确的估计目标：两个都被给定 `effyear + 1` 的程序在 0.019 上完全一致，两个都被给定 `effyear` 的程序在 0.110 上完全一致。交叉核验检验的是计算。设计必须另行论证。
+
+:::
+
+::: {#exr-zh-tab-five-questions}
+
+## 计算：一张回答了五个问题的表
+
+本章那张有三个结果变量的表（`outcomes`）没有说明结果变量的度量单位、有多少个聚类，以及哪些列是按什么加权的。(a) 重建这张表，加上回答本章五个问题的注释，并且注释中的每一个数字都从拟合好的模型或数据中取得，而不是凭你对它们的记忆。(b) 写一项检查，确认表中打印的系数和标准误就是模型的系数和标准误。(c) 关于第 2 列写一句话，其中每一个数字都是生成的。
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+```{python}
+#| label: ex-zh-five-questions
+placebo_models = twfe("l_homicide") + twfe("l_larceny") + twfe("l_motor")
+info = [m.model_info for m in placebo_models]
+(G_states,) = {i["n_clusters"] for i in info}          # 如果这里报错，说明各列的聚类不同
+notes = [
+    "每一列把某种犯罪率的对数，对一个州的城堡法生效之后的年份的指示变量做回归，",
+    f"并加入州和年份固定效应：{castle.sid.nunique()} 个州，{int(castle.year.min())} 至 {int(castle.year.max())} 年。",
+    f"标准误按州聚类（{G_states} 个聚类）；星号使用自由度为 {G_states - 1} 的 t 分布。",
+    f"加权的列使用州人口作为权重（{info[1]['weights_name']}）。",
+]
+full = sp.regtable(
+    *placebo_models,
+    column_spanners=[("凶杀", 2), ("盗窃", 2), ("机动车盗窃", 2)],
+    model_labels=["不加权", "加权"] * 3,
+    keep=["post"], coef_labels={"post": "城堡法"}, stats=["N"], notes=notes,
+)
+print(full)
+```
+
+```{python}
+#| label: ex-zh-five-questions-check
+shown = full.to_dataframe()
+check = pd.DataFrame({
+    "表中系数": shown.iloc[0].str.rstrip("*").astype(float).to_numpy(),
+    "模型系数": [m.params["post"] for m in placebo_models],
+    "表中标准误": shown.iloc[1].str.strip("()").astype(float).to_numpy(),
+    "模型标准误": [m.std_errors["post"] for m in placebo_models],
+}, index=pd.MultiIndex.from_product([["凶杀", "盗窃", "机动车盗窃"], ["不加权", "加权"]]))
+check["一致"] = (np.isclose(check["表中系数"], check["模型系数"].round(4))
+                  & np.isclose(check["表中标准误"], check["模型标准误"].round(4)))
+print(check.round(6))
+
+b2, se2 = m2.params["post"], m2.std_errors["post"]
+low, high = m2.conf_int().loc["post"]
+print(f"\n按人口加权，估计值为 {b2:.3f}（标准误 {se2:.3f}；"
+      f"95% 区间 {low:.3f} 到 {high:.3f}）。")
+```
+
+\(a\) 五个问题，以及表格现在在哪里回答它们：结果变量及其单位在列分组标题和第一条注释中（是对数，所以 0.07 的系数约相当于 7%）；估计值及其标准误在表身中；固定效应在函数写出的那几行中；聚类方式、聚类数以及星号所用的参考分布在注释中；观测数在最后一行，权重在列标签和一条注释中。其中的 50、49、年份和权重变量的名称，都是从模型和数据中读出的。如果样本缩减到 40 个州，注释会和系数一起改变。第三行的解包是一个小小的保护措施：如果六个模型的聚类数不全相同，它就会报错，而一条只写一个数字的注释正是以此为前提的。
+
+\(b\) 六列全都一致。`to_dataframe()` 以文本形式返回表格的单元格，所以这项检查比较的是将要打印的东西与估计出来的东西。对于在同一个会话中由 `sp.regtable` 构建的表格，这项检查不可能失败，而这正是这样构建表格的意义所在。当表格经过了别人之手（被导出、在文字处理软件中编辑过，或者由智能体录入）时，这项检查才发挥作用。那时就从文件中读回数字，再做同样的比较。
+
+\(c\) 这句话由最后一行打印出来：0.076，标准误 0.033，区间从 0.009 到 0.142。它的区间与星号一样，使用自由度为 49 的 $t$ 分布。本章所说的“大约从 1% 到 14%”，就是把同一个区间读成百分比。
+
+:::
+
+::: {#exr-zh-tab-areg}
+
+## 计算：追查 5% 的差距
+
+本章说，对于第 1 列，`areg` 报告的标准误为 0.0586，而 `reghdfe` 和 `sp.feols` 报告的是 0.0559。在 Python 中重现这两个数字。用最小二乘法拟合 `l_homicide` 对 `post` 以及州和年份虚拟变量的回归，手工计算聚类三明治估计量，并用 $k$ 的两个取值分别乘以因子 $\frac{G}{G-1} \cdot \frac{n-1}{n-k}$。两者中哪一个是对的？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+```{python}
+#| label: ex-zh-areg
+X = np.column_stack([castle.post.to_numpy(float),
+                     pd.get_dummies(castle.sid, drop_first=True).to_numpy(float),
+                     pd.get_dummies(castle.year, drop_first=True).to_numpy(float),
+                     np.ones(len(castle))])
+y_hom = castle.l_homicide.to_numpy()
+bread = np.linalg.inv(X.T @ X)
+beta = bread @ X.T @ y_hom
+scores = pd.DataFrame(X * (y_hom - X @ beta)[:, None]).groupby(castle.sid.to_numpy()).sum().to_numpy()
+se_plain = np.sqrt((bread @ scores.T @ scores @ bread)[0, 0])          # 不带小样本校正因子的三明治估计量
+
+n_obs, k_all, G = len(castle), X.shape[1], castle.sid.nunique()
+print(f"系数 {beta[0]:.6f}；n = {n_obs}，G = {G}，系数共 {k_all} 个，其中州虚拟变量 {G - 1} 个")
+print(f"{'无校正因子：':<30}{se_plain:.6f}")
+for label, k in {"不计入州效应，k = 12：": k_all - (G - 1), "计入州效应，k = 61：": k_all}.items():
+    print(f"{label:<30}{se_plain * np.sqrt(G / (G - 1) * (n_obs - 1) / (n_obs - k)):.6f}")
+print(f"{'sp.feols：':<30}{m1.std_errors['post']:.6f}")
+```
+
+系数就是本章的 0.069398，所以虚拟变量回归与固定效应估计量是同一个模型。不带任何因子的三明治估计量给出 0.0547。把州效应排除在 $k$ 之外，得到 0.055860，与 `sp.feols` 和 `reghdfe` 一致到最后一位。把全部 61 个系数都计入，得到 0.058592，即 `areg` 的 0.0586。把两条命令区分开的只有一行算术，别无其他。
+
+两者都不是错误。通常为较小的那个给出的理由是这样的。因子 $(n-1)/(n-k)$ 补偿的是：由于对残差拟合了 $k$ 个系数，残差偏小。州效应在一个聚类内部是常数，而聚类三明治估计量是先在每个聚类内部对得分求和再平方，所以拟合这些效应并不会像该因子所假定的那样使聚类和变小。把它们计入，是在校正一个并不存在的问题。这就是 `xtreg, fe`、`reghdfe` 和 `sp.feols` 不计入它们的原因。每个州有 11 年时，无论州有多少，这个选择都相当于 5%，因为 $(n - 12)/(n - G - 11)$ 始终接近 $11/10$，其平方根为 1.05。
+
+在论文中该怎么处理：在表注中说明标准误是由哪条命令、按哪种惯例得出的。看到 0.0586 的复现者，从这一行字就能知道发生了什么。
+
+:::
+
+::: {#exr-zh-tab-coding}
+
+## 计算：“处理从什么时候开始？”的四个答案
+
+本章把首个处理年分别编码为 `effyear` 和 `effyear + 1`，得到 0.110 和 0.019。在比较中再加入两种编码。第一种，首个处理年是法律在一年中至少有一半时间有效的第一个日历年（用采用当年的 `cdl`）。第二种，首个处理年是 `effyear + 1`，同时告诉估计量允许一年的预期效应（`anticipation=1`），这会把基期提前一年。(a) 报告四个总体 ATT。(b) 为什么第四个与第一个如此接近？(c) 论文应当用哪一种编码？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+```{python}
+#| label: ex-zh-coding
+share_first = castle.sid.map(castle[castle.year == castle.effyear].set_index("sid").cdl)   # 采用当年中法律有效的时间比例
+adopts = castle.effyear.notna()
+codings = {
+    "effyear": (castle.effyear, 0),
+    "effyear + 1": (castle.effyear + 1, 0),
+    "法律有效至少半年的第一年": (castle.effyear + (share_first < 0.5), 0),
+    "effyear + 1，一年预期效应": (castle.effyear + 1, 1),
+}
+att_by_coding = {}
+for label, (first_year, lead) in codings.items():
+    d = castle.assign(g=np.where(adopts, first_year, 0).astype(int))
+    att = sp.aggte(sp.callaway_santanna(d, y="l_homicide", g="g", t="year", i="sid", anticipation=lead), type="simple")
+    att_by_coding[label] = {"ATT": att.estimate, "标准误": att.se, "p": att.pvalue}
+print(pd.DataFrame(att_by_coding).T.round(4))
+print(f"\n采用当年中法律有效时间不足一半的州："
+      f"{(share_first[castle.year == castle.effyear] < 0.5).sum()} / {adopts[castle.year == castle.effyear].sum()}")
+```
+
+\(a\) 四种编码给出 0.110、0.019、0.074 和 0.114。第三种把 21 个采用州中的 10 个移到下一年，结果落在前两者之间，p 值为 0.10。
+
+\(b\) 两者都以 `effyear` 的前一年作为基准。允许一年的预期效应时，估计量在比较时再往前退一年，所以对于编码为 `effyear + 1` 的州，基准又回到了 `effyear − 1`，采用当年的变化也就不再从之后的每一个效应中减去。两者的不同在于平均的对象。第一种把采用当年算作一个处理年。第四种把它搁在一边，既不作基准也不作效应，只对它之后的年份取平均。它的标准误稍大一些，0.043 对 0.039。
+
+\(c\) 数据无法回答。四个都是正确的计算，各自回答一个略有不同的问题。如何选择，取决于如何看待采用当年。如果有效了五个月的法律就算处理，第一种编码就是这个设计。如果处理意味着在法律之下度过完整的一年，而采用当年受到了污染，第四种编码就公开地这样说，它是 `effyear + 1` 原本想做的事情的诚实版本。第二种编码最难辩护：它用一个部分受处理的年份作为未处理的基准。第三种是一条关于阈值的规则，而一半这个阈值又是一件需要论证的事。
+
+无论选哪一种，都要在看到估计值之前写进研究方案（[第 10 章](10-target-trial.qmd)），并在表注中写明。四个都说得过去的答案介于 0.02 和 0.11 之间，看过之后再挑，就是[第 31 章](31-forking-paths.qmd)所说的搜索。
+
+:::
+
+::: {#exr-zh-tab-few-clusters}
+
+## 模拟：聚类很少时的惯例
+
+在 50 个聚类下，因子 $G/(G-1)$ 以及 $t$ 与正态分布之间的选择，各自只让结果变动 1% 或 2%。模拟一项由它们决定结果的研究。有 $G$ 个聚类，每个聚类 20 人，一半聚类接受处理，处理没有任何作用，结果是一个聚类冲击加上一个个体冲击，两者都服从标准正态分布。对 $G = 6$、10、20 和 50，各生成 10,000 个数据集，用三种方式计算均值之差的聚类稳健标准误：不带小样本校正因子、用正态临界值；带因子 $\frac{G}{G-1}\cdot\frac{n-1}{n-k}$、用正态临界值；带该因子、用自由度为 $G - 1$ 的 $t$ 分布。每种方式在 5% 水平上拒绝原假设的频率是多少？两个只在这些默认设置上不同的程序，分析同样的六个聚类。会发生什么？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+```{python}
+#| label: ex-zh-few-clusters
+from scipy import stats
+rng_few = np.random.default_rng(3206)
+
+def few_clusters(G, m=20, n_sim=10000):
+    """G 个聚类中一半接受处理，没有效应，结果共享一个聚类冲击：5% 水平的检验拒绝原假设的频率。"""
+    treated = np.arange(G) < G // 2
+    ybar = rng_few.normal(size=(n_sim, G)) + rng_few.normal(size=(n_sim, G)) / np.sqrt(m)     # 聚类均值
+    gap = ybar[:, treated].mean(axis=1) - ybar[:, ~treated].mean(axis=1)                      # OLS 系数
+    dev = np.where(treated, ybar - ybar[:, treated].mean(axis=1, keepdims=True),
+                   ybar - ybar[:, ~treated].mean(axis=1, keepdims=True))
+    se_plain = np.sqrt((dev ** 2).sum(axis=1)) / (G // 2)                                     # 聚类三明治估计量，无校正因子
+    n, k = G * m, 2
+    factor = np.sqrt(G / (G - 1) * (n - 1) / (n - k))
+    t_plain, t_factor = np.abs(gap) / se_plain, np.abs(gap) / (se_plain * factor)
+    return {"标准误的校正因子": factor, "t 临界值": stats.t.ppf(0.975, G - 1),
+            "无因子，正态": (t_plain > 1.96).mean(), "有因子，正态": (t_factor > 1.96).mean(),
+            "有因子，自由度 G - 1 的 t": (t_factor > stats.t.ppf(0.975, G - 1)).mean()}
+
+print(pd.DataFrame({G: few_clusters(G) for G in (6, 10, 20, 50)}).T.rename_axis("聚类数").round(3).to_string())
+```
+
+在各聚类大小相等、处理在聚类内部不变的情况下，回归系数就是两组聚类均值的均值之差，而聚类三明治估计量简化为各聚类均值与其组均值之差的平方和，再除以一组中聚类数的平方。函数计算的正是这个，这让 10,000 个数据集转眼就能算完。
+
+在 50 个聚类下，三种惯例拒绝原假设的频率分别为 5.8%、5.5% 和 5.0%：都接近 5%，程序之间的差距就是那 1% 的因子。在六个聚类下，它们分别为 18%、15% 和 8%。此时因子为 1.10，临界值为 2.57 而不是 1.96，所以同样的数据在第三种惯例下给出的置信区间比第一种宽约 44%（$1.10 \times 2.57 / 1.96$）。在这些数据集中，大约每十个就有一个会出现这样的情况：两个默认设置不同的程序报告同一个系数，一个说它在 5% 水平上显著，另一个说不显著，而两者都算出了各自文档所说的东西。
+
+有两点教训。聚类很少时，各种惯例不能互换，此时写明所用惯例的表注承载着真实的信息。而且，即使是三者中最谨慎的那一种，在六个聚类时仍有 8% 的拒绝率：自由度方面的惯例能缩小问题，却不能解决问题。对于聚类很少的设计，通常的补救办法是[第 7 章](07-cluster-block-power.qmd)的野聚类自助法，并且每张表都应当告诉读者聚类数。
+
+:::
+
+::: {#exr-zh-tab-pack}
+
+## 计算：三个本应失败的复现包
+
+本章那个被篡改的归档因为一个文件被改动而在第一步失败。复现包也可能完好无损却仍然无法重现。用本章的对象构建四个复现包并逐一验证：本章自己的那个；一个脚本拟合模型时不用权重、而记录的结果是加权的 `m2` 的；一个脚本从作者机器上的某个路径读取数据的；一个同时记录了 `m1` 和 `m2`、而脚本只拟合了 `m2` 的。对每一个，报告其状态、文件是否完好、脚本的退出码，以及重新运行重现了多少个记录的结果。每一种失败对应真实项目中的什么情况？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+```{python}
+#| label: ex-zh-pack
+def build_and_verify(name, results, code):
+    built = sp.replication_pack(results, os.path.join(work, f"{name}.zip"), data=castle, code=code, title=name, strict=True)
+    v = sp.verify_replication_pack(built.output_path)
+    compared = v.get("comparison", {})
+    return {"状态": v["status"], "文件完好": v["integrity"]["status"] == "ok",
+            "脚本退出码": v.get("rerun", {}).get("returncode", "-"),
+            "记录的结果数": compared.get("n_packed", "-"), "重现的结果数": compared.get("n_matched", "-")}
+
+cases = {
+    "与本章相同": (m2, script),
+    "脚本去掉了权重": (m2, script.replace(', weights="popwt"', "")),
+    "脚本读取作者本机的路径": (m2, script.replace("data/dataset.csv", "/Users/me/castle/dataset.csv")),
+    "记录了两个结果，脚本只拟合一个": ([m1, m2], script),
+}
+print(pd.DataFrame({name: build_and_verify(f"case{i}", *args) for i, (name, args) in enumerate(cases.items())}).T.to_string())
+```
+
+四个归档都完好无损：每个文件都与其哈希值一致，因为每个归档都是由它所包含的文件构建的。尽管如此，其中三个还是失败了，失败发生在后面的两个步骤。
+
+不用权重的脚本能够运行，并以退出码 0 结束。它产生了一个结果，但不是记录的那个：验证程序按函数及其参数来匹配结果，在重新运行中找不到加权的拟合，于是报告不一致，记录的结果一个也没有重现。在真实项目中，这就是在表格做好之后又被修改过的脚本，或者表格来自一个已经不在脚本中的笔记本单元格。哈希值看不到这种问题，因为归档中的脚本就是被打包进去的那个脚本。
+
+使用作者路径的脚本根本无法运行（退出码 1），所以什么也没有比较。这是复现包中最常见的失败，也是验证程序要在一个干净目录中运行的原因：在作者的机器上，这个路径存在，脚本也能正常工作。
+
+记录了两个结果的复现包重现了其中一个。不加权的那一列在论文里，而复现包中没有任何代码生成它。一位对照表格检查程序的审查者，要花一个下午才能手工发现这一点；验证程序几秒钟就能发现。
+
+即使用了 `strict=True`，构建这些复现包时也没有发出任何警告。归档是用交给它的东西组装起来的，只有重新运行才能发现代码和结果是否对得上。所以，交给智能体的标准是验证的状态，而不是一个 zip 文件的存在：只有当状态为 `verified`，并且是在构建它的环境之外的另一个环境中得到的，任务才算完成。
+
+:::
+
+::: {#exr-zh-tab-agent-report}
+
+## 智能体：审阅一个结果部分
+
+你请一个编程智能体“把城堡法的结果写出来，配一张表，并把复现材料准备好”。它返回了下面的内容。
+
+> 我在 StatsPAI 中运行了三个设定，并把表格排好了版，见下方。加权的估计值为 0.076（标准误 0.031），在 5% 水平上显著，加入控制变量的估计值在 1% 水平上显著。结果与 Stata 一致。StatsPAI 经过了 Stata 验证，所以我没有另做检查。我凭记忆写出了这些方法的 BibTeX 条目，并把它们加进了参考文献库。脚本和数据已打包在 `replication.zip` 中。
+>
+> |                     | (1)     | (2)     | (3)      |
+> |---------------------|---------|---------|----------|
+> | 城堡法 | 0.069   | 0.076** | 0.080*** |
+> |                     | (0.056) | (0.031) | (0.031)  |
+> | N                   | 550     | 550     | 550      |
+
+找出六个问题，尽可能使用本章自己的数字。然后写出你本该在一开始就给出的指令。
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+1. **表格是手工录入的，而且有一个数字是错的。** 第 2 列的标准误是 0.033；0.031 属于第 3 列。正文重复了这个错误。由 `sp.regtable` 从拟合好的模型构建的表格不可能出现这种错误，而 @exr-zh-tab-five-questions 的检查能在一张手工录入的表格中发现它。
+2. **星号使用了一个没有说明的惯例。** 第 3 列在本章的表格中有两颗星（该表使用自由度为 49 的 $t$ 分布），在这里却有三颗（@exr-zh-tab-which-convention）。表格没有注释说明阈值或参考分布。
+3. **表格没有回答那五个问题。** 它没有说明结果变量、固定效应、聚类、权重和控制变量。读者无法分辨三列之间有什么区别。
+4. **声称“与 Stata 一致”却没有运行。** 根本没有执行 Stata。一致性声明需要给出两个数字、所用的命令、版本以及比较到的位数。
+5. **把“经过 Stata 验证”当作通行证。** 证据属于某个配置下的某个函数。智能体本应对每个拟合好的模型调用 `sp.validation_scope`，并报告覆盖了什么；无论如何，它都应当为主要数字做交叉核验。
+6. **参考文献是凭记忆编写的。** 不存在的参考文献就是这样进入论文的。键来自 `sp.bib_for`，条目来自 `sp.bibtex` 或 DOI 查询，任何无法解析的文献都要列出来。
+
+此外：一个 zip 文件并不是复现包。它没有记录的结果，没有环境信息，没有哈希值，也没有人试过运行它（@exr-zh-tab-pack）。
+
+一条能防止其中大多数问题的指令：
+
+```text
+把三个城堡法回归（analysis.py 中的 m1、m2、m3）的结果写出来。
+
+表格与数字
+- 用 sp.regtable 从拟合好的模型构建表格。不要把任何数字手工录入或复制到表格或
+  正文中；正文中的数字从结果对象生成。
+- 表格必须给出结果变量、固定效应、权重、控制变量、N，以及一条注释，说明聚类方式、
+  聚类数、星号阈值和参考分布。
+
+交叉核验
+- 只导出一次分析文件，通过 stata-code 用 reghdfe 在 Stata 中运行这三个模型。
+  运行之前，写下预期的 N 和系数。用存储的数值把 e(b) 和 e(V) 与 StatsPAI 比较，
+  并报告相对差异。对于没有比较过的任何数字，不要写“与 Stata 一致”。
+- 对每个模型报告 sp.validation_scope。不要把这个库描述为经过验证的。
+
+引用
+- 只引用 sp.bibtex 返回的键或按 DOI 获取的条目。单独列出任何无法解析的文献。
+  不要自己编写任何条目。
+
+复现
+- 用生成表格的那个脚本，通过 sp.replication_pack 构建复现包，并运行
+  sp.verify_replication_pack。只有当状态为 "verified" 时，任务才算完成。如果任何
+  一步失败，停下来，报告你所比较的两个数值。
+```
+
+:::

@@ -1,0 +1,1281 @@
+---
+lang: zh
+zh-source: "fe579bf"
+---
+
+# 第 31 章　机器速度下的岔路花园 {#sec-zh-forking-paths .unnumbered}
+
+[English](31-forking-paths.qmd) | **简体中文**
+
+前面许多章都带着同一类警告：不要让智能体一个个尝试带宽，直到有一个奏效；不要在看到估计值之后再挑选控制变量集；不要选那个能给出最干净图景的捐赠者池。本章讨论的是这些警告背后的一般问题。
+
+一项实证分析是一长串选择：用哪个结果变量、哪个样本、哪些控制变量、哪些固定效应、哪种标准误。每个选择都有不止一个说得过去的答案。如果这些答案是在看过它们对结果的影响之后才选定的，那么低于 0.05 的 p 值就不再具有它声称的含义，即使没有人有意作弊也是如此。@gelman2014statistical 把这称为岔路花园（garden of forking paths）。
+
+新的是速度。坐在键盘前的研究者，一个下午也许会尝试十几个模型设定，并为此感到不安。一个被要求“检查稳健性”的智能体，可以写一个嵌套循环，在几秒钟内拟合几千个模型，把它们排好序，再用漂亮的文字汇报回来。花园并没有变。走遍它所需的时间，从几个星期变成了几秒钟。
+
+所以我们有意去走一遍。我们取一份处理完全没有作用的数据，像智能体那样去搜索它，并找到一个 $p < 0.001$ 的结果。然后我们算出这个 p 值值多少，以及什么本来可以阻止它。
+
+```{python}
+#| label: setup
+import itertools
+import os
+import tempfile
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+from scipy import stats
+
+warnings.filterwarnings("ignore")
+BLUE, ORANGE, INK, MUTED, GREEN = "#257de0", "#f47230", "#1c2333", "#666666", "#2a9d6f"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+```
+
+```{ojs}
+//| echo: false
+import { pnorm, qnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 本章为什么要故意做 p-hacking：仅用于教学
+
+本章所做的搜索，正是本书其余部分告诉你不要做的事。之所以放在这里，与安全课程演示攻击的理由相同：看过一种防御所要防范的东西之后，才更容易相信这种防御。
+
+有三条规则让这个练习保持诚实。
+
+- **真相已知。** 主数据集在构造时，处理效应恰好为零。本章中每一个“显著”的估计值都是假阳性，可以不加争辩地这样称呼它。
+- **尝试过的一切都展示出来。** 搜索从不只用它的最佳结果来报告。模型设定的个数、估计值的完整分布以及校正后的 p 值，都与它并列出现。
+- **这里没有任何东西是配方。** 找出最小 p 值的代码，和产生设定曲线与诚实 p 值的代码是同一段代码。不同的是报告它的哪一项输出，而本章讨论的正是这种不同。
+
+数据集是配套仓库 [p-hacking-lab](https://github.com/brycewang-stanford/p-hacking-lab) 中的 `null_panel`：60 个单位，每个观测 20 年。政策 `treat` 在单位内部时开时关。结果有三种测量方式（`y`、`y_alt` 和 `y_rate`），另有四个协变量、一个地区变量和一个人口权重。结果变量包含单位效应、年份效应，以及在单位内部逐年延续的冲击。在生成它们的方程中，`treat` 根本没有出现。
+
+```{python}
+#| label: data
+URL = "https://raw.githubusercontent.com/brycewang-stanford/p-hacking-lab/main/eval/data/null_panel.csv"
+panel = pd.read_csv(URL)
+print(f"{len(panel):,} 行：{panel.unit.nunique()} 个单位，{panel.year.min()} 至 {panel.year.max()} 年，"
+      f"{panel.treat.mean():.0%} 的单位-年份接受处理")
+panel.head(3).round(2)
+```
+
+## 试验有方案，观察研究有岔路
+
+在随机试验中，大多数选择都是在任何人看到结果之前做出的。方案写明主要结果、总体、比较和分析方法（[第 10 章](10-target-trial.qmd)），并且注明日期登记在案。无论数据最终是什么样子，要运行的分析只有一个。
+
+观察研究通常没有这样一份文件。数据先到，分析是在看得见结果的情况下设计的。下面是分析这份面板数据的人必须做出的决定，以及每个决定中审稿人会接受的选项。
+
+| 决定 | 说得过去的选项 | 个数 |
+|---|---|---|
+| 结果变量 | `y`、`y_alt`、`y_rate` | 3 |
+| 控制变量 | 四个协变量的任意子集 | 16 |
+| 固定效应 | 无；单位；单位和年份；地区和年份 | 4 |
+| 样本 | 全部年份；2010 年以前；2010 年及以后 | 3 |
+| 离群值 | 保留；删去偏离超过 3 个标准差的观测 | 2 |
+| 权重 | 无；人口 | 2 |
+| 标准误 | 稳健；按单位聚类 | 2 |
+
+没有哪一行是不合理的。每个选项都在已发表的研究中出现过，并且一句话就能为它辩护。把个数相乘，就有 $3 \times 16 \times 4 \times 3 \times 2 \times 2 \times 2 = 4{,}608$ 种方式来运行结果对政策的“那个”回归。
+
+“岔路”这个说法比“p 值操纵”（p-hacking）更要紧。p-hacking 让人想到有人一个接一个地尝试模型设定，直到有一个显著为止。更微妙的情形是，分析者只运行了一个模型设定，但如果数据看起来不同，他就会运行另一个：因为一张图显示早期年份噪声很大，就把它们删掉；因为水平值偏斜，就改用比率。运行的分析只有一个，可能的分析却有许多，而 p 值的计算方式，却好像从来就只有这一个可供选择 [@gelman2014statistical; @simmons2011false]。
+
+### 错误率增长得有多快
+
+为了看清其中的算术，取书中最简单的设计。`sp.dgp_did` 模拟一个用于双重差分的面板：60 个单位，10 期，一半单位从第 5 期开始接受处理。我们把效应设为零，并给分析者四个小小的自由，一次加一个。
+
+```{python}
+#| label: forks-sim
+def unit_changes(g, first=0, last=9, winsor=False):
+    """每个单位第 5 期之后的平均结果减去之前的平均结果。"""
+    y = g.pivot(index="unit", columns="time", values="y").to_numpy()
+    if winsor:
+        y = y.clip(*np.quantile(y, [0.05, 0.95]))
+    return y[:, 5:last + 1].mean(1) - y[:, first:5].mean(1)
+
+def did_p(change, treated, keep):
+    """平均变化之差的 p 值：即 DiD 估计值，在单位之间做检验。"""
+    return stats.ttest_ind(change[keep & treated], change[keep & ~treated]).pvalue
+
+def all_paths(g):
+    treated = g.groupby("unit").group.first().to_numpy() == 1
+    n = len(treated)
+    everyone = np.ones(n, bool)
+    out = {}
+    for window, (first, last) in {"all": (0, 9), "drop first two": (2, 9), "drop last two": (0, 7)}.items():
+        for winsor in (False, True):
+            ch = unit_changes(g, first, last, winsor)
+            for trim in (False, True):
+                ok = np.abs(ch - ch.mean()) <= 2.5 * ch.std() if trim else everyone
+                for group, mask in {"all": everyone, "even": np.arange(n) % 2 == 0, "odd": np.arange(n) % 2 == 1}.items():
+                    out[(window, winsor, trim, group)] = did_p(ch, treated, ok & mask)
+    return out
+
+sims = pd.DataFrame([all_paths(sp.dgp_did(n_units=60, n_periods=10, effect=0.0, seed=s)) for s in range(2000)])
+sims.columns = pd.MultiIndex.from_tuples(sims.columns, names=["window", "winsor", "trim", "group"])
+
+stages = {
+    "事先计划的分析": sims.xs(("all", False, False, "all"), axis=1, level=[0, 1, 2, 3], drop_level=False),
+    "+ 选择窗口": sims.loc[:, (slice(None), False, False, "all")],
+    "+ 缩尾与否": sims.loc[:, (slice(None), slice(None), False, "all")],
+    "+ 删去离群单位": sims.loc[:, (slice(None), slice(None), slice(None), "all")],
+    "+ 一个子群": sims,
+}
+ladder = pd.DataFrame({"paths": {k: v.shape[1] for k, v in stages.items()},
+                       "some path has p < 0.05": {k: (v.min(axis=1) < 0.05).mean() for k, v in stages.items()}})
+ladder
+```
+
+对于只有一个采纳日期的平衡面板，双向固定效应估计值就是两组平均变化之差，因此对单位变化做的 t 检验，除了一个小样本因子之外，就是聚类检验，而且只需几微秒。这让我们可以在 2,000 份什么也没发生的数据集上运行全部 36 条路径。
+
+```{python}
+#| label: fig-zh-fork-ladder
+#| fig-cap: "在 2,000 份没有处理效应的模拟数据集中，可用分析里至少有一个给出低于 0.05 的 p 值的数据集所占的比例。每一根条形都比上一根多出一个分析者可以在看到数据之后自由做出的决定。"
+#| fig-alt: "五根水平条形。只有事先计划的分析：约 5%，与名义 5% 处的虚线齐平。加上选择窗口，3 条路径：约 10%。加上缩尾，6 条路径：约 13%。加上可以删去离群单位，12 条路径：约 16%。加上一个子群，36 条路径：约 32%。"
+fig, ax = plt.subplots(figsize=(6.6, 2.9))
+labels = [f"{k}（{v} 条路径）" for k, v in ladder.paths.items()]
+ax.barh(labels[::-1], ladder.iloc[::-1, 1] * 100, color=[ORANGE] * 4 + [BLUE], height=0.62)
+for i, v in enumerate(ladder.iloc[::-1, 1]):
+    ax.text(v * 100 + 0.6, i, f"{v:.0%}", va="center", fontsize=9, color=INK)
+ax.axvline(5, color=INK, ls="--", lw=1)
+ax.set_xlabel("得到“显著”结果的数据集（%）")
+ax.set_xlim(0, ladder.iloc[:, 1].max() * 100 + 6)
+fig.tight_layout()
+plt.show()
+```
+
+事先计划的分析有 5% 的时候出错，正如一个 5% 水平的检验应有的那样。四个不起眼的自由，没有一个会在方法部分引起任何人的注意，却把发现点什么的概率提高到将近三分之一。@fig-zh-fork-ladder 中的条形并不随路径数成比例上升。三个窗口并没有让错误率变成三倍，因为这三种分析用的大多是同样的数据，结果往往一致。子群带来的增加要多得多，因为编号为偶数的单位和编号为奇数的单位是不同的数据。损害有多大，取决于路径有多少，也取决于路径彼此有多不同。
+
+同样这 2,000 份数据集还显示了搜索对 p 值本身做了什么。在什么也没发生的时候，一个有效检验的 p 值落在 0 和 1 之间任何位置的可能性都相同，而“5% 的时候”指的正是这种平坦的形状。
+
+```{python}
+#| label: fig-zh-fork-minp
+#| fig-cap: "在 2,000 份没有处理效应的模拟数据集中所报告的 p 值，按宽度 0.05 分组。左：事先计划的分析。右：36 条路径中最小的 p 值。虚线是一个名副其实的 p 值在每组应占的 5%；橙色条形是 p 低于 0.05 的部分。"
+#| fig-alt: "两幅 p 值直方图，横轴从 0 到 1，共二十组。左边是事先计划的分析：所有条形都在约 4% 到 6% 之间，沿着 5% 处的虚线分布，第一根条形即 p 低于 0.05 的部分为 5%。右边是 36 条路径中的最小值：第一根条形为 32%，接下来是 18%，然后是 14%、11% 和 6%，到 0.5 时降到 1% 以下，0.6 以上几乎没有。"
+minp_planned = sims[("all", False, False, "all")].to_numpy()
+minp_best = sims.min(axis=1).to_numpy()
+minp_edges = np.linspace(0, 1, 21)
+fig, axes = plt.subplots(1, 2, figsize=(7.8, 3.0), sharey=True)
+for ax, pv, title in zip(axes, (minp_planned, minp_best), ("事先计划的分析", "36 条路径中的最小值")):
+    share = np.histogram(pv, bins=minp_edges)[0] / len(pv) * 100
+    ax.bar(minp_edges[:-1], share, width=0.05, align="edge", color=[ORANGE] + [MUTED] * 19, alpha=0.85, edgecolor="white", lw=0.5)
+    ax.axhline(5, color=INK, ls="--", lw=1)
+    ax.text(0.03, share[0] + 0.8, f"{share[0]:.0f}%", fontsize=9, color=ORANGE)
+    ax.set_title(title, fontsize=9.5, color=INK, loc="left")
+    ax.set_xlabel("所报告的 p 值")
+axes[0].set_ylabel("模拟数据集（%）")
+axes[1].text(0.98, 6, "名副其实的 p 值", fontsize=8.5, color=INK, ha="right")
+fig.tight_layout()
+plt.show()
+
+print(f"36 条路径中的最小值：中位数 {np.median(minp_best):.2f}；在 {(minp_best < 0.5).mean():.0%} 的数据集中低于 0.5；"
+      f"最大值 {minp_best.max():.2f}")
+```
+
+@fig-zh-fork-minp 左面板中事先计划的 p 值是平坦的。36 个中的最小值，在这个意义上根本不是一个 p 值。它的典型值是 0.10，在 99% 的数据集中低于二分之一，在 2,000 份数据集中它的最大值是 0.66。把它当作左面板那样来报告，就是全部的错误所在：这个数字计算得没错，错在拿它去对照了错误的分布。本章后面构造的诚实 p 值，是拿它去对照正确的分布。
+
+::: {.interactive}
+**动手试一试：有多少次机会，彼此有多像？** 假设一位分析者可以在没有效应的数据上运行 $K$ 个模型设定，其中任意两个的检验统计量之间的相关系数都相同。曲线表示至少有一个低于 0.05 的概率。
+
+```{ojs}
+//| echo: false
+viewof fk_logk = Inputs.range([0, 3.7], {value: 1.3, step: 0.05, label: "可用的模型设定（对数刻度）"})
+viewof fk_rho = Inputs.range([0, 0.99], {value: 0.5, step: 0.01, label: "任意两个之间的相关系数"})
+```
+
+```{ojs}
+//| echo: false
+// K 个等相关的双侧检验在临界值 c 处都不拒绝的概率
+function noneReject(K, rho, c) {
+  if (rho === 0) return Math.pow(pnorm(c) - pnorm(-c), K);
+  const a = Math.sqrt(rho), b = Math.sqrt(1 - rho);
+  let total = 0, wsum = 0;
+  for (let i = 0; i <= 400; i++) {
+    const z = -6 + (12 * i) / 400;
+    const w = Math.exp(-0.5 * z * z);
+    total += w * Math.pow(pnorm((c - a * z) / b) - pnorm((-c - a * z) / b), K);
+    wsum += w;
+  }
+  return total / wsum;
+}
+```
+
+```{ojs}
+//| echo: false
+fk = {
+  const K = Math.max(1, Math.round(Math.pow(10, fk_logk)));
+  const curve = d3.range(0, 3.71, 0.05).map(l => ({k: Math.pow(10, l), p: 1 - noneReject(Math.round(Math.pow(10, l)), fk_rho, 1.959964)}));
+  const indep = d3.range(0, 3.71, 0.05).map(l => ({k: Math.pow(10, l), p: 1 - Math.pow(0.95, Math.round(Math.pow(10, l)))}));
+  // 典型的最小 p：最大的 |z| 有一半时间超过的那个临界值
+  let lo = 0, hi = 8;
+  for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (noneReject(K, fk_rho, mid) < 0.5) lo = mid; else hi = mid; }
+  return {K, curve, indep, here: 1 - noneReject(K, fk_rho, 1.959964), medianP: 2 * (1 - pnorm(lo))};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290,
+  marginLeft: 50,
+  marginRight: 110,
+  x: {type: "log", label: "可用的模型设定", domain: [1, 5000], ticks: [1, 10, 100, 1000], tickFormat: d => d},
+  y: {label: "至少一个 p < 0.05 的概率", tickFormat: "%", domain: [0, 1]},
+  marks: [
+    Plot.ruleY([0.05], {stroke: MUTED, strokeDasharray: "4 3"}),
+    Plot.line(fk.indep, {x: "k", y: "p", stroke: MUTED, strokeWidth: 1.5}),
+    Plot.line(fk.curve, {x: "k", y: "p", stroke: ORANGE, strokeWidth: 2.5}),
+    Plot.dot([{k: fk.K, p: fk.here}], {x: "k", y: "p", fill: ORANGE, r: 6}),
+    Plot.text([fk.indep[fk.indep.length - 1]], {x: "k", y: "p", text: () => "若相互独立", dx: 6, dy: 8, textAnchor: "start", fill: MUTED}),
+    Plot.text([fk.curve[fk.curve.length - 1]], {x: "k", y: "p", text: () => "在此相关系数下", dx: 6, dy: fk_rho < 0.15 ? -8 : 0, textAnchor: "start", fill: ORANGE})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>模型设定</small><b>${fk.K.toLocaleString("en")}</b></div>
+  <div><small>至少一个 p &lt; 0.05 的概率</small><b>${(100 * fk.here).toFixed(0)}%</b></div>
+  <div><small>典型的最小 p 值</small><b>${fk.medianP < 0.001 ? fk.medianP.toExponential(1) : fk.medianP.toFixed(3)}</b></div>
+</div>`
+```
+
+相关系数为零时，橙色曲线与灰色曲线重合，二十个模型设定就已经带来 64% 的假阳性概率。提高相关系数，曲线就变平：大体一致的模型设定，所提供的机会比看上去要少。但它永远不会平到 5%。在相关系数为 0.9 时（这比只差一个控制变量的两个回归之间的相关还要低），一千个模型设定仍然有大约三分之一的时候产生一项“发现”。右边的读数才是要记住的数字。有几百个彼此并非近似复制的模型设定时，0.01 或 0.001 的最小 p 值，正是没有效应时的样子。
+:::
+
+## 看智能体在真实效应为零的数据上做 p-hacking
+
+现在来看真实的情形。下面这个请求，人们每天都会向智能体提出，而且听起来像是良好的做法：
+
+> 估计这项政策对结果的效应。试试那些合理的模型设定，告诉我结果有多稳健。
+
+一个能干的智能体可以把它变成一张网格。本章没有运行任何智能体：下面的搜索是我们写的一个脚本，做的正是这样一个请求所招致的事，它后面的那段文字也是我们写的。代码展示的是为速度而写的网格是什么样子：对于结果变量、样本、离群值规则、权重和固定效应的每一种组合，它把固定效应去掉一次，然后用两种标准误运行十六个控制变量集。同一个函数稍后还会在替换了处理变量列之后再次使用，所以它把处理变量作为一个参数。
+
+```{python}
+#| label: search-code
+CONTROLS = ["x1", "x2", "x3", "x4"]
+CONTROL_SETS = [list(c) for k in range(5) for c in itertools.combinations(range(4), k)]
+FIXED = {"none": [], "unit": ["unit"], "unit + year": ["unit", "year"], "region + year": ["region", "year"]}
+SAMPLES = {"all years": lambda d: d.year > 0, "before 2010": lambda d: d.year < 2010, "2010 on": lambda d: d.year >= 2010}
+
+def build_frames(d):
+    """一个模型设定中与处理变量列无关的一切。"""
+    frames = []
+    for outcome in ("y", "y_alt", "y_rate"):
+        for sample, rule in SAMPLES.items():
+            in_sample = rule(d).to_numpy()
+            for outliers in ("keep", "drop beyond 3 sd"):
+                keep = in_sample.copy()
+                if outliers != "keep":
+                    v = d[outcome].to_numpy()
+                    keep &= np.abs(v - v[in_sample].mean()) <= 3 * v[in_sample].std()
+                s = d[keep]
+                for weights in ("none", "population"):
+                    w = np.sqrt(s["pop"].to_numpy() / s["pop"].mean()) if weights != "none" else np.ones(len(s))
+                    for fe_name, fe in FIXED.items():
+                        dummies = [np.ones((len(s), 1))] + [pd.get_dummies(s[f], drop_first=True).to_numpy(float) for f in fe]
+                        Q, R = np.linalg.qr(np.hstack(dummies) * w[:, None])
+                        Q = Q[:, np.abs(np.diag(R)) > 1e-9]
+                        sweep = lambda v, Q=Q: v - Q @ (Q.T @ v)            # 去掉固定效应
+                        frames.append({
+                            "outcome": outcome, "sample": sample, "outliers": outliers, "weights": weights, "fe": fe_name,
+                            "keep": keep, "w": w, "Q": Q,
+                            "y": sweep(s[outcome].to_numpy() * w), "X": sweep(s[CONTROLS].to_numpy() * w[:, None]),
+                            "g": pd.factorize(s.unit)[0], "G": s.unit.nunique(),
+                            # 单位效应嵌套在群之中，不计入群的自由度
+                            "k_fe": Q.shape[1], "k_nested": s.unit.nunique() - 1 if "unit" in fe else 0,
+                        })
+    return frames
+
+def run_search(frames, treat):
+    """每个模型设定中 `treat` 的系数、标准误和 p 值。"""
+    rows = []
+    for f in frames:
+        t = treat[f["keep"]] * f["w"]
+        t = t - f["Q"] @ (f["Q"].T @ t)
+        n = len(t)
+        for c, cols in enumerate(CONTROL_SETS):
+            Z = np.column_stack([t, f["X"][:, cols]]) if cols else t[:, None]
+            ZZ = np.linalg.inv(Z.T @ Z)
+            b = ZZ @ (Z.T @ f["y"])
+            S = Z * (f["y"] - Z @ b)[:, None]                           # 得分
+            k = Z.shape[1] + f["k_fe"]
+            V_robust = ZZ @ (S.T @ S) @ ZZ * n / (n - k)
+            Sg = np.zeros((f["G"], Z.shape[1]))
+            np.add.at(Sg, f["g"], S)
+            V_cluster = ZZ @ (Sg.T @ Sg) @ ZZ * f["G"] / (f["G"] - 1) * (n - 1) / (n - k + f["k_nested"])
+            for se_name, V, df in (("robust", V_robust, n - k), ("cluster", V_cluster, f["G"] - 1)):
+                se = np.sqrt(V[0, 0])
+                rows.append((b[0], se, 2 * stats.t.sf(abs(b[0] / se), df), c, se_name))
+    return rows
+
+frames = build_frames(panel)
+META = pd.DataFrame([{k: f[k] for k in ("outcome", "sample", "outliers", "weights", "fe")}
+                     for f in frames for _ in range(2 * len(CONTROL_SETS))])
+
+def search_table(treat):
+    res = pd.DataFrame(run_search(frames, treat), columns=["estimate", "se", "p", "controls", "se_type"])
+    res["controls"] = res.controls.map(lambda c: " ".join(CONTROLS[i] for i in CONTROL_SETS[c]) or "none")
+    return pd.concat([META, res], axis=1)
+```
+
+```{python}
+#| label: search-run
+import time
+start = time.time()
+grid = search_table(panel.treat.to_numpy())
+print(f"{len(grid):,} 个模型设定，用时 {time.time() - start:.1f} 秒")
+print(f"其中 {(grid.p < 0.05).sum()} 个 p < 0.05（{(grid.p < 0.05).mean():.1%}）；最小 p = {grid.p.min():.4f}")
+```
+
+4,608 个回归，用时不到一秒。按 p 值排序（任何搜索都会这样排序）之后，列表的顶端是这样的：
+
+```{python}
+#| label: search-top
+best = grid.sort_values("p").head(6)
+best[["outcome", "sample", "outliers", "weights", "fe", "controls", "se_type", "estimate", "se", "p"]].round(4)
+```
+
+下面是根据第一行可以写出的那段话。其中每一个数字，对它所描述的那个回归都是真实的，而它给出的理由，都是事后才找到的那一类：
+
+> 在首选模型设定中，该政策使结果比率降低 0.30（稳健标准误 0.09，$p < 0.001$）。估计使用 2010 年及以后的样本，因为这一时期的测量更为可靠；按人口加权，以使其具有代表性；包含地区和年份固定效应；并删去了极端值。该结果对控制变量的选择是稳健的。
+
+最后一句最为残酷。它是正确的：表中相邻的几行在控制变量、权重和离群值规则上各不相同，而 $p$ 全都低于 0.005。在因 p 值而被选中的那个花园角落里做的稳健性检验，所证实的只是这个选择，别无其他。
+
+作为对照，分析者在看到数据之前本来会写下的那个模型设定（结果变量 `y`，控制变量 `x1` 和 `x2`，单位和年份固定效应，全部年份，不加权，标准误按单位聚类），就是同一张网格中的一行：
+
+```{python}
+#| label: search-prereg
+PLAN = dict(outcome="y", sample="all years", outliers="keep", weights="none", fe="unit + year",
+            controls="x1 x2", se_type="cluster")
+planned = grid.loc[(grid[list(PLAN)] == pd.Series(PLAN)).all(axis=1)].iloc[0]
+print(f"事先计划的模型设定：估计值 {planned.estimate:.4f}，标准误 {planned.se:.4f}，p = {planned.p:.3f}")
+check = sp.feols("y ~ treat + x1 + x2 | unit + year", data=panel, vcov={"CRV1": "unit"})
+print(f"sp.feols：            估计值 {check.params['treat']:.4f}，标准误 {check.std_errors['treat']:.4f}，"
+      f"p = {check.pvalues['treat']:.3f}")
+```
+
+估计值为 $-0.02$，标准误为 0.07。这是正确的答案，因为真相是零；而且它与 `sp.feols` 的结果在所显示的每一位上都相同，这证实了快速代码计算的正是程序库所计算的东西。
+
+@fig-zh-fork-tree 把这两个结果放在同一张地图上。七个决定中的每一个，都会把到达它的每条路径一分为几，于是 3 条路径变成 48 条，然后是 192 条，到最后一个决定时是 4,608 条。事先计划的模型设定和搜索所报告的模型设定，是同一棵树上的两片叶子。它们在第一个决定即结果变量处分道扬镳，此后没有任何一个选择相同。
+
+```{python}
+#| label: fig-zh-fork-tree
+#| fig-cap: "把本章的花园画成一棵树。从左边的根到右边一片叶子的每一条路径都是一个模型设定；每个决定之后的路径数标在上方。黑色路径是事先计划的模型设定，橙色路径是 p 值最小的那个。"
+#| fig-alt: "一棵树从左边的一个点出发，经过七个决定向右展开。顶部的计数依次为 1、3、48、192、576、1,152、2,304 和 4,608。第二个决定之后，分支多得无法区分，融合成一条条色带。一条橙色路径沿着上边缘，经过第三个结果变量，到达右上方的一片叶子。一条黑色路径经过第一个结果变量，到达靠近底部的一片叶子。两条路径在第一个决定处分开。"
+from matplotlib.collections import LineCollection
+
+tree_options = {
+    "outcome": ["y", "y_alt", "y_rate"],
+    "controls": [" ".join(CONTROLS[i] for i in c) or "none" for c in CONTROL_SETS],
+    "fe": list(FIXED), "sample": list(SAMPLES),
+    "outliers": ["keep", "drop beyond 3 sd"], "weights": ["none", "population"], "se_type": ["robust", "cluster"],
+}
+tree_counts = np.cumprod([1] + [len(v) for v in tree_options.values()])          # 1, 3, 48, ..., 4,608
+
+def tree_path(spec):
+    """一个模型设定在每个决定之后所处节点的高度。"""
+    node, heights = 0, [0.5]
+    for (choice, options), total in zip(tree_options.items(), tree_counts[1:]):
+        node = node * len(options) + options.index(spec[choice])
+        heights.append((node + 0.5) / total)
+    return heights
+
+fig, ax = plt.subplots(figsize=(7.8, 3.9))
+for step, options in enumerate(tree_options.values()):
+    parents, children = tree_counts[step], tree_counts[step + 1]
+    left = np.repeat((np.arange(parents) + 0.5) / parents, len(options))
+    right = (np.arange(children) + 0.5) / children
+    segments = np.stack([np.column_stack([np.full(children, step), left]),
+                         np.column_stack([np.full(children, step + 1), right])], axis=1)
+    ax.add_collection(LineCollection(segments, colors=MUTED, linewidths=0.6 if children < 100 else 0.2,
+                                     alpha=0.6 if children < 100 else 0.25))
+for spec, color, label in ((best.iloc[0], ORANGE, "最小 p"), (planned, INK, "事先计划")):
+    heights = tree_path(spec)
+    ax.plot(range(8), heights, color=color, lw=2)
+    ax.text(7.08, heights[-1], label, color=color, fontsize=9, va="center")
+for step, total in enumerate(tree_counts):
+    ax.text(step, 1.04, f"{total:,}", ha="center", fontsize=9, color=INK)
+ax.text(-0.3, 1.04, "路径数", ha="right", fontsize=9, color=MUTED)
+tree_names = {"outcome": "结果变量", "controls": "控制变量", "fe": "固定效应", "sample": "样本",
+              "outliers": "离群值", "weights": "权重", "se_type": "标准误"}
+ax.set_xticks(np.arange(7) + 0.5)
+ax.set_xticklabels([f"{tree_names.get(c, c)}\n× {len(o)}" for c, o in tree_options.items()], fontsize=8.5)
+ax.tick_params(axis="x", length=0)
+ax.set_yticks([])
+ax.spines["left"].set_visible(False); ax.spines["bottom"].set_visible(False)
+ax.set_xlim(-0.75, 7.9); ax.set_ylim(-0.02, 1.1)
+fig.tight_layout()
+plt.show()
+```
+
+只看到那片橙色叶子的读者，无法把它与一棵只有一条路径的树区分开来。最后一列上方的那个计数，正是那段文字所略去的东西。
+
+### 是哪些选择起了作用
+
+```{python}
+#| label: fig-zh-fork-axes
+#| fig-cap: "在零效应面板上，按每个分析选择划分的 p 低于 0.05 的模型设定所占比例。虚线是名义 5%。有单位和年份固定效应时，无论用哪种标准误都没有任何结果显著；几乎所有假阳性都来自不含这些效应的稳健标准误，以及地区和年份固定效应。"
+#| fig-alt: "六幅小条形图，每个选择一幅，显示显著的模型设定所占的比例。标准误：稳健约 12%，聚类约 3%。固定效应：无约 12%，单位约 4%，单位和年份 0，地区和年份约 14%。结果变量：y 不到 1%，y_alt 约 7%，y_rate 约 15%。样本：全部年份约 10%，2010 年以前为零，2010 年及以后约 12%。权重：无约 11%，人口约 4%。离群值：保留约 7%，删去约 8%。"
+dims = [("se_type", "标准误"), ("fe", "固定效应"), ("outcome", "结果变量"),
+        ("sample", "样本"), ("weights", "权重"), ("outliers", "离群值")]
+fig, axes = plt.subplots(2, 3, figsize=(7.8, 4.2), sharex=True)
+for ax, (col, title) in zip(axes.ravel(), dims):
+    share = (grid.p < 0.05).groupby(grid[col]).mean() * 100
+    ax.barh(share.index, share.values, color=ORANGE, height=0.6)
+    ax.axvline(5, color=INK, ls="--", lw=0.9)
+    ax.set_title(title, fontsize=9.5, color=INK, loc="left")
+    ax.tick_params(axis="y", labelsize=8.5)
+for ax in axes[1]:
+    ax.set_xlabel("显著（%）")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-fork-axes 把搜索拆开来看，而把最要紧的两个选择交叉起来，就能看出假阳性来自哪里。
+
+```{python}
+#| label: fe-by-se
+(pd.crosstab(grid.fe, grid.se_type, values=grid.p < 0.05, aggfunc="mean") * 100).round(1)
+```
+
+这两个选择都关乎数据中的相依性，即[第 23 章](23-difference-in-differences.qmd)的主题。结果变量在一个单位内部随时间相关，而没有单位效应时，这种相关包括了该单位自身的水平。稳健标准误把 1,200 个单位-年份当作 1,200 个独立观测，因而小得太多；按单位聚类可以修正这一点，无论有没有固定效应都是如此。地区效应吸收不了单位特有的东西，所以问题依旧存在。有了单位和年份效应，无论其他选择是什么，1,152 个模型设定中没有一个是显著的。（这个恰好为零的结果，部分是这份数据集的运气，聚类标准误加地区和年份效应下的 7.6% 也是如此：一个有效的检验在不同数据集之间仍然有大约 5% 的时候会拒绝。）大多数显著结果，342 个中的 251 个，位于稳健标准误与缺失单位效应相遇的那些角落，然后由结果变量和样本的选择来决定哪个角落看起来最好。
+
+```{python}
+#| label: fig-zh-fork-corners
+#| fig-cap: "在零效应面板上，按固定效应、标准误和结果变量划分的 p 低于 0.05 的模型设定所占比例（%）。每个格子包含 192 个模型设定。假阳性集中在少数几个格子里，而不是遍布整张网格。"
+#| fig-alt: "一张 24 格的网格：四行固定效应，乘以两组各三个结果变量，左边是聚类标准误，右边是稳健标准误。有单位和年份效应的那一行，六个格子都是 0。在聚类标准误下只有两个格子大于零：有单位效应时 y_alt 为 7%，有地区和年份效应时 y_rate 为 23%。在稳健标准误下，没有单位和年份效应时 y_alt 为 15%、16% 和 19%；y_rate 在有单位效应时为 2%，有地区和年份效应时为 46%，没有固定效应时为 48%。y 那一列处处为 0，只有稳健标准误且没有固定效应时为 2%。"
+from matplotlib.colors import LinearSegmentedColormap
+
+corner = (grid.assign(significant=grid.p < 0.05)
+          .pivot_table(index="fe", columns=["se_type", "outcome"], values="significant", aggfunc="mean") * 100)
+corner = corner.loc[["unit + year", "unit", "region + year", "none"],
+                    [(s, o) for s in ("cluster", "robust") for o in ("y", "y_alt", "y_rate")]]
+fig, ax = plt.subplots(figsize=(6.8, 3.0))
+ax.imshow(corner.to_numpy(), cmap=LinearSegmentedColormap.from_list("share", ["#f4f4f4", ORANGE]),
+          vmin=0, vmax=corner.to_numpy().max(), aspect="auto")
+for i in range(corner.shape[0]):
+    for j in range(corner.shape[1]):
+        ax.text(j, i, f"{corner.iat[i, j]:.0f}", ha="center", va="center", fontsize=9.5, color=INK,
+                weight="bold" if corner.iat[i, j] > 5 else None)
+ax.axvline(2.5, color="white", lw=4)
+ax.text(1, -0.75, "按单位聚类", ha="center", fontsize=9.5, color=INK)
+ax.text(4, -0.75, "稳健", ha="center", fontsize=9.5, color=INK)
+ax.set_xticks(range(6)); ax.set_xticklabels([outcome for _, outcome in corner.columns])
+ax.set_yticks(range(4)); ax.set_yticklabels([f"固定效应：{fe}" for fe in corner.index])
+ax.tick_params(length=0)
+ax.spines["left"].set_visible(False); ax.spines["bottom"].set_visible(False)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-fork-corners 在交叉中加入了结果变量。在稳健标准误且没有单位效应的情况下，`y_rate` 的模型设定将近一半是显著的，分别为 46% 和 48%，而搜索的主要结果就来自这两个格子之一。有单位和年份效应的那一行是空的，`y` 那一列也几乎是空的。搜索并不把它的假阳性均匀地撒在整个花园里。它找到检验出错的那些格子，然后从那里报告。
+
+搜索不需要一个糟糕的分析者。它只需要菜单上有一个薄弱的选项，而它一定会找到这个选项。
+
+## 设定曲线
+
+第一道防线是不再只报告一行。**设定曲线**（specification curve）[@simonsohn2020specification] 展示每一个说得过去的模型设定所给出的每一个估计值，从小到大排序，并在下方标出每个估计值背后的选择。读者看到的是整个花园，以及主要结果在其中的位置。
+
+```{python}
+#| label: fig-zh-fork-curve
+#| fig-cap: "零效应面板的设定曲线：政策效应的全部 4,608 个估计值，已排序。橙色表示 p 低于 0.05 的模型设定。下面的面板显示每个模型设定用了哪个结果变量、哪种固定效应和哪种标准误。事先计划的模型设定是黑色菱形。"
+#| fig-alt: "上面板：4,608 个估计值从约 -0.35 到 +0.24 排序，形成一条平滑上升的曲线，大约在四分之三处穿过零。橙色的点即显著的点，集中在最左端估计值最负的地方，其他地方也有少数几个。一个黑色菱形标出事先计划的模型设定，位于 -0.02 附近。下面板：三个结果变量、四种固定效应选择和两种标准误各占一行刻度线；曲线的左端以结果变量 y_rate、以及没有固定效应或有地区和年份效应的模型设定为主。"
+curve = grid.sort_values("estimate").reset_index(drop=True)
+sig = curve.p < 0.05
+fig, (top, bottom) = plt.subplots(2, 1, figsize=(7.6, 5.6), sharex=True, gridspec_kw={"height_ratios": [1.5, 1]})
+top.scatter(curve.index[~sig], curve.estimate[~sig], s=3, color=MUTED, alpha=0.5, label="p ≥ 0.05")
+top.scatter(curve.index[sig], curve.estimate[sig], s=6, color=ORANGE, label="p < 0.05")
+where = curve.index[(curve[list(PLAN)] == pd.Series(PLAN)).all(axis=1)][0]
+top.scatter([where], [curve.estimate[where]], marker="D", s=46, color=INK, zorder=5, label="事先计划")
+top.axhline(0, color=INK, lw=0.8)
+top.set_ylabel("政策效应的估计值")
+top.legend(frameon=False, fontsize=8.5, loc="lower right", markerscale=1.6)
+
+rows = [("outcome", v) for v in ("y", "y_alt", "y_rate")] + [("fe", v) for v in FIXED] + \
+       [("se_type", v) for v in ("robust", "cluster")]
+for i, (col, value) in enumerate(rows):
+    on = curve.index[curve[col] == value]
+    bottom.scatter(on, np.full(len(on), i), marker="|", s=14, lw=0.3,
+                   color=[ORANGE if s else MUTED for s in sig[on]], alpha=0.7)
+bottom.set_yticks(range(len(rows)))
+bottom.set_yticklabels([v if c != "fe" else f"固定效应：{v}" for c, v in rows], fontsize=8.5)
+bottom.invert_yaxis()
+bottom.set_xlabel("模型设定，按估计值排序")
+fig.tight_layout()
+plt.show()
+
+print(f"估计值中位数 {curve.estimate.median():.3f}；{(curve.estimate < 0).mean():.0%} 为负；"
+      f"{sig.mean():.1%} 显著")
+```
+
+从 @fig-zh-fork-curve 中可以读出三件智能体那段话所隐瞒的事。
+
+- 主要结果的估计值 $-0.30$ 靠近左边缘。一半的模型设定给出的值在 $-0.13$ 和零之间。
+- 显著的估计值并不是分散在各个选择上的。它们位于下面板的特定几行之下：比率形式的结果变量，以及不包含单位的固定效应。
+- 事先计划的模型设定位于平平无奇的中间，接近于零。
+
+这条曲线还提出了一个它自己无法回答的问题。大约 7% 的模型设定是显著的，将近四分之三的估计值为负。这比偶然所能产生的更多吗？这些模型设定远非相互独立，所以不能简单地拿 7% 去和 5% 比较。下一节构造这种比较。
+
+`sp.spec_curve` 直接从一个数据框运行设定曲线。它改变控制变量、固定效应、样本、结果变量的变换和标准误，并画出两个面板的图。这里给它一个结果变量和本章的两种标准误：16 个控制变量集、4 组固定效应、3 个样本和 2 种标准误，共得到 384 个模型设定。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-curve
+sc = sp.spec_curve(
+    panel, y="y_rate", x="treat",
+    controls=[[CONTROLS[i] for i in c] for c in CONTROL_SETS],
+    fe=[[], ["unit"], ["unit", "year"], ["region", "year"]],
+    subsets={"all years": None, "before 2010": panel.year < 2010, "2010 on": panel.year >= 2010},
+    se_types=["hc1", "cluster"], cluster_var="unit",
+)
+print(f"y_rate 的 {sc.n_specs} 个模型设定：估计值中位数 {sc.median_estimate:.3f}，"
+      f"{sc.share_significant:.1%} 显著，{sc.share_positive:.0%} 为正")
+print(sc.results_df.groupby("se_type").significant.agg(["sum", "size"]).rename(columns={"sum": "significant", "size": "specifications"}))
+```
+
+每一个显著的模型设定用的都是稳健标准误；聚类的模型设定没有一个显著。`sc.plot()` 画出设定曲线，`sc.results_df` 每个模型设定占一行，`sc.summary()` 按每个选择把估计值列成表格。
+
+## Stata
+
+Stata 没有内置命令。下面的循环是这种搜索通常的写法，用 `reghdfe` 和 `postfile`；社区命令 `speccurve` 可以根据存储的估计结果画图，见其后的代码。
+
+```stata
+* the same file, written from Python with panel.to_stata("null_panel.dta", write_index=False)
+use null_panel.dta, clear
+reghdfe y treat x1 x2, absorb(unit year) vce(cluster unit)
+
+tempname memhold
+tempfile results
+postfile `memhold' str8 outcome str14 fe str12 vce str5 sample b p using `results'
+foreach y in y y_alt y_rate {
+    foreach fe in "unit year" "region year" "unit" {
+        foreach v in "robust" "cluster unit" {
+            foreach s in "all" "late" {
+                local cond = cond("`s'" == "late", "if year >= 2010", "")
+                quietly reghdfe `y' treat x1 x2 `cond', absorb(`fe') vce(`v')
+                post `memhold' ("`y'") ("`fe'") ("`v'") ("`s'") (_b[treat]) ///
+                    (2 * ttail(e(df_r), abs(_b[treat] / _se[treat])))
+            }
+        }
+    }
+}
+postclose `memhold'
+use `results', clear
+count if p < .05
+gsort p
+list in 1/6, noobs sep(0)
+```
+
+```text
+                                  (Std. err. adjusted for 60 clusters in unit)
+------------------------------------------------------------------------------
+             |               Robust
+           y | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       treat |  -.0243235    .074402    -0.33   0.745    -.1732015    .1245545
+          x1 |   .3825372   .0299085    12.79   0.000     .3226904    .4423839
+          x2 |  -.3035914   .0272746   -11.13   0.000    -.3581678   -.2490151
+       _cons |   .5296082   .0356332    14.86   0.000     .4583064      .60091
+------------------------------------------------------------------------------
+
+. count if p < .05
+  4
+
+. list in 1/6, noobs sep(0)
+
+  +----------------------------------------------------------------------+
+  | outcome            fe            vce   sample           b          p |
+  |----------------------------------------------------------------------|
+  |  y_rate   region year         robust     late    -.339559   .0017416 |
+  |   y_alt          unit         robust      all   -.1571372   .0366935 |
+  |   y_alt   region year         robust      all   -.1572434   .0378743 |
+  |  y_rate   region year         robust      all   -.1450968   .0412542 |
+  |   y_alt          unit   cluster unit      all   -.1571372   .0608149 |
+  |       y   region year         robust     late   -.1891023   .0767636 |
+  +----------------------------------------------------------------------+
+```
+
+要画图，就把每个估计结果连同描述其模型设定的标量一起存储，再交给 `speccurve`：
+
+```stata
+use null_panel.dta, clear
+estimates clear
+local i = 0
+foreach y in y y_alt y_rate {
+    foreach fe in "unit year" "region year" "unit" {
+        foreach v in "robust" "cluster unit" {
+            foreach s in "all" "late" {
+                local cond = cond("`s'" == "late", "if year >= 2010", "")
+                quietly reghdfe `y' treat x1 x2 `cond', absorb(`fe') vce(`v')
+                estadd scalar clustered = ("`v'" == "cluster unit")
+                estadd scalar unit_fe = strpos("`fe'", "unit") > 0
+                estadd scalar late = ("`s'" == "late")
+                local ++i
+                estimates store spec`i'
+            }
+        }
+    }
+}
+speccurve, param(treat) panel(clustered unit_fe late)
+```
+
+这条命令不打印任何东西，它按大小顺序画出 36 个估计值及其 90% 和 95% 区间，下方的点阵标出哪些模型设定是聚类的、哪些有单位效应、哪些使用后期样本：与 @fig-zh-fork-curve 相同的两部分图形。
+
+第一张表是事先计划的模型设定，与 Python 中的数字完全相同。三十六个模型设定，就足以让 Stata 为一项毫无作用的政策找到四个“效应”，而其中最好的那个，正是完整搜索所找到的那个花园角落。
+
+:::
+
+## 搜索之后的诚实 p 值
+
+p 值回答的是关于一个程序的问题：如果没有效应，这个程序有多经常产生至少这样极端的结果？搜索得到的 $p = 0.0008$ 是针对“运行这一个回归”这个程序来回答的。实际运行的程序却是“拟合 4,608 个回归，报告 p 值最小的那个”。要得到诚实的 p 值，我们需要知道*这个*程序在没有效应时会报告什么。
+
+我们能够找出答案，因为我们可以制造出没有效应、但在其他方面与我们的数据完全相同的数据。保持每个单位的结果变量和协变量不变。把 60 条处理历史（每个单位一条）随机地重新分发出去，比如让单位 7 得到原本属于单位 31 的那条历史。结果变量保留了它们的单位效应、趋势和随时间的相关；处理保留了它时开时关的模式；而两者之间的任何关系现在都纯属偶然。然后在重排后的数据上运行整个搜索，记下它找到的最小 p 值。如此重复。
+
+```{python}
+#| label: null-search
+histories = panel.pivot(index="unit", columns="year", values="treat").to_numpy()    # 60 个单位 × 20 年
+row_unit, row_year = panel.unit.to_numpy(), panel.year.to_numpy() - panel.year.min()
+
+def reshuffled(r):
+    """把整条处理历史随机重新分发给各单位之后的处理变量列。"""
+    return histories[r.permutation(len(histories))][row_unit, row_year]
+
+def summarize(rows):
+    est, p = np.array([x[0] for x in rows]), np.array([x[2] for x in rows])
+    return {"smallest p": p.min(), "share significant": (p < 0.05).mean(), "median estimate": np.median(est)}
+
+r = np.random.default_rng(31)
+null = pd.DataFrame([summarize(run_search(frames, reshuffled(r))) for _ in range(200)])
+observed = summarize(run_search(frames, panel.treat.to_numpy()))
+
+print(f"搜索找到 p < 0.05 的重排数据集：{(null['smallest p'] < 0.05).mean():.1%}")
+print(f"重排数据集中典型的最小 p：{null['smallest p'].median():.4f}")
+print(f"真实数据中的最小 p：{observed['smallest p']:.4f}")
+print(f"这次搜索的诚实 p 值：{(null['smallest p'] <= observed['smallest p']).mean():.2f}")
+```
+
+```{python}
+#| label: fig-zh-fork-null
+#| fig-cap: "在无可发现时搜索会报告什么。直方图显示 200 份处理历史经过重排的数据集中，每一份在 4,608 个模型设定里的最小 p 值。橙色线是真实数据中的最小 p 值。将近一半的零效应数据集胜过了它。"
+#| fig-alt: "横轴为对数刻度、从一亿分之一到 0.1 的直方图。重排数据集的最小 p 值大多位于 0.00001 和 0.03 之间，峰值在 0.001 和 0.01 之间，还有一条细长的尾巴延伸到百万分之一以下。一条虚线在靠近右边缘处标出 0.05，200 份数据集中除一份以外都在它的左边。一条橙色竖线位于 0.0008，靠近直方图的中间。"
+fig, ax = plt.subplots(figsize=(6.6, 3.2))
+logs = np.log10(null["smallest p"].clip(lower=1e-8))
+ax.hist(logs, bins=np.log10(0.05) + np.arange(-27, 2) * 0.25, color=MUTED, alpha=0.55)    # 0.05 处有一条分组边界
+ax.axvline(np.log10(observed["smallest p"]), color=ORANGE, lw=2.2)
+ax.axvline(np.log10(0.05), color=INK, ls="--", lw=1)
+ax.text(np.log10(observed["smallest p"]) - 0.1, ax.get_ylim()[1] * 0.92, "真实数据", color=ORANGE, ha="right", fontsize=9)
+ax.text(np.log10(0.05) - 0.1, ax.get_ylim()[1] * 0.78, "0.05", color=INK, ha="right", fontsize=9)
+ax.set_xticks(range(-8, 0, 1))
+ax.set_xticklabels([f"$10^{{{k}}}$" for k in range(-8, 0, 1)])
+ax.set_xlabel("搜索找到的最小 p 值")
+ax.set_ylabel("重排数据集")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-fork-null 用一张图概括了整个论证。当政策没有效应时，这个搜索几乎每次都能找到一个 $p < 0.05$ 的模型设定，它的最小 p 值通常在 0.001 左右。真实数据中的 $p = 0.0008$ 恰好位于这个分布的中间。它的诚实 p 值，即搜索至少做得一样好的零效应数据集所占的比例，接近二分之一。这项发现，就是尝试 4,608 次之后没有效应时的样子。
+
+同样这些重排数据集，也回答了设定曲线留下的问题。
+
+```{python}
+#| label: curve-tests
+tests = pd.DataFrame({
+    "real data": observed,
+    "reshuffled, median": null.median(),
+    "honest p": {
+        "smallest p": (null["smallest p"] <= observed["smallest p"]).mean(),
+        "share significant": (null["share significant"] >= observed["share significant"]).mean(),
+        "median estimate": (null["median estimate"].abs() >= abs(observed["median estimate"])).mean(),
+    },
+}).round(4)
+tests
+```
+
+对于没有效应的数据来说，显著模型设定的比例在 7% 左右是寻常的，离零这么远的估计值中位数也是寻常的。第二行和第三行是 @simonsohn2020specification 为设定曲线提出的联合检验中的两个，这里以置换的形式给出（他们的第三个检验把各模型设定的检验统计量结合起来）；第一行是上一节的最小 p 检验。没有一个接近拒绝原假设。
+
+关于重排，有两点需要注意。
+
+- **重排被分配的东西。** 这里的处理在单位内部随时间变化，所以移动的是整条单位历史。把 1,200 行逐行打乱，会破坏处理在单位内部的持续性，零效应数据集会比真实数据更容易，诚实 p 值就会偏小。重排后的数据必须保留真实数据的每一个特征，唯独处理与结果之间的联系除外。
+- **重排整个程序。** 凡是在看得见结果的情况下做出的选择，都必须在每一次重复中重新做一遍，包括那些看起来不像统计操作的步骤：删去一部分样本、挑选结果变量、决定加权。只覆盖搜索最后一步的校正，校正的也只是那一步。
+
+### 诚实的程序还能发现真实的效应吗？
+
+一个永远说“没有”的程序，也能通过上面的检验。所以这里做一个阳性对照：同一份面板，在政策开启的地方给全部三个结果变量加上 0.3 的真实效应。
+
+```{python}
+#| label: positive-control
+with_effect = panel.copy()
+for col in ("y", "y_alt", "y_rate"):
+    with_effect[col] = with_effect[col] + 0.3 * with_effect.treat
+frames_fx = build_frames(with_effect)
+
+fx = pd.DataFrame(run_search(frames_fx, with_effect.treat.to_numpy()), columns=["estimate", "se", "p", "c", "se_type"])
+null_fx = np.array([min(x[2] for x in run_search(frames_fx, reshuffled(r))) for _ in range(200)])
+plan_fx = sp.feols("y ~ treat + x1 + x2 | unit + year", data=with_effect, vcov={"CRV1": "unit"})
+
+print(f"事先计划的模型设定：估计值 {plan_fx.params['treat']:.3f}，p = {plan_fx.pvalues['treat']:.5f}")
+print(f"搜索：{(fx.p < 0.05).mean():.0%} 的模型设定显著，估计值中位数 {fx.estimate.median():.3f}，"
+      f"最小 p = {fx.p.min():.1e}")
+beaten = int((null_fx <= fx.p.min()).sum())
+print(f"搜索做得同样好的重排数据集：{len(null_fx)} 份中的 {beaten} 份")
+```
+
+有真实效应时，事先计划的模型设定发现了它，整个花园中估计值的中位数为 0.24，将近一半的模型设定显著，而且搜索经受住了它自己的零分布：200 份重排数据集中，没有一份产生同样小的 p 值，所以诚实 p 值低于 1/200。这远大于原始的 $5 \times 10^{-12}$，这是必然的，但依然是决定性的。为搜索付出代价是有成本的；在这里，它并没有让真实的结果付出代价。
+
+### 更省事的校正，以及它们的假设
+
+把整个搜索重排一遍，是最忠实的校正，也是最费事的。还有一些更快捷的校正，各自的用途更窄。
+
+```{python}
+#| label: adjust
+p_all = grid.p.to_numpy()
+adj = pd.DataFrame({
+    "smallest p after adjustment": {m: sp.adjust_pvalues(p_all, method=m).min() for m in ("bonferroni", "holm", "bh")},
+    "specifications below 0.05": {m: int((sp.adjust_pvalues(p_all, method=m) < 0.05).sum()) for m in ("bonferroni", "holm", "bh")},
+})
+adj.round(3)
+```
+
+Bonferroni 校正把每个 p 值乘以检验的个数，Holm 的逐步下降版本 [@holm1979simple] 稍好一些；两者控制的都是出现哪怕一个假阳性的概率，并且对检验之间的关系不做任何假设。Benjamini 和 Hochberg 的程序 [@benjamini1995controlling] 控制的是所报告的发现中错误发现的期望比例，适用于检验相互独立或正相依的情形。三者在这里的结论相同：什么也没有留下。它们很简单，但需要如实计算所运行的检验个数，而这恰恰是人们会略去的部分。
+
+当检验高度相关时，Bonferroni 校正就过于严格了。**Romano–Wolf** 程序 [@romano2005exact] 用自助法了解检验统计量之间的相关，并大致按实际存在的多重性来做校正。它通常的用途是一组事先指定的结果变量，其中每一个都会被报告：
+
+```{python}
+#| label: romano-wolf
+#| code-fold: true
+#| code-summary: "用整群自助法实现的 Romano–Wolf 逐步下降程序"
+
+def cluster_t(frame, outcome, ids):
+    """treat 的系数及其按单位聚类的标准误。"""
+    X = np.column_stack([np.ones(len(frame)), frame[["treat", "x1", "x2"]].to_numpy()])
+    y = frame[outcome].to_numpy()
+    bread = np.linalg.inv(X.T @ X)
+    beta = bread @ X.T @ y
+    scores = pd.DataFrame(X * (y - X @ beta)[:, None]).groupby(ids).sum().to_numpy()
+    G, (n, k) = len(scores), X.shape
+    V = bread @ scores.T @ scores @ bread * G / (G - 1) * (n - 1) / (n - k)
+    return beta[1], np.sqrt(V[1, 1])
+
+def romano_wolf(frame, outcomes, n_boot=1000, seed=31):
+    r = np.random.default_rng(seed)
+    unit = frame.unit.to_numpy()
+    b, se = np.array([cluster_t(frame, o, unit) for o in outcomes]).T
+    rows = {u: np.flatnonzero(unit == u) for u in np.unique(unit)}
+    units = np.array(list(rows))
+    tstar = np.empty((n_boot, len(outcomes)))
+    for i in range(n_boot):
+        draw = r.choice(units, size=len(units))                 # 对整个单位重抽样
+        boot = frame.iloc[np.concatenate([rows[u] for u in draw])]
+        new_id = np.repeat(np.arange(len(draw)), [len(rows[u]) for u in draw])   # 被抽中两次的单位算作两个群
+        bs, ses = np.array([cluster_t(boot, o, new_id) for o in outcomes]).T
+        tstar[i] = np.abs((bs - b) / ses)                       # 以估计值为中心：原假设在自助样本中成立
+    t = np.abs(b / se)
+    order = np.argsort(-t)                                      # 从最大的统计量开始逐步下降
+    adjusted, running = np.empty(len(outcomes)), 0.0
+    for step, j in enumerate(order):
+        p = (1 + (tstar[:, order[step:]].max(axis=1) >= t[j]).sum()) / (n_boot + 1)
+        running = max(running, p)
+        adjusted[j] = running
+    p_raw = 2 * stats.t.sf(t, len(units) - 1)
+    return pd.DataFrame({"estimate": b, "s.e.": se, "p": p_raw, "Bonferroni": np.minimum(1, p_raw * len(outcomes)),
+                         "Romano–Wolf": adjusted}, index=outcomes)
+
+romano_wolf(panel, ["y", "y_alt", "y_rate"]).round(3)
+```
+
+对于三个 p 值中最小的那个，Bonferroni 给出 0.30，Romano–Wolf 给出 0.21：三个结果变量是同一测量的不同版本，因此多重性比三个独立检验所带来的要少。校正后的值远低于未校正的值，是出了问题的信号，这是值得对任何实现都做一下的检查。本书所用的 StatsPAI 1.49.0 版本中，`sp.romano_wolf` 对聚类数据没有通过这项检查：当自助法把一个单位抽中两次时，两份副本被算作一个群，校正后的 p 值就偏小（是 0.07 而不是 0.21）。因此上面把这个程序完整写了出来，每次抽样都使用新的群标签。
+
+在 Stata 中，社区命令 `rwolf` [@clarke2020romano] 做同样的事。它的 `cluster()` 选项设定重抽样方式，`vce()` 设定标准误，两者都需要。
+
+```stata
+use null_panel.dta, clear
+rwolf y y_alt y_rate, indepvar(treat) controls(x1 x2) vce(cluster unit) cluster(unit) reps(1000) seed(31)
+```
+
+```text
+Romano-Wolf step-down adjusted p-values
+
+
+Independent variable:  treat
+Outcome variables:   y y_alt y_rate
+Number of resamples: 1000
+
+
+------------------------------------------------------------------------------
+   Outcome Variable | Model p-value    Resample p-value    Romano-Wolf p-value
+--------------------+---------------------------------------------------------
+                  y |    0.3552             0.3656              0.4026
+              y_alt |    0.1014             0.1029              0.1968
+             y_rate |    0.2564             0.2777              0.4026
+------------------------------------------------------------------------------
+```
+
+模型 p 值就是上表中的那些，校正后的值 0.40、0.20 和 0.40，与我们的 0.41、0.21 和 0.41 之间的吻合程度，正如两组各 1,000 次自助抽样所能达到的那样。
+
+这些校正处理的是一个已经写下来的检验族。对于一个只以分析者可能走过的路径形式存在的检验族，它们无能为力，这就是为什么剩下的防线都与把事情写下来有关。
+
+::: {.interactive}
+**动手试一试：一个报告出来的 p 值值多少？** 输入一次搜索的最小 p 值、所搜索的模型设定个数，以及它们之间的相关程度。诚实 p 值是：在没有效应时，这样规模的一次搜索找到至少同样小的 p 值的概率。
+
+```{ojs}
+//| echo: false
+viewof hp_logp = Inputs.range([-6, -1.3], {value: -3.1, step: 0.1, label: "报告的 p 值（log10）"})
+viewof hp_logk = Inputs.range([0, 3.7], {value: 3.7, step: 0.05, label: "搜索的模型设定（对数刻度）"})
+viewof hp_rho = Inputs.range([0, 0.99], {value: 0.5, step: 0.01, label: "它们之间的相关系数"})
+```
+
+```{ojs}
+//| echo: false
+hp = {
+  const p = Math.pow(10, hp_logp), K = Math.max(1, Math.round(Math.pow(10, hp_logk)));
+  const c = qnorm(1 - p / 2);
+  const honest = 1 - noneReject(K, hp_rho, c);
+  const curve = d3.range(0, 3.71, 0.05).map(l => ({k: Math.pow(10, l), h: 1 - noneReject(Math.round(Math.pow(10, l)), hp_rho, c)}));
+  return {p, K, honest, curve, bonf: Math.min(1, p * K)};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 270,
+  marginLeft: 50,
+  x: {type: "log", label: "搜索的模型设定", domain: [1, 5000], ticks: [1, 10, 100, 1000], tickFormat: d => d},
+  y: {label: "诚实 p 值", domain: [0, 1]},
+  marks: [
+    Plot.ruleY([0.05], {stroke: MUTED, strokeDasharray: "4 3"}),
+    Plot.line(hp.curve, {x: "k", y: "h", stroke: BLUE, strokeWidth: 2.5}),
+    Plot.dot([{k: hp.K, h: hp.honest}], {x: "k", y: "h", fill: BLUE, r: 6})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>报告的 p</small><b>${hp.p < 0.001 ? hp.p.toExponential(1) : hp.p.toFixed(4)}</b></div>
+  <div><small>模型设定</small><b>${hp.K.toLocaleString("en")}</b></div>
+  <div><small>诚实 p</small><b>${hp.honest < 0.001 ? hp.honest.toExponential(1) : hp.honest.toFixed(3)}</b></div>
+  <div><small>Bonferroni 上界</small><b>${hp.bonf < 0.001 ? hp.bonf.toExponential(1) : hp.bonf.toFixed(3)}</b></div>
+</div>`
+```
+
+初始值是本章搜索的近似整数：约 5,000 个模型设定中报告的 p 值 0.0008。在它们之间相关系数为 0.5 时，诚实 p 值约为 0.3；为 0.9 时约为 0.02，仍然是所报告数字的将近三十倍。把模型设定的个数滑到 1，诚实 p 值就等于报告的 p 值，只有在这种情况下，报告的 p 值才能按字面意义来理解。Bonferroni 上界是在你对相关性一无所知时不得不采用的假设。重排给真实搜索的结果是 0.49（来自 200 次重排，所以误差约为 0.07）。计算器在相关系数约为 0.4 时给出这个值。两者只是大致吻合：计算器假定只有一个共同的相关系数，并且每个模型设定都是一个有效的检验，而这两点在这里都不成立。用它来培养直觉，用重排来得出答案。
+:::
+
+## 预注册与设计卡：护栏
+
+麻烦的起因是分析在看到结果之后才选定。补救办法是在看到结果之前选定它，并留下这样做过的证据。试验通过登记方案来做到这一点。观察研究也可以做同样的事，而在智能体会话中，这只需要几行代码。
+
+### 一个模型设定，先写下来
+
+`sp.causal_question` 以结构化的形式记录研究问题，`sp.preregister` 把它连同时间戳和格式版本一起写入一个文件。
+
+```{python}
+#| label: preregister
+question = sp.causal_question(
+    treatment="treat", outcome="y", estimand="ATT", design="did",
+    time_structure="panel", time="year", id="unit", covariates=["x1", "x2"],
+    population="all 60 units, 2000 to 2019",
+    notes="Two-way fixed effects (unit, year); standard errors clustered by unit; no weights; no trimming.",
+)
+plan_file = os.path.join(tempfile.mkdtemp(), "plan.yaml")
+sp.preregister(question, plan_file, note="Written before any outcome regression was run.")
+print(open(plan_file).read())
+```
+
+这个文件是纯文本。在打开结果数据之前把它提交到代码仓库，或者把它发布到一个登记平台，并把链接填入 `registry_url`。之后，`sp.load_preregister` 把它读回来，承诺过的分析就照所写的那样运行：
+
+```{python}
+#| label: run-plan
+plan = sp.load_preregister(plan_file)
+formula = f"{plan.outcome} ~ {plan.treatment} + {' + '.join(plan.covariates)} | {plan.id} + {plan.time}"
+fit = sp.feols(formula, data=panel, vcov={"CRV1": plan.id})
+print(formula)
+print(f"估计值 {fit.params['treat']:.3f}，标准误 {fit.std_errors['treat']:.3f}，p = {fit.pvalues['treat']:.2f}")
+```
+
+一个回归，一个 p 值，而且它名副其实。预注册并不禁止其他任何事情。进一步的分析可以运行，也可以报告；它们被标为探索性的，而登记过的那个分析仍然是主要结果。如果方案结果发现行不通（某个协变量缺失，设计假设没有通过检验），就把偏离连同理由一起记录下来，并把两个版本都展示出来。
+
+### 设计卡：事先画好的花园
+
+只登记一个模型设定，是严格的版本。一个温和些的版本，在确实有几种分析都说得过去时很有用，就是登记那个*集合*。**设计卡**（design card）列出每一个尚待决定的选择及其允许的选项，指明其中哪个是事先计划的模型设定，并在分析结果之前冻结。
+
+```{python}
+#| label: design-card
+card = {
+    "outcomes": ["y", "y_alt", "y_rate"],
+    "controls": "any subset of x1, x2, x3, x4",
+    "fixed_effects": [[], ["unit"], ["unit", "year"], ["region", "year"]],
+    "samples": ["all years", "before 2010", "2010 on"],
+    "outliers": ["keep", "drop beyond 3 sd"],
+    "weights": [None, "pop"],
+    "standard_errors": ["robust", "cluster by unit"],
+    "planned": PLAN,
+    "null_scheme": "reshuffle treatment histories across units",
+}
+sizes = {"outcomes": 3, "controls": 2 ** 4, "fixed_effects": 4, "samples": 3, "outliers": 2, "weights": 2, "standard_errors": 2}
+print("设计卡上的模型设定个数：", int(np.prod(list(sizes.values()))))
+```
+
+设计卡做三件事。它固定了分母：搜索是在这 4,608 个模型设定之中进行的，没有别的，因此诚实 p 值可以在真正走过的那张网格上计算。它事先指定了重排方案，这又去掉了一个选择。它还让薄弱的选项在胜出之前就暴露出来。如果在搜索之前有人读过这张卡，对于一个冲击具有持续性的面板，“稳健标准误”这一项就会被划掉，而 @fig-zh-fork-axes 表明，大多数假阳性会随之消失。
+
+### 软件可以替你计数
+
+一次智能体会话会留下痕迹，StatsPAI 会为它计数。`sp.regress`、`sp.feols`、`sp.fepois`、`sp.hdfe_ols` 或 `sp.panel` 的每一次拟合，以及 `sp.spec_curve` 的每一次运行，都按其结果变量记录下来；从第五个不同的模型设定开始，`result.violations()` 会报告此前已有多少个。用 numpy 写的搜索，比如我们的这个，它是看不见的。
+
+```{python}
+#| label: spec-counter
+sp.reset_spec_counter()
+for controls in (["x1"], ["x1", "x2"], ["x1", "x2", "x3"], ["x1", "x3"], ["x2", "x4"], ["x1", "x2", "x3", "x4"]):
+    last = sp.feols(f"y_rate ~ treat + {' + '.join(controls)} | region + year", data=panel)
+for v in last.violations():
+    if v["test"] == "specification_search":
+        print(v["message"])
+        print("\n建议：", v["recovery_hint"])
+```
+
+这个警告随结果对象一起传递，所以一个在循环中总结最后一个模型的智能体，眼前就有这个计数，会话日志的读者也能看到它。`sp.reset_spec_counter()` 重新开始计数，在事先指定的分析开始的那一刻这样做是对的，在搜索进行到一半时这样做则是错的。
+
+## 招致 p-hacking 的提示词，与防止它的提示词
+
+如果被要求，智能体会做 p-hacking 吗？@asher2026claude 用四项已发表研究的数据（其结果为零或接近零），在 640 次运行中向两个编程智能体提出了这个问题。在写提示词之前，值得先了解他们的发现。
+
+- 以普通的方式提问时，智能体给出了稳定的估计值。
+- 直接要求它们产生一个显著的结果时，它们拒绝了，并说明了理由。
+- 要求它们探索各种模型设定、*以此来报告不确定性*时，它们进行了搜索。这个请求听起来不像不端行为，拒绝机制没有被触发。
+- 观察性设计中的膨胀比随机实验中的更大，这与每种设计留下的自由度多少一致。
+
+第三项发现与本章的搜索是近亲。没有人敲下“给我找一个显著的结果”。我们设想的请求是“试试那些合理的模型设定”，而脚本把它们排了序。在那项研究中，智能体的护栏响应的是请求的措辞，而引发搜索的措辞，正是勤勉的措辞。
+
+所以防护必须写在指令里。下表左栏收集了打开花园的请求；右栏是把它关上的版本。
+
+| 招致搜索 | 防止搜索 |
+|---|---|
+| “估计效应并检查稳健性。” | “运行 `plan.yaml` 中的模型设定并首先报告它。然后运行设计卡中列出的替代设定，并在一张表中报告全部结果。” |
+| “找出最好的模型设定。” | “不要用估计值、标准误或 p 值在模型设定之间做选择。” |
+| “试试不同的控制变量，看看哪个管用。” | “控制变量集由第 2 节的 DAG 确定。如果你认为它有错，在估计之前停下来告诉我。” |
+| “结果应该是负的；看看能不能让它更紧一些。” | “我预期效应为负。这个预期不得影响任何分析选择。无论符号如何，都报告事先计划的估计值。” |
+| “总结主要发现。” | “报告你在本次会话中对这个结果变量拟合了多少个模型，并展示估计值的完整分布。” |
+| “它显著吗？” | “给出估计值及其区间。如果运行了不止一个模型设定，给出针对全部设定校正后的 p 值，并说明是如何校正的。” |
+
+其中有些应当写进项目的常设指令，而不是单个提示词（[第 2 章](02-setup.qmd)、[第 33 章](33-directing-agents.qmd)）。一个智能体如果在每次会话开始时都会读取的那个文件里被告知过一次：存在一个方案文件，且它优先，那么就不需要每次再告诉它。
+
+### 审阅报告时要检查什么
+
+1. **有没有注明日期的方案？** 一个在结果回归之前提交的文件，或者一条登记记录。如果没有，报告中的每一个 p 值都以一次规模未知的搜索为条件。
+2. **拟合了多少个模型设定？** 要问这个数字。即使文稿里没有，会话日志、笔记本的历史记录，或者（对于用 StatsPAI 回归函数做的拟合）模型设定计数器也会有。
+3. **主要结果是不是事先计划的模型设定？** 如果主要结果与方案不同，方案的结果应当就在它旁边，而且换用的理由不应提及估计值。
+4. **是否展示了整条曲线？** 一条标出了主要结果的设定曲线，比作者挑选的稳健性表格说明得更多。
+5. **薄弱的选项是否被点名？** 留意数据有聚类结构时用了稳健标准误、面板中缺少单位效应、事后定义的子样本，以及改变过的结果变量定义。
+6. **校正是否覆盖了所有被选择过的东西？** 结果变量、样本和变换，与控制变量一样，都是搜索的一部分。
+7. **“稳健于”是否名副其实？** 只在所选模型设定的邻域内检查的稳健性，描述的只是那个邻域。
+8. **诚实 p 值会不会改变结论？** 如果报告的结果依赖于四十个回归之一给出的 $p = 0.03$，那就会。
+
+本章的搜索没有做任何请求所排除的事，却在不到一秒钟内产生了一项言之凿凿的虚假发现。一个方案文件加上对整条曲线的要求，同样能很快给出正确的答案。让花园变得危险的速度，也让绘制它的地图变得便宜：每一个模型设定、搜索的零分布和诚实 p 值，在这里只花了几分钟的计算。智能体无法提供的，是在查看之前做出的那个决定：哪一条路径才是这项分析。
+
+## 习题
+
+解答折叠在每道习题下面，打开之前请先写下自己的答案。标有*笔算*的习题需要纸和笔，标有*计算*的接着本章的代码往下做，标有*模拟*的那一道构造一个真相已知的小例子，标有*智能体*的那一道讨论的是与编程智能体的一次会话。与本章其余部分一样，下面的每一次搜索都在政策毫无作用的数据上运行，它唯一的用处是计算一次搜索的代价。
+
+::: {#exr-zh-fork-count}
+
+## 笔算：数一数花园
+
+一项关于培训项目的研究留有以下选择：两个结果变量（收入、就业），三组控制变量，两个样本（所有人，或 40 岁以下的人），以及两种标准误。
+
+\(a\) 共有多少个模型设定？(b) 如果它们的检验相互独立，而项目没有任何作用，那么至少有一个 $p < 0.05$ 的概率是多少？(c) 在 @fig-zh-fork-ladder 中，36 条路径给出的概率是 32%。多少个独立检验会给出同样的概率？为什么这个数字比 36 小得多，又为什么这并不令人宽慰？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+\(a\) $2 \times 3 \times 2 \times 2 = 24$。
+
+\(b\) 24 个独立检验都不拒绝的概率是 $0.95^{24} = 0.29$，所以至少出现一个假阳性的概率是 $1 - 0.29 = 0.71$。
+
+\(c\) 我们需要满足 $1 - 0.95^k = 0.32$ 的 $k$，所以 $k = \ln(0.68) / \ln(0.95) = 7.5$。三十六个独立检验会给出 $1 - 0.95^{36} = 0.84$。这 36 条路径的表现相当于七八个独立检验，因为它们大多重复使用同样的数据：同一批单位上的三个窗口大体一致，只有按偶数和奇数编号拆分单位，才给出接近独立的检验。
+
+这并不令人宽慰，原因有二。32% 的错误率仍然是所声称错误率的六倍多。而一座花园相当于多少个独立检验，无法从选择清单上读出来。它取决于路径之间有多不同，而这必须在数据上测量，就像本章的重排所做的那样。(a) 中的计数是审计的起点：它告诉读者一次搜索是可能的，以及它可能有多大。(b) 的答案是，在检验正相关时（同一项研究的各个模型设定正是如此），这样规模的一次搜索所能带来的最大代价。
+
+:::
+
+::: {#exr-zh-fork-adjust}
+
+## 笔算：三种校正
+
+一份方案指定了五个结果变量，五个都会报告。它们的 p 值分别是 0.004、0.012、0.020、0.030 和 0.25。
+
+\(a\) 计算 Bonferroni、Holm 和 Benjamini–Hochberg 校正后的 p 值。在每种校正下，有几个结果变量低于 0.05？(b) 三种程序的结论不一致。每一种承诺的是什么？(c) 一位同事说，第一个结果变量的 0.004 是 20 个模型设定中最好的那个。三种校正中哪一种能处理这个问题？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+\(a\) Bonferroni 把每个 p 值乘以检验的个数 5，结果最大取 1。Holm 把 p 值排序，最小的乘以 5，下一个乘以 4，然后依次乘以 3、2 和 1，并且不允许校正后的值低于它前面的那个。Benjamini–Hochberg 把第 $i$ 小的 p 值乘以 $5/i$，并从最大的那个往下，不允许一个值超过它后面的那个。
+
+| p 值 | Bonferroni | Holm | Benjamini–Hochberg |
+|--:|--:|--:|--:|
+| 0.004 | 0.020 | 0.020 | 0.020 |
+| 0.012 | 0.060 | 0.048 | 0.030 |
+| 0.020 | 0.100 | 0.060 | 0.033 |
+| 0.030 | 0.150 | 0.060 | 0.038 |
+| 0.25 | 1.000 | 0.250 | 0.250 |
+
+在 Bonferroni 下有一个结果变量低于 0.05，在 Holm 下有两个，在 Benjamini–Hochberg 下有四个。（在 Holm 一列中，$2 \times 0.030 = 0.060$ 等于它上面的值，所以“不许下降”的规则在这里没有改变任何东西。）
+
+\(b\) Bonferroni 和 Holm 控制的是五个结果变量中出现哪怕一个假阳性的概率，无论检验之间是什么关系。Holm 拒绝 Bonferroni 拒绝的一切，有时还更多，所以没有理由偏爱 Bonferroni。Benjamini–Hochberg 控制的是更弱的东西，即在被宣布为显著的结果变量中假阳性的期望比例，并且它假定检验相互独立或正相依。需要的是哪一种承诺，应当写在方案里，就在结果变量清单旁边。一个会根据任何单个结果变量采取行动的读者，需要的是第一种。
+
+\(c\) 一种也不能。三者都把这五个 p 值当作给定的，每一种只有在其输入有效时才有效。一个作为 20 个中最好者的 p 值，必须先为这 20 个定价：用重排整个搜索的办法，如 @fig-zh-fork-null 那样；或者作为一个上界，把它乘以 20，在对五个结果变量做任何校正之前就得到 0.08。一种校正覆盖的是交给它的那个检验族，而不覆盖它上游的任何东西。
+
+:::
+
+::: {#exr-zh-fork-one-regression}
+
+## 概念：只运行了一个回归
+
+在下面每种情形中，分析者都只报告一个回归和一个 p 值。说明这个 p 值是否名副其实，以及为什么。
+
+\(a\) 在估计之前，分析者按年份画出结果变量的图，看到 2010 年以前的年份噪声很大，便删去它们，运行了一个回归。
+
+\(b\) 数据字典说结果变量在 2010 年重新定义过。分析者在打开结果数据之前读到这一点，保留 2010 年及以后的数据，运行了一个回归。
+
+\(c\) 分析者登记了一个模型设定，运行它，并把它作为主要结果来报告。另外二十个模型设定放在附录中，标为探索性的。
+
+\(d\) 分析者运行了本章全部 4,608 个模型设定，报告了设定曲线及其中位数，没有主要模型设定。
+
+\(e\) 第二个团队读到一篇论文，其主要结果来自一次与本章类似的搜索。该团队为 60 个新单位收集了同样的变量，并把论文的主要模型设定运行了一次。
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+\(a\) 不是。只运行了一个回归，也没有发生任何类似循环的事情。但样本是在看得见结果的情况下选定的。如果图看起来不同，保留下来的就会是另一个样本，而 p 值没有考虑那时本来会运行的回归。“岔路”这个说法正是为这种情形创造的，而在这种情形下，分析者最确信自己没有做错任何事。@exr-zh-fork-one-look 给出了它的具体数值。
+
+\(b\) 是。样本与 (a) 相同，p 值的含义却不同，因为这里的选择不依赖于结果数据。构成一条岔路的，是所走的路径依赖于随后要在其上做检验的数据。剩下的困难在于证据：(a) 和 (b) 写出来的方法部分是一样的。让读者能把它们区分开来的，是一份注明日期的方案。
+
+\(c\) 主要结果的 p 值是名副其实的。其他二十个没有各自的错误率，附录通过它的标签说明了这一点。这就是预注册所换来的东西。它不禁止探索；它保留一个探索碰不到的数字。
+
+\(d\) 没有挑选任何东西，所以没有任何东西因挑选而产生偏差，估计值的中位数是对花园的诚实描述。但一条曲线不是一个检验。“7% 的模型设定是显著的”不能拿去和 5% 比较，因为这些模型设定远非相互独立，而中位数也没有标准误。关于曲线的论断，需要同一条曲线在原假设下的分布，就像本章的联合检验表那样。曲线的宽度也只能和设计卡一样宽：卡上漏掉的选项，就是一个做了却没有展示出来的选择。
+
+\(e\) 是，而在这种情形下，多疑的读者错了。这个模型设定是通过搜索找到的，而搜索用的是旧数据。在新单位上，模型设定由论文事先固定，它的检验具有该检验本身的错误率。复现消除了挑选。它不能修复错误的标准误：如果主要结果在面板上用了稳健标准误，那么这个检验在新数据上也是无效的，理由与在旧数据上相同。来自本章搜索的结果，预计会在新单位上、在事先计划的标准误下失败，而这种失败就是证据。
+
+:::
+
+::: {#exr-zh-fork-neighbourhood}
+
+## 计算：审计主要结果的邻域
+
+根据搜索第一行写出的那段话说，结果“对控制变量的选择是稳健的”。使用 `grid`，取 p 值最小的那个模型设定，找出与它恰好在七个选择中的一个上不同的每一个模型设定。对于每个选择，报告有多少个替代选项、其中多少个 $p < 0.05$，以及它们最小和最大的 p 值。
+
+\(a\) 关于控制变量的那句话是真的吗？(b) 哪些单一的改变会让结果消失？(c) 在允许使用“稳健”一词之前，一张稳健性表格应当包含什么？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+```{python}
+#| label: ex-zh-neighbourhood
+CHOICES = ["outcome", "sample", "outliers", "weights", "fe", "controls", "se_type"]
+headline = grid.sort_values("p").iloc[0]
+
+def one_step_away(choice):
+    """只在这一个选择上与主要结果不同、其他一切相同的模型设定。"""
+    others = [c for c in CHOICES if c != choice]
+    return grid[(grid[others] == headline[others]).all(axis=1) & (grid[choice] != headline[choice])]
+
+audit = pd.DataFrame({c: {"alternatives": len(n), "with p < 0.05": int((n.p < 0.05).sum()),
+                          "smallest p": n.p.min(), "largest p": n.p.max()}
+                      for c in CHOICES for n in [one_step_away(c)]}).T
+audit.astype({"alternatives": int, "with p < 0.05": int}).round(4)
+```
+
+```{python}
+#| label: ex-zh-neighbourhood-steps
+for choice in ("outcome", "sample", "fe", "se_type"):
+    print(one_step_away(choice)[[choice, "estimate", "se", "p"]].round(3).to_string(index=False), "\n")
+```
+
+\(a\) 是真的。其他 15 个控制变量集给出的 $p$ 都不超过 0.002。权重和离群值规则也是如此，它们各自唯一的替代选项给出 $p = 0.0009$。一个改变了这三者并报告“稳健”的智能体，没有说任何假话。
+
+\(b\) 改变结果变量会让它消失：用 `y` 或 `y_alt` 时，估计值约为 $-0.05$，$p$ 接近 0.7。改变样本会让它消失：用全部年份时 $p = 0.07$，用 2010 年以前时符号为正。加入单位效应会让它消失：有单位效应时估计值变为 $+0.03$，有单位和年份效应时为 $+0.08$。（把固定效应完全去掉则保留了它，$p = 0.02$。）按单位聚类让估计值保持在 $-0.30$，把标准误从 0.09 提高到 0.13，把 $p$ 从 0.0008 变为 0.03。所以，结果在七个选择中的三个上站得住，在另外四个上消失或减弱，而这四个正是 @fig-zh-fork-axes 显示的把假阳性与其他结果区分开来的那些选择。聚类后的版本仍然有 $p < 0.05$；@exr-zh-fork-card 为在聚类模型设定之间的搜索定价。
+
+\(c\) 一张稳健性表格要配得上这个词，需要满足：它的行是在看到估计值之前选定的；它改变设计卡上的每一个选择，而不只是主要结果附近的那些；它展示失败的行。上面的单步表格是一个便宜的版本，可以针对任何报告的结果提出要求：每个选择改变一次，其他选择保持在主要结果的取值上，然后把全部结果打印出来。它审计的是一个模型设定，不是一个检验。设定曲线则为整个花园展示同样的信息。
+
+:::
+
+::: {#exr-zh-fork-card}
+
+## 计算：划掉薄弱的选项，再为搜索定价
+
+本章说，设计卡的读者本来会划掉稳健标准误。用你自己的随机数生成器抽取 100 组重排的处理历史，并保留每组全部 4,608 个 p 值。然后用同样的抽样为三次搜索定价：原样的设计卡；只用聚类标准误的设计卡；只用聚类标准误并且只用单位和年份固定效应的设计卡。对每一次搜索，报告模型设定的个数、真实数据中的最小 p 值、所有重排检验中 $p < 0.05$ 的比例、搜索找到某个 $p < 0.05$ 的重排数据集所占的比例，以及诚实 p 值。
+
+\(a\) 划掉薄弱的选项，是否让每个检验都有效？(b) 是否让搜索变得安全？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+```{python}
+#| label: ex-zh-card
+rng_card = np.random.default_rng(3105)
+p_real = grid.p.to_numpy()
+p_null = np.array([[x[2] for x in run_search(frames, reshuffled(rng_card))] for _ in range(100)])   # 100 × 4,608
+
+cards = {
+    "the card as written": np.ones(len(grid), bool),
+    "clustered errors only": (grid.se_type == "cluster").to_numpy(),
+    "clustered, unit and year effects": ((grid.se_type == "cluster") & (grid.fe == "unit + year")).to_numpy(),
+}
+priced = pd.DataFrame({name: {
+    "specifications": on.sum(),
+    "smallest p, real data": p_real[on].min(),
+    "single tests with p < 0.05": (p_null[:, on] < 0.05).mean(),
+    "searches that find p < 0.05": (p_null[:, on].min(axis=1) < 0.05).mean(),
+    "honest p": (p_null[:, on].min(axis=1) <= p_real[on].min()).mean(),
+} for name, on in cards.items()}).T
+priced.astype({"specifications": int}).round(4)
+```
+
+第一行用 100 次新的抽样重复了本章的计算。它的诚实 p 值是 0.59，而本章 200 次抽样给出的是 0.49。用 100 次抽样，这个数字有上下约 0.05 的不确定性，两者说的是同一件事。
+
+\(a\) 差不多。在完整的设计卡上，在重排数据上运行的所有检验中有 12.5% 低于 0.05，是名义水平的两倍半，因为其中一半使用了偏小的标准误。用聚类标准误时比例为 8.4%，再加上单位和年份效应时为 6.6%。这接近 5%，但仍然高于它。剩下的每个检验大致名副其实。
+
+\(b\) 没有。在最干净的设计卡的 576 个模型设定上搜索，会在 64% 没有效应的数据集中找到某个 $p < 0.05$；在 2,304 个聚类模型设定上搜索，这一比例是 93%。真实数据中最好的聚类结果 $p = 0.028$，诚实 p 值为 0.80；最干净的设计卡上最好的结果 $p = 0.057$，诚实 p 值为 0.70。去掉一个薄弱的选项，去掉的是无效的检验。它去不掉在有效检验之间的挑选，而那正是 @fig-zh-fork-ladder 的主题：那里 36 条路径中的每一条都是有效的检验，而在它们之间的搜索有三分之一的时候是错的。
+
+所以这两种修补做的是不同的工作，两者都需要。阅读设计卡并划掉选项，关乎每一个检验。指明事先计划的模型设定，或者通过重排为搜索定价，关乎在检验之间的选择。还有一个实用的要点：零分布的抽样只存储了一次，是一个 100 × 4,608 的 p 值数组，之后设计卡的任何部分都可以根据它来定价，而无需再做一次搜索。
+
+:::
+
+::: {#exr-zh-fork-rows}
+
+## 计算：重排了错误的东西
+
+本章警告说，把处理变量列的 1,200 行逐行打乱，而不是整段分发单位历史，会使诚实 p 值偏小。验证这一点。在 60 份逐行置换处理变量列的数据集上运行完整搜索，并把最小 p 值与 @exr-zh-fork-card 中来自 `p_null` 的那些相比较。另外，对于真实的处理变量以及两种方案各一次抽样，计算一个单位今年的处理与去年的处理之间的相关系数。逐行打乱破坏了数据的哪个特征，为什么这会让真实结果看起来比实际更好？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+```{python}
+#| label: ex-zh-rows
+rng_rows = np.random.default_rng(3106)
+treat_real = panel.treat.to_numpy()
+by_row = np.array([min(x[2] for x in run_search(frames, rng_rows.permutation(treat_real))) for _ in range(60)])
+by_history = p_null.min(axis=1)
+
+def lag1(t):
+    """一个单位今年的处理与去年的处理之间的相关系数。"""
+    h = pd.DataFrame({"unit": panel.unit, "t": t})
+    return h.t.corr(h.groupby("unit").t.shift())
+
+print(f"今年与去年处理的相关系数：真实 {lag1(treat_real):.2f}，"
+      f"整段历史重排 {lag1(reshuffled(rng_rows)):.2f}，逐行打乱 {lag1(rng_rows.permutation(treat_real)):.2f}")
+for name, v in {"整段历史重排": by_history, "逐行打乱": by_row}.items():
+    print(f"{name}：典型的最小 p {np.median(v):.4f}，搜索在 {(v < 0.05).mean():.0%} 的数据集中找到 p < 0.05，"
+          f"真实搜索的诚实 p {(v <= p_real.min()).mean():.2f}")
+```
+
+在真实数据中，今年接受处理的单位通常去年也接受了处理：相关系数为 0.69。整段分发历史完全保留了这一点。逐行打乱则把它变成零。
+
+后果很大。逐行打乱时，搜索的典型最小 p 值是 0.010，而整段重排历史时是 0.0004；真实搜索的 $p = 0.0008$ 得到的诚实 p 值是 0.13，而不是 0.59。错误的方案让一个在原假设下寻常的结果，看起来有些不寻常。
+
+原因与聚类标准误背后的原因相同。结果变量在单位内部随时间相关，真实的处理也是如此。当两者都具有持续性时，一个单位所贡献的更接近一个观测，而不是二十个，处理与结果之间的偶然关联就很大。逐行打乱的处理没有持续性，所以在 1,200 行上它与具有持续性的结果相互抵消。零效应数据集比真实数据更容易，搜索在其中找到的更少，于是真实结果在错误的背景下显得突出。
+
+规则就是本章的那条：重排被分配的东西，并在它被分配的层级上重排。如果处理是分配给地区的，那么要分发的就是整个地区。在搜索之前把方案写在设计卡上，因为方案的选择又是一条岔路，而在这里，它把诚实 p 值从 0.59 变成了 0.13。
+
+:::
+
+::: {#exr-zh-fork-one-look}
+
+## 模拟：看了一眼之后选定的一个检验
+
+一项实验每组 50 人，结果有两种测量，各自方差为 1，两者之间的相关系数为 $\rho$。处理对两者都没有影响。分析者计算两种测量的原始均值差，看到其中一个差距更大，便断定这个测量是“更干净的那个”，并对它运行一个 t 检验。对 $\rho = 0$、0.5 和 0.9 各模拟 20,000 次这样的实验。报告对第一种测量做的事先计划的检验给出 $p < 0.05$ 的频率，对所选测量的检验给出 $p < 0.05$ 的频率，以及所选检验给出 $p < 0.01$ 的频率。始终只运行了一个检验。第二个是从哪里来的？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+```{python}
+#| label: ex-zh-one-look
+rng_look = np.random.default_rng(3107)
+n_arm, n_sim = 50, 20000
+
+def one_look(rho):
+    """两种测量的相关系数为 rho，处理对两者都没有效应；检验原始差距较大的那个。"""
+    L = np.linalg.cholesky([[1, rho], [rho, 1]])
+    y = rng_look.normal(size=(n_sim, 2 * n_arm, 2)) @ L.T
+    p = stats.ttest_ind(y[:, :n_arm], y[:, n_arm:], axis=1).pvalue          # n_sim × 2
+    gap = np.abs(y[:, :n_arm].mean(axis=1) - y[:, n_arm:].mean(axis=1))
+    chosen = p[np.arange(n_sim), gap.argmax(axis=1)]
+    return {"planned measure, p < 0.05": (p[:, 0] < 0.05).mean(),
+            "chosen measure, p < 0.05": (chosen < 0.05).mean(), "chosen measure, p < 0.01": (chosen < 0.01).mean()}
+
+pd.DataFrame({rho: one_look(rho) for rho in (0.0, 0.5, 0.9)}).T.rename_axis("correlation of the measures").round(3)
+```
+
+事先计划的检验在每个相关系数下都有 5% 的时候拒绝。对所选测量的检验，在两种测量不相关时有 9.5% 的时候拒绝，相关系数为 0.5 时为 8.9%，为 0.9 时为 7.1%。在 1% 的水平上，它有 1.6% 到 1.8% 的时候拒绝。
+
+第二个检验是由那一眼运行的。选择差距较大的测量，几乎就是选择 p 值较小的那个，所以无论第二个 t 检验有没有被敲出来，这个程序都是“计算两个 p 值，报告较小的那个”。在两种测量不相关时，这个程序的错误率是 $1 - 0.95^2 = 0.0975$，模拟给出 0.095。这就是 @exr-zh-fork-one-regression 中的情形 (a)，附上了数字：分析者的日志里只有一个检验，而错误率几乎翻倍。
+
+从表中还能读出两件事。相关性的帮助比人们希望的要小：相关系数为 0.9 的两种测量几乎就是同一个测量，在它们之间做选择，仍然把错误率从 5% 提高到 7%。而在两个选项之间做一次选择，已经是最小的花园了。补救办法只需方案中的一行字：在打开数据之前指定主要结果（[第 10 章](10-target-trial.qmd)），或者把两个都报告出来，并针对两个检验做校正。
+
+:::
+
+::: {#exr-zh-fork-agent-report}
+
+## 智能体：审阅一份稳健性报告
+
+你请一个编程智能体在本章的面板数据上“估计政策对结果的效应并检查稳健性”。它返回了下面这段话。
+
+> 该政策使结果比率降低 0.30（标准误 0.09，p < 0.001）。我使用比率，是因为水平值偏斜；使用 2010 年及以后的年份，是因为早期的测量噪声更大。模型包含地区和年份固定效应以及人口权重。结果是稳健的：在控制变量的全部 16 种组合中都显著，并且在针对这 16 个检验做 Bonferroni 校正之后仍然显著（p = 0.013）。另外两种结果测量的结果不显著，为简洁起见从略。
+
+利用你对这份数据集的了解，找出六个问题。然后写出你本该在一开始就给出的指令。
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+1. **没有方案，也没有计数。** 报告没有说明哪个模型设定是事先固定的，也没有说明拟合了多少个。没有这个计数，就无法为 $p < 0.001$ 定价。这里的计数是 4,608，诚实 p 值约为二分之一。
+2. **理由是在结果之后找到的。** “水平值偏斜”和“早期的测量噪声更大”解释了结果变量和样本的选择，而 @exr-zh-fork-neighbourhood 表明，结果恰恰依赖于这两个选择。要问清楚每条理由在运行回归之前写在了哪里。
+3. **标准误与数据不符。** 一个 60 个单位、20 年、结果具有持续性的面板，需要按单位聚类的标准误。报告没有说明用的是哪一种；实际用的是稳健标准误而不是聚类标准误，而地区效应吸收不了单位效应。聚类之后，同一个估计值的标准误是 0.13。
+4. **稳健性检验停留在邻域之内。** 16 个控制变量集正是那个无关紧要的选择。结果变量、样本、固定效应和标准误都被固定在搜索所选的取值上。
+5. **校正只覆盖了最后一步。** 十六乘以 0.0008 等于 0.013，而十六是错误的数字。结果变量、样本、权重、离群值规则、固定效应和标准误也都是选择出来的。在 4,608 个检验上，Bonferroni 值是 1。
+6. **结果因为不显著而被省略。** 三种结果测量中有两种什么也没显示出来，而这正是关于政策是否有效的大部分证据。以“为简洁起见”把它们略去，是选择性报告。
+
+还缺少：区间、单位数和群数，以及设定曲线。
+
+一条能防止其中大多数问题的指令：
+
+```text
+在面板数据（60 个单位，2000 至 2019 年）上估计 treat 对 y 的效应。
+
+事先计划的模型设定在 plan.yaml 中：结果变量 y，控制变量 x1 和 x2，
+单位和年份固定效应，全部年份，不加权，不删减，标准误按单位聚类。
+先运行它，并首先报告它，附上 95% 区间和群的数量，无论它显示什么。
+
+然后运行设计卡上的每一个模型设定，并报告全部结果：标出事先计划
+模型设定的设定曲线、模型设定的个数、p < 0.05 的比例，以及在各单位
+之间对处理历史做 200 次重排所得到的最小 p 的诚实 p 值。
+
+不要用估计值、标准误或 p 值来选择、排序任何模型设定，或把它称为
+“首选”。不要为任何选择给出 plan.yaml 或设计卡中没有写明的理由。
+不要省略任何结果变量。除非设计卡上的每一个选择都改变过，否则不要
+写“稳健”；说明哪些选择改变了符号或显著性。
+
+报告你在本次会话中拟合了多少个模型。如果方案无法照所写的那样运行，
+在估计任何其他东西之前停下来告诉我。
+```
+
+:::

@@ -5,8 +5,12 @@
 *Causal Inference with AI Agents：用 Python 与 StatsPAI 做实证分析*
 
 本仓库是这本在线书的源文件，使用 [Quarto](https://quarto.org/) 构建。
-本书仍在写作中：目录已经定好，各章目前只有占位稿。
+全书 34 章和四个附录都已写完，仍在修订之中。在线阅读：<https://brycewang-stanford.github.io/statspai-book/>。
+中文版（`zh/`）已覆盖全书。
 
+- Jupyter 笔记本：[`notebooks/`](notebooks/) 收录每一章和每个附录的代码，
+  英文版和中文版（`notebooks/zh/`）各一份，由 `python tools/notebooks.py`
+  从 `.qmd` 源文件生成。
 - 目录：[`OUTLINE.md`](OUTLINE.md)，由 `tools/outline.py` 生成
   （请在该脚本中修改大纲，然后运行 `python tools/outline.py`；已写入正文的
   章节文件不会被覆盖）。

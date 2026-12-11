@@ -1,0 +1,1000 @@
+---
+lang: zh
+zh-source: "25ab77b"
+---
+
+# 附录 A　Stata 与 StatsPAI 命令对照表 {#sec-zh-translation-table .unnumbered}
+
+[English](A-translation-table.qmd) | **简体中文**
+
+本附录列出本书各章在 StatsPAI 调用旁边并列给出的 Stata 命令，以及各章比较两者输出时得到的结论。它记录的是做过的事，而不是能做的事：StatsPAI 有许多本书从未调用的函数，Stata 也有许多本书从未运行的命令，两者都不出现在这里。它也不是本书每一行 Stata 代码的清单。只负责准备数据、或为另一个命令打印表格的命令，例如 `stset`、`predict` 或 `strate`，没有单独的一行。
+
+```{python}
+#| label: setup
+import html
+import inspect
+import json
+import re
+import warnings
+from pathlib import Path
+
+import pandas as pd
+import statspai as sp
+
+print("StatsPAI", sp.__version__)
+```
+
+各行保存在本页源文件中的一个小型数据结构里，每一组配对占一条，依据各章“在 StatsPAI 和 Stata 中”一节写成。下面的代码把它们变成表格，并在打印每一行之前，对照它所引用的那一章加以核对。
+
+```{python}
+#| label: machinery
+#| code-fold: true
+#| code-summary: "代码：读取各章，逐行对照核对，打印表格"
+# 核对的对象是英文版各章（../chapters），表中的链接则指向中文版的同名页面
+chapter_files = sorted(p for p in Path("../chapters").glob("[0-9][0-9]-*.qmd") if "stub: " "true" not in p.read_text()[:200])
+chapter_text = {re.search(r"^# .*\{#(sec-[\w-]+)\}", p.read_text(), re.M).group(1): p.read_text()
+                for p in chapter_files}
+chapter_name = {re.search(r"^# .*\{#(sec-[\w-]+)\}", p.read_text(), re.M).group(1): p.name
+                for p in chapter_files}
+
+
+def zh_ref(sec):
+    """英文版的章节标签 -> 中文版同名页面的链接，如 [第 3 章](03-first-analysis.qmd)。"""
+    name = chapter_name[sec]
+    return f"[第 {int(name[:2])} 章]({name})"
+
+
+def stata_blocks(text):
+    """一章中的每个 Stata 代码块，以及其后是否跟着一个输出块。
+
+    输出块是下一个围栏代码块，条件是它是 `text` 块，并且两者之间至多隔着
+    一句短话（400 个字符，中间没有别的围栏）。
+    """
+    blocks = []
+    for m in re.finditer(r"```stata\n(.*?)\n```((?:(?!```).){0,400}?```text)?", text, re.S):
+        blocks.append((m.group(1), m.group(2) is not None))
+    return blocks
+
+
+def squeeze(s):
+    return re.sub(r"\s+", " ", s.replace("///", " "))
+
+
+def lookup(name):
+    """把 'ope.ips' 解析为 sp.ope.ips，解析不了就报错。"""
+    obj = sp
+    for part in name.split("."):
+        obj = getattr(obj, part)
+    return obj
+
+
+KIND = {"o": "官方", "c": "社区", "h": "官方命令，手工组合"}
+ROWS, CHECKED = [], []
+
+
+def row(section, stata, kind, call, sec, note, find=None, where="block", silent=False):
+    """一组配对。`find` 是该章 Stata 代码中的一段原文。"""
+    text = chapter_text[sec]
+    find = find or stata
+    if where == "block":                      # 该命令出现在那一章的某个 Stata 代码块中
+        hits = [has_output for code, has_output in stata_blocks(text)
+                if squeeze(find) in squeeze("\n".join(l for l in code.split("\n") if not l.lstrip().startswith("*")))]
+        assert hits, f"{sec}: no Stata block contains {find!r}"
+        ran = any(hits)
+    else:                                     # 出现在正文或注释中：没有运行
+        assert squeeze(find) in squeeze(text), f"{sec}: text does not contain {find!r}"
+        ran = False
+    for name in re.findall(r"sp\.([A-Za-z_][\w.]*)", call):
+        name = name.rstrip(".")
+        lookup(name)                          # 该函数存在于已安装的 StatsPAI 中
+        assert f"sp.{name}" in text, f"{sec}: chapter never names sp.{name}"
+        CHECKED.append(name)
+    # silent：该章运行了这个命令，但它什么也不打印（它画一张图），所以代码块后面没有日志
+    assert not (silent and ran), f"{sec}: {find!r} is marked silent but a log follows its block"
+    ROWS.append(dict(section=section, stata=stata, kind=kind, call=call, sec=sec, note=note, ran=ran, silent=silent))
+
+
+def cell(s):
+    """表格单元格中的竖线会结束这个单元格：把含竖线的代码片段写成 HTML。"""
+    if "|" not in s:
+        return s
+    as_html = lambda m: "`<code>" + html.escape(m.group(1), quote=False).replace("|", "&#124;") + "</code>`{=html}"
+    return re.sub(r"`([^`]*)`", as_html, s).replace("|", "&#124;")
+
+
+def show(section):
+    print("| Stata | StatsPAI | 章 | 一致之处，或已知的差异 |")
+    print("|:---|:---|:---|:---|")
+    for r in [r for r in ROWS if r["section"] == section]:
+        status = KIND[r["kind"]] + ("" if r["ran"] else "；已运行，无输出" if r["silent"] else "；**未运行**")
+        print(f"| `{cell(r['stata'])}`<br>*{status}* | {cell(r['call'])} | {zh_ref(r['sec'])} | {cell(r['note'])} |")
+```
+
+```{python}
+#| label: rows-experiments
+#| code-fold: true
+#| code-summary: "代码：实验与统计功效部分的各行"
+S = "experiments"
+row(S, "cs got any, or", "o",
+    "`sp.risk_difference(a, b, c, d)`、`sp.relative_risk`、`sp.odds_ratio`、`sp.number_needed_to_treat`",
+    "sec-potential-outcomes",
+    "风险差、风险比及其区间在显示的数字上完全相同。比值比的区间在小数点后第三位不同："
+    "`sp.odds_ratio` 使用 Woolf 区间，`cs` 使用 Cornfield 区间。"
+    "`cs got any, or woolf` 给出 StatsPAI 的数值。")
+row(S, "ttest got, by(any) unequal", "o",
+    '`sp.ttest(df, "got", by="any", unequal=True, reverse=True)`；`sp.difference_in_means(df, "got", "any")`',
+    "sec-randomized-experiments",
+    "标准误和区间完全相同。两个程序默认都报告对照组减处理组；"
+    "`reverse=True` 给出处理组减对照组。不加 `unequal` 时，两者都使用合并方差。")
+row(S, "permute any diff = (r(mu_2) - r(mu_1)), reps(10000) seed(2026): ttest got, by(any)", "o",
+    '`sp.ri_test(df, y="got", treat="any", n_perms=10_000, seed=2026)`',
+    "sec-randomized-experiments",
+    "结论相同：10,000 次重新分配中没有一次达到观测到的差值。两边的抽取并不是同一批抽取。"
+    "`permute` 和 `ritest` 在同一个代码块中，该章打印的是 `ritest` 的输出。",
+    find="permute any diff = (r(mu_2) - r(mu_1)), reps(10000) seed(2026) nodots:")
+row(S, "ritest any _b[any], reps(10000) seed(2026): regress got any", "c",
+    '`sp.ri_test(...)`；区组设计再加上 `strata="district"`',
+    "sec-randomized-experiments",
+    "分配方案很少时，`sp.ri_test` 把它们全部列举出来，返回精确的 p 值（在一个村庄中为 0.2222）；"
+    "`ritest` 总是抽样（在那里为 0.2200）。",
+    find="ritest any _b[any], reps(10000) seed(2026) nodots: regress got any")
+row(S, "regress got i.any##i.dist, vce(hc2)`，然后 `margins, dydx(any)", "o",
+    '`sp.difference_in_means(df, "got", "any", blocks="district")`',
+    "sec-randomized-experiments",
+    "显示的每一位数字都相同。Stata 的交互回归给出各地区内部的差值，"
+    "`margins` 再在样本上对它们取平均。",
+    find="regress got i.any##i.dist, vce(hc2)")
+row(S, "regress got any age male distvct hiv2004, vce(hc2)", "o",
+    '`sp.regress("got ~ any + age + male + distvct + hiv2004", ru, robust="hc2")`',
+    "sec-regression-in-experiments", "每一位数字都相同。")
+row(S, "regress got i.any##c.(age_c male_c distvct_c hiv2004_c), vce(hc2)", "o",
+    '`sp.lm_lin(ru, "got", "any", covs)`',
+    "sec-regression-in-experiments",
+    "每一位数字都相同。在 Stata 中，协变量要先手工按估计样本中心化，再进入交互项。")
+row(S, "power twomeans 0 0.25, cluster k1(20) k2(20) m1(25) m2(25) rho(0.1)", "o",
+    "`sp.power_cluster_rct(n_clusters=40, cluster_size=25, effect_size=0.25, icc=0.10)`",
+    "sec-cluster-block-power", "统计功效一致到四位数字。")
+row(S, "power twomeans 0, cluster k1(20) k2(20) m1(25) m2(25) rho(0.1) power(0.8)", "o",
+    '`sp.mde("cluster_rct", n=40, cluster_size=25, icc=0.10)`',
+    "sec-cluster-block-power", "最小可检测效应一致到四位数字。")
+row(S, "power twomeans 0 0.25, cluster m1(25) m2(25) rho(0.1) power(0.8)", "o",
+    '`sp.power("cluster_rct", effect_size=0.25, power_target=0.80, cluster_size=25, icc=0.10)`',
+    "sec-cluster-block-power",
+    "StatsPAI 报告 69 个群，即最小的总数；Stata 报告每组 35 个，即最小的均等划分。")
+row(S, "power twomeans 0 0.25, n(1000)", "o",
+    '`sp.power("twomeans", n=1000, effect_size=0.25, sigma=1.0)`；`sp.power_rct(n=1000, effect_size=0.25)`',
+    "sec-cluster-block-power",
+    "`sp.power(\"twomeans\", ...)` 使用 t 分布，返回 Stata 的 0.9767。`sp.power_rct` 使用"
+    "正态分布，给出 0.9769。", where="text")
+row(S, "loneway y cluster_id", "o", '`sp.loneway(trial, "y", "cluster_id")`',
+    "sec-cluster-block-power", "组内相关系数、标准误和区间在显示的数字上相同。")
+row(S, "regress y treatment, vce(cluster cluster_id)", "o",
+    '`sp.regress("y ~ treatment", trial, cluster="cluster_id")`',
+    "sec-cluster-block-power",
+    "两者一致（CR1）。当处理在群内恒定而标准误没有聚类时，`sp.regress` 会发出警告；"
+    "Stata 不打印警告。`sp.difference_in_means(cluster=)` 使用 CR2。")
+row(S, "boottest treatment, reps(9999) seed(2026)", "c",
+    '`sp.wild_cluster_bootstrap(small, "y", ["treatment"], "cluster_id", n_boot=9999, seed=2026)`',
+    "sec-cluster-block-power",
+    "只有十个群时，两者都列举全部 1,024 种符号组合，给出 0.131。`boottest` 的 SSC 二进制文件"
+    "必须为 Stata 18 重新编译。")
+row(S, "ritest treatment _b[treatment], cluster(cluster_id) reps(10000) seed(2026): regress y treatment", "c",
+    '`sp.ri_test(small, y="y", treat="treatment", cluster="cluster_id", n_perms=10_000, seed=2026)`',
+    "sec-cluster-block-power",
+    "`sp.ri_test` 列举全部 210 种分配：精确 p = 0.110。`ritest` 对它们抽样：0.111。",
+    find="ritest treatment _b[treatment], cluster(cluster_id) reps(10000) seed(2026):")
+row(S, "collapse (mean) y, by(pair village treatment)` ... `ttest y1 == y0", "h",
+    '`sp.cluster_matched_pair(df, y="y", cluster="village", treat="treatment", pair="pair")`',
+    "sec-cluster-block-power", "估计值和标准误相同，分别为 0.345 和 0.097。", find="ttest y1 == y0")
+row(S, "tabulate any followed, row chi2", "o",
+    '`sp.attrition_test(ru, "any", "followed", correction=False)`',
+    "sec-broken-experiments",
+    "两份打印输出中的 Pearson 卡方相同，均为 12.1954。`correction=False` 关闭连续性校正。")
+row(S, "leebounds numcond any, select(followed)", "c",
+    '`sp.lee_bounds(ru, y="numcond", treat="any", selection="followed", trimming="exact")`',
+    "sec-broken-experiments",
+    "使用 `trimming=\"exact\"` 时界相同。`sp.lee_bounds` 默认按分位数修剪。这里修剪点"
+    "落在数百个相同的零值之中，所以默认方式一个零值也没有去掉，把未修剪的"
+    "差值 −0.143 作为上界返回，并打印一条警告。")
+row(S, "generate minutes_cuped = minutes - theta * (minutes_before - r(mean))`，然后 `ttest minutes_cuped, by(new_ranking) unequal", "h",
+    '`sp.cuped(ab, "minutes", "new_ranking", ["minutes_before"])`',
+    "sec-online-experiments",
+    "估计值相同，为 0.6625，标准误相同，为 0.2768；`ttest` 中的符号相反。"
+    "`regress minutes new_ranking minutes_before, vce(hc2)` 给出 0.6626。",
+    find="ttest minutes_cuped, by(new_ranking) unequal")
+row(S, "bitesti 19604 9517 0.5", "o", '`sp.srm_test({"control": n0, "treated": n1})`',
+    "sec-online-experiments",
+    "Stata 没有专为样本比例检查命名的命令。卡方检验只需两行 `display`；"
+    "`bitesti` 是精确的二项检验版本，与 p 值的第一位有效数字一致。")
+row(S, "gsbounds, nlooks(5) efficacy(obfleming)", "o", '`sp.group_sequential(5, efficacy="obfleming")`',
+    "sec-online-experiments", "两张表完全相同。`gsbounds` 需要 Stata 18。")
+```
+
+```{python}
+#| label: rows-regression
+#| code-fold: true
+#| code-summary: "代码：回归与推断部分的各行"
+S = "regression"
+row(S, "regress lwage educ exper expersq black south smsa, vce(robust)", "o",
+    '`sp.regress("lwage ~ educ + exper + expersq + black + south + smsa", data=df, robust="hc1")`',
+    "sec-first-analysis",
+    "在所有系数和标准误中，最大的差距约为 5e-13，即 Stata 显示的十二位数字的"
+    "舍入误差。`vce(robust)` 就是 HC1。")
+row(S, "regress re78 treat age educ ... if grp <= 1, vce(hc2)", "o", '`sp.regress(formula_all, t_cps, robust="hc2")`',
+    "sec-experimental-benchmark",
+    "在三个样本上，系数和 HC2 标准误在 Stata 打印的数字上一致：实验样本、"
+    "受训者加 PSID 对照、受训者加 CPS 对照。",
+    find="quietly regress re78 treat `x' if grp <= 1, vce(hc2)")
+row(S, "ttest re78 if grp <= 1, by(treat) unequal", "o",
+    '`sp.ttest(d, "re78", by="treat", unequal=True, reverse=True)`',
+    "sec-experimental-benchmark",
+    "每一位数字都相同，包括 Satterthwaite 自由度。不加 `reverse=True` 时符号相反。")
+row(S, "regress got i.any##i.far, vce(hc2)`，然后 `margins far, dydx(any)", "o",
+    '`sp.regress("got ~ any * far", th, robust="hc2")`',
+    "sec-heterogeneous-effects",
+    "显示的每一位数字都相同。`margins far, dydx(any)` 返回两个子组的效应；在 StatsPAI 中，"
+    "它们从系数中读出。", find="regress got i.any##i.far, vce(hc2)")
+row(S, "cate", "o", "该章的各个函数，其中包括 `sp.causal_forest` 和 `sp.metalearner`",
+    "sec-heterogeneous-effects",
+    "Stata 19 新增了 `cate`。本书用 Stata 18 构建，其中没有这个命令。",
+    find="Stata 19 adds a `cate` command", where="text")
+row(S, "regress l_homicide ever i.sid, notable", "o", '`sp.regress("l_homicide ~ ever + C(sid)", castle)`',
+    "sec-panel-data",
+    "系数和 t 统计量相同。该回归量与州虚拟变量共线；两个程序都去掉最后一个州的"
+    "虚拟变量，保留处理变量，并打印一条提示。吸收州效应之后，`sp.feols` 拒绝估计同一个模型。")
+row(S, "heckman lnwage course educ, select(employed = course educ kids) twostep", "o",
+    '`sp.heckman(women, y="lnwage", x=["course", "educ"], select="employed", z=["course", "educ", "kids"])`',
+    "sec-bias", "系数和标准误相同，分别为 0.1229 和 0.0208。")
+row(S, "heckman lnwage course educ, select(employed = course educ kids)", "o",
+    '`sp.heckman(..., method="ml")`', "sec-bias",
+    "估计值相同，对数似然也相同，为 −5403.304。")
+row(S, "eivreg earn reported, reliab(reported r)", "o",
+    '朴素斜率除以信度；`sp.simex("earn ~ reported", trainees, error_sd={"reported": sigma_u}, extrapolant="nonlinear")`',
+    "sec-bias",
+    "不是同一个估计量。`eivreg` 给出 0.492；用以另一种方法估计的信度去除朴素斜率，"
+    "得到 0.494；使用非线性外推的 `sp.simex` 通过模拟落在附近，为 0.500。",
+    find="eivreg earn reported, reliab(reported")
+row(S, "simex (earn=) (hours: reported), suuinit(suu) seed(12)", "c", "`sp.simex(...)`", "sec-bias",
+    "构建本书的机器上没有安装它；代码以注释形式给出。两者默认都使用"
+    "二次外推。", where="comment")
+row(S, "dsregress y train, controls(earn-z18_3)", "o",
+    '`sp.rlasso_effect(terms, "y", "train", data=big, method="double selection")`',
+    "sec-double-ml",
+    "估计值七位数字相同，为 0.9313027；标准误在 Stata 中为 0.05079，在 StatsPAI 中为 0.05077。两者用不同的公式"
+    "设定 lasso 惩罚，碰巧选中了同样的四个控制变量。")
+row(S, "xporegress y train, controls(earn-z18_3) xfolds(5) rseed(17)", "o",
+    '`sp.dml(big, y="y", treat="train", covariates=terms, ml_g=sp.RlassoRegressor(), ml_m=sp.RlassoRegressor())`',
+    "sec-double-ml",
+    "Stata 为 0.868，StatsPAI 为 0.882。`xporegress` 自行划分折，也自行设定 lasso 惩罚；差距来自"
+    "不同的划分和不同的惩罚。")
+row(S, "ddml init partial, foldvar(fold)` ... `ddml estimate, robust", "c",
+    "`sp.dml(..., fold_indices=big.fold.to_numpy())`", "sec-double-ml",
+    "使用共同的折时，0.882435 对 0.882433。`ddml` 的最后一步回归带常数项和一个"
+    "小样本因子，`sp.dml` 两者都不带。Stata 中的学习器是 `lassopack` 中的 `rlasso`。",
+    find="ddml estimate, robust")
+row(S, "reghdfe y treat x1 x2, absorb(unit year) vce(cluster unit)", "c",
+    '`sp.feols("y ~ treat + x1 + x2 | unit + year", data=panel, vcov={"CRV1": "unit"})`', "sec-forking-paths",
+    "该章预先计划的设定。Stata 的表格与 Python 的数字完全相同。")
+row(S, "foreach y in y y_alt y_rate {` ... `quietly reghdfe ...` ... `post", "c",
+    '`sp.spec_curve(panel, y="y_rate", x="treat", controls=..., fe=..., subsets=..., se_types=["hc1", "cluster"], cluster_var="unit")`',
+    "sec-forking-paths",
+    "Stata 没有绘制设定曲线的内置命令；通常的写法是对 `reghdfe` 的一个循环，用 `postfile` "
+    "记下每个估计值。两者运行的不是同一个网格。Stata 循环运行 36 个"
+    "设定，在没有效应的数据中找到四个低于 0.05 的结果，其中最好的一个落在"
+    "该章完整搜索所找到的同一个角落。",
+    find="quietly reghdfe `y' treat x1 x2 `cond', absorb(`fe') vce(`v')")
+row(S, "speccurve, param(treat) panel(clustered unit_fe late)", "c", "`sp.spec_curve` 结果的 `sc.plot()`", "sec-forking-paths",
+    "把 Stata 循环的 36 个估计值按大小顺序画出，下方的面板标出每个设定所做的"
+    "选择。该命令什么也不打印，所以该章没有展示它的日志。两张图画的不是同一个网格。",
+    silent=True)
+row(S, "rwolf y y_alt y_rate, indepvar(treat) controls(x1 x2) vce(cluster unit) cluster(unit) reps(1000) seed(31)", "c",
+    '该章自己的 `romano_wolf(panel, ["y", "y_alt", "y_rate"])`，在该章中用聚类自助法写出',
+    "sec-forking-paths",
+    "调整后的 p 值在 Stata 中为 0.40、0.20 和 0.40，在该章的代码中为 0.41、0.21 和 0.41："
+    "这是两组各 1,000 次的自助抽样。该章没有使用 `sp.romano_wolf`。在本书所用的 StatsPAI 1.49.0 中，"
+    "当自助法把同一个单位抽到两次时，两个副本被算作一个群，调整后的"
+    "p 值偏小：该章代码给出 0.21 的地方，它给出 0.07。")
+```
+
+```{python}
+#| label: rows-matching
+#| code-fold: true
+#| code-summary: "代码：匹配、加权与双重稳健估计部分的各行"
+S = "matching"
+row(S, "logit qsmk ...` ... `regress wt82_71 qsmk [pweight = sw], vce(robust)", "h",
+    '`sp.propensity_score`、`sp.ps_weights(ps, nh.qsmk, estimand="ATE", stabilize=True)`、'
+    "`sp.target_trial_emulate(protocol, nh, ..., weights=...)`",
+    "sec-target-trial",
+    "点估计和权重在显示的每一位数字上都相同。标准误在 StatsPAI 中为 0.5255，在 Stata 中为 0.5258："
+    "`sp.target_trial_emulate` 使用 HC0 三明治估计量，`vce(robust)` 再乘以 n/(n−2)。两者都把权重视为已知。",
+    find="regress wt82_71 qsmk [pweight = sw], vce(robust)")
+row(S, "teffects ra (wt82_71 ...) (qsmk)", "o",
+    '`sp.g_computation(nh, y="wt82_71", treat="qsmk", covariates=covariates, estimand="ATE", by_arm=True, se_method="analytic")`',
+    "sec-outcome-regression",
+    "估计值和标准误在显示的每一位数字上都相同。`by_arm=True` 在每组中各拟合一个回归，"
+    "与 `teffects ra` 一样；`sp.g_computation` 默认只拟合一个回归，并使用自助法。",
+    find="i.exercise i.active c.wt71##c.wt71) (qsmk)")
+row(S, "teffects ra (wt82_71 ...) (qsmk), atet", "o", '`sp.g_computation(..., estimand="ATT", by_arm=True, se_method="analytic")`',
+    "sec-outcome-regression", "显示的每一位数字都相同。Stata 把 ATT 称为 ATET。",
+    find="i.exercise i.active c.wt71##c.wt71) (qsmk), atet")
+row(S, "teffects psmatch (re78) (treat age educ ...), atet", "o",
+    '`sp.match(obs, y="re78", treat="treat", covariates=x8, method="psm", se_method="abadie_imbens_2016")`',
+    "sec-propensity-score",
+    "估计值和标准误相同，分别为 2,125.713 和 966.125。`teffects` 默认估计 ATE，除非指定 `atet`；"
+    "`sp.match` 默认估计 ATT，除非指定 `estimand=\"ATE\"`。两者都使用全部并列的匹配。Stata 的“AI robust”标准"
+    "误对应 `se_method=\"abadie_imbens_2016\"`，而不是 `sp.match` 的默认值。",
+    find="teffects psmatch (re78) (treat age educ black hisp married nodegree re74k re75k), atet")
+row(S, "tebalance summarize", "o", '`sp.match` 结果的 `m.model_info["max_abs_smd_before"]`、`["max_abs_smd_after"]`',
+    "sec-propensity-score",
+    "Stata 逐个协变量打印标准化差异，`sp.match` 只把其中最大的保存在 "
+    "`model_info` 中。Stata 用匹配样本中的离散程度作分母，该章的手工表格用"
+    "原始样本中的离散程度作分母，所以年龄一项在 Stata 中为 0.33，手工计算为 0.26。")
+row(S, "teffects ipw (re78) (treat age educ ...), atet", "o",
+    '`sp.ipw(obs, y="re78", treat="treat", covariates=x8, estimand="ATT", se_method="sandwich")`',
+    "sec-propensity-score",
+    "Stata 拒绝估计：153 个拟合概率违反了它的重叠规则，而这条规则并不区分 ATT "
+    "和 ATE。`sp.ipw` 按略有不同的容差数出 139 个，照样估计并发出警告。",
+    find="teffects ipw (re78) (treat age educ black hisp married nodegree re74k re75k), atet")
+row(S, "logit treat age educ ...` ... `regress re78 treat [pweight = w], vce(robust)", "h",
+    '`sp.ipw(obs, y="re78", treat="treat", covariates=x8, estimand="ATT", se_method="sandwich")`',
+    "sec-propensity-score",
+    "手工构造 `teffects ipw` 不肯使用的权重：受训者为 1，其他人为 ps/(1 − ps)。"
+    "两者的估计值都是 1,758.851。标准误在 `sp.ipw` 中为 917.8，在 Stata 中为 916.4：`se_method=\"sandwich\"` 考虑了"
+    "倾向得分是估计出来的，而加权回归把权重视为已知。",
+    find="regress re78 treat [pweight = w], vce(robust)")
+row(S, "teffects aipw (wt82_71 ...) (qsmk ...)", "o",
+    '`sp.aipw(nh, y="wt82_71", treat="qsmk", covariates=covariates, cross_fit=False, trim=0, se_method="sandwich")`',
+    "sec-doubly-robust",
+    "两者的估计值都是 3.373265，标准误在显示的每一位数字上都相同。这三个参数"
+    "缺一不可：`sp.aipw` 默认做交叉拟合，在这里给出 3.55，而且数值随种子变化。",
+    find="teffects aipw (wt82_71 i.sex i.race c.age##c.age i.education")
+row(S, "teffects ipwra (re78 age educ ...) (treat age educ ...), atet", "o",
+    "对同一批观测行使用 `sp.ipw` 和 `sp.aipw`",
+    "sec-doubly-robust",
+    "Stata 拒绝估计 NSW 与 PSID 的比较：153 个观测被完全确定。`teffects aipw` "
+    "和 `teffects ipw` 也以同样的信息停止。StatsPAI 照样估计并发出警告；`sp.ipw` 报告"
+    "有效对照样本为 2,490 中的 43。",
+    find="teffects ipwra (re78 age educ black hisp married nodegree re74 re75)")
+row(S, "teffects ipwra (wt82_71 ...) (qsmk ...)", "o",
+    "StatsPAI 1.49 中没有；该章用三行加权最小二乘实现",
+    "sec-doubly-robust", "手工计算与 Stata 一致，均为 3.357834。",
+    find="teffects ipwra (wt82_71 i.sex i.race c.age##c.age i.education")
+row(S, "eltmle wt82_71 qsmk ..., tmle", "c",
+    '`sp.tmle(nh, y="wt82_71", treat="qsmk", covariates=raw)`', "sec-doubly-robust",
+    "`eltmle` 给出 3.40，`sp.tmle` 给出 3.41，两者本来就不应一致：各自用自己的一组学习器拟合两个模型，"
+    "而且 `eltmle` 调用中给的是四个平方项，`sp.tmle` 中给的是九个原始协变量。"
+    "通过 `Q=` 和 `g1W=` 给定同样的两个拟合模型时，`sp.tmle` 重现了手工计算的结果。",
+    find="smokeyrs sy2 exercise active wt71 wt71_2, tmle")
+```
+
+```{python}
+#| label: rows-iv-rd
+#| code-fold: true
+#| code-summary: "代码：工具变量与断点回归部分的各行"
+S = "iv-rd"
+row(S, "ivregress 2sls numcond (got = any) if followed, vce(robust) small", "o",
+    '`sp.ivreg("numcond ~ (got ~ any)", followed, robust="hc1")`', "sec-broken-experiments",
+    "估计值和标准误相同。`sp.ivreg` 采用 Stata `small` 选项的约定，即 t "
+    "分布和 N − K 的除数；不加 `small` 时，`ivregress` 报告较小的标准误和 z 统计量。")
+row(S, "ivregress 2sls lwage (educ = nearc4) exper expersq black south smsa, vce(robust) small", "o",
+    '`sp.ivreg("lwage ~ (educ ~ nearc4) + exper + expersq + black + south + smsa", card, robust="hc1")`',
+    "sec-instrumental-variables", "系数相同，为 0.1322888，标准误和区间也相同。")
+row(S, "estat firststage", "o", '`sp.ivreg` 结果的 `iv.diagnostics["First-stage F (educ)"]`、`["Partial R² (educ)"]`',
+    "sec-instrumental-variables", "第一阶段 F 相同，为 17.51。")
+row(S, "ivreg2 lwage (educ = nearc4) exper expersq black south smsa, robust small", "c",
+    '`sp.ivreg(...)` 及其 `diagnostics`', "sec-instrumental-variables",
+    "Kleibergen-Paap F 就是稳健的第一阶段 F，在三个程序中都是 17.513。")
+row(S, "weakiv", "c",
+    '`sp.anderson_rubin_test(card, y="lwage", endog="educ", instruments=["nearc4"], exog=controls, ar_vcov="HC1")`',
+    "sec-instrumental-variables",
+    "Anderson-Rubin 集合在 `weakiv` 中为 0.042 到 0.257，在 StatsPAI 中为 0.042 到 0.260。`weakiv` 在"
+    "间隔 0.0038 的 100 个网格点上计算检验，报告最外侧的被接受点；精确的边界 0.260 "
+    "落在其中两个点之间。")
+row(S, "ivregress 2sls lwage exper expersq black south smsa (educ = nearc4)", "o",
+    '`sp.ivreg(IV, data=card, small=False)`', "sec-tables-replication",
+    "系数相同，为 0.1322888，标准误相同，为 0.049176。不加选项时，`ivregress` 除以 n，"
+    "并使用正态分布。")
+row(S, "ivregress 2sls lwage exper expersq black south smsa (educ = nearc4), small", "o",
+    "`sp.ivreg(IV, data=card)`", "sec-tables-replication",
+    "两者的标准误都是 0.049233。`sp.ivreg` 的默认就是 Stata 的 `small`：除以 n − k 并使用 t 分布。")
+row(S, "ivregress 2sls lwage exper expersq black south smsa (educ = nearc4), vce(robust)", "o",
+    '`sp.ivreg(IV, data=card, robust="hc0")`', "sec-tables-replication",
+    "两者的标准误都是 0.048521：稳健，且不带小样本因子。再加上 `small` 时，Stata 给出 "
+    "`robust=\"hc1\"` 的 0.048578，即[第 20 章](20-instrumental-variables.qmd)中的那组配对。")
+row(S, "rdrobust y x, c(0) all", "c", '`sp.rdrobust(sen, y="y", x="x", c=0)`', "sec-regression-discontinuity",
+    "显示的每一位数字都相同：带宽、样本数和两行估计值。`rd.estimate` 是"
+    "偏差纠正后的估计值；Stata 不加 `all` 时，在稳健区间旁边打印的是常规估计值。要说明报告的是哪一个。")
+row(S, "rdplot y x, c(0) hide", "c", '`sp.rdplot(sen, y="y", x="x", c=0)`', "sec-regression-discontinuity",
+    "两者都在断点以下选择 15 个分箱，在断点以上选择 35 个。")
+row(S, "rdrandinf y x, cutoff(0) wl(-0.75) wr(0.75) reps(10000) seed(21)", "c",
+    '`sp.rdrandinf(sen, y="y", x="x", c=0, wl=-0.75, wr=0.75, n_perms=10_000, seed=21)`',
+    "sec-regression-discontinuity",
+    "样本数、均值和差值相同。随机化 p 值在 StatsPAI 中为 0.0007，在 Stata 中为 0.001：每个程序各自抽取"
+    " 10,000 次分配。`rdrandinf` 属于软件包 `rdlocrand`。")
+row(S, "rddensity x, c(0)", "c", '`sp.rddensity(sen, x="x", c=0)`', "sec-regression-discontinuity",
+    "统计量、p 值和带宽相同，二项检验也相同。")
+row(S, "rdwinselect", "c", "`sp.rdwinselect`", "sec-regression-discontinuity",
+    "该章提到它，作为根据协变量选择窗口的方法。所用的数据摘录没有协变量，所以两者都没有运行。",
+    find="Stata's `rdwinselect`", where="text")
+```
+
+```{python}
+#| label: rows-panel
+#| code-fold: true
+#| code-summary: "代码：面板数据、双重差分与合成控制部分的各行"
+S = "panel"
+row(S, "xtsum lnw unsafe schooling", "o", "pandas `groupby`；没有使用 StatsPAI 函数", "sec-panel-data",
+    "总体、组间和组内标准差一致。")
+row(S, "reghdfe lwage training, absorb(worker firm year) vce(cluster worker)", "c",
+    '`sp.feols("lwage ~ training | worker + firm + year", jobs, vcov={"CRV1": "worker"})`', "sec-panel-data",
+    "系数相同，为 0.0099937，标准误直到显示的最后一位都相同。两者都先去掉 969 个单例行。")
+row(S, "reghdfe l_homicide post [aweight=popwt], absorb(sid year) vce(cluster sid)", "c",
+    '`sp.feols("l_homicide ~ post | sid + year", data=castle, weights="popwt", vcov={"CRV1": "sid"})`',
+    "sec-tables-replication",
+    "用 `estimates table` 在九位小数上比较了三个模型：不加权、加权、加权并加"
+    "控制变量。估计值和聚类标准误的相对差异在 1e-8 量级或"
+    "更小，即九位小数的舍入误差。",
+    find="quietly reghdfe l_homicide post [aweight=popwt], absorb(sid year) vce(cluster sid)\nestimates store m2")
+row(S, "xtreg lnw unsafe llength reg, fe vce(cluster id)", "o",
+    '`sp.feols("lnw ~ unsafe + llength + reg | id", sasp, vcov={"CRV1": "id"})`；'
+    '`sp.panel(sasp, spec, entity="id", time="session", method="fe")`', "sec-panel-data",
+    "每一位数字都相同。带同样选项的 `areg` 给出更大的标准误，因为它在小样本校正中"
+    "把被吸收的均值算作参数。")
+row(S, "xtreg lnw unsafe llength reg, re", "o", '`sp.panel(sasp, spec, entity="id", time="session", method="re")`',
+    "sec-panel-data", "θ 和系数相同。", find="quietly xtreg lnw unsafe llength reg, re")
+row(S, "hausman fe re", "o", '`sp.hausman_test(sasp, y="lnw", x=xcols, id="id", time="session")`',
+    "sec-panel-data", "统计量相同，为 42.05，自由度为 3。")
+row(S, "didregress (rate) (treated) [aweight=set_wt], group(state_id) time(year)", "o",
+    '`sp.did_2x2(two, y="rate", treat="expand", time="post", weights="set_wt", cluster="state")`',
+    "sec-difference-in-differences",
+    "估计值相同，为 −2.5629。标准误在 Stata 中为 1.989，在 StatsPAI 中为 1.981：`didregress` 在自由度校正中"
+    "计入 39 个州效应，而 StatsPAI 与 `reghdfe` 一样，不计入嵌套在群内的"
+    "效应。Stata 的处理变量是组 × 后期，而不是组虚拟变量。")
+row(S, "xtdidregress (rate) (treated) [aweight=set_wt], group(state_id) time(year)", "o",
+    '`sp.feols("rate ~ treated | county_code + year", data=med, weights="set_wt", vcov={"CRV1": "state"})`',
+    "sec-difference-in-differences", "直到显示的最后一位都相同：−2.5358，标准误 6.757。")
+row(S, "estat granger", "o", "对 `sp.event_study` 结果调用 `sp.pretrends_test(ev)`",
+    "sec-difference-in-differences", "两者都是处理前各期系数全为零的联合检验。")
+row(S, "estat ptrends", "o", "该章没有运行", "sec-difference-in-differences",
+    "检验处理前的线性趋势有无差异，这是另一个假设。在同一个文件上，它通过了，"
+    "而 `estat granger` 拒绝了原假设。")
+row(S, "bacondecomp l_homicide treated, nograph", "c",
+    '`sp.bacon_decomposition(castle, y="l_homicide", treat="treated", time="year", id="sid")`',
+    "sec-staggered-did", "权重相同：与从未处理的州所作的比较占 0.908。")
+row(S, "csdid l_homicide, ivar(sid) time(year) gvar(g) long2", "c",
+    '`sp.callaway_santanna(castle, y="l_homicide", g="g", t="year", i="sid")`', "sec-staggered-did",
+    "总效应 0.110383，标准误 0.0387242，显示的每一位数字都相同。`long2` 要求"
+    " `csdid` 使用 StatsPAI 默认采用的固定基期。")
+row(S, "estat simple` 和 `estat event, window(0 5)", "c",
+    '`sp.aggte(cs, type="simple")`、`sp.aggte(cs, type="dynamic")`', "sec-staggered-did",
+    "汇总值相同，各事件时间上的效应也相同。使用 `long2` 时，`csdid` 把处理前的"
+    "窗口平移一期，所以 `window(-4 4)` 返回的是前导项 `Tm5` 到 `Tm2`。", find="estat event, window(0 5)")
+row(S, "csdid l_homicide, ivar(sid) time(year) gvar(g0) method(dripw)`，然后 `estat simple", "c",
+    '`sp.aggte(sp.callaway_santanna(d, y="l_homicide", g="g", t="year", i="sid"), type="simple")`',
+    "sec-tables-replication",
+    "无论首次处理年份采用哪种编码，两个程序都一致到六位数字。两种编码之间并不一致："
+    "用 `effyear` 为 0.110，用 `effyear + 1` 为 0.019。程序之间出现这么大的差距，是"
+    "设计上的差异，而不是软件上的差异。",
+    find="quietly csdid l_homicide, ivar(sid) time(year) gvar(g0) method(dripw)")
+row(S, "eventstudyinteract l_homicide lead* lag*, cohort(effyear) control_cohort(never) absorb(i.sid i.year) vce(cluster sid)", "c",
+    '`sp.sun_abraham(castle, y="l_homicide", g="g", t="year", i="sid")`', "sec-staggered-did",
+    "交互加权估计值就是 `sp.sun_abraham` 的估计值。Stata 要求手工构造事件时间虚拟变量"
+    "和从未处理指示变量。",
+    find="eventstudyinteract l_homicide lead* lag*, cohort(effyear) control_cohort(never)")
+row(S, "did_multiplegt_dyn l_homicide sid year treated, effects(5) placebo(4) cluster(sid) graph_off", "c",
+    "该章没有运行", "sec-staggered-did",
+    "另一个估计量，来自 de Chaisemartin 和 D'Haultfoeuille。它的平均值 0.109 是通向同一个"
+    "答案的第三条路径。它从 1 开始给效应编号，所以 `Effect_1` 是采用当年。")
+row(S, "honestdid, pre(3/6) post(7/11) mvec(0(0.25)1)", "c",
+    '`sp.honest_did(es, e=0, method="relative_magnitude", window=(-5, 4), m_grid=[0, 0.25, 0.5, 0.75, 1])`',
+    "sec-staggered-did",
+    "相差 0.001 或 0.002：区间来自一个用模拟得到临界值的检验。")
+row(S, "honestdid, pre(3/6) post(7/11) mvec(0(0.01)0.04) delta(sd)", "c",
+    '`sp.honest_did(es, e=0, method="smoothness", window=(-5, 4), m_grid=[0, 0.01, 0.02, 0.03, 0.04])`',
+    "sec-staggered-did", "一致到小数点后第三位。")
+row(S, "synth cigsale beer(1984(1)1988) ..., trunit(3) trperiod(1989) xperiod(1980(1)1988)", "c",
+    '`sp.synth(prop, outcome="cigsale", unit="state", time="year", treated_unit="California", '
+    'treatment_time=1989, special_predictors=adh, v_method="regression")`', "sec-synthetic-control",
+    "处理前 RMSPE 相同，为 2.03785，四个供体及其权重在三位小数上相同。平均"
+    "差距为 −17.969 和 −17.964：Stata 用舍入后的权重构造合成路径。`v_method=\"regression\"` "
+    "是 Stata 默认的预测变量加权方式。",
+    find="trunit(3) trperiod(1989) xperiod(1980(1)1988) keep(synthout, replace)")
+row(S, "sdid cigsale id year treated, vce(placebo) reps(200) seed(1) method(sdid)", "c",
+    '`sp.sdid(prop, ..., method="sdid", seed=1)`；也可用 `method="did"` 和 `"sc"`', "sec-synthetic-control",
+    "点估计在 Stata 打印的五位小数上一致。安慰剂标准误不同，这是必然的："
+    "两个程序抽取的安慰剂供体不同。`sdid` 要求单位为数值变量，用 `egen id = group(state)` 生成。"
+    "它的 `method(sc)` 给出 −19.62，而不是 `sp.synth` 的 −19.51：它的迭代求解器在离最小值还差一点的地方停下了。",
+    find="quietly sdid cigsale id year treated, vce(placebo) reps(200) seed(1)")
+row(S, "synth_runner cigsale ..., trunit(3) trperiod(1989) gen_vars", "c",
+    '`sp.synth` 结果的 `sc.model_info["placebo_table"]` 和 `sc.pvalue`', "sec-synthetic-control",
+    "同样的五个州，顺序相同，处理前 RMSPE 在两位小数上一致。Stata 的"
+    "处理后 RMSPE 约大 4%（它的分母少算一年），五个州的排名都没有"
+    "变化。`synth_runner` 报告 0/38；随机化 p 值把加州计算在内，为 1/39。",
+    find="trunit(3) trperiod(1989) xperiod(1980(1)1988) gen_vars")
+```
+
+```{python}
+#| label: rows-gmethods
+#| code-fold: true
+#| code-summary: "代码：g 方法、生存分析及其后各章的各行"
+S = "gmethods"
+row(S, "expand 2, generate(arm)` ... `logit stays i.frail ...", "h",
+    '`sp.clone_censor_weight(long, id_col="id", time_col="month", treatment_col="on", strategies=..., censor_covariates=[...])`',
+    "sec-target-trial",
+    "24 个月的风险在显示的数字上一致。Stata 没有用于克隆、删失和加权的命令；"
+    "代码块把每一步分别写出。", find="expand 2, generate(arm)")
+row(S, "stset fu, failure(died) id(id)`，然后 `stsplit post, at(0) after(time = start)", "o",
+    "用 pandas 按人时拆分。`sp.immortal_time_check` 在这里返回零：在 1.49 中，它只标记"
+    "在时间零点之前开始的处理", "sec-target-trial",
+    "死亡数、月数和发生率都与 pandas 版本相同。`stsplit` 在开始之前记为 −1，之后记为 0，"
+    "对从未开始的人一律记为 0，这一点必须重新编码。", find="stsplit post, at(0) after(time = start)")
+row(S, "logit A A_lag L` ... `regress Y cumA [pweight = sw] if visit == 3, vce(cluster id)", "h",
+    '`sp.msm(long, y="Y", treat="A", id="id", time="visit", time_varying=["L"], exposure="cumulative", outcome_rows="last")`；'
+    '`sp.stabilized_weights(long, treat="A", id="id", time="visit", time_varying=["L"])`', "sec-g-methods",
+    "每次随访时权重的均值、最小值和最大值相同；估计值和标准误也相同，分别为 5.318 和"
+    " 0.473，在 StatsPAI 打印的数字上一致。", find="regress Y cumA [pweight = sw] if visit == 3, vce(cluster id)")
+row(S, "sts list, by(qsmk) at(60 120)", "o",
+    '`sp.kaplan_meier(nh, duration="survtime", event="death", group="qsmk")`', "sec-survival",
+    "两份打印输出中的生存率、标准误和区间相同。`stset` 一次性声明时间和事件；"
+    "StatsPAI 在每次调用中都把它们作为参数传入。")
+row(S, "sts test qsmk", "o", '`sp.logrank_test(nh, duration="survtime", event="death", group="qsmk")`',
+    "sec-survival", "两份打印输出中的卡方值（7.73）和 p 值相同。")
+row(S, "expand survtime` ... `logit event i.qsmk ... [pweight = sw], cluster(seqn)", "h",
+    '`sp.gformula_survival(nh, duration="survtime", event="death", treat="qsmk", formula=..., weights="sw")`',
+    "sec-survival", "120 个月时的生存率相同，为 .8047 和 .8067。Stata 没有一步得到这些曲线的命令。",
+    find="[pweight = sw], cluster(seqn) nolog")
+row(S, "stteffects ra (sex race age ..., weibull) (qsmk)", "o", "该章没有运行", "sec-survival",
+    "目标不同：没有上限的平均事件发生时间，在这里要把 Weibull 曲线延伸到"
+    "数据之外五十年。", find="stteffects ra (sex race age smokeintensity smokeyrs wt71, weibull) (qsmk)")
+row(S, "stci, rmean by(qsmk)", "o", '`sp.rmst(nh, duration="survtime", event="death", group="qsmk", tau=120)`',
+    "sec-survival", "两份打印输出中的限制性平均生存时间和标准误相同。")
+row(S, "stcox qsmk, efron", "o", '`sp.cox("survtime ~ qsmk", data=nh, event="death")`', "sec-survival",
+    "风险比和区间在该章打印的三位小数上相同。`sp.cox` 默认用 Efron 方法"
+    "处理结，`stcox` 默认用 Breslow 方法，所以要加这个选项。")
+row(S, "stcox qsmk sex race age smokeintensity smokeyrs wt71, efron", "o",
+    '`sp.cox("survtime ~ qsmk + sex + race + age + smokeintensity + smokeyrs + wt71", data=nh, event="death")`',
+    "sec-survival", "两者的风险比都是 1.065，区间都是 0.836 到 1.355，在该章打印的三位小数上一致。")
+row(S, "stset survtime [pweight = sw], failure(death)`，然后 `stcox qsmk", "o",
+    '`sp.cox("survtime ~ qsmk", data=nh, event="death", weights="sw", ties="breslow", robust="hc0", ssc="stata")`',
+    "sec-survival",
+    "风险比和稳健区间在三位小数上相同。权重放在 `stset` 中；Stata 不允许 Efron "
+    "结处理方法与权重同时使用，所以 StatsPAI 调用设为 Breslow 以保持一致。",
+    find="stset survtime [pweight = sw], failure(death)")
+row(S, "stcrreg drug, compete(cause == 2)", "o", "没有；`sp.cuminc` 给出各组的累积发生率",
+    "sec-survival",
+    "Fine-Gray 子分布风险比，1.41。由 `stcox drug, efron` 得到的特定原因风险比 0.97，"
+    "才是 `sp.cox` 给出的那个。")
+```
+
+```{python}
+#| label: rows-beyond
+#| code-fold: true
+#| code-summary: "代码：中介效应、迁移与离策略评估部分的各行"
+S = "beyond"
+row(S, "mediate (gain age) (appetite age) (quit), nointeraction", "o",
+    '`sp.mediate(clean, y="gain", treat="quit", mediator="appetite", covariates=["age"], inference="robust")`',
+    "sec-mediation",
+    "估计值和标准误在显示的每一位数字上都相同。需要 `inference=\"robust\"`："
+    "`sp.mediate` 默认使用自助法。两者的标签不同（NIE、ACME、`cde`）。")
+row(S, "paramed gain, avar(quit) mvar(appetite) cvars(age) ... nointeraction", "c",
+    '`sp.mediate(..., inference="delta")`', "sec-mediation", "delta 方法标准误相同，为 0.0317。",
+    find="paramed gain, avar(quit) mvar(appetite) cvars(age) a0(0) a1(1) m(0)")
+row(S, "medeff (regress appetite quit age) (regress gain quit appetite age), mediate(appetite) treat(quit) sims(1000) seed(28)", "c",
+    "`sp.mediate(...)`", "sec-mediation",
+    "`medeff` 从拟合模型中模拟，所以它的 1.0308 与 1.031 在第四位数字上不同。",
+    find="medeff (regress appetite quit age) (regress gain quit appetite age),")
+row(S, "medsens (regress appetite quit age) (regress gain quit appetite age), mediate(appetite) treat(quit) sims(200)", "c",
+    '`sp.mediate_sensitivity(cohort, y="gain", treat="quit", mediator="appetite", covariates=["age"], rho_range=(-0.9, 0.95), n_grid=75)`',
+    "sec-mediation", "两者都在 ρ = 0.867 时把间接效应定为零。",
+    find="medsens (regress appetite quit age) (regress gain quit appetite age),")
+row(S, "logit s longterm age` ... `regress y a [pweight = w] if s == 1", "h",
+    '`sp.transport.weights(trial, register, features=["long", "age"], treatment="a", outcome="y", truncate=None)`',
+    "sec-transport",
+    "迁移后的效应相同，为 1.0914。标准误在 Stata 中为 0.15701，在 StatsPAI 中为 0.15698，差别来自 Stata 的"
+    "小样本因子。两者都把权重视为已知。", find="regress y a [pweight = w] if s == 1")
+row(S, "meta set est se, studylabel(site) random(dlaird)`，然后 `meta summarize, predinterval", "o",
+    '`sp.meta_analysis(studies.est, studies.se, labels=..., method="DL")`', "sec-transport",
+    "每个数字都一致：τ²、合并效应及其区间和权重、预测区间。"
+    "需要 `random(dlaird)`，因为 Stata 默认使用限制性最大似然。",
+    find="meta set est se, studylabel(site) random(dlaird)")
+row(S, "meta regress share_long", "o",
+    '`sp.meta_regression(studies.est, studies.se, {"share_long": studies.share_long})`', "sec-transport",
+    "这里的系数相同。默认设置不同：`meta regress` 继承 `meta set` 的 DerSimonian-Laird 方法，"
+    "`sp.meta_regression` 使用限制性最大似然；在这张表中，两者都把残差 τ² 定为零。")
+row(S, "generate double w = (action == rule_a) / prob`，然后 `mean w_reward", "h",
+    '`sp.ope.evaluate("IPS", actions=a, rewards=r, pi_b=pi_0, pi_e=pi_a)`；`sp.ope.ips`', "sec-off-policy",
+    "显示的每一位数字都相同，包括标准误。Stata 没有用于离策略评估的命令。",
+    find="mean w_reward")
+row(S, "mean reward [pweight = w]", "o", '`sp.ope.evaluate("SNIPS", ...)`', "sec-off-policy",
+    "值相同。标准误在 Stata 中为 0.070615，在 StatsPAI 中为 0.070610：Stata 的有限样本因子只计入"
+    "权重为正的行。")
+```
+
+```{python}
+#| label: rows-post
+#| code-fold: true
+#| code-summary: "代码：估计后命令与表格部分的各行"
+S = "post"
+row(S, "_b[educ]`、`_se[educ]", "o", '`ols.params["educ"]`、`ols.std_errors["educ"]`', "sec-first-analysis",
+    "还有 `e(N)` 对应 `ols.nobs`，`e(r2)` 对应 `ols.r2`。Stata 的 `_cons` 即 `Intercept`。",
+    find="_b[educ]", where="text")
+row(S, "lincom treat", "o", '`fit.params["treat"]`、`fit.std_errors["treat"]`', "sec-experimental-benchmark",
+    "在 `quietly regress` 之后用来打印表中的一行。")
+row(S, "margins, dydx(qsmk)", "o",
+    '`sp.margins(sp.regress(formula, nh, robust="hc1"), data=nh, variables=["qsmk"])`；'
+    '`sp.g_computation(nh, y=..., treat="qsmk", covariates=..., n_boot=1000, seed=14)`', "sec-outcome-regression",
+    "在含 `i.qsmk` 的回归之后做标准化。估计值相同，为 3.517，delta 方法标准误"
+    "也相同，为 0.4808。在公式中把处理写作 `C(qsmk)`。`sp.g_computation` 的自助法给出 0.489。",
+    find="margins, dydx(qsmk)")
+row(S, "margins qsmk", "o", '`sp.margins(sp.logit(formula, nh), data=nh, variables=["qsmk"])`；'
+    '`sp.g_computation(..., outcome_model="logit", contrast="difference")`', "sec-outcome-regression",
+    "在 `logit` 之后：两个标准化风险。Stata、`sp.margins` 和手工计算在两个"
+    "风险、它们的差及其标准误上一致。")
+row(S, "estat firststage", "o", "`sp.ivreg` 结果的 `diagnostics`", "sec-broken-experiments",
+    "见工具变量一表。")
+row(S, "sensemakr wt82_71 qsmk ..., treat(qsmk) gbenchmark(age age_sq) gname(age) kd(1 2 3)", "c",
+    '`sp.sensemakr(nh, y="wt82_71", treat="qsmk", controls=covariates, benchmark=families, kd=[1, 2, 3])`',
+    "sec-sensitivity", "稳健性值相同，三行基准也相同，精确到四位小数或更多。",
+    find="treat(qsmk) gbenchmark(age age_sq) gname(age) kd(1 2 3) suppress")
+row(S, "evalue rr 1.595, lcl(1.392) ucl(1.827)", "c", '`sp.evalue(rr, ci=(rr_lo, rr_hi), measure="RR")`',
+    "sec-sensitivity",
+    "2.569 对 2.568：Stata 命令用的是手工键入的、四舍五入后的数字。")
+row(S, "psacalc delta qsmk, rmax(1.3 × R²)` 和 `psacalc beta qsmk, rmax(1.3 × R²)", "c", '`sp.oster_bounds(nh, y="wt82_71", treat="qsmk", controls=covariates)`',
+    "sec-sensitivity",
+    "设定 `rmax()` 之后，δ 和调整后的系数相同。`psacalc` 默认把最大 R² 设为 1；"
+    "`sp.oster_bounds` 默认设为含控制变量时 R² 的 1.3 倍。", find="psacalc delta qsmk, rmax(")
+row(S, "rbounds diff, gamma(1 (0.1) 2)", "c",
+    '`sp.rosenbaum_bounds(pairs.y_quit, pairs.y_smoke, method="wilcoxon", gamma_grid=grid)`', "sec-sensitivity",
+    "符号秩检验的界和 Hodges-Lehmann 区间相同。`rbounds` 只有符号秩检验；"
+    "`sp.rosenbaum_bounds` 还有 `method=\"sign\"`。`rbounds` 的脚注把 Γ 称为对数优势；它其实是优势比。")
+row(S, "regress", "o", "`sp.negative_control_outcome`", "sec-sensitivity",
+    "该章指出，在 Stata 中做阴性对照检查，就是把对照结果对处理和协变量做 `regress`，"
+    "而线性近端估计量就是 `ivregress 2sls`。两者都没有在 Stata 中运行。",
+    find="`regress` of the control outcome on treatment and covariates", where="text")
+row(S, "eststo: reghdfe ...`，然后 `esttab, keep(post) se b(3) star(* 0.10 ** 0.05 *** 0.01) coeflabels(...) stats(N r2, ...) nomtitles", "c",
+    '`sp.regtable(m1, m2, m3, keep=["post"], coef_labels={"post": "Castle doctrine law"}, stats=["N", "r2"])`',
+    "sec-tables-replication",
+    "三个系数相同，为 0.069、0.076 和 0.080，标准误也相同，精确到表中的"
+    "三位小数。`esttab` 属于软件包 `estout`。它默认的星号对应 0.05、0.01 和 0.001，所以要用 `star()`；"
+    "这里 `sp.regtable` 的表使用 0.10、0.05 和 0.01。",
+    find="esttab, keep(post) se b(3) star(* 0.10 ** 0.05 *** 0.01)")
+row(S, "esttab using table1.tex, replace booktabs", "c",
+    '`table.to_latex()`；`sp.regtable(..., filename="table1.tex")`', "sec-tables-replication",
+    "写出 LaTeX。`sp.regtable` 对象还有 `to_markdown()`、`to_html()`、`to_word()`、`to_excel()` 和 `to_quarto()`。",
+    where="text")
+row(S, "estimates store m1` ... `etable, estimates(m1 m2 m3) keep(post) cstat(_r_b, ...) cstat(_r_se, ...) mstat(N) showstars", "o",
+    '`sp.regtable(m1, m2, m3, keep=["post"], ...)`', "sec-tables-replication",
+    "Stata 自第 17 版起自带的表格命令。系数和标准误在三位小数上相同。"
+    "星号用 `stars(.10 \"*\" .05 \"**\" .01 \"***\")` 设定。",
+    find="etable, estimates(m1 m2 m3) keep(post)")
+row(S, "collect export table1.docx", "o", '`table.to_word("table1.docx")`', "sec-tables-replication",
+    "写出 Word 文件；`.tex`、`.xlsx` 和 `.html` 用法相同。", where="text")
+row(S, "estimates table m1 m2 m3, keep(post) b(%12.9f) se(%12.9f)", "o",
+    '每个 `sp.feols` 结果的 `m.params["post"]`、`m.std_errors["post"]`', "sec-tables-replication",
+    "如何以完整长度打印已存储的估计值以供比较。日志只显示七位数字；应当用"
+    "存储的值来比较。结果见面板数据表中的 `reghdfe` 一行。")
+```
+
+## 如何阅读这些表
+
+每一行有四个部分。
+
+- **Stata。** 该章运行时的命令；变量列表较长时用 `...` 缩写。命令下方标明它的来源：*官方*表示它随 Stata 一同发布（第 18 版；`cate` 除外，它是第 19 版的新命令）；*社区*表示用户编写的软件包，用 `ssc install` 或从作者处安装；*官方命令，手工组合*表示该章用几个官方命令拼出估计值，原因是 Stata 没有实现该方法的命令，或者该命令拒绝了估计。标为**未运行**的行，所列命令是该章提到或以代码形式展示、但没有执行的命令。其余每一行都在一个 Stata 代码块中，该章打印了它的输出，来自 Stata 18 MP。两个命令共用一个代码块、而该章只打印其中一个的输出时，该行会注明。
+- **StatsPAI。** 该章所做的调用，带上使两个程序计算同一个量所需的参数。只用来指定列名的参数有时会缩写。
+- **章。** 两者在同一批观测行上并列运行的地方：该章把数据框写成 `.dta` 文件，再由 Stata 打开（[附录 B](B-datasets.qmd)）。
+- **一致之处，或已知的差异。** 该章正文对两份输出所说的话。
+
+```{python}
+#| label: checks
+names = sorted(set(CHECKED))
+print(f"共 {len(ROWS)} 行，来自 {len({r['sec'] for r in ROWS})} 章；"
+      f"{sum(r['ran'] for r in ROWS)} 行在该章中有 Stata 输出，{sum(r['silent'] for r in ROWS)} 行已运行但无输出，"
+      f"{sum(not r['ran'] and not r['silent'] for r in ROWS)} 行未运行")
+print(f"社区命令：{sum(r['kind'] == 'c' for r in ROWS)} 行，"
+      f"其中 {sum(r['kind'] == 'c' and not r['ran'] and not r['silent'] for r in ROWS)} 行未运行")
+print(f"共提到 {len(names)} 个不同的 sp 函数；全部存在于 StatsPAI {sp.__version__} 中，"
+      f"并且全部在所引用的那一章中出现")
+```
+
+这些计数来自本页在构建表格时所做的检查。对每一行，都在所引用那一章的某个 Stata 代码块中找到了相应的 Stata 代码，并且该代码块后面直接（或隔着一句短话）跟着一个输出块，除非该行标为未运行，或者所列命令本身不打印任何内容。每一个 `sp.` 名称都在已安装的软件包中查到，也在那一章的正文中找到。任何一行没有通过其中任一项检查，构建都会中止。
+
+[第 3 章](03-first-analysis.qmd)的三条约定决定了最后一列的写法。
+
+**“相同”是指显示出来的数字相同。** 对于普通最小二乘，两个程序以双精度求解同一组方程，[第 3 章](03-first-analysis.qmd)发现，在所有系数和标准误中，最大的差距约为 $5 \times 10^{-13}$。大多数行是在 Stata 打印的四到七位数字上比较的，表中对这些行写的是“在显示的数字上”。
+
+**匹配的是命令，而不是默认设置。** 每一行中的 StatsPAI 调用，是用相同的选项估计同一个量的那个调用，它往往不是最短的调用。Stata 的 `vce(robust)` 是 HC1，需要写成 `robust="hc1"` 来请求；实验的内曼标准误在两个程序中分别是 `vce(hc2)` 和 `robust="hc2"`。两个参数都不加时，两个程序都报告经典标准误。
+
+**默认设置的差异就是问题的差异。** 两种实现在小数点后第三位出现分歧时，谁都没有错，要找的是造成分歧的那个默认设置。表中各行包含四类差异。
+
+- *估计目标不同。* `teffects psmatch` 默认估计 ATE，除非指定 `atet`；`sp.match` 默认估计 ATT。`rd.estimate` 是偏差纠正后的断点估计值，而 Stata 的 `rdrobust` 首先打印的是常规估计值。`stteffects` 的目标是一个数据无法支撑的平均生存时间。
+- *同一个名称下的估计量不同。* `sp.aipw` 默认做交叉拟合，`teffects aipw` 不做。`sp.cox` 用 Efron 方法处理结，`stcox` 用 Breslow 方法。`sp.odds_ratio` 使用 Woolf 区间，`cs` 使用 Cornfield 区间。
+- *小样本因子不同。* 估计值一致，标准误在第三或第四位数字上不同：加权回归中的 HC0 与 HC1，自由度中是否计入固定效应，参考分布是 t 分布还是正态分布。
+- *随机抽取不同。* 置换检验、安慰剂标准误和交叉拟合的折都用到随机数，而一个程序中的种子在另一个程序中并不产生同一串随机数。依赖于抽取的估计值，只在它们所表达的结论上一致。在可以共用折的情况下，例如 `ddml`，估计值一致到五位数字。
+
+这些表反复覆盖的 StatsPAI 默认设置，可以从软件包中读出。`sp.function_schema(name)` 返回智能体看到的函数描述，其中包括每个参数的默认值。
+
+```{python}
+#| label: tbl-zh-tt-defaults
+#| tbl-cap: "已安装的 StatsPAI 中，各表显式设定的那些参数的默认值，用 `sp.function_schema` 读出。"
+#| output: asis
+#| echo: false
+overridden = [("regress", "robust", '`"hc1"` 对应 `vce(robust)`，`"hc2"` 对应 `vce(hc2)`'),
+              ("ttest", "unequal", "`True` 对应 `ttest, unequal`"),
+              ("ttest", "reverse", "`True` 表示处理组减对照组"),
+              ("odds_ratio", "method", "Stata 的 `cs` 使用 Cornfield 区间"),
+              ("lee_bounds", "trimming", '`"exact"` 对应 `leebounds`'),
+              ("g_computation", "by_arm", "`True` 对应 `teffects ra`"),
+              ("ipw", "estimand", '`"ATT"` 对应 `teffects ipw, atet`'),
+              ("aipw", "cross_fit", "`False` 对应 `teffects aipw`"),
+              ("aipw", "se_method", '`"sandwich"` 对应 `teffects aipw`'),
+              ("cox", "ties", '`stcox` 默认使用 Breslow；在那边加 `efron`，或在这边设 `ties="breslow"`'),
+              ("callaway_santanna", "base_period", "`csdid` 需要加 `long2` 才能一致"),
+              ("mediate", "inference", '`"robust"` 对应 `mediate`，`"delta"` 对应 `paramed`'),
+              ("meta_analysis", "method", "`meta set` 需要加 `random(dlaird)` 才能一致"),
+              ("meta_regression", "method", "`meta regress` 继承 `meta set` 的方法"),
+              ("simex", "extrapolant", "与 Stata 的 `simex` 默认相同")]
+print("| 函数 | 参数 | StatsPAI 中的默认值 | 如何与 Stata 一致 |")
+print("|:---|:---|:---|:---|")
+for fn, arg, note in overridden:
+    default = sp.function_schema(fn)["parameters"]["properties"][arg]["default"]
+    assert default == inspect.signature(getattr(sp, fn)).parameters[arg].default
+    print(f"| `sp.{fn}` | `{arg}` | `{default!r}` | {note} |")
+```
+
+## 实验与统计功效
+
+```{python}
+#| label: tbl-zh-tt-experiments
+#| tbl-cap: "实验与统计功效：第 4 至 9 章。"
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("experiments")
+```
+
+这几章中有四个函数没有 Stata 的对应命令。[第 5 章](05-randomized-experiments.qmd)中的 `sp.randomize` 和 `sp.balance_table`、[第 8 章](08-broken-experiments.qmd)中的 `sp.spillover`，以及[第 9 章](09-online-experiments.qmd)中的随时有效检验 `sp.msprt`，都只用 StatsPAI 展示。
+
+## 回归与推断
+
+```{python}
+#| label: tbl-zh-tt-regression
+#| tbl-cap: "回归、样本选择、测量误差、基于 lasso 的推断与设定搜索。"
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("regression")
+```
+
+最后几行来自[第 31 章](31-forking-paths.qmd)。设定曲线没有对应的 Stata 命令，该章中的循环就是这种搜索通常的写法。两个程序的版本都不是挑选结果的方法：该章在真实效应为零的数据上运行这两者，两者都找到了“显著”的估计值。
+
+## 匹配、加权与双重稳健估计
+
+```{python}
+#| label: tbl-zh-tt-matching
+#| tbl-cap: "结果回归、匹配、加权与双重稳健估计：第 10 章和第 14 至 16 章。"
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("matching")
+```
+
+当拟合概率过于接近 0 或 1 时，Stata 的 `teffects` 命令拒绝估计。StatsPAI 照样估计并发出警告。在使用 PSID 对照组的 NSW 数据上，`teffects ipw`、`teffects aipw` 和 `teffects ipwra` 都以同样的信息停止，[第 16 章](16-doubly-robust.qmd)认为这种拒绝是更诚实的输出。在 Stata 命令停止之处照样能运行的翻译调用，并没有解决重叠问题。
+
+## 工具变量与断点回归
+
+```{python}
+#| label: tbl-zh-tt-iv-rd
+#| tbl-cap: "工具变量与断点回归：第 8、20、21 和 32 章。"
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("iv-rd")
+```
+
+基于 Card 数据的四行 `ivregress` 是同一个模型配上四种标准误。每一行中的系数都是 0.1322888，[第 32 章](32-tables-replication.qmd)用它们说明，`ivregress` 的默认设置与 `sp.ivreg` 的默认设置是不同的约定。
+
+## 面板数据、双重差分与合成控制
+
+```{python}
+#| label: tbl-zh-tt-panel
+#| tbl-cap: "面板数据、双重差分与合成控制：第 22 至 25 章和第 32 章。"
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("panel")
+```
+
+除了 `didregress`、`xtdidregress` 及其 `estat` 检验，这张表中的每一个双重差分和合成控制命令都来自社区软件包。这对复现很重要：安装的是哪个版本，决定了得到什么答案，[第 22 章](22-panel-data.qmd)记录了它所运行的 `reghdfe` 版本。
+
+## g 方法与生存分析
+
+```{python}
+#| label: tbl-zh-tt-gmethods
+#| tbl-cap: "目标试验模拟、g 方法与生存分析：第 10、26 和 27 章。"
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("gmethods")
+```
+
+这张表的大部分内容中，Stata 都没有对应的命令，Stata 一列是一小段程序：扩展数据，为处理或删失拟合一个模型，把概率相乘得到权重，再拟合一个加权模型。StatsPAI 的函数执行同样的步骤，最后一列中的一致性就是对它确实如此的检验。
+
+### 中介效应、迁移与离策略评估
+
+```{python}
+#| label: tbl-zh-tt-beyond
+#| tbl-cap: "中介效应、迁移与离策略评估：第 28 至 30 章。"
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("beyond")
+```
+
+## 估计后命令与表格
+
+```{python}
+#| label: tbl-zh-tt-post
+#| tbl-cap: "估计之后读取结果、敏感性分析与论文表格。"
+#| tbl-colwidths: [27,29,10,34]
+#| output: asis
+#| echo: false
+show("post")
+```
+
+论文表格是[第 32 章](32-tables-replication.qmd)的主题，最后五行来自那一章。`sp.regtable` 接收拟合好的模型，返回一个对象，它可以打印为文本，也可以写出 LaTeX、Word、Excel、HTML 和 Markdown。在 Stata 中，同样的工作由社区软件包 `estout` 中的 `esttab` 完成，或者由官方的 `etable` 和 `collect` 完成。该章中的三张表在它们打印的三位小数上一致。这只是一致性的弱证据，所以该章随后在九位小数上比较了存储的估计值，也就是 `estimates table` 那一行。
+
+同一章还让智能体通过 `stata-code` MCP 服务器运行 Stata（[第 2 章](02-setup.qmd)），该服务器以全精度数字返回 `r()` 和 `e()`。应当用这些存储的值来比较，而不是用日志。
+
+### 本书使用、但旁边没有 Stata 命令的 StatsPAI 函数
+
+上面各表都从 Stata 出发。反过来看，下面是各章在执行的代码中调用、而上面没有任何一行提到的 `sp.` 函数，每个函数列在第一个调用它的章节之下。上面没有任何一行把它们与某个 Stata 命令配对。数据加载函数和数据生成函数不在其中；它们见[附录 B](B-datasets.qmd)。
+
+```{python}
+#| label: unpaired
+called = {}
+for sec, text in chapter_text.items():
+    cells = "\n".join(re.findall(r"```\{python\}\n(.*?)\n```", text, re.S))
+    for name in set(re.findall(r"\bsp\.([a-z_][\w.]*)\s*\(", cells)):
+        called.setdefault(name, []).append(sec.replace("sec-", ""))
+in_tables = set(CHECKED)
+helpers = re.compile(r"datasets\.|load_dataset|dgp_|dag_simulate|california_prop99|silence|help$|function_schema|search_functions")
+unpaired = {n: secs for n, secs in called.items() if n not in in_tables and not helpers.match(n)}
+by_chapter = {}
+for n, secs in unpaired.items():
+    by_chapter.setdefault(secs[0], []).append(n)
+order = [s.replace("sec-", "") for s in chapter_text]
+for chapter in sorted(by_chapter, key=order.index):
+    print(f"{chapter}: {', '.join(sorted(by_chapter[chapter]))}")
+```
+
+## R 中的对应函数
+
+本书不运行 R。下表为每一类方法列出 R 中通常与之对应的软件包和函数，供从 R 转过来的读者参考。这些都没有为本书运行过，所以这张表不对一致性作任何断言，只列出公认的标准对应关系。
+
+| 方法类别 | StatsPAI | R 软件包与函数 |
+|---|---|---|
+| 带稳健或聚类标准误的 OLS | `sp.regress` | `lm` 配合 `sandwich::vcovHC`、`sandwich::vcovCL` |
+| 带大量固定效应的回归 | `sp.feols` | `fixest::feols` |
+| 两阶段最小二乘 | `sp.ivreg` | `AER::ivreg`；`fixest::feols` |
+| 匹配 | `sp.match` | `MatchIt::matchit` |
+| 倾向得分与平衡权重 | `sp.ipw`、`sp.ebalance` | `WeightIt::weightit` |
+| 双重机器学习 | `sp.dml` | `DoubleML` 软件包 |
+| 因果森林 | `sp.causal_forest` | `grf::causal_forest` |
+| 断点回归 | `sp.rdrobust`、`sp.rddensity` | `rdrobust::rdrobust`、`rddensity::rddensity` |
+| 交错处理的双重差分 | `sp.callaway_santanna`、`sp.aggte` | `did::att_gt`、`did::aggte` |
+| 平行趋势的敏感性分析 | `sp.honest_did` | `HonestDiD` 软件包 |
+| 合成控制 | `sp.synth` | `Synth::synth` |
+| 对未观测混杂的敏感性分析 | `sp.sensemakr`、`sp.evalue` | `sensemakr::sensemakr`；`EValue` 软件包 |
+| 生存分析 | `sp.kaplan_meier`、`sp.cox` | `survival::survfit`、`survival::coxph` |
+
+: 按方法类别列出的 R 对应函数。未为本书运行。 {tbl-colwidths="[34,30,36]"}
+
+StatsPAI 的若干数据集是随这些 R 软件包发布的数据的摘录，它们的 `attrs` 注明了这一点：`lee_2008_senate` 记录的来源是 `rdrobust::rdrobust_RDsenate`，`nsw_lalonde` 记录的来源是 `MatchIt::lalonde`（[附录 B](B-datasets.qmd)）。
+
+### 迁移辅助函数：sp.from_stata、sp.from_r 与 sp.stata
+
+StatsPAI 为习惯用另一种语言思考的人提供了三个辅助函数。`sp.from_stata` 接收一条 Stata 命令，返回一个字典，其中包括它建议的 StatsPAI 调用、关于约定的说明，以及一份它无法转换的内容清单。它翻译的是命令的文本。它不运行 Stata，也看不到数据。
+
+```{python}
+#| label: from-stata-one
+out = sp.from_stata("teffects aipw (y x1 x2) (d x1 x2)")
+print(json.dumps(out, indent=2))
+```
+
+建议的调用设定了 `cross_fit=False` 和 `se_method="sandwich"`，这是[第 16 章](16-doubly-robust.qmd)为复现 `teffects aipw` 所需的三个参数中的两个；第三个是 `trim=0`。下面把这个翻译器用在取自上面各表、缩减为少数几个变量的命令上。
+
+```{python}
+#| label: from-stata-many
+commands = [
+    "regress lwage educ exper, vce(robust)",
+    "ttest got, by(any) unequal",
+    "ivregress 2sls lwage (educ = nearc4) exper, vce(robust) small",
+    "rdrobust y x, c(0)",
+    "reghdfe lwage training, absorb(worker firm year) vce(cluster worker)",
+    "csdid l_homicide, ivar(sid) time(year) gvar(g) long2",
+    "teffects psmatch (re78) (treat age educ), atet",
+    "didregress (rate) (treated) [aweight=set_wt], group(state_id) time(year)",
+    "ritest any _b[any], reps(10000) seed(2026): regress got any",
+]
+for command in commands:
+    out = sp.from_stata(command)
+    print(command)
+    if out["ok"]:
+        print("   ->", out["python_code"])
+        for note in out["notes"]:
+            print("      说明：", note[:150])
+    else:
+        print("   拒绝：", out["error"][:170])
+    print()
+```
+
+这段输出中有三点值得仔细看。翻译器知道各章通过比较发现的约定：带 `long2` 的 `csdid` 变成通用基期，`teffects psmatch` 变成 Abadie-Imbens 标准误。它选择的函数并不总是该章所用的那个：对 `reghdfe`，它建议 `sp.hdfe_ols`，而[第 22 章](22-panel-data.qmd)用的是 `sp.feols`。它宁可拒绝也不猜测。它不肯丢掉 `didregress` 命令中的权重，并解释说 `ritest` 包裹着另一个命令，同时指出应使用 `sp.ri_test`。翻译出来的调用只是一个有待检查的建议，检查方式与本附录每一行所经历的一样：两者都运行，然后比较。
+
+`sp.from_r` 对一条 R 表达式做同样的事。
+
+```{python}
+#| label: from-r
+for expression in ["feols(y ~ x | id + year, data = df, cluster = ~id)",
+                   "att_gt(yname = 'y', tname = 't', idname = 'id', gname = 'g', data = df)",
+                   "rdrobust(y, x, c = 0)"]:
+    out = sp.from_r(expression)
+    print(expression, "\n   ->", out["python_code"] if out["ok"] else "拒绝：" + out["error"][:150], "\n")
+```
+
+`sp.stata` 更进一步：它在 StatsPAI 内部、在一个数据框上执行 Stata 语法。它是借 Stata 的语法调用 StatsPAI 的估计量，其中完全不涉及 Stata，所以它只是输入上的便利，而不是独立的检验。在[第 3 章](03-first-analysis.qmd)的回归上，它返回该章的数字。
+
+```{python}
+#| label: sp-stata
+card = sp.datasets.card_1995()
+fit = sp.stata("regress lwage educ exper expersq black south smsa, vce(robust)", card)
+print(f"educ: {fit.params['educ']:.12f}   se {fit.std_errors['educ']:.12f}")
+```
+
+## MCP 工具名称
+
+连接到 StatsPAI MCP 服务器（[第 2 章](02-setup.qmd)）的智能体不会输入 `sp.regress`，而是调用一个名为 `regress` 的工具。服务器提供一份不长的具名工具清单，其他所有函数都通过一个通用工具 `call_function` 调用。下面的清单就是已安装的服务器对 `tools/list` 请求的回答；会话开始时，智能体的客户端发送的正是这个请求。对每个工具，表中给出是否存在同名的 `sp.` 函数，以及哪些章节在代码中调用了该函数。[附录 D](D-mcp-reference.qmd)对这些工具有完整的介绍。
+
+```{python}
+#| label: tbl-zh-tt-mcp
+#| tbl-cap: "StatsPAI MCP 服务器的工具，取自已安装软件包本身对 tools/list 的回答。"
+#| tbl-colwidths: [20,16,24,40]
+#| output: asis
+#| echo: false
+from statspai.agent import mcp_server
+
+reply = json.loads(mcp_server.handle_request(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})))
+tools = reply["result"]["tools"]
+
+
+def first_sentence(text):
+    text = " ".join(text.split())
+    text = re.split(r"(?<! al)(?<!e\.g)(?<!i\.e)[.:;] (?=[A-Z`'(2])| -- ", text)[0]
+    return text if len(text) <= 95 else text[:95].rsplit(" ", 1)[0] + " ..."
+
+
+def chapter_list(secs, most=4):
+    refs = [zh_ref(f"sec-{s}") for s in secs[:most]]
+    return "、".join(refs) + (f" 及另外 {len(secs) - most} 章" if len(secs) > most else "")
+
+
+print("| 工具 | 同名函数 | 调用它的章节 | 工具自身描述的第一句 |")
+print("|:---|:---|:---|:---|")
+for t in sorted(tools, key=lambda t: (not hasattr(sp, t["name"]), t["name"])):
+    name = t["name"]
+    same = hasattr(sp, name)
+    chapters = chapter_list(called.get(name, [])) if same else ""
+    print(f"| `{name}` | {'`sp.' + name + '`' if same else '无'} | {chapters or '—'} | "
+          f"{cell(first_sentence(t['description']))} |")
+```
+
+```{python}
+#| label: mcp-counts
+same_named = [t["name"] for t in tools if hasattr(sp, t["name"])]
+print(f"共 {len(tools)} 个工具；{len(same_named)} 个有同名的 sp 函数，{len(tools) - len(same_named)} 个没有")
+print("没有同名函数的：", ", ".join(sorted(t["name"] for t in tools if not hasattr(sp, t["name"]))))
+print(f"sp.all_schemas() 描述的函数：{len(sp.all_schemas())} 个")
+```
+
+没有同名函数的工具，按其描述分为三组。`load_data`、`describe_data` 和 `transform_data` 管理数据句柄，即[第 3 章](03-first-analysis.qmd)中看到的、由 `load_data` 返回并传给 `regress` 的那个 `data_id`。以 `_result` 结尾的工具、`interpret_result`、`plot_from_result`、`vcov_from_result` 和 `sensitivity_from_result`，作用于服务器保存的一个拟合结果。`pipeline_did`、`pipeline_iv` 和 `pipeline_rd` 依次运行若干步骤。`sensitivity` 把[第 19 章](19-sensitivity.qmd)中的若干度量归到一个名称之下。`call_function` 按名称运行任何已注册的函数，用于所有没有自己专门工具的函数；`route_estimator` 根据对研究设计的描述建议应当做哪些调用。
+
+一次工具调用和对应的 Python 调用是同一个计算。工具调用的回复带有一个 `replay` 字段，即重现该调用的那一行 Python 代码（[第 3 章](03-first-analysis.qmd)）。因此，本附录的各表同样适用于智能体的对话记录：找到 Stata 命令，读出旁边的 StatsPAI 调用，再把它的参数与智能体所做的工具调用中的参数相比较。

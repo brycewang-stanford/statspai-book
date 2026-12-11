@@ -1,0 +1,193 @@
+---
+lang: zh
+zh-source: "1fdfba6"
+---
+
+# 第八部分　从估计到论文：与智能体协作 {.unnumbered}
+
+[English](part-paper.qmd) | **简体中文**
+
+读完一个模型设定的工夫，智能体就能跑完一百个。本部分讨论让结果保持诚实的那套纪律：事先确定分析方案、用 Stata 交叉核验、准备复现材料包，以及如何指挥和评估智能体。
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, pnorm, BLUE, ORANGE, MUTED } from "../theme/widgets.js"
+```
+
+::: {.interactive}
+**动手试一试：对一个并不存在的效应试一百次。** 两百人，随机让其中一半接受处理。处理没有任何作用。一个智能体在一个又一个结果变量上检验它的效应，一共检验一百个互不相关的结果变量，每次检验给出一个 p 值。点击播放，留意落在 0.05 那条线以下的点。
+
+```{ojs}
+//| echo: false
+viewof pp_k = scrubber(d3.range(1, 101), {label: "已检验的结果变量", delay: 110, initial: 19})
+```
+
+```{ojs}
+//| echo: false
+pp_tests = {
+  const r = rng(144);
+  const d = r.choose(200, 100);
+  return d3.range(1, 101).map(k => {
+    const y = d3.range(200).map(() => r.normal());
+    const t = y.filter((v, i) => d[i]), c = y.filter((v, i) => !d[i]);
+    const z = (mean(t) - mean(c)) / Math.sqrt(sd(t) ** 2 / 100 + sd(c) ** 2 / 100);
+    return {k, z, p: 2 * (1 - pnorm(Math.abs(z)))};
+  });
+}
+pp_seen = pp_tests.slice(0, pp_k)
+pp_best = d3.least(pp_seen, t => t.p)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  x: {domain: [0, 101], label: "依次检验的结果变量"},
+  y: {domain: [0, 1], label: "p 值"},
+  marks: [
+    Plot.rectY([0], {x1: 0, x2: 101, y1: 0, y2: 0.05, fill: ORANGE, fillOpacity: 0.12}),
+    Plot.ruleY([0.05], {stroke: ORANGE, strokeDasharray: "4 3"}),
+    Plot.text([0.05], {y: d => d, frameAnchor: "right", dy: -7, fill: ORANGE, text: () => "p = 0.05"}),
+    Plot.dot(pp_seen, {x: "k", y: "p", r: 4, fill: d => d.p < 0.05 ? ORANGE : BLUE, fillOpacity: d => d.p < 0.05 ? 1 : 0.6}),
+    Plot.dot([pp_best], {x: "k", y: "p", r: 9, stroke: "currentColor", strokeWidth: 1.5}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>对每个结果变量的真实效应</small><b>0</b></div>
+  <div><small>已检验的结果变量</small><b>${pp_k}</b></div>
+  <div><small>目前最小的 p 值（圈出的点）</small><b>${pp_best.p.toFixed(3)}</b></div>
+  <div><small>p 低于 0.05 的检验</small><b>${pp_seen.filter(t => t.p < 0.05).length}</b></div>
+  <div><small>${pp_k} 个独立检验中至少出现一个的概率</small><b>${(100 * (1 - 0.95 ** pp_k)).toFixed(0)}%</b></div>
+</div>`
+```
+
+这里的每一次检验都做得正确，每一次都有 5% 的概率落在线以下。在一百个独立检验中，大约有五个会落在线以下，而一个都不落下的概率不到 1%。一篇只报告圈出那个点的论文，对一次检验报告了一个正确的 p 值，对整个搜索却报告了一个错误的 p 值。智能体让搜索变得毫无成本，因此能保护结果的，是一份记录：在查看数据之前计划了什么，以及之后运行过的每一项分析。
+:::
+
+现实中的搜索很少是在互不相关的结果变量之间进行的。它是在一些各自看起来都合理的选择之间进行的：用哪个测量、用哪个样本、加哪些控制变量、怎样处理离群值。下一张图在同一份数据上把四个这样的选择的所有组合都跑一遍，并把所有答案同时展示出来。
+
+::: {.interactive}
+**动手试一试：对同一项实验的六十种合理分析。** 四百人，随机让其中一半接受处理，处理同样没有任何作用。结果变量有三种测量，样本有五种，控制变量有两套，离群值规则有两条，于是共有六十个模型设定。其中一个是事先写下的。
+
+```{ojs}
+//| echo: false
+viewof pc_order = Inputs.radio(["按估计值排序", "按运行顺序"],
+  {value: "按估计值排序", label: "顺序"})
+```
+
+```{ojs}
+//| echo: false
+pc_data = {
+  const r = rng(41), n = 400;
+  const d = r.choose(n, n / 2);
+  const people = Array.from({length: n}, (_, i) => {
+    const x = r.normal(), shared = r.normal();
+    return {d: d[i], x, woman: r.bernoulli(0.5), young: r.bernoulli(0.5),
+      a: 0.6 * x + 0.7 * shared + 0.6 * r.normal(), b: 0.6 * x + 0.7 * shared + 0.6 * r.normal()};
+  });
+  const z = v => { const m = mean(v), s = sd(v); return v.map(u => (u - m) / s); };
+  const za = z(people.map(p => p.a)), zb = z(people.map(p => p.b)), zm = z(people.map(p => p.a + p.b));
+  people.forEach((p, i) => { p["结果：测量 A"] = za[i]; p["结果：测量 B"] = zb[i]; p["结果：A 与 B 的均值"] = zm[i]; });
+  const outcomes = ["结果：测量 A", "结果：测量 B", "结果：A 与 B 的均值"];
+  const samples = [["样本：所有人", p => true], ["样本：女性", p => p.woman], ["样本：男性", p => !p.woman],
+    ["样本：40 岁以下", p => p.young], ["样本：40 岁及以上", p => !p.young]];
+  const adjust = ["控制变量：无", "控制变量：基线得分"];
+  const trim = ["离群值：保留", "离群值：删去最高和最低的 5%"];
+  const ols = (rows, key, withX) => {
+    const res = v => {
+      const m = mean(v);
+      if (!withX) return v.map(u => u - m);
+      const xs = rows.map(p => p.x), mx = mean(xs);
+      const b = xs.reduce((s, x, i) => s + (x - mx) * (v[i] - m), 0) / xs.reduce((s, x) => s + (x - mx) ** 2, 0);
+      return v.map((u, i) => u - m - b * (xs[i] - mx));
+    };
+    const ry = res(rows.map(p => p[key])), rd = res(rows.map(p => p.d));
+    const sdd = rd.reduce((s, v) => s + v * v, 0);
+    const est = ry.reduce((s, v, i) => s + v * rd[i], 0) / sdd;
+    const rss = ry.reduce((s, v, i) => s + (v - est * rd[i]) ** 2, 0);
+    const se = Math.sqrt(rss / (rows.length - (withX ? 3 : 2)) / sdd);
+    return {est, se, p: 2 * (1 - pnorm(Math.abs(est / se)))};
+  };
+  const specs = [];
+  for (const o of outcomes) for (const [sname, keep] of samples) for (const [ai, aname] of adjust.entries()) for (const [ti, tname] of trim.entries()) {
+    let rows = people.filter(keep);
+    if (ti) {
+      const sorted = rows.map(p => p[o]).sort((u, v) => u - v);
+      const lo = sorted[Math.floor(0.05 * sorted.length)], hi = sorted[Math.ceil(0.95 * sorted.length) - 1];
+      rows = rows.filter(p => p[o] >= lo && p[o] <= hi);
+    }
+    specs.push({run: specs.length + 1, choices: [o, sname, aname, tname], n: rows.length, ...ols(rows, o, ai === 1),
+      planned: o === outcomes[0] && sname === "样本：所有人" && ai === 1 && ti === 0});
+  }
+  return {specs, labels: [...outcomes, ...samples.map(s => s[0]), ...adjust, ...trim]};
+}
+pc_specs = {
+  const s = pc_order === "按估计值排序"
+    ? d3.sort(pc_data.specs, c => c.est)
+    : pc_data.specs;
+  return s.map((c, i) => ({...c, rank: i + 1, sig: c.p < 0.05}));
+}
+pc_planned = pc_specs.find(c => c.planned)
+pc_best = d3.greatest(pc_specs, c => c.est)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 250,
+  marginLeft: 215,
+  marginBottom: 8,
+  x: {domain: [0, 61], axis: null},
+  y: {label: "估计效应，以标准差为单位（真实效应：0）", grid: true},
+  marks: [
+    Plot.ruleY([0], {strokeWidth: 1.5}),
+    Plot.ruleX(pc_specs, {x: "rank", y1: c => c.est - 1.96 * c.se, y2: c => c.est + 1.96 * c.se, stroke: c => c.sig ? ORANGE : MUTED, strokeOpacity: 0.7}),
+    Plot.dot(pc_specs, {x: "rank", y: "est", r: 3, fill: c => c.sig ? ORANGE : BLUE}),
+    Plot.dot([pc_planned], {x: "rank", y: "est", r: 8, stroke: "currentColor", strokeWidth: 1.5}),
+    Plot.text([pc_planned], {x: "rank", y: c => c.est + 1.96 * c.se, dy: -8, text: () => "事先计划的", fontWeight: 600})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 270,
+  marginLeft: 215,
+  marginTop: 4,
+  x: {domain: [0, 61], axis: null},
+  y: {domain: pc_data.labels, label: null, tickSize: 0},
+  marks: [
+    Plot.ruleY([pc_data.labels[3], pc_data.labels[8], pc_data.labels[10]], {dy: -10, strokeOpacity: 0.25}),
+    Plot.dot(pc_specs.flatMap(c => c.choices.map(choice => ({rank: c.rank, choice, sig: c.sig}))),
+      {x: "rank", y: "choice", r: 2.6, fill: c => c.sig ? ORANGE : MUTED})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>真实效应</small><b>0</b></div>
+  <div><small>事先计划的模型设定</small><b>${pc_planned.est.toFixed(2)} (p = ${pc_planned.p.toFixed(2)})</b></div>
+  <div><small>最有利的模型设定</small><b>${pc_best.est.toFixed(2)} (p = ${pc_best.p.toFixed(3)})</b></div>
+  <div><small>p 低于 0.05 的模型设定</small><b>60 个中的 ${pc_specs.filter(c => c.sig).length} 个</b></div>
+  <div><small>估计值的中位数</small><b>${d3.median(pc_specs, c => c.est).toFixed(2)}</b></div>
+</div>`
+```
+
+每一列是一个模型设定。上面的面板给出它的估计值和 95% 区间，下面的点标出产生它的四个选择。橙色表示 p 低于 0.05。事先计划的模型设定什么也没发现，整条曲线作为一个整体也没有：估计值分布在零的两侧，中位数接近于零。橙色的列集中在一端，而下面的面板显示了它们的共同点：都是某个子群。其中任何一个，单独写出来，再为这个子群配上一个理由，读起来都会像是一项发现。正是按估计值排序才让这一点显现出来；按运行顺序排列时，同样的这些列是分散的。[第 31 章](31-forking-paths.qmd)为一次真实的搜索画出这张图，并说明如何为整条曲线计算一个 p 值。
+:::
+
+**本部分内容**
+
+- [第 31 章](31-forking-paths.qmd)：在真实效应为零的数据上做一次模型设定搜索，然后介绍防护手段：设定曲线、考虑了搜索的 p 值，以及预注册。
+- [第 32 章](32-tables-replication.qmd)：制作可发表的表格，在 Stata 中运行同一个模型作为交叉核验，并整理一个复现材料包。
+- [第 33 章](33-directing-agents.qmd)：把一条提示词变成一份研究简报，限定智能体可以自行决定的事项，并审计它做了什么。
+- [第 34 章](34-crews-evaluation.qmd)：讨论用技能（skill）写作、由分工不同的多个智能体组成的团队，以及在真相已知的任务上给智能体打分。
