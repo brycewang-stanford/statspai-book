@@ -568,6 +568,122 @@ bias is 0.14 with three years, 0.08 with five and 0.02 with twenty. It is
 a bias of short panels, of order $1/T$, and most panels in applied work are
 short.
 
+First differences remove the town effect too, so it is natural to hope
+they also escape the feedback. They do not. A first difference compares
+this year with last year, and last year is the year whose shock raised this
+year's police. The next cell reruns the last scenario for every panel
+length from 2 to 20 years and every strength of feedback from 0 to 1 in
+steps of 0.05, with the first-difference slope of the four towns beside
+the other two.
+
+```{python}
+#| label: feedback-years
+def first_diff(x, y):
+    """First-difference slope for arrays shaped (..., units, periods)."""
+    dx, dy = np.diff(x, axis=-1), np.diff(y, axis=-1)
+    return (dx * dy).sum((-1, -2)) / (dx ** 2).sum((-1, -2))
+
+fb_strengths = np.round(np.arange(0, 1.001, 0.05), 2)       # extra police per unit of last year's shock
+fb_years = np.arange(2, 21)
+fb_est = {k: np.empty((len(fb_strengths), len(fb_years))) for k in ("pooled", "within", "fd")}
+for i, phi in enumerate(fb_strengths):
+    for j, n_years in enumerate(fb_years):
+        fb_x, fb_y = town_panel(n_years, feedback=phi, reps=200, seed=2201)
+        for name, estimator in [("pooled", pooled), ("within", within), ("fd", first_diff)]:
+            fb_est[name][i, j] = estimator(fb_x, fb_y).mean()
+
+fb_half = list(fb_strengths).index(0.5)
+pd.DataFrame({name: est[fb_half] for name, est in fb_est.items()},
+             index=pd.Index(fb_years, name="years")).loc[[2, 3, 5, 10, 20]].T.round(3).rename(
+    index={"fd": "first differences"})
+```
+
+```{python}
+#| label: ojs-feedback
+#| echo: false
+ojs_define(fb={"phi": fb_strengths.tolist(), "years": fb_years.tolist(),
+               **{k: v.round(4).tolist() for k, v in fb_est.items()}})
+```
+
+With feedback of 0.5 the table repeats the last row of the scenarios in
+new draws. The within estimate approaches the truth as the panel
+lengthens. The first-difference estimate does not: it sits about 0.2 below
+the truth at every length.
+
+::: {.interactive}
+**Try it: feedback against the length of the panel.** The first slider is
+the strength of the feedback, the number of extra officers per 1,000 a
+town hires for each unit of last year's burglary shock. The second is the
+number of years. Each line is the average estimate over 200 simulated
+panels of 200 towns, for every panel length; the dots mark the chosen
+length. The dashed line is the truth, $-2$.
+
+The sliders start at 0.5 and five years, the last row of
+@fig-fe-scenarios: the readout shows $-2.08$ for the within estimate and
+$-2.21$ for first differences, and pooled OLS is on the truth. Move the
+years to 2: the blue and green dots meet, because with two periods
+demeaning and differencing are the same estimator. Move the years to 20:
+the within estimate closes in on the truth and the first-difference
+estimate stays where it was. Then set the feedback to 0, and all three
+lines lie on the truth.
+
+```{ojs}
+//| echo: false
+viewof fb_phi = Inputs.range([0, 1], {value: 0.5, step: 0.05, label: "feedback: police per unit of last year's shock"})
+viewof fb_T = Inputs.range([2, 20], {value: 5, step: 1, label: "years in the panel"})
+```
+
+```{ojs}
+//| echo: false
+fb_i = Math.round(fb_phi * 20)
+fb_j = fb_T - 2
+fb_names = [["pooled", "pooled", ORANGE], ["within", "within", BLUE], ["fd", "first differences", GREEN]]
+fb_rows = fb_names.flatMap(([k, label, c]) => fb.years.map((T, j) => ({T, v: fb[k][fb_i][j], label, c})))
+fb_now = fb_names.map(([k, label, c]) => ({T: fb_T, v: fb[k][fb_i][fb_j], label, c}))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  marginRight: 120,
+  x: {domain: [2, 20], label: "years in the panel"},
+  y: {domain: [-2.4, -1.9], label: "average estimate of the effect of police"},
+  marks: [
+    Plot.ruleY([-2], {stroke: MUTED, strokeDasharray: "5,4"}),
+    Plot.ruleX([fb_T], {stroke: MUTED, strokeOpacity: 0.5}),
+    Plot.line(fb_rows, {x: "T", y: "v", z: "label", stroke: "c", strokeWidth: 2.4}),
+    Plot.dot(fb_now, {x: "T", y: "v", fill: "c", r: 5.5, stroke: "white"}),
+    ...fb_names.map(([k, label, c], m) => Plot.text([fb[k][fb_i][18]], {x: 20, y: d => d, text: [label],
+      fill: c, textAnchor: "start", dx: 8, dy: [-10, 0, 10][m]}))
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>years</small><b>${fb_T}</b></div>
+<div><small>pooled OLS</small><b style="color:${ORANGE}">${fb_now[0].v.toFixed(2)}</b></div>
+<div><small>within</small><b style="color:${BLUE}">${fb_now[1].v.toFixed(2)}</b></div>
+<div><small>first differences</small><b style="color:${GREEN}">${fb_now[2].v.toFixed(2)}</b></div>
+<div><small>truth</small><b>−2.00</b></div>
+</div>`
+```
+:::
+
+Even with feedback of 1, the largest on the slider, the within estimate
+for five years is $-2.11$: a real bias, but a small one beside the whole
+unit by which the town effect moved pooled OLS in @fig-fe-scenarios. The
+widget also gives one line of the checklist at the end of the chapter its
+reason. Feedback biases the within and the first-difference estimates by
+different amounts, so in a long panel a gap between them is a symptom
+worth chasing: at feedback 0.5 and 20 years the readout shows the within
+estimate at $-2.02$ and the first-difference estimate at $-2.20$. In a
+two-period panel the comparison says nothing, since the two are the same
+number.
+
 ### What does not vary cannot be estimated
 
 Ask for the return to schooling in the provider panel with provider effects
@@ -848,6 +964,58 @@ $(0.1875 \times 3 + 0.25 \times 1)/0.4375 = 1.86$. The never-treated third
 would have benefited most, by 5, and the regression is silent about them.
 In a model with period effects they would help to estimate those, and
 that is all.
+
+@fig-fe-weights draws the weights. On the left is $V_i = p(1 - p)$ for a
+unit treated in a share $p$ of its periods: it is largest at one half and
+zero at both ends, so a unit that is always treated is as silent as one
+that is never treated. On the right are the three groups of patients, as
+shares of the patients and as shares of the weight.
+
+```{python}
+#| label: fig-fe-weights
+#| fig-cap: "Whose effect the within estimator reports. Left: a unit's weight, the within-unit variance of its treatment, against the share of its periods in which it is treated; the dots are the possible shares with four periods. Right: the 30,000 simulated patients, as shares of the sample and as shares of the weight, coloured as on the left."
+#| fig-alt: "Two panels. The left panel is a curve shaped like an arch, the within-unit variance of treatment p times one minus p, against the share of periods treated from 0 to 1, peaking at 0.25 at one half. Five dots mark the shares possible with four periods: 0, 0.25, 0.5, 0.75 and 1, at heights 0, 0.1875, 0.25, 0.1875 and 0. The dots at 0, 0.25 and 0.5 are coloured grey, orange and blue and labelled never treated, effect 5; 1 of 4, effect 3; and 2 of 4, effect 1. The right panel has two stacked horizontal bars in the same colours. The bar for the patients is split into three thirds, each marked 33 per cent (33.5, 33.3 and 33.2 per cent). The bar for the weight has no grey segment: 43 per cent is orange, for patients treated in one period, and 57 per cent blue, for those treated in two."
+#| fig-height: 2.8
+wt_groups = pd.DataFrame({
+    "patients": pd.Series(periods_treated).value_counts(normalize=True).sort_index(),
+    "weight": pd.Series(v).groupby(periods_treated).sum() / v.sum()})
+print(wt_groups.round(3).rename(index={0: "never treated", 1: "1 of 4", 2: "2 of 4"}).T)
+
+wt_colours = [MUTED, ORANGE, BLUE]
+wt_labels = ["never treated\neffect 5", "1 of 4\neffect 3", "2 of 4\neffect 1"]
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 2.8), gridspec_kw={"width_ratios": [1, 1.25]})
+p_grid = np.linspace(0, 1, 101)
+axes[0].plot(p_grid, p_grid * (1 - p_grid), color="#bbbbbb", lw=1.6)
+p_dots = np.arange(5) / 4
+axes[0].scatter(p_dots, p_dots * (1 - p_dots), s=44, zorder=3,
+                color=wt_colours + ["#bbbbbb", "#bbbbbb"], clip_on=False)
+for k, (dx, dy, ha) in enumerate([(0.03, 0.025, "left"), (0, 0.02, "center"), (0, 0.012, "center")]):
+    axes[0].text(p_dots[k] + dx, p_dots[k] * (1 - p_dots[k]) + dy, wt_labels[k],
+                 color=wt_colours[k], fontsize=8.5, ha=ha, va="bottom")
+axes[0].set_ylim(0, 0.34)
+axes[0].set_xticks(p_dots)
+axes[0].set_xlabel("share of periods treated, p")
+axes[0].set_ylabel("weight, p(1 − p)")
+for row, col in enumerate(["weight", "patients"]):
+    left = 0.0
+    for k, share in enumerate(wt_groups[col]):
+        axes[1].barh(row, share, left=left, color=wt_colours[k], height=0.55)
+        if share > 0.05:
+            axes[1].text(left + share / 2, row, f"{share:.0%}", color="white", fontsize=9,
+                         ha="center", va="center")
+        left += share
+axes[1].set_yticks([0, 1])
+axes[1].set_yticklabels(["share of the\nweight", "share of the\npatients"])
+axes[1].tick_params(axis="y", length=0, labelcolor=INK)
+axes[1].spines["left"].set_visible(False)
+axes[1].set_xlim(0, 1)
+axes[1].set_xlabel("share")
+fig.tight_layout()
+plt.show()
+```
+
+The never-treated third has no slice of the weight at all, and the third
+treated in two periods, whose effect is smallest, has more than half of it.
 
 The provider panel shows the same thing on real data. Only 66 providers
 ever change `unsafe`.
