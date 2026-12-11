@@ -354,6 +354,119 @@ with a gain of 0.6. The reduced form is $0.3 \times 0.2 - 0.1 \times 0.6 =
 0$ and the first stage is $0.3 - 0.1 = 0.2$. The Wald ratio is zero, though
 every one of those men gains from college.
 
+In general the reduced form is the compliers' share times their gain minus
+the defiers' share times theirs, and the first stage is the difference of
+the two shares. Always-takers and never-takers enter neither. We check the
+arithmetic on 200,000 simulated men: the two groups above, and 30 per cent
+each of always-takers and never-takers.
+
+```{python}
+#| label: defiers
+def wald_by_type(share, gain):
+    """Reduced form, first stage and Wald ratio from each type's share and mean gain."""
+    reduced = share["complier"] * gain["complier"] - share["defier"] * gain["defier"]
+    first = share["complier"] - share["defier"]
+    return reduced, first, reduced / first
+
+type_share = {"always-taker": 0.3, "complier": 0.3, "defier": 0.1, "never-taker": 0.3}
+type_gain = {"always-taker": 0.25, "complier": 0.2, "defier": 0.6, "never-taker": 0.2}
+rng_def = np.random.default_rng(2041)
+n_def = 200_000
+kind_def = rng_def.choice(list(type_share), n_def, p=list(type_share.values()))
+gain_def = rng_def.normal(pd.Series(kind_def).map(type_gain).to_numpy(), 0.08)
+near_def = rng_def.binomial(1, 0.5, n_def)
+college_def = ((kind_def == "always-taker") | ((kind_def == "complier") & (near_def == 1))
+               | ((kind_def == "defier") & (near_def == 0))).astype(int)   # defiers go only if far
+defy = pd.DataFrame({"near": near_def, "college": college_def,
+                     "wage": 6 + rng_def.normal(0, 0.3, n_def) + gain_def * college_def})
+iv_def = sp.ivreg("wage ~ (college ~ near)", defy)
+
+print("by formula: reduced form {:.3f}, first stage {:.3f}, Wald ratio {:.3f}".format(
+    *wald_by_type(type_share, type_gain)))
+print(f"simulated : Wald ratio {iv_def.params['college']:.3f} (se {iv_def.std_errors['college']:.3f})")
+print(f"average gain over all men: {gain_def.mean():.3f}")
+```
+
+```{python}
+#| label: ojs-defiers
+#| echo: false
+ojs_define(mo={"share": type_share, "gain": type_gain})
+```
+
+The simulated ratio is zero up to its sampling error. The interactive
+figure below lets the defiers grow in number and change their gain.
+
+::: {.interactive}
+**Try it: let some men defy the instrument.** Thirty per cent of men are
+compliers, and thirty per cent are always-takers with a gain of 0.25. The
+first slider moves men from the never-takers, whose gain is 0.20, into the
+defiers, who go to college only if none is near. The orange curve is the
+Wald ratio as the share of defiers changes, and the dot marks the current
+setting. The blue line is the compliers' gain and the dashed green line the
+average gain over all men.
+
+At the start, the example above, the ratio is 0.000 while the average gain
+is 0.255. Set the share of defiers to zero: the ratio is the compliers'
+0.20, and the defiers' gain no longer moves it. Set the defiers' gain to 0.20,
+the same as the compliers', and the curve is flat: defiers do harm only
+when they gain differently. Set it to zero instead and the ratio is 0.30,
+above the average gain of every type. Then push the share towards 0.3,
+where defiers cancel compliers in the first stage, and watch the ratio
+leave the axis.
+
+```{ojs}
+//| echo: false
+viewof mo_pd = Inputs.range([0, 0.4], {value: mo.share.defier, step: 0.01, label: "Share of defiers"})
+viewof mo_gd = Inputs.range([0, 1], {value: mo.gain.defier, step: 0.01, label: "Defiers' gain"})
+viewof mo_gc = Inputs.range([0, 1], {value: mo.gain.complier, step: 0.01, label: "Compliers' gain"})
+```
+
+```{ojs}
+//| echo: false
+mo_pc = mo.share.complier
+mo_pool = mo.share.defier + mo.share["never-taker"]
+mo_at = p => {
+  const first = mo_pc - p, reduced = mo_pc * mo_gc - p * mo_gd;
+  const all = mo.share["always-taker"] * mo.gain["always-taker"] + mo_pc * mo_gc + p * mo_gd
+    + (mo_pool - p) * mo.gain["never-taker"];
+  return {p, first, reduced, wald: Math.abs(first) < 1e-9 ? NaN : reduced / first, all,
+          side: p < mo_pc ? "below" : "above"};
+}
+mo_curve = d3.range(0, 0.40001, 0.0025).filter(p => Math.abs(p - mo_pc) > 1e-6).map(mo_at)
+mo_now = mo_at(mo_pd)
+mo_fmt = v => (Math.abs(v) < 5e-4 ? 0 : v).toFixed(3)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 55,
+  x: {domain: [0, 0.4], label: "share of men who are defiers →"},
+  y: {domain: [-1, 1], label: "↑ gain in log wage", grid: true},
+  marks: [
+    Plot.ruleY([0]),
+    Plot.ruleX([mo_pc], {stroke: MUTED, strokeDasharray: "3,3"}),
+    Plot.text([{x: mo_pc, y: 0.92}], {x: "x", y: "y", text: () => "as many defiers as compliers", textAnchor: "end", dx: -6, fill: MUTED}),
+    Plot.ruleY([mo_gc], {stroke: BLUE, strokeWidth: 1.6}),
+    Plot.line(mo_curve, {x: "p", y: "all", stroke: GREEN, strokeWidth: 2, strokeDasharray: "5,4", clip: true}),
+    Plot.line(mo_curve, {x: "p", y: "wald", z: "side", stroke: ORANGE, strokeWidth: 2.4, clip: true}),
+    Plot.dot(Number.isFinite(mo_now.wald) ? [mo_now] : [], {x: "p", y: "wald", r: 6, fill: ORANGE, stroke: "white", clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>first stage = ${mo_pc} − ${mo_pd.toFixed(2)}</small><b>${mo_fmt(mo_now.first)}</b></div>
+<div><small>reduced form = ${mo_pc} × ${mo_gc.toFixed(2)} − ${mo_pd.toFixed(2)} × ${mo_gd.toFixed(2)}</small><b>${mo_fmt(mo_now.reduced)}</b></div>
+<div><small>Wald ratio</small><b style="color:${ORANGE}">${Number.isFinite(mo_now.wald) ? mo_fmt(mo_now.wald) : "no first stage"}</b></div>
+<div><small>compliers' gain</small><b style="color:${BLUE}">${mo_gc.toFixed(3)}</b></div>
+<div><small>average gain, all men</small><b style="color:${GREEN}">${mo_fmt(mo_now.all)}</b></div>
+</div>`
+```
+:::
+
 Schooling in Card's data is counted in years, so there is no single group
 of compliers. A college nearby may take one man from 11 years to 12 and
 another from 12 to 16. With a many-valued treatment, 2SLS averages the
@@ -1278,6 +1391,45 @@ for label, kw in [("valid variants", {}), ("directional pleiotropy", dict(direct
     est = mr.estimates.set_index(mr.estimates.columns[0]).iloc[:, :2].round(3)
     print(f"{label}: IVW by hand {(w * snp.bx * snp.by).sum() / (w * snp.bx ** 2).sum():.4f}")
     print(est.to_string(), "\n")
+```
+
+Each variant is one point: its association with the exposure against its
+association with the outcome. Its Wald ratio is the slope of the line from
+the origin to that point. IVW fits one line through the origin, weighting
+the points by their precision. MR-Egger fits the same weighted line but
+lets it cross the vertical axis away from zero, and that intercept is where
+an average direct effect goes (@fig-iv-mr).
+
+```{python}
+#| label: fig-iv-mr
+#| fig-cap: "Summary data for 30 simulated genetic variants, with 95 per cent intervals. Left: valid variants. Right: every variant also affects the outcome directly, by 0.03 on average. IVW is a line through the origin, MR-Egger a line with an intercept, and the dashed line is the true effect, 0.3. With pleiotropy the IVW line tilts up to a slope of 0.56; the MR-Egger line is lifted by its intercept of 0.031 and keeps a slope of 0.28."
+#| fig-alt: "Two scatter plots of thirty grey points with light error bars. The horizontal axis is the variant's association with the exposure, from 0 to 0.21; the vertical axis its association with the outcome, from about minus 0.07 to 0.15. In the left panel, valid variants, an orange IVW line with slope 0.27, a blue MR-Egger line with slope 0.30 and intercept near zero, and a dashed truth line with slope 0.3 almost coincide. In the right panel, directional pleiotropy, the points sit higher. The orange IVW line runs from the origin with slope 0.56, above the dashed truth line. The blue MR-Egger line starts at 0.031 on the vertical axis and runs parallel to the dashed line with slope 0.28."
+#| fig-height: 3
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3), sharey=True)
+x_line = np.array([0, 0.21])
+for ax, (label, kw) in zip(axes, [("valid variants", {}),
+                                  ("directional pleiotropy", dict(direct_mean=0.03, direct_sd=0.02))]):
+    variants = gene_summaries(7, **kw)
+    weight = 1 / variants.sy ** 2
+    ivw = (weight * variants.bx * variants.by).sum() / (weight * variants.bx ** 2).sum()
+    egger_slope, egger_intercept = np.polyfit(variants.bx, variants.by, 1, w=np.sqrt(weight))
+    print(f"{label}: IVW {ivw:.3f}; MR-Egger slope {egger_slope:.3f}, intercept {egger_intercept:.4f}")
+    ax.errorbar(variants.bx, variants.by, xerr=1.96 * variants.sx, yerr=1.96 * variants.sy,
+                fmt="o", ms=3.5, color=MUTED, ecolor="#cccccc", elinewidth=0.8, zorder=2)
+    ax.plot(x_line, 0.3 * x_line, color=INK, lw=1.2, ls="--")
+    ax.plot(x_line, ivw * x_line, color=ORANGE, lw=2)
+    ax.plot(x_line, egger_intercept + egger_slope * x_line, color=BLUE, lw=2)
+    ax.axhline(0, color="#bbbbbb", lw=0.8)
+    ax.set_xlim(0, 0.21)
+    ax.set_title(label, loc="left", fontsize=9.5, color=INK)
+    ax.set_xlabel("association with the exposure")
+axes[0].set_ylabel("association with the outcome")
+for yy, text, colour in [(0.14, "IVW: a line through the origin", ORANGE),
+                         (0.125, "MR-Egger: a line with an intercept", BLUE),
+                         (0.11, "dashed: the true effect, 0.3", INK)]:
+    axes[0].text(0.006, yy, text, color=colour, fontsize=8.5, va="center")
+fig.tight_layout()
+plt.show()
 ```
 
 With valid variants all three estimators are within a standard error of
