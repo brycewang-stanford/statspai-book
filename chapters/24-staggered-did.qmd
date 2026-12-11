@@ -893,6 +893,50 @@ anticipation created by a coding decision. The third row repairs it
 inside the function: `anticipation=1` moves the base one more year back,
 and the estimate returns to 0.11.
 
+```{python}
+#| label: fig-stag-baseyear
+#| fig-cap: "The castle event study from sp.callaway_santanna with two adoption dates, drawn on one axis of years since the law took effect. Blue: the law year is the first treated year, so the base is the year before it. Orange: the file's post, so the base is the law year itself. Open points are each version's reference year, zero by construction. Bars are 95 per cent intervals."
+#| fig-alt: "Point-and-interval plot with event time from minus 6 to 5 and two series. Blue points, with the year before the law as base, are the event study of the earlier figure: between minus 0.01 and 0.06 before the law, an open point at zero at minus 1, and between 0.09 and 0.14 from 0 to 5. Orange points, with the law year as base, have an open point at zero at 0 and sit about 0.1 below the blue ones: between minus 0.105 and minus 0.039 from minus 6 to minus 2, minus 0.097 at minus 1 with an interval from minus 0.175 to minus 0.020, and between 0.00 and 0.03 from 1 to 4. The last orange point, at 5, rests on Florida alone and is at 0.23."
+#| fig-height: 3.4
+ev_next = sp.aggte(timing["year after is the first treated year (post)"], type="dynamic"
+                   ).detail.set_index("relative_time")
+ev_next.index = ev_next.index + 1                     # count from the law year, not the year after
+base_shift = pd.DataFrame({"base: year before the law": event.att, "base: law year": ev_next.att}).loc[-6:5]
+base_shift["blue minus orange"] = base_shift.iloc[:, 0] - base_shift.iloc[:, 1]
+
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.axhline(0, color=INK, lw=0.8)
+ax.axvline(-0.5, color=MUTED, lw=0.8, ls=":")
+for ev, colour, shift, ref in [(event, BLUE, -0.12, -1), (ev_next, ORANGE, 0.12, 0)]:
+    ev = ev.loc[-6:5].drop(ref, errors="ignore")
+    ax.errorbar(ev.index + shift, ev.att, yerr=1.96 * ev.se, fmt="o", color=colour, ms=4.5, lw=1.2)
+    ax.plot(ref + shift, 0, "o", mfc="white", mec=colour, ms=6)
+ax.text(-6.2, 0.31, "base is the year before the law (ours)", color=BLUE, fontsize=8.5)
+ax.text(-6.2, 0.25, "base is the law year (the file's post)", color=ORANGE, fontsize=8.5)
+ax.set_xticks(range(-6, 6))
+ax.set_ylim(-0.3, 0.36)
+ax.set_xlabel("years since the law took effect")
+ax.set_ylabel("effect on log homicide rate")
+fig.tight_layout()
+plt.show()
+print(base_shift.T.round(3).to_string())
+bs_lead = ev_next.loc[-1]
+print(f"\norange point in the year before the law: {bs_lead.att:.3f}, "
+      f"interval {bs_lead.att - 1.96 * bs_lead.se:.3f} to {bs_lead.att + 1.96 * bs_lead.se:.3f}")
+```
+
+@fig-stag-baseyear draws both event studies on one axis. The orange
+profile is the blue one moved down by the effect in the law year, 0.097.
+From $-6$ to 4 every point drops by between 0.09 and 0.11. Each orange
+comparison is measured from the law year, so it loses its cohort's
+law-year effect, and the drop at each point is that effect averaged over
+the cohorts behind the point. The last point rests on Florida alone,
+whose own law-year effect is $-0.12$, and moves the other way. Read on
+its own, the orange plot shows a lead of $-0.097$ in the year before the
+law, with an interval that excludes zero, and effects near zero in the
+four years after the law year: a pre-trend and no effect. Both are the
+law-year effect seen from a base year that already contains it.
+
 The regression moved much less, from 0.069 to 0.082, because it compares
 the treated years with the average of all the earlier ones and one
 contaminated year in seven is diluted. The clean estimators stake
@@ -981,6 +1025,100 @@ regression that is saturated in cohort and event time fits cell means, so
 each coefficient is the four-means expression of @eq-stag-attgt with the
 never-treated as controls. On a balanced panel without covariates the two
 estimators are the same numbers, and differ in their standard errors.
+
+The plain regression goes wrong only because the two cohorts' effects
+differ. To see that, we fit it to noise-free copies of these districts
+with other growth rates. Its coefficients are linear in the effects, so
+three fits give every setting: one for the jump at adoption and one for
+each cohort's growth.
+
+```{python}
+#| label: contam-basis
+def plain_event_study(jump, growth):
+    """Plain event-study coefficients on a noise-free copy of the districts above."""
+    p = make_panel(n=(200, 200, 100), starts=(4, 7, 0), jump=jump, growth=growth, noise=0, seed=2401)
+    p["first_nan"] = p["first"].replace(0, np.nan)
+    return sp.event_study(p, y="y", treat_time="first_nan", time="t", unit="unit",
+                          window=(-6, 6)).detail.set_index("relative_time").att
+
+cz_basis = pd.DataFrame({"jump": plain_event_study(1, (0, 0)),
+                         "early": plain_event_study(0, (1, 0)),
+                         "late": plain_event_study(0, (0, 1))})
+cz_gap = (plain_event_study(0.5, (1, 0)) - cz_basis @ [0.5, 1, 0]).abs().max()
+print((cz_basis.T.round(3) + 0.0).to_string())             # + 0.0 turns -0.0 into 0.0
+print(f"\njump 0.5, growth 1 and 0: sum of the parts against a direct fit, largest gap {cz_gap:.0e}")
+ojs_define(cz=dict(e=[int(e) for e in cz_basis.index],
+                   **{k: [round(float(v), 4) for v in cz_basis[k]] for k in cz_basis}))
+```
+
+The rows say it directly. A unit of growth in the early cohort adds 0.92
+to the lead at $e = -6$, and a unit of growth in the late cohort takes
+0.92 away. The jump at adoption moves no lead at all.
+
+::: {.interactive}
+**Try it: where the false leads come from.** The sliders set how fast
+each cohort's effect grows after its jump of 0.5. The green line is the
+true average effect at each event time, the orange points the plain
+event-study regression, and the blue points `sp.sun_abraham`. It starts
+at the setting of @fig-stag-contam without its noise: growth of 1 in the
+early cohort and none in the late one. The leads are 0.92, 0.88 and 0.75
+at $e = -6$ to $-4$, and the effect at adoption is 0.17 against 0.5.
+
+Set the late cohort's growth to 1 as well. The leads fall to zero and
+every orange point lands on the green line, although the effect still
+grows by 1 a year: one coefficient per event time is right when the
+cohorts share their path of effects. Now set the early cohort's growth to
+0 and leave the late one at 1. The leads turn negative, $-0.92$ at
+$e = -6$, a dip before adoption that is not there either. Only the gap
+between the two rates matters for the leads: growth of 1 and 0.5 gives
+the same leads as 0.5 and 0. The blue points stay on the green line at
+every setting.
+
+```{ojs}
+//| echo: false
+viewof cz_early = Inputs.range([0, 1], {value: 1, step: 0.05, label: "Growth per year, early cohort"})
+viewof cz_late = Inputs.range([0, 1], {value: 0, step: 0.05, label: "Growth per year, late cohort"})
+```
+
+```{ojs}
+//| echo: false
+cz_rows = cz.e.map((e, i) => ({
+  e,
+  plain: 0.5 * cz.jump[i] + cz_early * cz.early[i] + cz_late * cz.late[i],
+  truth: e < 0 ? 0 : e <= 3 ? 0.5 + e * (cz_early + cz_late) / 2 : 0.5 + e * cz_early
+}))
+cz_at = e => cz_rows.find(d => d.e === e)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 50,
+  x: {domain: [-6.5, 6.5], ticks: d3.range(-6, 7), label: "years since adoption"},
+  y: {domain: [-1.2, 7.5], label: "estimate"},
+  marks: [
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.ruleX([-0.5], {stroke: MUTED, strokeDasharray: "2,3"}),
+    Plot.line(cz_rows, {x: "e", y: "truth", curve: "step", stroke: GREEN, strokeWidth: 2}),
+    Plot.dot(cz_rows.filter(d => d.e !== -1), {x: d => d.e - 0.14, y: "plain", r: 4.5, fill: ORANGE}),
+    Plot.dot(cz_rows.filter(d => d.e !== -1), {x: d => d.e + 0.14, y: "truth", r: 4.5, fill: BLUE}),
+    Plot.dot([{e: -1}], {x: "e", y: 0, r: 4.5, stroke: MUTED, fill: "white"}),
+    Plot.text([{t: "truth", c: GREEN, y: 7.1}, {t: "plain event-study regression", c: ORANGE, y: 6.5},
+               {t: "Sun-Abraham", c: BLUE, y: 5.9}], {x: -6.3, y: "y", text: "t", fill: "c", textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>growth, early minus late</small><b>${(cz_early - cz_late).toFixed(2)}</b></div>
+<div><small>plain regression, lead at e = −6</small><b style="color:${ORANGE}">${cz_at(-6).plain.toFixed(2)}</b></div>
+<div><small>plain regression at e = 0</small><b style="color:${ORANGE}">${cz_at(0).plain.toFixed(2)}</b></div>
+<div><small>truth and Sun-Abraham at e = 0</small><b style="color:${GREEN}">${cz_at(0).truth.toFixed(2)}</b></div>
+</div>`
+```
+:::
 
 ::: {.panel-tabset}
 
