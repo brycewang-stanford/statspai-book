@@ -359,6 +359,141 @@ added to the pool. And it cannot see a sentence with no number in it.
 The check is a floor: run it on every results paragraph, and read what
 passes.
 
+How much more often can be counted. A value in the pool passes the
+number it rounds to at the precision written: at two decimals, 0.5314
+passes 0.53 and no other number between 0 and 1. So each value covers
+one step of the number line, and a pool covers the steps of all its
+values. The cell
+below builds the pool up in four stages, from the headline numbers to
+the cohort-by-period table that `sp.callaway_santanna` also returns, and
+counts the share of the numbers from 0 to 1 that the check would pass.
+
+```{python}
+#| label: number-coverage
+nc_tables = {"headline numbers": [res.estimate, res.se, res.ci, res.pvalue, res.n_obs, 100 * (1 - res.alpha),
+                                  adoption.size, panel.time.nunique(), int(adoption.isna().sum())],
+             "+ pre-trend test": [res.model_info["pretrend_test"]],
+             "+ event-study table": [res.model_info["event_study"]],
+             "+ cohort-by-period table": [res.detail]}
+nc_pools, nc_sofar = {}, []
+for nc_name, nc_objects in nc_tables.items():
+    nc_sofar = nc_sofar + numbers_in(*nc_objects)
+    nc_pools[nc_name] = nc_sofar
+
+def nc_passed(pool, places):
+    """Which of the numbers from 0 to 1, written to `places` decimals, check_numbers passes."""
+    text = " ".join(f"{k / 10 ** places:.{places}f}" for k in range(10 ** places + 1))
+    return check_numbers(text, pool)["in the output"].to_numpy()
+
+nc_share = pd.DataFrame({f"{places} decimal{'s' * (places > 1)}": [nc_passed(p, places).mean() for p in nc_pools.values()]
+                         for places in (1, 2, 3)}, index=list(nc_pools))
+nc_share.insert(0, "numbers in the pool", [len(p) for p in nc_pools.values()])
+print("share of the numbers from 0 to 1 that pass, by the decimals they are written with\n")
+print(nc_share.round(3).to_string())
+```
+
+The third row is the pool of this section, and at two decimals 37 per
+cent of the line passes: a two-decimal number picked at random between
+0 and 1 has better than one chance in three of passing. The headline
+numbers alone pass 5 per cent, and the cohort-by-period table takes the
+share to 57 per cent. Precision matters as much as size. Written to one
+decimal, every number from 0 to 1 passes once the event-study table is
+in the pool, and a third decimal brings the 37 per cent down to 5.
+
+```{python}
+#| label: ojs-number-coverage
+#| echo: false
+nc_right = {"old estimate": res.estimate, "old lower end": res.ci[0], "old upper end": res.ci[1],
+            "lower end rounded up": res.ci[0]}                     # what each wrong number should have said
+nc_old = dict(zip(nc_right, [earlier_fit.estimate, *earlier_fit.ci]))
+nc_view = []
+for nc_name, nc_pool in nc_pools.items():
+    for nc_places in (1, 2, 3):
+        nc_ok = nc_passed(nc_pool, nc_places)
+        nc_k = np.flatnonzero(nc_ok)
+        nc_breaks = np.flatnonzero(np.diff(nc_k) > 1)
+        nc_marks = []
+        for nc_label, nc_value in nc_right.items():
+            nc_text = (f"{np.ceil(10 ** nc_places * res.ci[0]) / 10 ** nc_places:.{nc_places}f}"
+                       if nc_label == "lower end rounded up" else f"{nc_old[nc_label]:.{nc_places}f}")
+            nc_marks.append({"label": nc_label, "written": nc_text, "x": float(nc_text),
+                             "wrong": nc_text != f"{nc_value:.{nc_places}f}",
+                             "pass": bool(check_numbers(nc_text, nc_pool)["in the output"].iloc[0])})
+        nc_view.append({"stage": nc_name, "places": nc_places, "passed": int(nc_ok.sum()), "total": len(nc_ok),
+                        "runs": [[round((nc_k[a] - 0.5) / 10 ** nc_places, 4), round((nc_k[b] + 0.5) / 10 ** nc_places, 4)]
+                                 for a, b in zip(np.r_[0, nc_breaks + 1], np.r_[nc_breaks, len(nc_k) - 1])],
+                        "marks": nc_marks})
+ojs_define(nc=dict(
+    stages=list(nc_pools), view=nc_view, size={name: len(p) for name, p in nc_pools.items()},
+    pool={name: sorted({round(s * v, 4) for v in p for s in (1, 100) if 0 <= s * v <= 1})
+          for name, p in nc_pools.items()}))
+```
+
+The widget below draws the steps, and puts the wrong numbers of the two
+paragraphs above on the same line.
+
+::: {.interactive}
+**Try it: how much of the line a pool covers.** The grey ticks at the
+bottom are the values of the pool that lie between 0 and 1, counting
+each also as a per cent, as the check does. The blue band is every
+number in that range that the check passes when it is written to the
+chosen number of decimals. The orange dots are four wrong numbers from
+the two paragraphs above, written to the same number of decimals: the
+old estimate and the two old ends of the interval from the stale
+paragraph, and the lower end rounded up. A filled dot is one the check
+lets through and a hollow dot one it flags. A grey dot has stopped being
+wrong: at that precision it is the same as the correct number.
+
+It opens on the pool of this section at two decimals, where 37 of the
+101 numbers pass and the check flags three of the four wrong numbers.
+Add the cohort-by-period table and it flags one. Then set the decimals
+to 1: the band covers the whole line, and the two numbers that are still
+wrong both pass.
+
+```{ojs}
+//| echo: false
+viewof nc_stage = Inputs.radio(nc.stages, {value: nc.stages[2], label: "Pool"})
+viewof nc_places = Inputs.radio([1, 2, 3], {value: 2, label: "Decimals written"})
+```
+
+```{ojs}
+//| echo: false
+nc_now = nc.view.find(v => v.stage === nc_stage && v.places === nc_places)
+nc_wrong = nc_now.marks.filter(m => m.wrong)
+nc_flagged = nc_wrong.filter(m => !m.pass).length
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190,
+  marginLeft: 20,
+  marginRight: 20,
+  x: {domain: [0, 1], label: "A number between 0 and 1, as written in the paragraph"},
+  y: {domain: [0, 1], axis: null},
+  marks: [
+    Plot.rect(nc_now.runs, {x1: d => Math.max(0, d[0]), x2: d => Math.min(1, d[1]), y1: 0.2, y2: 0.8,
+      fill: BLUE, fillOpacity: 0.28}),
+    Plot.ruleX(nc.pool[nc_stage], {y1: 0, y2: 0.12, stroke: MUTED, strokeWidth: 1}),
+    Plot.dot(nc_now.marks, {x: "x", y: 0.5, r: 6, strokeWidth: 2,
+      stroke: d => d.wrong ? ORANGE : MUTED, fill: d => d.wrong && d.pass ? ORANGE : "white"}),
+    ...Object.entries({"old estimate": -32, "old lower end": -16, "old upper end": -16, "lower end rounded up": 18})
+      .map(([label, dy]) => Plot.text(nc_now.marks.filter(d => d.label === label), {x: "x", y: 0.5, dy,
+        text: d => `${d.label} ${d.written}`, fontSize: 10, fill: d => d.wrong ? ORANGE : MUTED}))
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>numbers in the pool</small><b>${nc.size[nc_stage]}</b></div>
+  <div><small>numbers from 0 to 1 that pass</small><b>${nc_now.passed} of ${nc_now.total}</b></div>
+  <div><small>wrong numbers the check flags</small><b>${nc_flagged} of ${nc_wrong.length}</b></div>
+</div>`
+```
+:::
+
 ### Every causal verb against the design
 
 The second check is on words. Each design in this book identifies an
@@ -1361,6 +1496,47 @@ matched = grid[grid.policy == "default-taking"]
 table = matched.groupby(["design", "careful_status"]).covered.agg(["mean", "size"])
 table.columns = ["default-taking interval covers", "tasks"]
 table.round(2)
+```
+
+@fig-crew-status draws the same split one task at a time, with how far
+the default-taking estimate is from the truth on each.
+
+```{python}
+#| label: fig-crew-status
+#| fig-cap: "The default-taking analyst's error on each of the 1,200 tasks, in rows by design and by the status the careful analyst gave the same task. A filled dot is a task on which the default-taking interval contained the truth, a hollow dot one on which it did not. At the right are the share filled and the number of tasks. Where the status varies, under discontinuity, it sorts the tasks by how far off the unexamined estimate is."
+#| fig-alt: "Seven rows of orange dots against estimate minus truth, from about minus 0.4 to 1.2, with a vertical line at zero. Staggered adoption, caution: 300 tasks, median error minus 0.12, covered 0.51. Instruments, estimate: 250 tasks, median 0.06, covered 0.84. Instruments, refuse: 50 tasks spread from minus 0.33 to 1.17, median 0.29, covered 0.80. Discontinuity, estimate: 142 tasks, median 0.08, covered 0.63. Discontinuity, caution: 31 tasks, median 0.31, covered 0.19. Discontinuity, refuse: 127 tasks, all hollow, between 0.17 and 0.56, median 0.42. Adjustment, caution: 300 tasks, median 0.13, covered 0.52."
+#| fig-height: 3.6
+st_rows = [("did", "caution"), ("iv", "estimate"), ("iv", "refuse"),
+           ("rd", "estimate"), ("rd", "caution"), ("rd", "refuse"), ("obs", "caution")]
+st_jitter = np.random.default_rng(3411)
+st_summary = {}
+fig, ax = plt.subplots(figsize=(7.2, 3.6))
+ax.axvline(0, color=INK, lw=0.8)
+for st_y, (st_design, st_status) in enumerate(st_rows):
+    st_cell = matched[(matched.design == st_design) & (matched.careful_status == st_status)]
+    st_at = st_y + 0.56 * (st_jitter.uniform(size=len(st_cell)) - 0.5)
+    st_hit = (st_cell.covered == 1).to_numpy()
+    ax.scatter(st_cell.error[st_hit], st_at[st_hit], s=11, color=ORANGE, alpha=0.7, lw=0)
+    ax.scatter(st_cell.error[~st_hit], st_at[~st_hit], s=11, facecolor="white", edgecolor=ORANGE, lw=0.7)
+    ax.text(1.3, st_y, f"{st_hit.mean():.2f}", va="center", ha="right", fontsize=8.5, color=INK)
+    ax.text(1.42, st_y, f"{len(st_cell)}", va="center", ha="right", fontsize=8.5, color=MUTED)
+    st_summary[f"{DESIGNS[st_design]}: {st_status}"] = {
+        "tasks": len(st_cell), "covered": st_hit.mean(), "median error": st_cell.error.median(),
+        "lowest": st_cell.error.min(), "highest": st_cell.error.max()}
+for st_line in (0.5, 2.5, 5.5):
+    ax.axhline(st_line, color="#dddddd", lw=0.8)
+ax.text(1.3, -0.85, "covered", ha="right", fontsize=8, color=INK)
+ax.text(1.42, -0.85, "tasks", ha="right", fontsize=8, color=MUTED)
+ax.set_yticks(range(len(st_rows)), [f"{DESIGNS[d]}: {s}" for d, s in st_rows], color=INK)
+ax.tick_params(axis="y", length=0)
+ax.set_ylim(len(st_rows) - 0.5, -1.1)
+ax.set_xlim(-0.45, 1.45)
+ax.set_xticks([-0.25, 0, 0.25, 0.5, 0.75, 1])
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("default-taking analyst's estimate minus the truth")
+fig.tight_layout()
+plt.show()
+print(pd.DataFrame(st_summary).T.astype({"tasks": int}).round(2).to_string())
 ```
 
 For the discontinuity the status is information. Where the careful
