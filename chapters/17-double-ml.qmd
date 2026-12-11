@@ -54,7 +54,7 @@ plt.rcParams.update({
 
 ```{ojs}
 //| echo: false
-import { scrubber, mean, sd, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+import { scrubber, mean, sd, pnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
 ```
 
 ## The question: what is the effect once many controls enter flexibly?
@@ -739,6 +739,135 @@ deviations, while partialling out has a mean of 0.97 and a bias of 0.4
 standard deviations. At $\delta = 0.2$ the two ratios are 4.4 and 1.4.
 At −0.2 the plug-in overshoots to 1.20 and partialling out is at 0.90
 again.
+
+Those datasets all had 1,000 people. The argument about sample size a few
+paragraphs back can be put in numbers with the same shrunken functions,
+because both biases have a closed form. Among the trained, the plug-in
+is off by $\delta$ times the gap between their mean of $g$ and everyone's,
+$\operatorname{cov}(g, m)/P(D = 1)$. Partialling out is off by
+$\delta^2 \operatorname{cov}(g, m) / \bigl(E[m(1-m)] + \delta^2 \operatorname{var}(m)\bigr)$,
+the product of the two errors. With the true functions the plug-in's
+standard error is $1/\sqrt{n\,P(D = 1)}$ and that of partialling out is
+$1/\sqrt{n\,E[m(1-m)]}$, since the noise has standard deviation 1. We
+take the four constants from a million simulated people, check the
+standard errors against the 200 datasets above, and let the learner's
+error shrink like $n^{-a}$ from a share of 0.1 missed at 1,000 people.
+
+```{python}
+#| label: rates
+pop = world(1_000_000, seed=1701)               # stands in for the population
+g_pop, m_pop = pop.g0.to_numpy(), pop.m0.to_numpy()
+pop_c = {"cov(g, m)": np.cov(g_pop, m_pop)[0, 1], "P(D = 1)": m_pop.mean(),
+         "E[m(1 - m)]": np.mean(m_pop * (1 - m_pop)), "var(m)": m_pop.var()}
+print({name: round(float(v), 4) for name, v in pop_c.items()})
+
+def bias_in_se(n, rate, delta_1000=0.1):
+    """Bias of each estimator in its own standard errors, and the coverage of its 95% interval."""
+    c, p, v, vm = pop_c.values()
+    delta = delta_1000 * (n / 1000) ** -rate         # the learner's error at n people
+    ratios = {"plug-in": delta * c / p * np.sqrt(n * p),
+              "partialling out": delta ** 2 * c / (v + delta ** 2 * vm) * np.sqrt(n * v)}
+    return {**{f"{k}: bias / se": r for k, r in ratios.items()},
+            **{f"{k}: coverage": stats.norm.cdf(1.96 - abs(r)) - stats.norm.cdf(-1.96 - abs(r))
+               for k, r in ratios.items()}}
+
+print(f"standard errors at n = 1,000, formula against the 200 datasets: "
+      f"plug-in {1 / np.sqrt(1000 * pop_c['P(D = 1)']):.4f} vs {pt_terms[:, 0].std(ddof=1):.4f}, "
+      f"partialling out {1 / np.sqrt(1000 * pop_c['E[m(1 - m)]']):.4f} vs "
+      f"{(pt_terms[:, 2] / pt_terms[:, 5]).std(ddof=1):.4f}")
+pd.DataFrame({(f"1/{round(1 / a)}", n): bias_in_se(n, a) for a in (1/2, 1/3, 1/4, 1/5, 1/10)
+              for n in (1_000, 1_000_000)}).round(3)
+```
+
+```{python}
+#| label: ojs-rates
+#| echo: false
+ojs_define(rt=dict(zip(["cov", "p", "v", "vm"], [round(float(x), 5) for x in pop_c.values()])))
+```
+
+::: {.interactive}
+**Try it: more data, the same kind of learner.** The first slider is the
+share of each function the learner misses at 1,000 people. The buttons
+set how fast that error shrinks as the sample grows, like $n^{-a}$. The
+lines are the bias of each estimator measured in its own standard
+errors, against the number of people, and the dots mark the sample size
+set by the last slider.
+
+The opening values are those of the last widget, and the results are
+close to its readout: the plug-in is 2.3 standard errors off and its 95
+per cent interval contains the truth in 37 per cent of samples, against
+0.36 and 93 per cent for partialling out. Move the sample size to a
+million, 6 on the slider. The learner
+now misses one per cent of each function, the plug-in is 7.3 standard
+errors off and its interval never covers the truth, and partialling out
+is 0.11 off and covers it 95 per cent of the time. Then choose $a = 1/4$:
+the blue line is flat. With $a = 1/10$ it rises too, to 2.9 standard
+errors at a million people.
+
+```{ojs}
+//| echo: false
+viewof rt_delta = Inputs.range([0, 0.3], {value: 0.1, step: 0.01, label: "Share missed at n = 1,000"})
+viewof rt_rate = Inputs.radio([1/2, 1/3, 1/4, 1/5, 1/10], {value: 1/3, label: "Error shrinks like n^−a, a =", format: a => `1/${Math.round(1 / a)}`})
+viewof rt_logn = Inputs.range([3, 7], {value: 3, step: 0.1, label: "People, log₁₀ n"})
+```
+
+```{ojs}
+//| echo: false
+rt_at = logn => {
+  const n = 10 ** logn, delta = rt_delta * (n / 1000) ** -rt_rate
+  const plug = delta * rt.cov / rt.p, orth = delta ** 2 * rt.cov / (rt.v + delta ** 2 * rt.vm)
+  const zp = Math.abs(plug) * Math.sqrt(n * rt.p), zo = Math.abs(orth) * Math.sqrt(n * rt.v)
+  const cover = z => pnorm(1.959964 - z) - pnorm(-1.959964 - z)
+  return {n, delta, plug, orth, zp, zo, cp: cover(zp), co: cover(zo)}
+}
+rt_grid = d3.range(3, 7.001, 0.05).map(rt_at)
+rt_now = rt_at(rt_logn)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  marginRight: 110,
+  x: {type: "log", domain: [1e3, 1e7], label: "number of people", tickFormat: "~s"},
+  y: {domain: [0, 8], label: "bias, in standard errors"},
+  marks: [
+    Plot.ruleY([0]),
+    Plot.line(rt_grid, {x: "n", y: "zp", stroke: ORANGE, strokeWidth: 2.4, clip: true}),
+    Plot.line(rt_grid, {x: "n", y: "zo", stroke: BLUE, strokeWidth: 2.4, clip: true}),
+    Plot.ruleX([rt_now.n], {stroke: MUTED, strokeOpacity: 0.5}),
+    Plot.dot([{y: Math.min(rt_now.zp, 8), c: ORANGE}, {y: rt_now.zo, c: BLUE}],
+      {x: () => rt_now.n, y: "y", fill: "c", r: 5, stroke: "white", clip: true}),
+    Plot.text([{y: Math.min(rt_at(7).zp, 7.8), text: "plug-in", c: ORANGE},
+               {y: Math.min(rt_at(7).zo, 7.8) + (Math.abs(rt_at(7).zp - rt_at(7).zo) < 0.5 ? -0.5 : 0), text: "partialling out", c: BLUE}],
+      {x: 1e7, y: "y", text: "text", fill: "c", textAnchor: "start", dx: 8})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>people</small><b>${Math.round(rt_now.n).toLocaleString("en-US")}</b></div>
+<div><small>share missed at this size</small><b>${rt_now.delta.toFixed(3)}</b></div>
+<div><small>plug-in: bias / se</small><b style="color:${ORANGE}">${rt_now.zp.toFixed(2)}</b></div>
+<div><small>plug-in: interval covers 1</small><b style="color:${ORANGE}">${(100 * rt_now.cp).toFixed(0)}%</b></div>
+<div><small>partialling out: bias / se</small><b style="color:${BLUE}">${rt_now.zo.toFixed(2)}</b></div>
+<div><small>partialling out: interval covers 1</small><b style="color:${BLUE}">${(100 * rt_now.co).toFixed(0)}%</b></div>
+</div>`
+```
+:::
+
+The flat blue line at $a = 1/4$ is the boundary in the table of
+assumptions. There the product of the two errors shrinks exactly as fast
+as the standard error, so partialling out stays about 0.36 standard
+errors off at every sample size. Any faster learner and the bias disappears into the
+noise as data accumulate. Any slower one and it eventually dominates,
+which is why the condition is stated as a rate. The plug-in has no such
+boundary: even a learner whose error shrinks like $n^{-1/2}$, as a
+correctly specified regression's does, leaves it 2.3 standard errors off
+at every size, and anything slower makes it worse.
 
 ### A real learner: too smooth, too wiggly, and the fix for the second
 
