@@ -1850,3 +1850,557 @@ Before using a graph to choose what to adjust for:
 The next chapter uses these rules to sort the ways an analysis goes wrong
 into three kinds, confounding, selection and measurement, each with its
 own shape in a graph.
+
+## Exercises
+
+The solutions are folded shut under each exercise. Write your own answer
+before opening one. Exercises marked *by hand* need a pencil, those marked
+*compute* continue the code of this chapter, those marked *simulation*
+build a small world of their own, and the one marked *agent* is about a
+session with a coding agent.
+
+::: {#exr-dag-one-table}
+
+## By hand: one table, two graphs
+
+A hospital records 1,000 patients with the same illness. $Z$ is a yes-or-no
+characteristic, $X$ is whether the patient got a drug, and the outcome is
+recovery.
+
+| $Z$ | Drug | Patients | Recovered |
+|---|---|---:|---:|
+| yes | yes | 400 | 200 |
+| yes | no | 100 | 30 |
+| no | yes | 100 | 90 |
+| no | no | 400 | 280 |
+
+\(a\) Compute the share who recovered among patients who got the drug and
+among those who did not. (b) Compute the two shares that the adjustment
+formula gives, with $Z$ as the adjustment variable. (c) Suppose $Z$ is
+"severely ill on admission", and doctors gave the drug mostly to the
+severely ill. Draw the graph. Which of (a) and (b) is the effect of the
+drug? (d) Suppose instead that the drug was assigned by a coin, and $Z$ is
+"low blood pressure the day after", a known consequence of the drug. Draw
+the graph. Which of (a) and (b) is the effect now?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Seeing. Of the 500 who got the drug, $200 + 90 = 290$ recovered, 58
+per cent. Of the 500 who did not, $30 + 280 = 310$ recovered, 62 per cent.
+The drug group did 4 points worse.
+
+\(b\) The recovery rates in the four rows are 0.5, 0.3, 0.9 and 0.7, and
+half of all patients have $Z$ = yes. With the drug:
+$0.5 \times 0.5 + 0.5 \times 0.9 = 0.70$. Without:
+$0.5 \times 0.3 + 0.5 \times 0.7 = 0.50$. The drug group does 20 points
+better. Within each level of $Z$ the drug group is ahead by 20 points, and
+in the table as a whole it is behind by 4. This reversal is known as
+Simpson's paradox.
+
+\(c\) The graph is a fork with the effect added: $Z \rightarrow X$,
+$Z \rightarrow Y$, $X \rightarrow Y$. $Z$ is a common cause, the path
+$X \leftarrow Z \rightarrow Y$ is a backdoor path, and $\{Z\}$ satisfies the
+backdoor criterion. The effect is (b), a gain of 20 points. The crude
+comparison in (a) sets a group that is four fifths severely ill against a
+group that is one fifth severely ill.
+
+\(d\) The graph is a chain with the direct arrow added:
+$X \rightarrow Z \rightarrow Y$ and $X \rightarrow Y$. There is no arrow
+into $X$, so there is no backdoor path and the empty set satisfies the
+criterion. $Z$ is a descendant of $X$ and fails the first condition. The
+effect is (a): the drug lowers recovery by 4 points. The figures in (b)
+hold blood pressure fixed, which blocks the route by which this drug does
+its harm, and what is left is at best a direct effect.
+
+The table is the same in (c) and (d), and so is every number that can be
+computed from it. The right answer changes sign because the graph changed.
+No rule of the form "adjust when the adjusted and crude estimates differ"
+or "use the estimate within strata" can be correct, since any such rule
+gives the same answer to both cases. This is the sense in which the
+adjustment set comes from the graph and not from the data.
+
+:::
+
+::: {#exr-dag-paths-by-hand}
+
+## By hand: list the paths
+
+The graph in @fig-dag-exr-paths has a treatment $x$, an outcome $y$ and
+five other variables. $a$, $b$, $c$ and $m$ are measured before the
+treatment and $d$ after it.
+
+```{python}
+#| label: fig-dag-exr-paths
+#| echo: false
+#| fig-cap: "The graph for this exercise. Every variable in the top two rows is measured before the treatment."
+#| fig-alt: "A causal graph with seven nodes. a points to x and to m. b points to m and to y. c points to x and to y. x points to d and to y. d points to y."
+M = sp.dag("a -> x; a -> m; b -> m; b -> y; c -> x; c -> y; x -> d; d -> y; x -> y")
+fig, ax = plt.subplots(figsize=(5.2, 3.2))
+draw_dag(ax, {"a": (0, 1.0), "m": (0.5, 1.0), "b": (1, 1.0), "c": (0.5, 0.55),
+              "x": (0, 0.1), "y": (1, 0.1), "d": (0.5, -0.3)},
+         sorted(M.edges), width=0.2,
+         styles={e: (BLUE, 2.2, "-") for e in [("x", "y"), ("x", "d"), ("d", "y")]})
+fig.tight_layout()
+plt.show()
+```
+
+\(a\) List every path between $x$ and $y$. Say which are causal and which
+are backdoor paths, and which are open when nothing is conditioned on. (b)
+Is $\{c\}$ a valid adjustment set? (c) A colleague says: "$m$ was measured
+before treatment, so adding it can do no harm." Is $\{c, m\}$ valid? (d)
+Name two ways to repair $\{c, m\}$ without removing $m$. (e) Is
+$\{c, d\}$ valid?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-paths-by-hand
+for given in [[], ["c"], ["c", "m"]]:
+    print("given", given or "nothing")
+    print(show_paths(M, "x", "y", given=given).to_string(index=False), "\n")
+print("valid sets:", as_lists(M.adjustment_sets("x", "y", minimal=False)))
+```
+
+\(a\) There are four. Two are causal, $x \rightarrow y$ and
+$x \rightarrow d \rightarrow y$, and both are open. Two are backdoor paths.
+$x \leftarrow c \rightarrow y$ is a fork and is open.
+$x \leftarrow a \rightarrow m \leftarrow b \rightarrow y$ has a collider at
+$m$ and is blocked without any help.
+
+\(b\) Yes. It blocks the one open backdoor path and contains no descendant
+of $x$. It is the only minimal set.
+
+\(c\) No. Conditioning on $m$ opens the path through $a$ and $b$: among
+units with the same $m$, a high $a$ goes with a low $b$, $a$ moves the
+treatment and $b$ moves the outcome. The colleague's rule is wrong. Being
+measured before treatment keeps a variable from being a mediator or an
+effect of the outcome. It does not keep it from being a collider between a
+cause of the treatment and a cause of the outcome. This shape is called
+M-bias, after the letter the five nodes draw, and @exr-dag-m-bias puts
+numbers on it.
+
+\(d\) Add $a$, or add $b$, or both. Either one blocks the path that $m$
+opened, at a fork. The list of valid sets printed above contains $m$ only
+together with $a$ or $b$.
+
+\(e\) No. $d$ is a descendant of $x$ on a causal path. With $c$ and $d$
+held fixed, the backdoor paths are closed and one of the two causal paths
+is closed too. The regression then estimates the direct arrow only.
+
+:::
+
+::: {#exr-dag-which-shape}
+
+## Chain, fork or collider?
+
+For each finding, name the three variables and the shape that joins them,
+and say what conditioning (or failing to condition) has done.
+
+\(a\) Towns that send more fire engines to a fire suffer more damage from
+it.
+
+\(b\) Among patients in a hospital, those admitted with a broken leg are
+less likely to have influenza than the other patients are. In the town as
+a whole, the two are unrelated.
+
+\(c\) A grant lets students give up paid work, and that raises their marks.
+An analyst compares students with and without the grant who work the same
+number of paid hours, and finds no difference in marks.
+
+\(d\) Among published trials of a treatment, the small trials report larger
+effects than the large ones.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) A fork. The size of the fire is a common cause of the number of
+engines sent and of the damage. The association is there because the size
+of the fire was not held fixed. Among fires of the same size, more engines
+would go with less damage if engines do any good.
+
+\(b\) A collider. Admission to hospital is a common effect of a broken leg
+and of influenza. Looking only at in-patients conditions on it. A patient
+without a broken leg must be there for some other reason, and influenza is
+one. This is the bell and the two coins. Nobody wrote a line of adjustment
+code: the conditioning was done by where the data were collected.
+
+\(c\) A chain: grant, hours of paid work, marks. The analyst has held the
+mediator fixed and blocked the path that carries the effect. "No
+difference" is an estimate of the direct effect of the grant by routes
+other than paid hours. It says nothing against the grant. Since hours are
+decided after the grant is given, students with and without a grant who
+work the same hours may also differ in other ways, as the section on
+single-world graphs explains for `clinic`.
+
+\(d\) A collider again. Whether a trial is published depends on its
+sample size (large trials are published whatever they find) and on its
+estimate (small trials are published when the estimate is large enough to
+be significant). Publication is a common effect of the two. Among
+published trials, size and estimate are negatively associated even if the
+true effect is the same in every trial. The reader of journals conditions
+on publication without choosing to.
+
+:::
+
+::: {#exr-dag-descendant}
+
+## Compute: a noisy copy of a collider
+
+The chapter says that conditioning on a descendant of a collider "does the
+same thing more weakly". Show it. Take the collider data in
+`triples["collider"]`, where `x` and `y` are independent and both affect
+`m`. Create a child of the collider, `child = m + noise * e`, with `e`
+standard normal, for noise levels 0, 0.5, 1, 2, 4 and 8. For each, report
+the correlation of `child` with `m` and the partial correlation of `x` and
+`y` given `child`. What does the result say about a study whose sample was
+selected on something only loosely related to a common effect of treatment
+and outcome?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-descendant
+col = triples["collider"].copy()
+e_child = np.random.default_rng(1103).normal(size=len(col))
+
+rows = {}
+for noise in [0, 0.5, 1, 2, 4, 8]:
+    col["child"] = col.m + noise * e_child
+    rows[noise] = {"correlation of child and m": col.child.corr(col.m),
+                   "x and y given child": partial_corr(col, "x", "y", ["child"])}
+pd.DataFrame(rows).T.round(3).rename_axis("noise")
+```
+
+With no noise the child is the collider, and the partial correlation is the
+$-0.40$ of the chapter. As the child becomes a worse copy of `m`, the
+induced association shrinks: $-0.25$ when the child's correlation with `m`
+is 0.83, $-0.12$ at 0.60, $-0.04$ at 0.34. It reaches zero only when the
+child carries no information about the collider at all.
+
+There is no threshold below which conditioning on a descendant is safe.
+The bias is smaller, and it has the same sign and the same cause. A sample
+selected on something loosely related to a common effect of treatment and
+outcome (people who answered a follow-up survey, firms that are still
+listed) carries a diluted version of the bias that selecting on the common
+effect itself would give. This is why the second blocking rule mentions
+descendants, and why the first backdoor condition excludes every
+descendant of the treatment and not only the colliders among them.
+
+:::
+
+::: {#exr-dag-weights}
+
+## Compute: which arrows should the weights delete?
+
+The weighting analysis of this chapter put both parents of `quit` in the
+propensity model, and the text said that a model with `age` alone would
+also recover the effect. Fit four propensity models on `cohort`: `age`;
+`advice`; `age` and `advice`; `age` and `clinic`. For each, compute
+stabilized weights and report the weighted mean age and share advised in
+each group, the weighted difference in mean gain, the largest weight, and
+the effective sample size $(\sum w)^2 / \sum w^2$, which is the number of
+equally weighted observations that would give the same precision. (a) Which
+models recover 3, and why? (b) What does adding `advice` to the model with
+`age` buy, and what does it cost? (c) What happened with `clinic`?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-weights
+def weighted_cohort(model):
+    p = sp.propensity_score(cohort, treatment="quit", covariates=model)
+    wt = sp.ps_weights(p, cohort.quit, estimand="ATE", stabilize=True)
+    return {"mean age, quitters": wmean(cohort.age[q], wt[q]),
+            "mean age, continuing": wmean(cohort.age[c], wt[c]),
+            "share advised, quitters": wmean(cohort.advice[q], wt[q]),
+            "share advised, continuing": wmean(cohort.advice[c], wt[c]),
+            "difference in mean gain": wmean(cohort.gain[q], wt[q]) - wmean(cohort.gain[c], wt[c]),
+            "largest weight": wt.max(),
+            "effective sample size": wt.sum() ** 2 / (wt ** 2).sum()}
+
+models = [["age"], ["advice"], ["age", "advice"], ["age", "clinic"]]
+pd.DataFrame({", ".join(m): weighted_cohort(m) for m in models}).round(2)
+```
+
+\(a\) The models with `age` and with `age` and `advice` give 3.00 and
+3.02. The model with `advice` alone gives 1.86, the crude difference. The
+backdoor path runs through `age`. Weights built on `age` balance age
+between the groups, which is to say they delete the arrow from `age` to
+`quit`, and that closes the path. Weights built on `advice` balance the
+share advised and leave quitters three quarters of a standard deviation older than
+continuing smokers. They deleted an arrow that was on no backdoor path.
+
+\(b\) It buys nothing for bias: both estimates are on the truth. It
+balances `advice` as well (30 per cent in both groups instead of 46 and
+21), which nobody needed, because `advice` reaches `gain` only through
+`quit`. It costs precision. The largest weight rises from 10.6 to 13.9 and
+the effective sample size falls from about 16,600 to 14,800 out of 20,000.
+A variable that predicts treatment and not the outcome makes the
+propensity scores more extreme without removing any confounding. This is
+the weighting version of the second row of @fig-adjustment-sets, where
+adding `advice` to the regression widened the interval. The lesson for
+propensity models is that the model is for the backdoor paths. It is not a
+contest to predict treatment as well as possible.
+
+\(c\) The estimate is 1.65 and the largest weight is 124. `clinic` is a
+common effect of `quit` and `gain`. Balancing the two groups on it is
+conditioning on a collider, as in the regression that gave 1.7. It also
+predicts `quit` strongly because it is caused by it, so some propensity
+scores come close to 0 and 1, and the effective sample size collapses to
+under 4,000. An analyst who chose the propensity model by its fit would
+choose this one.
+
+:::
+
+::: {#exr-dag-m-bias}
+
+## Simulation: a variable measured before treatment that does harm
+
+Simulate the graph of @exr-dag-paths-by-hand with 50,000 observations: $a$,
+$b$ and $c$ standard normal, $m = a + b + 0.5\,e_m$, $x = a + c + e_x$,
+$d = x + e_d$ and $y = x + 0.5\,d + b + c + e_y$, all noise terms standard
+normal. (a) What is the total effect of $x$ on $y$? (b) Regress $y$ on $x$
+with these control sets: none; $c$; $c$ and $m$; $c$, $m$ and $a$; $c$ and
+$d$. Match each estimate to your answers in @exr-dag-paths-by-hand. (c) A
+referee asks you to add $m$ "for robustness", and the estimate moves. Whose
+estimate should the reader believe?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-m-bias
+rng_m = np.random.default_rng(1102)
+n_m = 50_000
+mb = pd.DataFrame(rng_m.normal(size=(n_m, 3)), columns=["a", "b", "c"])
+mb["m"] = mb.a + mb.b + 0.5 * rng_m.normal(size=n_m)
+mb["x"] = mb.a + mb.c + rng_m.normal(size=n_m)
+mb["d"] = mb.x + rng_m.normal(size=n_m)
+mb["y"] = mb.x + 0.5 * mb.d + mb.b + mb.c + rng_m.normal(size=n_m)
+
+def slope_on_x(controls):
+    with sp.silence("specification_search"):
+        return sp.regress("y ~ x" + "".join(f" + {v}" for v in controls), mb).params["x"]
+
+pd.Series({", ".join(s) or "nothing": slope_on_x(s)
+           for s in [(), ("c",), ("c", "m"), ("c", "m", "a"), ("c", "d")]}).round(2).to_frame("coefficient on x")
+```
+
+\(a\) The direct arrow carries 1 and the path through $d$ carries
+$1 \times 0.5$, so the total effect is 1.5.
+
+\(b\) With no controls the estimate is 1.84: the fork through $c$ is open.
+With $c$ it is 1.50, the truth. Adding $m$ moves it to 1.22, because the
+path through $a$ and $b$ has been opened. Adding $a$ as well brings it back
+to 1.50. With $c$ and $d$ it is 1.00, the direct effect.
+
+\(c\) The estimate without $m$. The regression with $m$ has a higher
+$R^2$, since $m$ carries information about $b$, which affects $y$. It
+passes every informal test for a good control: measured before treatment,
+correlated with treatment, correlated with the outcome. And it is biased by
+a fifth of the effect. Nothing in the two regressions says which is right.
+The graph does, and the answer to the referee is an argument about the
+graph: what are $a$ and $b$, are they plausible, and can either be
+measured? If the referee instead believes that $m$ itself affects $x$ or
+$y$, that is a different graph, in which $m$ may be a confounder that must
+be included together with $a$ or $b$. Then the disagreement is about an
+arrow, and it can be stated and argued as such.
+
+The size of the bias depends on the coefficients. Here $a$ and $b$ are
+strong causes of $m$, of the treatment and of the outcome. When those
+links are weak the bias from conditioning on $m$ is small, often smaller
+than the confounding that $m$ would remove if it were also a direct cause
+of treatment or outcome. The graph tells the direction of the argument and
+the simulation tells the size.
+
+:::
+
+::: {#exr-dag-hidden}
+
+## Simulation: when can the data see a hidden cause?
+
+Rebuild the cohort of this chapter with one more variable, a health scare
+that makes smokers more likely to quit (add `1.0 * scare` inside the
+logistic function for `quit`) and lowers weight gain by one kilogram per
+unit (`- 1.0 * scare` in `gain`). `scare` is standard normal and is not
+recorded. The true effect of quitting is still 3. (a) Before running
+anything, use the graph: which of the independences implied by `G` should
+fail in data from this world? (b) Simulate 20,000 smokers, estimate the
+effect adjusting for `age`, and run `G.test_implications` on the recorded
+variables. (c) The chapter says that adding an unmeasured common cause of
+quitting and weight change to the NHEFS graph changes none of its testable
+implications. Confirm this by comparing the implied independences of `N`
+and `N3`. Why can the cohort's data see the hidden cause when the NHEFS
+data cannot?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-hidden
+rng_u = np.random.default_rng(1105)
+n_u = 20_000
+hid = pd.DataFrame({"age": rng_u.normal(size=n_u), "advice": rng_u.binomial(1, 0.3, n_u),
+                    "diet": rng_u.normal(size=n_u), "scare": rng_u.normal(size=n_u)})
+p_quit = 1 / (1 + np.exp(-(-1.0 + 0.9 * hid.age + 1.2 * hid.advice + 1.0 * hid.scare)))
+hid["quit"] = rng_u.binomial(1, p_quit)
+hid["appetite"] = hid.quit + rng_u.normal(size=n_u)
+hid["gain"] = (2 * hid.quit + hid.appetite - 1.5 * hid.age + hid.diet
+               - 1.0 * hid.scare + rng_u.normal(size=n_u))
+hid["clinic"] = hid.quit + 0.3 * hid.gain + rng_u.normal(size=n_u)
+recorded = hid.drop(columns="scare")
+
+print(f"adjusting for age: {adjusted(recorded, ('age',))[0]:.2f}; the truth is 3")
+hid_tests = G.test_implications(recorded)
+print(f"{(hid_tests.p_holm < 0.05).sum()} of {len(hid_tests)} implied independences rejected:")
+print(hid_tests[hid_tests.p_holm < 0.05][["x", "y", "given", "partial_corr", "p_holm"]]
+      .round(4).to_string(index=False))
+
+as_set = lambda graph: {(x, y, frozenset(z)) for x, y, z in graph.implied_independencies()}
+print(f"\nNHEFS: {len(as_set(N))} implications without the scare, {len(as_set(N3))} with it; "
+      f"the same list: {as_set(N) == as_set(N3)}")
+```
+
+\(a\) The scare adds one path between `advice` and `gain`:
+`advice -> quit <- scare -> gain`. `quit` is a collider on it. `G` claims
+that `advice` and `gain` are independent given `quit` and `age`, and
+conditioning on `quit` opens the new path, so that claim should fail. Among
+people who all quit, those without a doctor's advice more often had a
+scare, and a scare lowers gain. The same path continues to `clinic`, a
+child of `gain`, so the claim about `advice` and `clinic` should fail too.
+
+\(b\) The estimate adjusting for `age` is 2.16, far from 3, with nothing in
+the regression output to show it. The tests reject exactly the two
+implications predicted in (a) and none of the other eleven. The partial
+correlations are small, 0.04 and 0.02, and it takes 20,000 observations to
+see them.
+
+\(c\) The two NHEFS graphs imply the same six independences, all among the
+covariates. The scare cannot be seen there.
+
+The difference is `advice`. In the cohort graph it has an arrow into the
+treatment and no arrow into the outcome, and the graph claims it reaches
+the outcome only through the treatment. That missing arrow is a strong
+assumption, and a strong assumption has consequences that data can
+contradict. In the NHEFS graph every covariate has an arrow into both
+treatment and outcome. Nothing is assumed about how any of them relates to
+weight change, so nothing about the treatment and the outcome is left to
+test. A graph is testable only where it leaves arrows out.
+
+Two cautions. The rejection says that something is wrong with the arrows
+around `advice`. It does not say what: in the chapter the same test failed
+because advice affected gain directly, with no hidden variable at all. And
+a test that passes is not evidence of no hidden cause, as the NHEFS graph
+shows. A variable such as `advice`, which moves the treatment and has no
+other route to the outcome, is an instrument, and
+@sec-instrumental-variables uses it to estimate the effect when a hidden
+cause is present.
+
+:::
+
+::: {#exr-dag-agent-report}
+
+## Agent: review a report
+
+You ask a coding agent for the effect of quitting on weight change in
+NHEFS, "using a DAG". It returns this.
+
+> I built the graph from the data file: each of the other variables has an
+> arrow into `qsmk` and into `wt82_71`. `adjustment_sets` returns one valid
+> set, containing all of them, so the effect is identified by the backdoor
+> criterion. I confirmed the direction of the arrows with
+> `sp.pc_algorithm`. Adjusting for the full set, the effect of quitting on
+> weight change is 0.00 kg (SE 0.00). The crude difference of 2.5 kg is
+> entirely explained by confounding: quitting does not cause weight gain.
+
+\(a\) The adjustment set includes `wt82`, the weight in 1982. Reproduce the
+agent's estimate by adding `wt82` to the five-covariate regression of the
+chapter, and explain the number. Then add `smkintensity82_71`, the change
+in cigarettes smoked per day between the two examinations, in place of
+`wt82`. Why is that one wrong too, although the estimate hardly moves? (b)
+Find four more problems in the report. (c) Write the instruction that
+would have prevented them.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-agent-report
+for extra in [[], ["wt82"], ["smkintensity82_71"]]:
+    with sp.silence("specification_search"):
+        f = sp.regress("wt82_71 ~ qsmk + " + " + ".join(covs + extra), nh, robust="hc1")
+    print(f"five covariates{' and ' + extra[0] if extra else '':24} "
+          f"{f.params['qsmk']:6.2f} (SE {f.std_errors['qsmk']:.2f})")
+```
+
+\(a\) The outcome is `wt82` minus `wt71`, and with both on the right-hand
+side the regression fits it exactly. Nothing is left for `qsmk` to explain,
+so its coefficient is zero with a standard error of zero. The agent
+adjusted for the outcome. In the graph `wt82` is a descendant of the
+treatment, and the worst possible one. A standard error of 0.00 on real
+data is a sign of an identity, and should have stopped the analysis.
+
+`smkintensity82_71` gives 3.43 against 3.29, a small change with a larger
+standard error. It is still a consequence of the treatment: for a person
+who quit and stayed quit it is minus what they smoked in 1971.
+It fails the first backdoor condition. That the estimate hardly moved is
+luck with these data and no defence. In the cohort of this chapter, the
+same mistake with `appetite` took a third off the effect. A variable is
+excluded for where it stands in the graph, and how much the estimate
+changes when it is added is not the test.
+
+\(b\) Four more.
+
+1. **The graph was built from the columns, not from knowledge.** "Each
+   variable points into treatment and outcome" is a rule for typing, and it
+   ignores when each variable was measured. The file holds `wt82`,
+   `smkintensity82_71` and `death`, none of which existed in 1971.
+2. **There are no unmeasured nodes.** A graph made only of the file's
+   columns always has an adjustment set, so "identified" describes the
+   typing rule. With a latent common cause of quitting and weight change,
+   `sp.identify` says the effect is not identified.
+3. **A discovery algorithm was used to confirm directions.** PC cannot
+   confirm an arrow that the equivalence class leaves open, and on the
+   simulated cohort it removed the arrow from treatment to outcome.
+4. **The conclusion goes beyond anything the analysis could show.** "Does
+   not cause" was read off a coefficient that is zero by construction. No
+   missing arrow was defended and no implied independence was tested.
+
+\(c\) An instruction that prevents most of this:
+
+```text
+Estimate the effect of quitting smoking (qsmk) on weight change (wt82_71)
+in NHEFS. Before estimating anything, write the causal graph as an sp.dag
+string and save it as dag.txt.
+
+Only variables measured at the 1971 examination may have an arrow into
+qsmk. List every column measured after 1971 (anything with 82 in its name,
+death, and the date-of-death columns) and keep them out of the graph unless
+you can say what role they play; none may enter an adjustment set.
+
+Add a latent node for each cause of both quitting and weight change that
+you can name and that is not in the file. Report sp.identify with those
+nodes included. If the effect is not identified, say so; do not remove a
+latent node to obtain an adjustment set.
+
+Defend each missing arrow in one sentence and run test_implications. Do
+not use pc_algorithm or notears to choose or confirm a direction.
+
+Stop and show me the graph and the adjustment set before running any
+regression. If a coefficient has a standard error of zero or the fit is
+exact, stop and find the identity.
+```
+
+:::

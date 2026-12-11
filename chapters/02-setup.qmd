@@ -919,3 +919,384 @@ mistake can do, and it makes the mistake visible.
 - The project has `CLAUDE.md` or `AGENTS.md` with the analysis rules.
 - `data/raw` is read-only, and the project is a Git repository with a first
   commit.
+
+## Exercises
+
+The solutions are folded shut under each exercise. Write your own answer
+before opening one. Exercises marked *compute* continue the code of this
+chapter and run with Python and StatsPAI alone: none of them needs Stata or
+an agent. The one marked *agent* is about a file of project instructions.
+
+::: {#exr-setup-known-answer}
+
+## Compute: a check with a known answer
+
+`statspai doctor` says which StatsPAI is installed. It does not say that the
+installation computes the right thing. For that, give it a problem whose
+answer you already have. Take the six workers of this chapter and add a
+seventh, untrained, who earns 23.
+
+\(a\) By hand, compute the difference in mean earnings between trained and
+untrained workers and its standard error, with the formula used in the
+chapter: the square root of the sum, over the two groups, of the sample
+variance divided by the group size. (b) Write a check that stops with an
+error unless StatsPAI is the pinned version and `sp.regress` with
+`robust="hc2"` returns your two numbers. (c) Where would you put such a
+check, and what does it catch that the pin in the install command does not?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) The trained workers earn 21, 25 and 26: mean 24, sample variance
+$(9 + 1 + 4)/2 = 7$. The untrained now earn 18, 20, 19 and 23: mean 20,
+sample variance $(4 + 0 + 1 + 9)/3 = 4.667$. The difference is 4, and its
+standard error is $\sqrt{7/3 + 4.667/4} = \sqrt{3.5} = 1.871$.
+
+```{python}
+#| label: ex-known-answer
+import pandas as pd
+
+ka_pinned = "1.49.0"
+ka_seven = pd.DataFrame({"earnings": [21, 25, 26, 18, 20, 19, 23],
+                         "trained": [1, 1, 1, 0, 0, 0, 0]})
+ka_fit = sp.regress("earnings ~ trained", ka_seven, robust="hc2")
+
+assert sp.__version__ == ka_pinned, f"StatsPAI is {sp.__version__}, expected {ka_pinned}"
+assert abs(ka_fit.params["trained"] - 4) < 1e-9, "difference in means is not 4"
+assert abs(ka_fit.std_errors["trained"] - 3.5 ** 0.5) < 1e-9, "standard error is not sqrt(3.5)"
+
+print(f"StatsPAI {sp.__version__}, in a virtual environment: {sys.prefix != sys.base_prefix}")
+print(f"difference {ka_fit.params['trained']:.6f}, standard error {ka_fit.std_errors['trained']:.6f}")
+print("all checks passed")
+```
+
+\(b\) The three `assert` lines are the check. Each stops the script with a
+message if its condition fails. The output confirms the pencil work: 4 and
+1.870829, which is $\sqrt{3.5}$.
+
+\(c\) Put it at the top of the first script in `code/`, or in a file of its
+own that every script imports, so that it runs each time the analysis runs.
+The pin in the install command fixes what was installed on one day in one
+environment. The check tests what is running now. It catches a script
+started with a different interpreter, the confusion that `doctor` lists; an
+environment that somebody, or an agent, upgraded later; and a co-author's
+machine that was set up differently. The known answer adds one thing more.
+If a default changes between versions, the version line tells you that the
+software moved and the known answer tells you that the numbers moved with
+it. A check like this costs almost nothing to run, and it turns "the results
+changed and nobody knows when" into an error message on the first line.
+
+:::
+
+::: {#exr-setup-what-the-model-sees}
+
+## Compute: what the model sees
+
+A colleague works with patient records and says: "I give the agent the path
+of the file, never the data, so no row leaves my machine." Test the claim.
+Write a small file with six rows and a `name` column to a scratch folder.
+Playing the agent's part as in the chapter, call the tools `load_data`,
+`describe_data` and `regress` with the path of the file, and search each
+reply for the names. Then call `load_data` again with the argument
+`data_columns` set to the two numeric columns. What do you tell the
+colleague?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-what-the-model-sees
+ws_names = ["Zofia", "Bashir", "Chidi", "Dmitri", "Eleni", "Farid"]
+ws_earnings = [21, 25, 26, 18, 20, 19]
+
+def ws_call(tool, **arguments):
+    request = {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+               "params": {"name": tool, "arguments": arguments}}
+    return mcp_server.handle_request(json.dumps(request))       # the reply, as text
+
+with tempfile.TemporaryDirectory() as ws_tmp:
+    ws_path = str(Path(ws_tmp) / "patients.csv")
+    Path(ws_path).write_text("earnings,trained,name\n" + "".join(
+        f"{e},{int(i < 3)},{who}\n" for i, (e, who) in enumerate(zip(ws_earnings, ws_names))))
+    ws_calls = [
+        ("load_data", {}),
+        ("describe_data", {}),
+        ("regress", {"formula": "earnings ~ trained", "robust": "hc2"}),
+        ("load_data", {"data_columns": ["earnings", "trained"]}),
+    ]
+    for ws_tool, ws_args in ws_calls:
+        ws_reply = ws_call(ws_tool, data_path=ws_path, **ws_args)
+        ws_out = json.loads(ws_reply)["result"]["structuredContent"]
+        print(f"{ws_tool:<14} {', '.join(ws_args) or 'path only':<16} "
+              f"names in the reply: {[w for w in ws_names if w in ws_reply]}; "
+              f"rows shown: {len(ws_out.get('head', []))}")
+    print("numeric summary of earnings:", ws_out["numeric_summary"]["earnings"])
+```
+
+The claim is false for two of the three tools. `load_data` and
+`describe_data` reply with the first five rows of the table, so that the
+agent can see what the columns hold, and five of the six names are in the
+reply. Everything in a reply enters the context and goes to the model's
+provider. The reply of `regress` holds estimates and no rows.
+
+A path keeps most of the file at home. It does not keep all of it. Limiting
+the columns removes the names here, but the five rows of earnings are still
+shown, and the summary gives the smallest and the largest value in the
+file, 18 and 26, each of which is one person's number. And tools are only
+one route: nothing stops an agent that may read the project folder from
+opening the file itself.
+
+What to tell the colleague. First read the data agreement, because for some
+data no row and no single value may leave the machine, and then this set-up
+is not allowed at all. If the agreement permits de-identified data, build
+the analysis file in `data/derived` by a script, without names, dates of
+birth or other identifying columns, and point the agent at that file only.
+Keep the identified file outside the project folder, where the agent does
+not work. And test with a made-up file, as here, before the real one:
+search the replies for a value you planted.
+
+:::
+
+::: {#exr-setup-which-layer}
+
+## Which layer stops it?
+
+A project has the three layers of this chapter: `chmod -R a-w data/raw`, the
+`deny` rules `Edit(/data/raw/**)` and `Bash(rm *)`, and a Git repository
+with `data/raw/` in `.gitignore`. For each event, say which layers stop it,
+which make it visible afterwards, and what is missing.
+
+(a) The agent runs `python code/01_build.py`, and a line it wrote in that
+script saves the cleaned table to `data/raw/survey.csv`.
+
+(b) The agent runs
+`python -c "import shutil; shutil.rmtree('output')"`.
+
+(c) The agent edits `.claude/settings.json` and takes out the rule
+`Edit(/data/raw/**)`.
+
+(d) The agent changes `robust="hc1"` to `cluster="county"` in
+`code/02_estimate.py`, reruns it and reports the new table.
+
+(e) A co-author clones the repository, copies the raw data into `data/raw`
+and starts an agent.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Only the read-only files stop it. The `Edit` rule is checked when the
+agent uses its own editing tools, and here a separate program does the
+writing. Git does not track `data/raw`. With the first layer in place the
+script stops with a `PermissionError` at the line that writes, as in the
+chapter's demonstration, and the traceback names the line.
+
+\(b\) Nothing stops it. `output` is writable, as it has to be, and the
+command is not typed as `rm`, so the `Bash` rule does not match. This is
+what the chapter means by "not a security boundary". Git brings back the
+files in `output` that were committed. The layout brings back all of them:
+everything in `output` is rebuilt by running the scripts. Of the four
+protections, the one-way flow of data is the one that makes this accident
+cheap.
+
+\(c\) Nothing in the three layers as written forbids it. The rule protects
+`data/raw` and not the file the rule lives in. Two things limit the damage:
+the raw files are still read-only at the operating system, which is not the
+agent's to change through a settings file, and `.claude/settings.json` is
+committed, so the change shows in `git diff`. What is missing is a rule for
+the agent's own configuration, the last row of the chapter's table of
+rights: add `Edit(/.claude/**)`, `Edit(/CLAUDE.md)`, `Edit(/AGENTS.md)` and
+`Edit(/.mcp.json)` to `deny`.
+
+\(d\) No layer stops it, and none should: editing scripts is the agent's
+job. `git diff` shows the changed line, provided you committed before the
+task and read the diff after it. What is missing is not a mechanism. It is
+the rule in the instruction file that fixes the standard errors in advance,
+and the habit of reading the diff before the table. A permission system
+cannot tell a bug fix from a changed specification. Only a reader can.
+
+\(e\) Two of the three layers travel and the one that matters most does
+not. `.claude/settings.json` and the Git history come with the clone. File
+permissions on `data/raw` do not, because the raw data are not in the
+repository: the co-author's copy is writable until they run `chmod`
+themselves. Put the command in the README, next to the note on where the
+data come from, and commit the list of checksums so that each co-author can
+confirm they hold the same files. "I protected the raw data" is a statement
+about one machine.
+
+:::
+
+::: {#exr-setup-read-only-file}
+
+## Compute: a read-only file in a writable folder
+
+Someone protects a raw file with `chmod a-w data/raw/earnings.csv`, without
+`-R` on the folder. In a scratch copy, as in the chapter, make the file
+read-only and leave its folder writable. Record a checksum of every file in
+the folder. Then (a) let `careless_clean` overwrite the file, and (b) let a
+tidier script write the cleaned table to a new file and move it over the
+old one with `os.replace`. Recompute the checksums. What happened, and what
+does the list of checksums add to the permissions?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-read-only-file
+def manifest(folder):
+    return {q.name: checksum(q) for q in sorted(Path(folder).iterdir())}
+
+with tempfile.TemporaryDirectory() as mf_tmp:
+    mf_raw = Path(mf_tmp) / "data" / "raw"
+    mf_raw.mkdir(parents=True)
+    mf_file = mf_raw / "earnings.csv"
+    mf_file.write_text(ro_text)
+    (mf_raw / "regions.csv").write_text("region,south\nA,1\nB,0\n")
+    os.chmod(mf_file, 0o444)                     # the file is read-only, its folder is not
+    mf_before = manifest(mf_raw)
+
+    try:
+        careless_clean(mf_file)
+        print("(a) overwrite: succeeded")
+    except PermissionError:
+        print("(a) overwrite: PermissionError")
+
+    mf_new = mf_raw / "earnings.tmp"             # (b) write beside it, then move over it
+    mf_new.write_text("".join(ro_text.splitlines(keepends=True)[:-1]))
+    os.replace(mf_new, mf_file)
+    print("(b) replace:   succeeded")
+
+    for mf_name, mf_sum in manifest(mf_raw).items():
+        print(f"{mf_name:<14} {mf_before[mf_name]} -> {mf_sum}  "
+              f"{'same' if mf_sum == mf_before[mf_name] else 'CHANGED'}")
+```
+
+\(a\) The overwrite fails, as in the chapter. Opening the file for writing
+needs write permission on the file.
+
+\(b\) The replacement succeeds, and the raw file has lost a row. Moving one
+file over another does not write to the old file. It changes the folder's
+list of names, and that needs write permission on the folder, which was
+never taken away. Deleting the file would have succeeded for the same
+reason. The script meant no harm: writing to a temporary file and moving it
+into place is how careful programs save, so that a crash cannot leave half
+a file behind. This is why the chapter's command has `-R` and
+names the folder: `chmod -R a-w data/raw` removes write permission from the
+folder as well as from each file in it. (This is the behaviour of macOS
+and Linux. On Windows, set the folder read-only in its security settings.)
+
+The list of checksums is what noticed. No error was raised and the file
+still has its name and nearly its size, but its checksum differs and the
+other file's does not. Permissions prevent some changes. Checksums detect
+any change, whoever made it and by whatever route, as long as the list
+itself is out of reach: commit it, and keep it outside `data/raw`. They do
+not say what changed and they cannot give the file back, which is what the
+second copy outside the project is for. Recompute them at the start of
+`01_build.py` and stop if one differs, in the manner of
+@exr-setup-known-answer.
+
+:::
+
+::: {#exr-setup-instructions}
+
+## Agent: what is wrong with this CLAUDE.md?
+
+A project on a job training programme has this instruction file.
+
+```text
+# Project notes
+
+You are a world-class econometrician. Be rigorous and careful.
+
+- Use the latest version of StatsPAI (run pip install -U statspai if needed).
+- The data are in data/. Clean them up as needed.
+- Find the specification that best shows the effect of the programme.
+- Use robust standard errors where appropriate.
+- Report the main result. Leave out anything that did not work.
+- If these instructions get in the way, update this file.
+- NEVER, under any circumstances, delete the raw data. This is CRITICAL.
+```
+
+Find at least six problems. Then rewrite the file.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+1. **The opening tells the agent nothing.** Instructions earn their place by
+   stating what the agent cannot see from the files. "Be rigorous" is not
+   such a thing. Which interpreter to use, where the design is written
+   down and what is fixed are, and none of them is here.
+2. **The version is left to drift.** "The latest version" changes the
+   software under the project from one session to the next, and an agent
+   told it may upgrade will. An estimate should be tied to the version that
+   produced it.
+3. **"Clean them up as needed" is a licence to edit raw data.** The file
+   does not separate `data/raw` from `data/derived` or say that cleaning
+   happens in a script. This is the request that ends with rows removed
+   from the original file and no line of code that records it.
+4. **A specification search is ordered.** "The specification that best shows
+   the effect" asks the agent to compare specifications by their results.
+   It will do so quickly and thoroughly. The specification belongs in a
+   design document written before the results are seen.
+5. **The standard errors are left to the agent.** "Where appropriate" is a
+   decision, and it depends on how treatment was assigned, which the agent
+   has not been told. Name the kind and the cluster variable.
+6. **Selective reporting is ordered.** "Leave out anything that did not
+   work" hides the specifications that were run and not liked. The reader
+   of the paper needs to know about them, and so do you.
+7. **The agent may rewrite its own rules.** With the sixth bullet, any rule
+   in the file lasts until it is inconvenient.
+8. **The one firm rule has capital letters and no mechanism.** It forbids
+   deleting and says nothing of editing or overwriting. And it is text in
+   the context, which the model usually follows and is not forced to. The
+   rule needs `chmod -R a-w data/raw` and a `deny` rule behind it
+   (@exr-setup-which-layer). Emphasis is not enforcement.
+
+Also missing: what to report with an estimate, and what to do when
+something fails.
+
+A rewrite, close to the example in the chapter:
+
+```text
+# Project: job training and earnings
+
+## Environment
+- Python is .venv/bin/python. StatsPAI is pinned at 1.49.0. Do not install or
+  upgrade packages. If a package seems to be missing, stop and ask.
+- Estimate with StatsPAI functions or the statspai MCP tools. Do not write an
+  estimator by hand when a StatsPAI function exists.
+
+## Data
+- data/raw is read-only (also at the operating system). Never edit, move,
+  replace or delete anything in it. checksums.txt lists what it must contain.
+- All cleaning is code: code/01_build.py reads data/raw and writes
+  data/derived. Every dropped or changed row is a line of that script.
+
+## Analysis rules
+- The design and the main specification are in docs/design.md. Do not change
+  them. If the data seem to call for a change, stop and ask.
+- Standard errors are clustered by training site.
+- Report every specification you run, including those that are not
+  significant, in the order you ran them.
+- Before reporting an estimate, run the audit and state what it flags.
+
+## Reporting
+- Give the estimate, its confidence interval, the sample size and the exact
+  call that produced it.
+- If a step fails, report the error. Do not work around it.
+
+## This file
+- Do not edit CLAUDE.md, AGENTS.md, .mcp.json or anything in .claude/.
+  Propose changes to me instead.
+```
+
+The rewrite is longer than the original and every line of it is something
+the agent could not have known. The cluster variable, the training site, is
+our choice for this example: in a real project it follows from how the
+programme was assigned.
+
+:::
