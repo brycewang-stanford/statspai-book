@@ -1553,8 +1553,11 @@ robust one is treated with probability 0.75, and the g-formula averages
 7.9. At 0.2 it averages 5.6, and at 0.3 it averages 2.9. The spread of
 the estimates is the same in every case, about 0.95, so the standard
 error and the interval look equally trustworthy throughout. The weights
-would still average one, and the g-formula and weighting would still
-agree with each other to the last digit.
+would still average one, and in this two-visit design, where both are
+built from the same cell means, the g-formula and weighting would still
+agree with each other to the last digit. With more visits and parametric
+models the two can drift apart under a leak, though neither lands on the
+truth (@exr-gm-silent).
 
 ::: {.interactive}
 **Try it: let the month-6 coin see frailty.** The slider sets how much
@@ -1655,3 +1658,584 @@ Before reporting the effect of a treatment that changes over time:
 Everything here had an outcome measured once, at the end, on everyone.
 @sec-survival takes the case where the outcome is the time until an event
 and some people leave before it happens.
+
+## Exercises
+
+The solutions are folded shut under each exercise. Write your own answer
+before opening one. Exercises marked *by hand* need a pencil and the tree
+of @fig-gm-tree, those marked *compute* continue the code of this chapter,
+the one marked *simulation* builds a small clinic of its own, and the one
+marked *agent* is about a session with a coding agent.
+
+::: {#exr-gm-other-strategies}
+
+## By hand: the other strategies in the tree
+
+The chapter computed $E[Y(1,1)] = 58$ and $E[Y(0,0)] = 48$ from the eight
+leaves of @fig-gm-tree. Use the same leaves for the following.
+
+\(a\) Compute $E[Y(1,0)]$ and $E[Y(0,1)]$ with the g-formula.
+
+\(b\) Consider the dynamic strategy "take the drug at month 0, and from
+month 6 take it only if there are symptoms at the month-6 visit". Write the
+g-formula for it and compute the mean score.
+
+\(c\) Do the same for the opposite rule: the drug at month 0, and from month
+6 only if there are *no* symptoms. Which of the two dynamic strategies is
+better, and why is neither as good as taking the drug throughout?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) For $(1, 0)$ take the leaves with the drug at month 0 and no drug from
+month 6, weighted by the symptom shares of the early-drug arm:
+$59 \times \tfrac{120}{200} + 44 \times \tfrac{80}{200} = 35.4 + 17.6 = 53$.
+For $(0, 1)$: $62 \times \tfrac{80}{200} + 47 \times \tfrac{120}{200} =
+24.8 + 28.2 = 53$. Each half-year on the drug is worth 5, in either order.
+
+\(b\) A dynamic strategy changes one thing in the formula: the cell mean
+used at each level of symptoms is the one for the treatment the rule
+prescribes at that level,
+
+$$
+E[Y(\text{rule})] = \sum_{l} E[Y \mid A_0 = 1, L_1 = l, A_1 = \text{rule}(l)] \; P(L_1 = l \mid A_0 = 1) .
+$$
+
+The symptom-free get no drug (leaf mean 59) and the symptomatic get it (leaf
+mean 49): $59 \times 0.6 + 49 \times 0.4 = 35.4 + 19.6 = 55$.
+
+\(c\) Now the symptom-free get the drug (64) and the symptomatic do not
+(44): $64 \times 0.6 + 44 \times 0.4 = 38.4 + 17.6 = 56$. The code checks
+all of these from the table `tree`.
+
+```{python}
+#| label: ex-other-strategies
+cell = tree.set_index(["A0", "L1", "A1"])["mean"]                  # the eight leaves of the tree
+p_sym = clinic.groupby("A0").L1.mean()                             # P(L1 = 1 | A0)
+rules = {"drug from month 6 whatever happens": lambda l: 1, "no drug from month 6": lambda l: 0,
+         "drug from month 6 only if symptoms": lambda l: l,
+         "drug from month 6 only if no symptoms": lambda l: 1 - l}
+pd.DataFrame({name: {a0: cell[a0, 0, rule(0)] * (1 - p_sym[a0]) + cell[a0, 1, rule(1)] * p_sym[a0]
+                     for a0 in (1, 0)} for name, rule in rules.items()}).T.rename_axis(columns="A0")
+```
+
+The rule that treats the symptom-free scores 56 and the rule that treats the
+symptomatic scores 55, which is the reverse of what a doctor would guess. In
+this clinic the drug from month 6 adds 5 points to anyone who takes it,
+whatever their symptoms. A rule is then worth 53 plus 5 for each patient it
+treats at month 6. After the early drug 60 per cent are symptom-free, so
+treating them adds 3 and treating the other 40 per cent adds 2. Treating
+everyone adds 5. A dynamic strategy beats a static one only when the effect
+of treatment differs across the histories the rule distinguishes, and
+symptoms here mark who is ill, not who benefits. The chapter found the same
+in the four-visit clinic, where "treat only when symptomatic" scored ten
+points below "always treat".
+
+:::
+
+::: {#exr-gm-weights-by-hand}
+
+## By hand: who stands in for whom
+
+Of the 88 patients treated in both half-years, 24 were free of symptoms at
+month 6 and scored 64 on average, and 64 had symptoms and scored 49.
+
+\(a\) Give each group its weight $W$ and compute the unweighted and the
+weighted mean score of the 88. How many pseudo-patients does each group
+become, and why are those the right numbers?
+
+\(b\) Give the stabilized weight of each group, with the overall share
+treated at each time in the numerator.
+
+\(c\) Suppose the doctors had treated 95 per cent of symptomatic patients and
+5 per cent of the others at month 6, with everything else unchanged. How
+many symptom-free patients are treated throughout, what is their weight, and
+what share of the weighted always-treated arm do they carry? What happens at
+100 and 0 per cent?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Everyone has $1/P(A_0) = 2$. A symptom-free patient is treated at
+month 6 with probability 0.2, so $W = 2 \times 5 = 10$. A symptomatic one is
+treated with probability 0.8, so $W = 2 \times 1.25 = 2.5$. The unweighted
+mean is $(24 \times 64 + 64 \times 49)/88 = 53.09$. The weighted groups are
+$24 \times 10 = 240$ and $64 \times 2.5 = 160$ pseudo-patients, and the
+weighted mean is $(240 \times 64 + 160 \times 49)/400 = 58$.
+
+```{python}
+#| label: ex-weights-by-hand
+throughout = clinic.loc[always.index]
+print(throughout.groupby("L1").agg(patients=("Y", "size"), mean_score=("Y", "mean"), weight=("w", "first")))
+print(f"unweighted {throughout.Y.mean():.2f}, weighted {np.average(throughout.Y, weights=throughout.w):.2f}")
+```
+
+The 240 and 160 are the whole cohort of 400 with symptoms as the early drug
+leaves them, 60 per cent free and 40 per cent not. The 24 symptom-free
+patients stand in for all 240 who would be symptom-free at month 6 if
+everyone took the early drug: for the 96 others in their own arm who were
+not treated at month 6, and, through the factor 2, for the half of the
+cohort that did not get the early drug as it would have been with it. Among
+the 88 as recorded, the symptomatic are 73 per cent, because doctors chose
+them. The weights undo that choice and nothing else.
+
+\(b\) Multiply by $P(A_0 = 1) \times P(A_1 = 1) = 0.5 \times 0.5$: the
+weights become 2.5 and 0.625. The weighted groups are 60 and 40, the same
+proportions, so the weighted mean is still 58.
+
+\(c\) Of the 120 symptom-free patients in the early-drug arm, 5 per cent
+are treated at month 6: 6 patients, each with weight $2 \times 20 = 40$.
+They still have to stand in for 240. The 80 symptomatic give 76 treated
+patients with weight $2/0.95 = 2.1$, standing in for 160. So 6 of 82
+patients carry 60 per cent of the arm, and the estimate of $E[Y(1,1)]$ is
+mostly the mean of six scores. Nothing in the formula has changed and the
+estimator is still unbiased, but its variance is that of a study of a
+handful of people. At 100 and 0 per cent there are no such patients. The
+mean score of symptom-free patients treated throughout cannot be estimated
+from any number of records, and positivity has failed. The same holds for
+the g-formula, which needs the same cell mean. Near-violations show up as
+large weights, which is why the chapter's checklist asks for the maximum.
+
+:::
+
+::: {#exr-gm-which-analysis}
+
+## Which analysis is right?
+
+Each case changes one thing about the two-visit clinic. For each, say
+whether sequential exchangeability holds given the recorded variables,
+whether there is treatment-confounder feedback, and which of these gives the
+effect of treatment throughout: the regression of $Y$ on $A_0$ and $A_1$,
+the regression that adds $L_1$, a g-method, or none of them.
+
+\(a\) $L_1$ is nausea, a side effect of the early drug that lowers the
+score. Doctors pay no attention to it, and treat half of the patients at
+month 6 by habit.
+
+\(b\) The early drug has no effect on symptoms. Symptoms depend on frailty
+alone, and doctors treat the symptomatic as before.
+
+\(c\) Everything is as in the chapter. A colleague objects that frailty is
+an unmeasured confounder, since it affects symptoms and the score, and that
+no analysis of these records can be trusted.
+
+\(d\) At month 6 the doctors also look at a blood test that predicts the
+score. The result is not in the file.
+
+\(e\) The clinic's protocol says that every patient with symptoms at month 6
+must get the drug. The symptom-free get it 20 per cent of the time.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Sequential exchangeability holds, and it holds without $L_1$: neither
+decision depends on anything. Nausea is affected by treatment but does not
+affect later treatment, so it is not a confounder and there is no feedback.
+It is a mediator. The regression without $L_1$ is right. The regression
+with $L_1$ is wrong, because it removes the part of the early drug's effect
+that runs through nausea, the bad control of @sec-bias. A g-method that
+conditions on $L_1$ at the second decision is also right. Conditioning on a
+variable for one decision at a time does no harm when the variable turns out
+not to matter for that decision.
+
+\(b\) Sequential exchangeability holds given $L_1$. Symptoms confound the
+month-6 treatment and are not affected by the month-0 treatment, so there is
+no feedback. $L_1$ is an ordinary confounder and the regression with $L_1$
+is right, as are the g-methods. This is the left edge of the first
+interactive figure, where the adjusted line meets the truth. The regression
+without $L_1$ is confounded.
+
+\(c\) The colleague's intuition is wrong. An unmeasured cause of the outcome
+breaks the assumption only if it reaches a treatment decision by a route
+that is not on file. Frailty reaches the month-6 decision through symptoms
+alone, and symptoms are recorded. Sequential exchangeability holds, there is
+feedback, and the g-methods return 10. Frailty is the reason the regression
+with $L_1$ fails (it supplies the collider path). It does no damage to the
+g-formula.
+
+\(d\) Sequential exchangeability fails at month 6. Patients with the same
+$A_0$ and $L_1$ who did and did not get the drug differ in the blood test
+and so in the score they would have had. No analysis of the file repairs
+this. @fig-gm-leak shows the size of the error, and @exr-gm-silent what the
+diagnostics do meanwhile.
+
+\(e\) Exchangeability holds and positivity fails, for one of the two
+strategies. No symptomatic patient goes without the drug at month 6, so the
+cell mean $E[Y \mid A_0 = 0, L_1 = 1, A_1 = 0]$ that "never treat" needs
+does not exist. "Always treat" needs only the treated cells, and both exist:
+$E[Y(1,1)]$ is identified and $E[Y(0,0)]$ is not. Positivity is a condition
+on the strategies of the question, checked history by history. The honest
+answers are to change the question to strategies the records support (for
+example, "never treat unless symptomatic at month 6") or to say that the
+contrast rests on a model's extrapolation.
+
+:::
+
+::: {#exr-gm-msm-misuse}
+
+## Compute: two ways to feed sp.msm the wrong rows
+
+The chapter's list of agent errors names two that concern the long file:
+the outcome on every row, and covariates in the wrong time order. Using
+`long`, `sp.msm` and `sp.stabilized_weights`, fit the marginal structural
+model three times: as in the chapter; without `outcome_rows="last"`; and
+with each row's symptoms replaced by the symptoms recorded at the *previous*
+visit (zero at the first visit), as if the file were a visit out of date
+when the doctor decided. For each, report the estimate per visit and the
+mean and maximum of the stabilized weights at the last visit. The truth is
+5. \(a\) What does each mistake do to the estimate? \(b\) Which mistake do
+the weights reveal?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-msm-misuse
+def msm_with(table, **kw):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fit = sp.msm(table, y="Y", treat="A", id="id", time="visit", time_varying=["L"],
+                     exposure="cumulative", **kw)
+    sw = sp.stabilized_weights(table, treat="A", id="id", time="visit", time_varying=["L"])
+    final = sw[table.visit.to_numpy() == K - 1]
+    return {"per visit": fit.estimate, "se": fit.se, "mean weight": final.mean(), "largest weight": final.max()}
+
+visits = long[["id", "visit", "A", "L", "Y"]]
+stale = visits.assign(L=visits.groupby("id").L.shift(1).fillna(0).astype(int))   # last visit's symptoms
+pd.DataFrame({"as in the chapter": msm_with(visits, outcome_rows="last"),
+              "outcome on every row": msm_with(visits),
+              "symptoms one visit old": msm_with(stale, outcome_rows="last")}).T.round(3)
+```
+
+\(a\) With the outcome on every row the estimate falls from 5.32 to 3.38,
+and its standard error from 0.47 to 0.30. The model
+$E[Y(\bar a)] = \beta_0 + \beta_1 \sum_k a_k$ is about the whole sequence.
+A row for the second visit pairs the month-24 score with the treatment
+received in the first two visits only, and the two later visits, which also
+moved the score, are left in the error. The smaller standard error comes
+from counting each patient four times. `sp.msm` warns about this, and the
+cell above silences the warning, as an agent's wrapper might.
+
+With symptoms one visit old the estimate is $-2.14$: the drug appears to
+harm. The doctor decided on today's symptoms, and the weight model was given
+yesterday's. Today's symptoms are then an unrecorded cause of treatment and
+of the score, and sequential exchangeability fails given what is in the
+file. The estimate is not far from the $-2.7$ of the regression on total
+treatment with no covariates at all, because out-of-date symptoms remove
+little of the confounding.
+
+\(b\) Neither. The weights of the second fit are those of the first, since
+the outcome plays no part in them. The weights of the third fit look better
+than the correct ones: their mean is 1.000 and their maximum 1.29, against
+9.44. A covariate that predicts treatment poorly gives weights close to one.
+Small, tidy weights are what you see when the weight model has found the
+confounders unimportant, and they are also what you see when it was not
+given the confounders. The diagnostics of the checklist catch a treatment
+model that is wrong for the covariates it has, and positivity problems. The
+time order of the columns has to be checked against the data dictionary,
+which is item 2 of the chapter's request.
+
+:::
+
+::: {#exr-gm-silent}
+
+## Compute: what the checks see when the coin looks at frailty
+
+The benchmark section let the month-6 assignment depend on unrecorded
+frailty in the two-visit clinic, and stated that the weights would still
+average one and that the g-formula and weighting would still agree. Repeat
+the experiment in the four-visit clinic, where models replace cells. For
+`on_frailty` of 0, 0.1, 0.2 and 0.3, draw one cohort with
+`world(4000, seed=2605, on_frailty=c, **four)` and compute the effect of
+treatment at all four visits against none with `sp.gformula.ice`, `sp.msm`
+and `sp.ltmle`, and the mean stabilized weight at the last visit. The truth
+is 20 in every column. \(a\) Which diagnostics move? \(b\) Item 5 of the
+chapter's request tells the agent to stop if the three estimates disagree by
+more than their standard errors. Would that have caught the problem?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-silent
+def three_methods(d):
+    rows = pd.DataFrame({"id": np.repeat(d.id.to_numpy(), K), "visit": np.tile(np.arange(K), len(d)),
+                         "A": d[treatments].to_numpy().ravel(), "L": d[symptoms].to_numpy().ravel(),
+                         "Y": np.repeat(d.Y.to_numpy(), K)})
+    m = sp.msm(rows, y="Y", treat="A", id="id", time="visit", time_varying=["L"],
+               exposure="cumulative", outcome_rows="last")
+    sw = sp.stabilized_weights(rows, treat="A", id="id", time="visit", time_varying=["L"])
+    i1, i0 = (sp.gformula.ice(d, id_col="id", time_col="id", treatment_cols=treatments, confounder_cols=nested,
+                              outcome_col="Y", treatment_strategy=[s] * K).value for s in (1, 0))
+    t = sp.ltmle(d, y="Y", treatments=treatments, covariates_time=nested)
+    return {"sp.gformula.ice": i1 - i0, "sp.msm, four visits": K * m.estimate, "sp.msm SE": K * m.se,
+            "sp.ltmle": t.ate, "sp.ltmle SE": t.se,
+            "mean weight, last visit": sw[rows.visit.to_numpy() == K - 1].mean()}
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    silent = pd.DataFrame({c: three_methods(world(4000, seed=2605, on_frailty=c, **four))
+                           for c in (0.0, 0.1, 0.2, 0.3)})
+silent.round(2).rename_axis(columns="on_frailty")
+```
+
+\(a\) The mean weight stays within 0.01 of one in every column, and the
+standard errors do not grow. The numerator and denominator models of the
+weights describe the same treatment whether or not something is missing from
+both, so their ratio averages one. Each estimate, read alone with its
+interval, looks as sound at 0.3 as at zero. What moves is the estimates
+themselves: with `on_frailty` at 0.1 the three methods give between 11 and
+15 where the truth is 20, and at 0.3 between $-1$ and 3.5.
+
+\(b\) Partly, and that is more than the two-visit clinic promised. At 0.2
+and 0.3 the weighted estimate is about 6 and 4 points below the g-formula,
+some three of its standard errors, and the rule would have stopped the agent.
+At 0.1 the gap is 3.4 with a standard error of about 1.8, which could pass,
+and every estimate is already wrong by 5 to 9 points. With cells, as in the
+hand calculation, the g-formula and weighting are one estimator and agree
+under any leak. Here each method leans on a model: once frailty leaks into
+treatment, a patient's recorded history carries information about their
+frailty, the mean score is no longer the simple linear function of history
+that the models assume, and the methods approximate it in different ways. So
+the disagreement reports that the models do not fit. It appears as a side
+effect of the leak and is not a test for it. A leak in a clinic whose models
+happened to fit would leave the three in agreement and equally wrong.
+
+Two rules follow. A disagreement between g-methods is a reason to stop, and
+it does not say which assumption failed. An agreement is weak evidence for
+the models and none for sequential exchangeability, which is argued from
+what the person deciding could see (@exr-gm-which-analysis, part d) and
+probed with the sensitivity analysis of @sec-sensitivity.
+
+:::
+
+::: {#exr-gm-nhefs-lost}
+
+## Compute: the 63 smokers who were not weighed
+
+In the NHEFS analysis the weight has a factor for quitting and a factor for
+being weighed in 1982. \(a\) What share of quitters and of continuing
+smokers were not weighed, and how do the 63 differ in age and 1971 weight
+from the rest? \(b\) Estimate the effect of quitting among those weighed
+three ways: with no weights, with the chapter's stabilized weights `sw`, and
+with unstabilized weights, one over the probability of the treatment
+received times one over the probability of being weighed. Report each
+estimate, its standard error, the sum of the weights and the largest weight.
+\(c\) What do the two weighted rows tell you about stabilization here?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-nhefs-lost
+print(nhefs.groupby("qsmk").agg(smokers=("weighed", "size"),
+                                share_lost=("weighed", lambda s: 1 - s.mean())).round(3).to_string())
+print(nhefs.groupby("weighed")[["age", "wt71"]].mean().round(1).to_string(), "\n")
+
+nhefs["w_plain"] = 1 / (np.where(nhefs.qsmk == 1, p_quit, 1 - p_quit) * p_stay)        # not stabilized
+seen = nhefs[nhefs.weighed == 1]
+for name, column in [("no weights", None), ("stabilized", "sw"), ("not stabilized", "w_plain")]:
+    fit = sp.regress("wt82_71 ~ qsmk", seen, weights=column, robust="hc1")
+    w = seen[column] if column else pd.Series(1.0, index=seen.index)
+    print(f"{name:15s}: {fit.params['qsmk']:.3f} kg (SE {fit.std_errors['qsmk']:.3f}); "
+          f"weights sum to {w.sum():,.0f}, largest {w.max():.2f}")
+stay = (p_stay_num / p_stay)[nhefs.weighed == 1]
+print(f"censoring factor of the stabilized weight: {stay.min():.2f} to {stay.max():.2f}")
+```
+
+\(a\) Of the quitters 5.8 per cent were not weighed, and of the others 3.2
+per cent. The 63 were older in 1971 by more than six years (50.3 against
+43.7) and nearly 6 kg heavier. Loss depended on treatment and on the
+covariates, so dropping the 63 is not harmless by design. It turns out to be
+nearly harmless in fact: the censoring factor of the stabilized weight runs
+from 0.94 to 1.72, and the chapter's two estimates, with and without it,
+were 3.50 and 3.52.
+
+\(b\) Without weights the difference is 2.54 kg. Both sets of weights give
+3.496 kg with a standard error of 0.526.
+
+\(c\) The estimate and the robust standard error are the same to three
+decimals. In a model with nothing but the treatment in it, a saturated one,
+stabilizing multiplies every quitter's weight by one constant and every
+non-quitter's by another, and a weighted difference in means does not notice
+a constant within each arm. The unstabilized weights sum to 3,239, about
+twice the 1,629 smokers, because they build one pseudo-copy of the cohort
+under each treatment. The stabilized weights sum to 1,560, close to the
+1,566 people weighed. Stabilization earns its keep in models that are not
+saturated, such as the cumulative-exposure model of `sp.msm` over four
+visits, where it narrows the weights and with them the variance. It is also
+what makes "the mean should be one" a usable check. The largest unstabilized
+weight, 16.5, is not alarming for a weight whose average is 2.
+
+:::
+
+::: {#exr-gm-null-drug}
+
+## Simulation: a drug that does nothing to the score
+
+Build a two-visit clinic in which the drug has no effect on the score at
+all. Frailty is one half; the early drug is a fair coin; symptoms at month 6
+have probability 0.4, plus 0.4 if frail, minus 0.2 on the early drug;
+doctors treat 80 per cent of the symptomatic and 20 per cent of the others;
+and the score is 60, minus 12 if frail, plus noise with standard deviation
+8. Neither the drug nor symptoms enter the score. Draw 200,000 patients
+with `np.random.default_rng(2607)`. \(a\) Before running anything, say what
+the regression of the score on $A_0$ and $A_1$ will show, and what the
+regression that adds $L_1$ will show. \(b\) Run both, and the g-formula.
+\(c\) The drug does change symptoms. Why is its effect on the score exactly
+zero all the same, and why can the second regression not see that?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-null-drug
+rng_null = np.random.default_rng(2607)
+n_null = 200_000
+frail = rng_null.binomial(1, 0.5, n_null)
+d0 = rng_null.binomial(1, 0.5, n_null)
+s1 = rng_null.binomial(1, 0.4 + 0.4 * frail - 0.2 * d0)
+d1 = rng_null.binomial(1, 0.2 + 0.6 * s1)
+null = pd.DataFrame({"A0": d0, "L1": s1, "A1": d1, "frail": frail,
+                     "Y": 60 - 12 * frail + rng_null.normal(0, 8, n_null)})
+
+pd.DataFrame({"Y ~ A0 + A1": sp.regress("Y ~ A0 + A1", null).params,
+              "Y ~ A0 + A1 + L1": sp.regress("Y ~ A0 + A1 + L1", null).params,
+              "g-formula": {"A0": g_formula(null, 1, 0) - g_formula(null, 0, 0),
+                            "A1": g_formula(null, 0, 1) - g_formula(null, 0, 0)}}).round(2)
+```
+
+\(a\) Symptoms mark frailty, and doctors treat the symptomatic. Without
+$L_1$, the patients treated at month 6 are the frailer ones, so the
+coefficient on $A_1$ will be negative: confounding by a marker of prognosis.
+With $L_1$ the month-6 coefficient is repaired, and the month-0 coefficient
+picks up the collider bias of @fig-gm-dag: among patients with the same
+symptoms, those who had the early drug are more often frail, so they score
+lower.
+
+\(b\) Without symptoms the month-6 drug appears to cost nearly 3 points.
+With symptoms that coefficient is zero and the month-0 drug appears to cost
+1 point, the same $12 \times (0.333 - 0.25) = 1$ the chapter derived. The
+g-formula returns zero for both, to within 0.1.
+
+\(c\) The drug lowers the chance of symptoms, but in this clinic symptoms
+are a sign of frailty and not a cause of the score, so there is no path from
+either treatment to $Y$. The second regression also reports that symptoms
+cost about 5 points, which is false as well: that coefficient is frailty
+seen through its marker. A regression cannot tell a covariate that causes
+the outcome from one that only signals an unmeasured cause, and it does not
+need to tell them apart for the g-formula to work. The g-formula uses
+symptoms to predict the score within each treatment history and averages the
+predictions over the symptoms each strategy produces. When the drug has no
+effect on the score, the lower score of the symptomatic and their smaller
+number under the early drug cancel exactly in that average.
+
+This is the case that matters most in practice. A regression adjusted for
+time-varying covariates can report an effect, with a narrow interval, for a
+treatment that has none, in a study with no unmeasured confounding of either
+decision. The sign depends on how frailty moves the covariate. Here the
+adjusted analysis would have a useless early drug declared mildly harmful.
+
+:::
+
+::: {#exr-gm-agent-report}
+
+## Agent: review a report
+
+You give a coding agent the four-visit file in long form (`visits` of
+@exr-gm-msm-misuse) and ask for "the effect of the drug on the month-24
+score". It returns this.
+
+> Symptoms confound treatment, so I controlled for symptoms at all four
+> visits: each visit on the drug adds 2.95 points (SE 0.16). As a robustness
+> check I fitted a marginal structural model with `sp.msm` on the 16,000
+> patient-visit rows. To stabilise the estimate I truncated the weights at
+> the 5th and 95th percentiles, which gives 2.54 points per visit (SE 0.26)
+> and confirms the regression. The stabilized weights have mean 1.00, so
+> sequential exchangeability is satisfied. The drug is effective, at about
+> 2.5 to 3 points per visit.
+
+Find five problems. Then write the instruction that would have prevented
+them.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+The cell reproduces the agent's second number and then removes its mistakes
+one at a time.
+
+```{python}
+#| label: ex-agent-report
+def per_visit(**kw):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fit = sp.msm(visits, y="Y", treat="A", id="id", time="visit", time_varying=["L"],
+                     exposure="cumulative", **kw)
+    return f"{fit.estimate:.2f} (SE {fit.se:.2f})"
+
+print("every row, truncated at 5% and 95%:", per_visit(trim=0.05))
+print("last row,  truncated at 5% and 95%:", per_visit(trim=0.05, outcome_rows="last"))
+print("last row,  not truncated          :", per_visit(outcome_rows="last"))
+```
+
+1. **No strategies are named.** "The effect of the drug" is not an estimand
+   when the drug is decided four times. Per visit of what, compared with
+   what? The answer should be a contrast of two stated strategies, such as
+   the drug at every visit against none.
+2. **The main analysis conditions on time-varying covariates.** Symptoms at
+   visits two to four were changed by earlier treatment. The regression
+   blocks that part of the effect and opens the path through frailty. Its
+   2.95 has a narrow interval around a wrong value; the truth is 5.
+3. **The outcome is on every row.** The score is measured once. On 16,000
+   rows the model pairs it with partial exposure and counts each patient
+   four times (@exr-gm-msm-misuse). `sp.msm` warns about this; the report
+   does not mention the warning.
+4. **Only the truncated estimate is reported, and the truncation is
+   heavy.** Truncating at 5 per cent moves the correctly specified estimate
+   from 5.32 to 3.32. The chapter's simulation showed that in this clinic
+   truncation adds bias and buys little precision. The untruncated estimate
+   and the largest weight belong in the report.
+5. **Two diagnostics are read as proofs.** Weights that average one say that
+   the treatment model is not grossly wrong. They say nothing about
+   sequential exchangeability, which no statistic tests (@exr-gm-silent).
+   And 2.54 "confirms" 2.95 only in the sense that two wrong analyses are
+   near each other. They share a direction of error: each puts part of the
+   confounding back or takes part of the effect out.
+
+With both mistakes in the `sp.msm` call removed the estimate is 5.32
+(SE 0.47), and the drug is worth nearly twice what the report says.
+
+An instruction that prevents most of this:
+
+```text
+The file has one row per patient and visit: treatment A and symptoms L at
+each of four visits, and one outcome Y measured at month 24 and repeated on
+every row. L at a visit was recorded before that visit's treatment decision,
+and treatment affects later symptoms.
+
+Estimand, fixed in advance: mean Y if every patient took the drug at all
+four visits, minus mean Y if none took it at any visit.
+
+- Do not put L in an outcome regression, in any form.
+- Estimate with sp.msm (exposure="cumulative", outcome_rows="last"), with
+  sp.gformula.ice and with sp.ltmle. Report all three with standard errors.
+- Before the estimates, report the stabilized weights by visit: mean,
+  minimum, maximum. Do not truncate. If you believe truncation is needed,
+  report the untruncated estimate first and the truncated one beside it.
+- Report how many patients followed each of the two strategies.
+- Report every warning the functions raise, word for word.
+
+Do not describe sequential exchangeability as tested, satisfied or
+confirmed: say what the doctors could see that is not in the file. If the
+three estimates differ by more than two standard errors, stop and tell me.
+```
+
+:::
