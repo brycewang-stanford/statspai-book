@@ -737,6 +737,133 @@ speak first and then uses the agreeing rows only to correct it, so the
 weights multiply the model's errors and not the rewards.
 :::
 
+The last sentence can be put to the test with a reward model whose error
+we set ourselves: the true expected reward of every action, multiplied by
+$1 - \lambda$. At $\lambda = 0$ the model is perfect. At $\lambda = 1$ it
+predicts zero for everything, the residuals are the whole rewards, and the
+doubly robust estimate is IPS. In between, the doubly robust estimate is
+exactly $\lambda$ times IPS plus $1 - \lambda$ times the doubly robust
+estimate with the true model, so a set of fresh logs, computed once, gives
+every setting of the widget below.
+
+```{python}
+#| label: ojs-model
+#| echo: false
+def model_error_logs(n_logs=200, n_rows=20_000):
+    """IPS, and DM and DR with the true reward model, on fresh logs; errors against the truth."""
+    rs_rng = np.random.default_rng(30001)
+    out, resid = [], []
+    for _ in range(n_logs):
+        d = visits(n_rows, rs_rng)
+        is_new, s, act, rew = d.new.to_numpy(), d.score.to_numpy(), d.action.to_numpy(), d.reward.to_numpy()
+        rows, mu, pa = np.arange(n_rows), mean_reward(is_new, s), as_policy(rule_a(is_new, s))
+        wt = pa[rows, act] / d.prob.to_numpy()
+        ips, dm0 = (wt * rew).mean(), (pa * mu).sum(axis=1).mean()
+        dr0 = dm0 + (wt * (rew - mu[rows, act])).mean()
+        lam = 0.3                                       # check the identity on one setting
+        dr_lam = ((1 - lam) * (pa * mu).sum(axis=1) + wt * (rew - (1 - lam) * mu[rows, act])).mean()
+        assert abs(dr_lam - (lam * ips + (1 - lam) * dr0)) < 1e-9
+        out.append((ips - V_A, dm0 - V_A, dr0 - V_A))
+        agree = wt > 0
+        resid.append(np.column_stack([rew[agree] - mu[rows, act][agree], mu[rows, act][agree]]))
+    return np.array(out), np.vstack(resid)
+
+rs_err, rs_resid = model_error_logs()
+rs_lambdas = np.round(np.linspace(0, 1, 21), 2)
+ojs_define(rs_data={
+    "truth": round(V_A, 3),
+    "ips": rs_err[:, 0].round(4).tolist(), "dm0": rs_err[:, 1].round(4).tolist(), "dr0": rs_err[:, 2].round(4).tolist(),
+    "lambda": rs_lambdas.tolist(),
+    "rms": [round(float(np.sqrt(((rs_resid[:, 0] + lam * rs_resid[:, 1]) ** 2).mean())), 2) for lam in rs_lambdas],
+})
+```
+
+::: {.interactive}
+**Try it: make the reward model worse.** The slider sets $\lambda$, the
+share of every expected reward that the model misses. Each tick is the
+error of one estimator, estimate minus truth, for rule A on one of 200
+fresh logs of 20,000 rows from the old system. Ticks beyond the axis are
+drawn at its edge. The lower plot is the standard deviation of the doubly
+robust errors at every $\lambda$, beside that of IPS, which uses no model.
+
+Start at 0 and move to 0.1. The direct method's ticks jump to −0.9, near
+the left edge, and the doubly robust ticks barely move. Then go to 1 and watch the doubly
+robust ticks spread until they are the IPS ticks. The model never shifts
+them; it only decides how wide they are.
+
+```{ojs}
+//| echo: false
+viewof rs_lambda = Inputs.range([0, 1], {value: 0.5, step: 0.05, label: "Share of the reward the model misses, λ"})
+```
+
+```{ojs}
+//| echo: false
+rs_i = Math.round(rs_lambda * 20)
+rs_dm = rs_data.dm0.map(e => (1 - rs_lambda) * (e + rs_data.truth) - rs_data.truth)
+rs_dr = rs_data.dr0.map((e, j) => rs_lambda * rs_data.ips[j] + (1 - rs_lambda) * e)
+rs_names = ["DM", "IPS", "DR"]
+rs_ticks = [...rs_dm.map(e => ({k: "DM", e})), ...rs_data.ips.map(e => ({k: "IPS", e})), ...rs_dr.map(e => ({k: "DR", e}))]
+rs_sd = rs_data.lambda.map(l => ({l, s: sd(rs_data.dr0.map((e, j) => l * rs_data.ips[j] + (1 - l) * e))}))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 170, marginLeft: 60,
+  x: {domain: [-1, 1], clamp: true, label: "estimate minus truth, dollars"},
+  y: {domain: rs_names, label: null},
+  marks: [
+    Plot.tickX(rs_ticks, {x: "e", y: "k", stroke: d => d.k === "DM" ? ORANGE : BLUE, strokeOpacity: 0.45}),
+    Plot.ruleX([0], {stroke: GREEN, strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190, marginLeft: 60, marginRight: 60,
+  x: {domain: [0, 1], label: "share of the reward the model misses, λ"},
+  y: {domain: [0, 0.2], label: "standard deviation of the estimate"},
+  marks: [
+    Plot.ruleX([rs_lambda], {stroke: MUTED, strokeOpacity: 0.5}),
+    Plot.ruleY([sd(rs_data.ips)], {stroke: BLUE, strokeWidth: 1.2, strokeDasharray: "4,3"}),
+    Plot.line(rs_sd, {x: "l", y: "s", stroke: BLUE, strokeWidth: 2.4}),
+    Plot.dot([rs_sd[rs_i]], {x: "l", y: "s", r: 4, fill: BLUE, stroke: "white"}),
+    Plot.text([{x: 0, y: sd(rs_data.ips)}], {x: "x", y: "y", text: () => "IPS", fill: BLUE, textAnchor: "start", dy: -8}),
+    Plot.text([rs_sd[0]], {x: "l", y: "s", text: () => "DR", fill: BLUE, textAnchor: "start", dy: -10})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>the model predicts</small><b>${(100 * (1 - rs_lambda)).toFixed(0)}% of each reward</b></div>
+<div><small>bias of DM</small><b style="color:${ORANGE}">${mean(rs_dm).toFixed(3)}</b></div>
+<div><small>mean error of DR</small><b>${mean(rs_dr).toFixed(3)}</b></div>
+<div><small>sd of DR / sd of IPS</small><b>${sd(rs_dr).toFixed(3)} / ${sd(rs_data.ips).toFixed(3)}</b></div>
+<div><small>typical residual the weights multiply</small><b>${rs_data.rms[rs_i].toFixed(2)} dollars</b></div>
+</div>`
+```
+:::
+
+With the true model the doubly robust estimates have a standard deviation
+of 0.070, about that of the fitted models in the table, and the residuals
+on the agreeing rows are about 4.0 dollars, the noise in a single visit.
+At $\lambda = 0.1$ the model misses a tenth of every reward and the direct
+method is 0.90 dollars low in every log, while the doubly robust estimate
+stays where it was, with a standard deviation of 0.071. At the opening
+setting of 0.5 the direct method is 4.51 dollars low. The mean error of
+the doubly robust estimate is −0.015, as it was with the true model, and
+its standard deviation has risen to 0.098, because the residuals the
+weights multiply are now about 6 dollars. At 1 they are the rewards
+themselves, about 9.7 dollars, and the standard deviation is that of
+IPS, 0.158. With the logged probabilities right, a poor model costs the
+doubly robust estimator precision and not bias. Where the probabilities are zero, as for rule B
+below, there are no residuals to correct with, and the model's error
+passes straight into the estimate.
+
 ### The price of distance
 
 How much the log knows about a policy depends on how far that policy is
