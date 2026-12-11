@@ -1513,3 +1513,524 @@ During and after:
   on day three of a fourteen-day test is not a result.
 - **Report effects in the units of the decision**, with an interval:
   minutes per user per week, not a p-value.
+
+## Exercises
+
+The solutions are folded shut under each exercise. Write your own answer
+before opening one. Exercises marked *by hand* need a pencil, those marked
+*compute* continue the code of this chapter, the one marked *simulation*
+builds a small world in which the truth is known, and the one marked
+*agent* is about a session with a coding agent.
+
+::: {#exr-online-srm}
+
+## By hand: two sample-ratio checks
+
+Critical values of the chi-square distribution with one degree of freedom
+are 3.84 at the 5 per cent level, 6.63 at 1 per cent and 10.83 at 0.1 per
+cent.
+
+\(a\) A 50/50 experiment logs 50,400 users in control and 49,600 in
+treatment. Compute the chi-square statistic. Is it a mismatch at the 0.001
+level? (b) A 90/10 experiment logs 9,090 users in control and 910 in
+treatment. Compute the statistic against the designed split. Which arm
+contributes most to it, and why? (c) An agent runs `sp.srm_test` on the
+counts of (b) with no further argument. What does it test, and what is the
+correct call? (d) The experiment in (a) passes at the 0.001 level. Is its
+estimate safe?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ans-srm
+half = sp.srm_test({"control": 50_400, "treated": 49_600})
+ninety = sp.srm_test({"control": 9_090, "treated": 910}, expected=[0.9, 0.1])
+default = sp.srm_test({"control": 9_090, "treated": 910})
+print(f"(a) chi2(1) = {half.statistic:.2f}, p = {half.p_value:.4f}, mismatch: {half.mismatch}")
+print(f"(b) chi2(1) = {ninety.statistic:.2f}, p = {ninety.p_value:.4f}, mismatch: {ninety.mismatch}")
+print(f"(c) against an equal split: chi2(1) = {default.statistic:,.0f}")
+print(f"(d) with 100,000 users the test rejects at 0.001 when an arm is "
+      f"{np.sqrt(stats.chi2.isf(0.001, 1)) * np.sqrt(100_000) / 2:.0f} users from 50,000")
+```
+
+\(a\) Each arm expects 50,000 and is 400 away:
+$400^2/50{,}000 = 3.2$ per arm, 6.4 in all. That is beyond the 5 per cent
+value and short of the 1 per cent value, so the p-value is between 0.01 and
+0.05, and it is not a mismatch at the 0.001 level, which needs 10.83.
+
+\(b\) The arms expect 9,000 and 1,000, and each is 90 away. The control arm
+contributes $90^2/9{,}000 = 0.9$ and the treated arm
+$90^2/1{,}000 = 8.1$, for a statistic of 9.0: beyond the 1 per cent value,
+short of the 0.1 per cent value. The same 90 users are 1 per cent of the
+large arm and 9 per cent of the small one. In an unequal design the small
+arm is where a loss shows.
+
+\(c\) With no `expected` argument the test compares the counts with an
+equal split, 5,000 and 5,000. It returns an enormous statistic and reports
+a mismatch for a design that is working as intended. A team that sees this
+on every 90/10 experiment learns to ignore the check. The designed
+allocation has to be passed: `sp.srm_test(counts, expected=[0.9, 0.1])`.
+
+\(d\) No. Passing means that the counts are within what a fair hash
+produces. The chapter's lost light users moved the estimate by more than a
+standard error at a loss the test did not flag. Here each arm is 400 users
+from 50,000, where the test rejects from 520, and a fair hash would stray
+this far about one time in ninety. The test is a tripwire with a strict
+level because it runs on every experiment. A p-value of 0.011 is a
+reason to look at the logging and the filters before reading the outcome,
+even though the tripwire has not gone off.
+
+:::
+
+::: {#exr-online-cuped-four}
+
+## By hand: CUPED with four users and two arms
+
+Take the four users of the chapter, who watched 20, 40, 60 and 80 minutes
+last week and 35, 45, 75 and 85 this week, with $\theta = 0.9$ and adjusted
+outcomes 62, 54, 66 and 58. Suppose the first and third users had the new
+ranking and the second and fourth the old one.
+
+\(a\) Compute the difference in means of the raw outcomes and of the
+adjusted outcomes. (b) Compute the difference between the arms in last
+week's minutes. Show that the adjusted difference equals the raw difference
+minus $\theta$ times that gap. (c) State in words what CUPED did to the
+estimate. (d) Now suppose "last week" was mislabelled and the four numbers
+20, 40, 60 and 80 were measured during the experiment. What is wrong with
+the calculation in (b)?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Raw: $(35 + 75)/2 - (45 + 85)/2 = 55 - 65 = -10$ minutes. Adjusted:
+$(62 + 66)/2 - (54 + 58)/2 = 64 - 56 = +8$ minutes.
+
+\(b\) The treated users watched $(20 + 60)/2 = 40$ minutes last week and
+the others $(40 + 80)/2 = 60$: a gap of $-20$. Then
+$-10 - 0.9 \times (-20) = -10 + 18 = +8$. This holds in general. The
+adjusted outcome is $Y - \theta(X - \bar X)$, so the difference in its
+means between arms is
+
+$$
+\bigl(\bar Y_1 - \bar Y_0\bigr) - \theta\,\bigl(\bar X_1 - \bar X_0\bigr) .
+$$
+
+\(c\) The lottery happened to give the new ranking to lighter watchers.
+They were 20 minutes behind before anything was done to them, and at 0.9
+minutes this week per minute last week that head start explains 18 minutes
+of the raw gap. CUPED removes it. The variance reduction of the chapter and
+this correction are the same thing seen twice: over many lotteries the
+chance gap in $X$ is the main source of noise in the raw difference, and in
+any one lottery subtracting $\theta$ times the gap corrects the estimate
+for the draw that occurred.
+
+\(d\) If $X$ was measured during the experiment, the gap of $-20$ between
+the arms is no longer chance alone. Part of it may be what the ranking did
+to $X$. Subtracting $\theta$ times the gap then removes part of the effect
+along with the noise, as in @fig-late-covariate, where 0.85 of an effect of
+1.00 disappeared. The arithmetic is identical in the two cases, and nothing
+in the four numbers shows which case applies. Only the date of the window
+does.
+
+:::
+
+::: {#exr-online-valid-covariate}
+
+## Allowed or not?
+
+An analyst proposes each of the following for a two-week test of the new
+ranking. For each, say whether it keeps the comparison of arms unbiased,
+and whether it helps.
+
+\(a\) CUPED with minutes watched in the four weeks before the test.
+
+\(b\) CUPED with the number of sessions on the first day of the test.
+
+\(c\) Analysing only users who scrolled past the first row of the home
+page during the test, "because the others never saw the change".
+
+\(d\) Analysing only users whose accounts were at least 30 days old when
+the test began.
+
+\(e\) CUPED with the user's country.
+
+\(f\) CUPED with last week's minutes, when last week the same users were in
+a different experiment, on autoplay, assigned by a hash of a different
+experiment name.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Allowed, and it helps. The window ends before assignment. A longer
+window usually correlates more strongly with the outcome than a single
+week, and the gain is $\rho^2$.
+
+\(b\) Not allowed. The first day is inside the experiment, so the ranking
+can change the number of sessions. This is the late covariate of
+@fig-late-covariate. It will probably show an excellent variance reduction.
+
+\(c\) Not allowed. Scrolling happens after assignment and the ranking can
+change it: a better first row may mean fewer people scroll. The two groups
+of scrollers are then different kinds of people, which is the per-protocol
+comparison of @sec-broken-experiments. If the change is only visible below
+the first row, restrict to users for whom the page *would have* shown a
+difference, decided by a rule that is computed identically in both arms and
+does not depend on what the user did.
+
+\(d\) Allowed. Account age at the start is fixed before assignment, so both
+arms are filtered by the same rule and remain two randomized groups. The
+estimand changes: it is the effect on established users, and it says
+nothing about new ones. @exr-online-new-users looks at what the restriction
+buys and costs.
+
+\(e\) Allowed, and it helps only as much as country predicts minutes
+watched, which is likely to be little once past minutes are in the
+adjustment. A covariate that is fixed before assignment can never bias the
+comparison. It can be useless.
+
+\(f\) Allowed. The intuition that a covariate "contaminated" by another
+experiment is unsafe is wrong here. What the adjustment needs is that the
+covariate was fixed before *this* assignment, and it was. The autoplay
+experiment did change some users' minutes last week, but its hash is
+independent of this one, as the chapter's cross-tabulation showed, so
+autoplay users are spread evenly over the two arms of the ranking test. The
+covariate is a little noisier as a measure of habit than it would have
+been, and nothing more.
+
+:::
+
+::: {#exr-online-new-users}
+
+## Compute: users with no pre-period
+
+The chapter says that new users should get a covariate value of zero and an
+indicator for being new. Mark a random 30 per cent of the users of `ab` as
+new, with `np.random.default_rng(901)`, and treat their `minutes_before` as
+unknown. Estimate the effect with `sp.cuped` in three ways: dropping the
+new users; filling in zero with no indicator; filling in zero and adjusting
+for the indicator as well.
+
+\(a\) Compare the three standard errors with each other, with the
+unadjusted 0.58 and with the 0.28 the chapter obtained when every user had
+a pre-period. (b) Why does zero without an indicator do so much worse than
+zero with one? (c) Dropping the new users gives the smallest standard
+error. Is it the best analysis?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ans-new-users
+rng_new = np.random.default_rng(901)
+newcomers = ab.assign(is_new=rng_new.binomial(1, 0.3, n))
+newcomers["before_filled"] = np.where(newcomers["is_new"] == 1, 0.0,
+                                      newcomers["minutes_before"])
+established = newcomers[newcomers["is_new"] == 0]
+
+fits = {
+    "no adjustment": (newcomers, raw),
+    "drop the new users": (
+        established, sp.cuped(established, "minutes", "new_ranking", ["minutes_before"])),
+    "zero for new users, no indicator": (
+        newcomers, sp.cuped(newcomers, "minutes", "new_ranking", ["before_filled"])),
+    "zero for new users, with indicator": (
+        newcomers, sp.cuped(newcomers, "minutes", "new_ranking",
+                            ["before_filled", "is_new"])),
+    "every user has a pre-period (the chapter)": (ab, cuped),
+}
+print(pd.DataFrame({name: {"users": len(frame), "estimate": fit.estimate, "se": fit.se}
+                    for name, (frame, fit) in fits.items()}).T
+      .astype({"users": int}).round(3).to_string())
+print(f"\nvariance left when 70% of users have a covariate: {1 - 0.7 * rho**2:.3f}, "
+      f"se {np.sqrt(1 - 0.7 * rho**2) * raw.se:.3f}")
+```
+
+\(a\) With the indicator the standard error is 0.39. It lies between the
+unadjusted 0.58 and the 0.28 of the chapter, as it must: the adjustment
+removes the predictable part of the outcome for the 70 per cent of users
+who have a history and nothing for the rest. The variance left is
+$1 - 0.7\rho^2 = 0.46$ of the original, and the last line of the output
+gives the standard error that predicts, 0.39. Zero without the indicator
+gives 0.47. Dropping the new users gives 0.33.
+
+\(b\) Zero is a real value of the covariate. An established user with zero
+minutes last week is someone who hardly watches, and the fitted line
+predicts a low outcome for them. A new user is an average user whose
+history is unknown. Filling in zero tells the adjustment that 30 per cent
+of users are the lightest watchers on the service, the line is bent to fit
+them, and it fits everyone worse. The indicator gives new users their own
+intercept, so the zero carries no information and the slope is estimated
+from the users who have a history.
+
+\(c\) It is a legitimate analysis of a different question. Being new is
+fixed before assignment, so dropping new users keeps two randomized groups
+(@exr-online-valid-covariate, part d), and its standard error is smaller
+because the users removed are the noisy ones, for whom nothing can be
+adjusted. The estimate is the effect on established users. In this
+exercise the new users were marked at random, so the two effects are the
+same by construction. On a real service they are not the same people: new
+users watch differently and a ranking change may matter most to them. If
+the decision is about all users, the estimand is the effect on all users,
+and 0.39 is what it costs. Report the established users as a second line
+if it helps, labelled as such. The three estimates differ here, from 0.16
+to 0.72, by amounts that are within one or two of these standard errors of
+one another and of the true effect of 1.00, so nothing can be read into
+their order.
+
+:::
+
+::: {#exr-online-planned-looks}
+
+## Compute: five looks at our experiment
+
+Suppose the ranking test had been planned with five equally spaced looks
+and the O'Brien-Fleming boundaries in `gs`. Use `stream`, in which the
+users arrive in a random order, and its column `minutes_cuped`. At each
+look compute the estimate, its standard error and the z statistic from the
+users who have arrived, and compare z with 1.96, with the Pocock boundary
+of 2.41 and with the O'Brien-Fleming boundary.
+
+\(a\) At which look does each rule stop, and with what estimate? (b) What
+would a team have concluded that looked only once, at look 4? (c) The true
+effect is 1.00. Compare the estimates at which the three rules stop.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ans-planned-looks
+rows = []
+for k_look, share in enumerate(gs.boundaries["info_frac"], start=1):
+    arrived = stream.iloc[:int(round(share * len(stream)))]
+    fit = sp.difference_in_means(arrived, "minutes_cuped", "new_ranking")
+    rows.append({"look": k_look, "users": len(arrived), "estimate": fit.estimate,
+                 "se": fit.se, "z": fit.estimate / fit.se,
+                 "Pocock": pocock.boundaries["efficacy_upper"].iloc[k_look - 1],
+                 "O'Brien-Fleming": gs.boundaries["efficacy_upper"].iloc[k_look - 1]})
+five_looks = pd.DataFrame(rows).set_index("look")
+for rule in ("Pocock", "O'Brien-Fleming"):
+    five_looks[f"crosses {rule}"] = five_looks["z"].abs() > five_looks[rule]
+print(five_looks.round(3).to_string())
+```
+
+\(a\) Stopping at the first z above 1.96 ends the test at look 1, with
+4,000 users, a z of 2.54 and an estimate of 1.57 minutes. Pocock also stops
+at look 1, since 2.54 is above 2.41. O'Brien-Fleming does not stop at look
+1 (its boundary is 4.56) or at look 2 (2.98 against 3.23). It stops at look
+3, with 12,000 users, where z is 2.67 against a boundary of 2.63, and
+reports 0.95 minutes.
+
+\(b\) That the effect was not significant: at look 4 the estimate is 0.55
+and z is 1.77. One more fifth of the users brings z back to 2.39, above the
+final boundary of 2.04. The z statistic of a real effect wanders as well.
+This path is above 1.96 at four looks of five and below it at one, and a
+team that chooses when to look, or reads the dashboard on a convenient day,
+can report either answer.
+
+\(c\) The rule that stops first reports 1.57, more than half as much again
+as the truth. The O'Brien-Fleming stop reports 0.95, and the full sample
+0.66. This is one path and proves nothing about the rules, but the order
+is typical: a test stops early when its estimate is running high, so the
+earlier the stop, the more the estimate at the stop tends to overstate.
+@exr-online-early-stop measures that. Note also what the valid rules did
+here. Both stopped the test, correctly, for an effect that is real. They
+differ from the naive rule in what they promise when there is no effect.
+As in the chapter, the CUPED slope here was computed from the whole sample;
+a live system would fix it from pre-experiment data.
+
+:::
+
+::: {#exr-online-early-stop}
+
+## Simulation: what the estimate is when a test stops early
+
+A test is planned with five equally spaced looks and 80 per cent power at
+the last look, so that the z statistic at the end has mean 2.8. Simulate
+20,000 such tests with a real effect: draw five independent increments from
+$N(2.8/\sqrt{5},\, 1)$, and let the z statistic at look $k$ be their
+running sum divided by $\sqrt{k}$. The estimate at look $k$, in units of
+the true effect, is the mean of the first $k$ increments divided by
+$2.8/\sqrt{5}$. Apply three rules: stop the first time z exceeds 1.96; stop
+the first time z exceeds the O'Brien-Fleming boundary; test once, at the
+end. Each test reports the estimate at the look where it stops, or at the
+last look if it never stops.
+
+\(a\) How often does each rule declare the effect significant? (b) What is
+the average reported estimate under each rule, over all tests and over the
+tests that stopped at look 1 or 2? (c) The O'Brien-Fleming design controls
+the false-positive rate. Why does it still overstate, and what follows for
+a team that ships on an early stop?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ans-early-stop
+rng_stop = np.random.default_rng(902)
+n_tests, n_looks = 20_000, 5
+drift = 2.8 / np.sqrt(n_looks)                       # mean of one increment
+running = rng_stop.normal(drift, 1, (n_tests, n_looks)).cumsum(1)
+z_stop = running / np.sqrt(np.arange(1, n_looks + 1))
+est_stop = running / np.arange(1, n_looks + 1) / drift     # 1.0 is the truth
+
+rules = {"first z above 1.96": np.full(n_looks, 1.96),
+         "O'Brien-Fleming": gs.boundaries["efficacy_upper"].to_numpy(),
+         "one test at the end": np.array([np.inf] * (n_looks - 1) + [1.96])}
+table = {}
+for name, bound in rules.items():
+    over = z_stop > bound
+    crossed_ = over.any(1)
+    stop_at = np.where(crossed_, over.argmax(1), n_looks - 1)   # index of the look
+    reported = est_stop[np.arange(n_tests), stop_at]
+    early = crossed_ & (stop_at <= 1)
+    table[name] = {"declared significant": crossed_.mean(),
+                   "mean estimate, all tests": reported.mean(),
+                   "mean estimate, significant tests": reported[crossed_].mean(),
+                   "share stopped at look 1 or 2": early.mean(),
+                   "mean estimate, stopped at look 1 or 2":
+                       reported[early].mean() if early.any() else np.nan}
+pd.DataFrame(table).round(3)
+```
+
+\(a\) The single test finds the effect in 80 per cent of tests, as
+designed. O'Brien-Fleming finds it in 79 per cent, and the naive rule in 85
+per cent. The naive rule's extra power is not a merit: it comes from the
+same extra chances to cross the line that gave it a false-positive rate
+of 14 per cent with five looks in @fig-looks.
+
+\(b\) With one test at the end the reported estimate averages 1.00, the
+truth. Under O'Brien-Fleming it averages 1.10 and under the naive rule
+1.26. Among tests that stopped at look 1 or 2 the average is 1.72 times the
+truth under the naive rule, which stops that early in 47 per cent of
+tests, and 2.07 times the truth under O'Brien-Fleming, which does so in 7
+per cent.
+
+\(c\) Controlling the false-positive rate is a statement about tests with
+no effect. The overstatement comes from selection among tests with a real
+effect. A test stops early only if its estimate at that moment is large
+enough to clear the boundary, and with a fifth or two fifths of the data
+the estimate is noisy, so the ones that clear it are mostly the ones that
+drew a high value. The O'Brien-Fleming boundary is high early on, so it
+stops few tests early, and those few have estimates about twice the truth.
+A strict rule makes early stops rare and makes each one more exaggerated.
+
+The same selection is at work without any early stopping, in a milder
+form: among the single tests that came out significant, the average
+estimate is 1.12, because a design with 80 per cent power leaves out the
+lowest fifth of its estimates when it reports only the significant ones.
+
+For the team: the decision to ship after a valid early stop is sound, and
+the size of the effect at the stop is not a fair forecast. Do not put the
+number from the stopping look into a revenue projection. Keep a small
+holdout group on the old version after launch and measure the effect again
+on data that played no part in the decision to stop.
+
+:::
+
+::: {#exr-online-agent-report}
+
+## Agent: review a report
+
+A product manager asks a coding agent on the third morning of a test
+planned for 14 days whether the new ranking is working. The agent replies:
+
+> Good news: the new ranking is already significant, and I recommend
+> stopping the test and shipping.
+>
+> - Sample: 10,087 control users and 9,517 treated users who opened the
+>   home page during the test, so that everyone analysed was exposed to
+>   their version.
+> - Data: 61,300 sessions. I regressed session minutes on treatment with
+>   robust standard errors.
+> - CUPED covariate: each user's minutes over the seven days ending
+>   yesterday. Variance reduction is 85 per cent, better than our usual 75.
+> - Minutes watched are up 1.2 (p = 0.03). I looked at eleven other metrics
+>   as well; minutes watched shows the clearest gain, so I lead with it.
+
+Find six problems. One of them can be checked with a pencil from the
+numbers in the report. Then write the instruction that should have been in
+place before the test began.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ans-agent-report
+report_srm = sp.srm_test({"control": 10_087, "treated": 9_517})
+print(f"sample-ratio check: chi2(1) = {report_srm.statistic:.2f}, p = {report_srm.p_value:.1e}")
+print(f"sessions per user: {61_300 / (10_087 + 9_517):.1f}")
+print(f"z for p = 0.03: {stats.norm.isf(0.03 / 2):.2f};  "
+      f"O'Brien-Fleming boundary on day 3 of 14: {obf[2]:.2f}")
+print(f"chance of at least one p < 0.05 among 12 independent metrics: {1 - 0.95**12:.2f}")
+```
+
+1. **The counts fail the sample-ratio check.** A 50/50 design with 19,604
+   users expects 9,802 in each arm, and each is 285 away:
+   $2 \times 285^2 / 9{,}802 = 16.6$, far beyond the 0.1 per cent critical
+   value of 10.83. These are the counts of the chapter's broken log, where
+   the p-value was 0.00005. Nothing after this line of the report should
+   have been computed.
+2. **The sample was filtered on behaviour during the test.** "Users who
+   opened the home page" is decided after assignment, and the ranking can
+   change it. It is the likely cause of the mismatch, and it would bias the
+   comparison even if the counts happened to balance
+   (@exr-online-valid-covariate, part c).
+3. **Sessions are analysed as if they were users.** Users were assigned.
+   With about three sessions per user the robust standard error is too
+   small, by the design effect of @sec-cluster-block-power. The rows need
+   `cluster="user"`, or one row per user.
+4. **The CUPED window overlaps the test.** Seven days ending yesterday
+   include the first two days of the experiment. The covariate contains
+   part of the outcome, and the adjustment subtracts part of the effect.
+   The unusually good variance reduction is the symptom the chapter warned
+   about.
+5. **The test was stopped at the first significant look.** Day 3 of 14 with
+   a threshold of 0.05 is the peeking of @fig-looks. If daily looks were
+   wanted, the boundaries had to be chosen before the start. The
+   O'Brien-Fleming boundary on day 3 of 14 is 4.55, and p = 0.03
+   corresponds to a z of 2.17. And an estimate at an early stop
+   overstates (@exr-online-early-stop).
+6. **The metric was chosen after seeing twelve.** With twelve metrics and
+   no effect on any, the chance that at least one has $p < 0.05$ is
+   $1 - 0.95^{12} = 0.46$ if they were independent. The primary metric is
+   named before the test.
+
+An instruction that prevents most of this, placed in the project's
+`CLAUDE.md` or `AGENTS.md`:
+
+```text
+Experiment "home-ranking". Unit of assignment: USER, 50/50 by hash. Planned
+length 14 days. Primary metric, fixed now: minutes watched per user over the
+14 days. Other metrics are secondary and are reported as such, all of them.
+
+Order of work, every time you are asked about this test:
+1. Count ALL assigned users by arm, straight from the assignment log, and run
+   sp.srm_test (pass expected= if the split is not equal). If p < 0.001, stop.
+   Report the counts and nothing else, and help find the cause.
+2. Analyse every assigned user. Do not filter on anything that happened after
+   assignment (opened the page, was active, saw the feature). Users with no
+   activity count as zero minutes.
+3. One row per user. If the data are sessions or page views, aggregate to
+   users first, or cluster by user.
+4. CUPED covariate: minutes in the 7 days that END the day before assignment
+   began. Print the window's first and last date next to the experiment's
+   start date. New users: zero plus an indicator. If the variance reduction is
+   far from the usual 75 per cent, say so and check the window.
+5. Looks: one a day is allowed, against the O'Brien-Fleming boundaries from
+   sp.group_sequential(14, efficacy="obfleming"), fixed today. Report z and
+   the boundary for the day. "Significant" means z beyond that boundary,
+   never p < 0.05. Before day 14, if the boundary is not crossed, the answer
+   to "is it working?" is "the test is still running".
+
+Report effects in minutes per user per week with a 95% interval.
+```
+
+:::
