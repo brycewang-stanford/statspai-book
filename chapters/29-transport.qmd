@@ -475,6 +475,47 @@ Standardization needs no new model. The regression fitted in the trial is
 averaged over the second region's rows, in the last line of the output. It
 gives 1.07, beside the 1.09 from weighting and the truth of 1.00.
 
+```{python}
+#| label: fig-tr-reweight
+#| fig-cap: "What the inverse odds weights do to the trial. Each panel is one group of job seekers, with the age distribution as a percentage of the whole population, so the area of a panel is that group's share. Blue: the 4,420 trial participants. Orange outline: the 10,000 job seekers of the second region. Dashed: the trial weighted by inverse odds."
+#| fig-alt: "Two histogram panels sharing a vertical axis, per cent of the population, from 0 to about 17, with age from 14 to 78 on the horizontal axes. Left, long-term unemployed: a tall blue histogram peaking near 12 per cent at ages 38 to 42 holds 61 per cent of the trial; the orange outline and the dashed line are both low, peaking near 4 to 4.6 per cent at ages 42 to 50, holding 20 and 21 per cent. Right, others: the blue histogram is lower, peaking near 8 per cent at ages 38 to 42 and holding 39 per cent of the trial; the orange outline and the dashed line both peak near 15 to 16 per cent at ages 42 to 50 and hold 80 and 79 per cent. In both panels the dashed line follows the orange outline closely. The exception is the right panel above age 62, where it falls short; a note there reads: aged 62 and over, 2.2 per cent of region, 1 in trial, 0.4 per cent of weight."
+#| fig-height: 3.2
+rw_bins = np.arange(14, 79, 4)
+fig, axes = plt.subplots(1, 2, figsize=(7, 3.2), sharey=True)
+for ax, (grp, label) in zip(axes, [(1, "Long-term unemployed"), (0, "Others")]):
+    in_tr, in_rg = (trial.long == grp).to_numpy(), (register.long == grp).to_numpy()
+    ax.stairs(100 * np.histogram(trial.age[in_tr], rw_bins)[0] / len(trial), rw_bins,
+              fill=True, color=BLUE, alpha=0.35, lw=0)
+    ax.stairs(100 * np.histogram(register.age[in_rg], rw_bins)[0] / len(register), rw_bins, color=ORANGE, lw=2)
+    ax.stairs(100 * np.histogram(trial.age[in_tr], rw_bins, weights=w_tr[in_tr])[0] / w_tr.sum(), rw_bins,
+              color=INK, lw=1.2, ls="--")
+    ax.set_title(f"{label}\ntrial {in_tr.mean():.0%}, weighted {w_tr[in_tr].sum() / w_tr.sum():.0%}, "
+                 f"second region {in_rg.mean():.0%}", fontsize=9, loc="left", color=INK)
+    ax.set_xlabel("age")
+axes[0].set_ylabel("per cent of the population")
+axes[1].text(15, 15, "trial", color=BLUE, fontsize=9)
+axes[1].text(15, 13.4, "trial, weighted", color=INK, fontsize=9)
+axes[1].text(15, 11.8, "second region", color=ORANGE, fontsize=9)
+old_tr, old_rg = (trial.long == 0) & (trial.age >= 62), (register.long == 0) & (register.age >= 62)
+axes[1].annotate(f"aged 62 and over:\n{old_rg.mean():.1%} of region\n{old_tr.sum()} in trial\n"
+                 f"{w_tr[old_tr.to_numpy()].sum() / w_tr.sum():.1%} of weight",
+                 (65, 0.8), xytext=(80, 10.5), ha="right", va="bottom", fontsize=8, color=INK,
+                 arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.8))
+fig.tight_layout()
+plt.show()
+```
+
+@fig-tr-reweight shows what the weights did. The blue trial is mostly
+long-term unemployed people in their thirties and forties. The dashed
+weighted trial follows the orange outline of the second region in both
+panels: the weights shrank the long-term unemployed from 61 to 21 per cent
+of the total and moved the mean age from 39.2 to 45.6. Every participant
+keeps their own outcome; only how much they count has changed. In the right
+panel the dashed line falls short above age 62: 2.2 per cent of the second
+region are that old and not long-term unemployed, and the trial has a
+single such participant, who carries 0.4 per cent of the weight. The
+shortfall is the first sign of the overlap problem taken up below.
+
 ### What sp.transport does
 
 `sp.transport.weights` is the function underneath `generalize`. Reading
@@ -1181,6 +1222,96 @@ plt.show()
 meta-analysis; `ma.forest_plot()` draws one from the result. The
 fixed-effect interval is narrower than the spread of the sites it
 summarizes. The prediction interval covers them.
+
+The fixed-effect and random-effects estimates are one formula with a dial
+in it, $\hat\tau^2$, and five studies set that dial only roughly. The
+figure below lets you turn it.
+
+```{python}
+#| label: ojs-tau
+#| echo: false
+ojs_define(rf=dict(
+    site=studies.site.tolist(), est=studies.est.tolist(), se=studies.se.tolist(),
+    tau_dl=float(np.sqrt(tau2)), t_crit=float(t_crit), fixed=float(fixed),
+    tau_reml=float(np.sqrt(sp.meta_analysis(studies.est, studies.se, method="REML").tau2)),
+))
+```
+
+::: {.interactive}
+**Try it: the spread between sites as a dial.** The slider sets $\tau$,
+the standard deviation of the true effects across sites, and everything
+else follows from the random-effects formulas above. Each square is sized
+by its site's share of the weight, printed on the right. The orange diamond
+is the random-effects mean with its 95 per cent interval, the green bar is
+the prediction interval, and the dashed line is the fixed-effect estimate.
+
+The slider opens at the DerSimonian-Laird estimate, 0.305, and the readout
+repeats the numbers of @fig-tr-forest. Drag it to zero and you have the
+fixed-effect model: site B holds 35 per cent of the weight, site C 10 per
+cent, and the mean is 1.455. Drag it to 0.8 and every site holds about a
+fifth. Notice what moves. The mean hardly does: it is 1.496 at 0.8, near
+the plain average of the five estimates, 1.50. The prediction interval
+widens almost in step with $\tau$: it runs from 1.12 to 1.79 at zero and
+from −1.32 to 4.31 at 0.8. Restricted maximum likelihood, Stata's default,
+estimates $\tau$ at 0.319 (last box of the readout). Type that into the
+slider's box and the prediction interval becomes 0.32 to 2.65. What a new
+site can expect depends on a number that five studies estimate poorly.
+
+```{ojs}
+//| echo: false
+viewof rf_tau = Inputs.range([0, 0.8], {value: rf.tau_dl, label: "Spread of true effects, τ", format: x => x.toFixed(3)})
+```
+
+```{ojs}
+//| echo: false
+rf_w = rf.se.map(s => 1 / (s * s + rf_tau * rf_tau))
+rf_wsum = d3.sum(rf_w)
+rf_mu = d3.sum(rf_w, (w, i) => w * rf.est[i]) / rf_wsum
+rf_se = 1 / Math.sqrt(rf_wsum)
+rf_half = rf.t_crit * Math.sqrt(rf_tau * rf_tau + rf_se * rf_se)
+rf_rows = rf.site.map((s, i) => ({row: `Site ${s}`, est: rf.est[i], lo: rf.est[i] - 1.96 * rf.se[i],
+  hi: rf.est[i] + 1.96 * rf.se[i], share: rf_w[i] / rf_wsum}))
+rf_pooled = [
+  {row: "Random-effects mean", est: rf_mu, lo: rf_mu - 1.96 * rf_se, hi: rf_mu + 1.96 * rf_se},
+  {row: "Prediction interval", est: rf_mu, lo: rf_mu - rf_half, hi: rf_mu + rf_half}
+]
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 135,
+  marginTop: 24,
+  x: {domain: [-1.5, 4.6], label: "effect on earnings, thousand dollars"},
+  y: {domain: [...rf_rows.map(d => d.row), "Random-effects mean", "Prediction interval"], label: null},
+  r: {domain: [0, 1], range: [0, 24]},
+  marks: [
+    Plot.ruleX([0], {stroke: "#bbbbbb"}),
+    Plot.ruleX([rf.fixed], {stroke: MUTED, strokeDasharray: "4,3"}),
+    Plot.ruleY(rf_rows, {y: "row", x1: "lo", x2: "hi"}),
+    Plot.dot(rf_rows, {x: "est", y: "row", r: "share", symbol: "square", fill: BLUE}),
+    Plot.text(rf_rows, {x: 4.6, y: "row", text: d => `${(100 * d.share).toFixed(0)}%`, textAnchor: "end"}),
+    Plot.text(["share of weight"], {x: 4.6, frameAnchor: "top", textAnchor: "end", dy: -18, fill: MUTED}),
+    Plot.ruleY(rf_pooled.slice(0, 1), {y: "row", x1: "lo", x2: "hi", stroke: ORANGE, strokeWidth: 2}),
+    Plot.dot(rf_pooled.slice(0, 1), {x: "est", y: "row", symbol: "diamond", r: 7, fill: ORANGE}),
+    Plot.ruleY(rf_pooled.slice(1), {y: "row", x1: "lo", x2: "hi", stroke: GREEN, strokeWidth: 5, clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>τ, and τ² in the weights</small><b>${rf_tau.toFixed(3)}, ${(rf_tau * rf_tau).toFixed(3)}</b></div>
+<div><small>weight of site B over site C</small><b>${(rf_w[1] / rf_w[2]).toFixed(2)}</b></div>
+<div><small>random-effects mean (se)</small><b style="color:${ORANGE}">${rf_mu.toFixed(3)} (${rf_se.toFixed(3)})</b></div>
+<div><small>95% interval</small><b>${(rf_mu - 1.96 * rf_se).toFixed(2)} to ${(rf_mu + 1.96 * rf_se).toFixed(2)}</b></div>
+<div><small>95% prediction interval</small><b style="color:${GREEN}">${(rf_mu - rf_half).toFixed(2)} to ${(rf_mu + rf_half).toFixed(2)}</b></div>
+<div><small>τ estimated by DerSimonian-Laird, by REML</small><b>${rf.tau_dl.toFixed(3)}, ${rf.tau_reml.toFixed(3)}</b></div>
+</div>`
+```
+:::
 
 A simulation shows that the two intervals do the jobs claimed for them.
 We draw ten site effects from a distribution with mean 1.5 and standard
