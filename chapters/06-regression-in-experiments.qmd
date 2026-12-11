@@ -1802,3 +1802,514 @@ When analysing an experiment by regression:
 - **If adjustment changes the estimate a great deal**, look for a problem:
   unequal assignment probabilities across strata, attrition, or a
   post-treatment control.
+
+## Exercises
+
+The solutions are folded shut under each exercise. Write your own answer
+before opening one. Exercises marked *by hand* need a pencil, and two of
+them end with a check in code. Those marked *compute* continue the code of
+this chapter, the one marked *simulation* builds an experiment in which the
+treatment does nothing, and the one marked *agent* is about a session with
+a coding agent.
+
+::: {#exr-rie-subtract}
+
+## By hand: subtract the imbalance
+
+Take the eight workers of this chapter and treat workers 3, 4, 7 and 8.
+(a) Compute the difference in means, the imbalance in prior earnings, and
+the adjusted estimate using a slope of 1. (b) Write the same three numbers
+as the omitted-variable bias formula, short equals long plus a product.
+(c) A colleague says the adjustment only works if the slope is right.
+Suppose we had used a slope of 0.5, or of 2, in every one of the 70 draws.
+Would the adjusted estimate still be unbiased? Would it still be better
+than the difference in means? Reason it out, then check with `w8_all`.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) The treated earn 15, 19, 23 and 27 with the course, a mean of 21. The
+controls, workers 1, 2, 5 and 6, earn 11, 11, 19 and 19, a mean of 15. The
+difference in means is 6. The treated earned 8, 10, 16 and 18 the year
+before, a mean of 13, and the controls 4, 6, 12 and 14, a mean of 9. The
+imbalance is 4. The adjusted estimate is $6 - 1 \times 4 = 2$, the true
+effect.
+
+\(b\) $6 = 2 + 1 \times 4$. The short regression gives 6, the long one 2,
+the slope on prior earnings is 1, and the treated have prior earnings 4
+above the controls.
+
+\(c\) It stays unbiased with any fixed slope. The adjusted estimate is the
+difference in means minus $b$ times the imbalance. Over the 70 draws the
+difference in means averages 2 and the imbalance averages zero, so the
+result averages 2 whatever $b$ is. What the slope decides is the spread.
+
+```{python}
+#| label: ex-subtract
+print(w8_all.loc[["3478"]].round(2))
+fixed = pd.DataFrame(
+    {f"b = {b_}": (w8_all["difference in means"] - b_ * w8_all["imbalance"])
+     .agg(["mean", "std", "min", "max"]) for b_ in (0, 0.5, 1, 2)})
+fixed["slope from the regression"] = w8_all["adjusted"].agg(["mean", "std", "min", "max"])
+fixed.round(2)
+```
+
+Every column has mean 2. The standard deviation is 3.57 with no adjustment,
+1.90 with a slope of 0.5, and 0.76 with the right slope of 1. A slope that
+is half right removes about half of the noise. A slope of 2 gives 3.57
+again: it overshoots by as much as $b = 0$ undershoots, and replaces each
+error of the difference in means by an equal error of the opposite sign.
+So a wrong slope cannot bias the estimate, and it helps as long as it is
+closer to the best slope than zero is. That is the picture of
+@fig-slope-choice in a case small enough to list.
+
+The last column is the regression, which estimates the slope afresh in
+each draw. Its standard deviation, 0.89, is a little above the 0.76 of the
+known slope. Estimating the slope from eight workers has a cost. With a
+thousand it is negligible.
+
+:::
+
+::: {#exr-rie-worth}
+
+## By hand: what a covariate is worth
+
+\(a\) An experiment with a constant effect needs 800 workers to reach the
+standard error its funder wants. A baseline covariate has an $R^2$ of 0.5
+with the outcome. How many workers does the adjusted analysis need? What
+if the covariate is the outcome measured a year earlier, with a correlation
+of 0.6?
+
+\(b\) In the varying-effect population the slope of earnings on prior
+earnings is $-0.61$ with the course and $0.89$ without. Only 100 of the
+1,000 workers are to be treated. Compute the best common slope and the
+slope the additive regression will use. Which is further from the best
+slope: the additive regression's, or zero? Predict the ranking of the three
+estimators, then check it with `slope_draws`.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Adjustment multiplies the variance by $1 - R^2 = 0.5$. Variance is
+proportional to one over the sample size, so the adjusted analysis reaches
+the same standard error with half the workers, 400. A correlation of 0.6 is
+an $R^2$ of 0.36. The variance is multiplied by 0.64 and the experiment
+needs $0.64 \times 800 = 512$ workers. Collecting the covariate is worth
+288 workers.
+
+\(b\) The best common slope crosses the weights:
+$b^* = 0.9 \times (-0.61) + 0.1 \times 0.89 = -0.46$. Least squares fits one
+slope to a sample that is nine-tenths controls and lands near
+$0.9 \times 0.89 + 0.1 \times (-0.61) = 0.74$. The regression's slope is
+1.20 from the best one. Zero is 0.46 from it. So the additive regression
+should be worse than the difference in means, by more than with 200
+treated, and the interacted regression should be the best of the three.
+
+```{python}
+#| label: ex-worth
+sd100 = slope_draws(varying, 100, 3000, seed=608)
+print(f"slope the additive regression uses, average: {sd100['pooled slope'].mean():.2f}")
+print(sd100[["diff", "additive", "lin"]].std().round(3).to_string())
+print(f"with the fixed slope -0.46: "
+      f"{np.std(sd100['diff'] + 0.46 * sd100['imbalance']):.3f}")
+```
+
+The regression's slope averages 0.75, against a pencil prediction of 0.74.
+The standard errors are 0.47 for the difference in means, 0.93 for the
+additive regression and 0.34 for the interacted one. Adjusting in the usual way doubles the
+standard error, which is the same as throwing away three quarters of the
+sample. Subtracting $-0.46$ times the imbalance, the slope from the pencil
+calculation, gives 0.33, the same as the interacted regression. The
+interacted regression finds the best correction without being told the two
+slopes.
+
+The more unequal the arms, the further the two weightings of the slopes
+are from each other. An experiment that treats one worker in ten, which is
+common when the treatment is expensive, is where the additive form does
+most harm.
+
+:::
+
+::: {#exr-rie-which-covariates}
+
+## May it go in the regression?
+
+A training experiment assigns 500 of 1,000 workers to a course by lot and
+measures earnings twelve months later. For each variable say whether you
+would adjust for it, and why.
+
+(a) Earnings in the year before assignment, from tax records.
+
+(b) The number of course sessions the worker attended.
+
+(c) Region. The lot was drawn separately in each of four regions, with the
+same share treated in each.
+
+(d) Earnings in the year before assignment, as the worker recalled them at
+the twelve-month interview.
+
+(e) Age. It differs between the arms with a p-value of 0.03 and has almost
+no relation to earnings.
+
+(f) An indicator that the worker answered the twelve-month interview, used
+to keep only those who did.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Yes. It was fixed before the lot and it is the strongest predictor of
+the outcome anyone could ask for. This is the covariate to plan the
+experiment around.
+
+\(b\) No. Attendance happens after assignment and is caused by it: every
+control has zero sessions. Adjusting for it compares treated workers with
+controls "at the same attendance", which removes the route by which the
+course works and selects on whatever makes people attend.
+
+\(c\) Yes. Region was fixed before the lot, and the design used it.
+Because the share treated is the same in every region, leaving it out does
+not bias the estimate, and putting it in removes the regional differences
+in earnings from the noise. With different shares by region it would not be
+optional (@exr-rie-districts).
+
+\(d\) Not without checking. The quantity is pre-treatment. The measurement
+is not. What workers say at twelve months about their past earnings can
+depend on what has happened to them since, and the answer exists only for
+those who were interviewed. The rule of this chapter is about when a
+variable was *fixed*, and a recalled value was fixed at the interview. If
+the tax records of (a) exist, use them.
+
+\(e\) There is no need, and the p-value is no reason. One covariate in
+twenty differs at the 5 per cent level in a perfect experiment
+(@sec-randomized-experiments). The correction that adjustment makes is the
+slope times the imbalance, and a slope near zero makes it near zero: an
+imbalance in a variable that does not predict the outcome does nothing to
+the estimate. Adjusting for age is harmless if it was on the list before
+the outcomes were seen. Adding it because of the p-value is a search
+(@exr-rie-search).
+
+\(f\) No. Answering the interview happens after treatment and may depend
+on it: workers who found jobs may be harder or easier to reach. Keeping
+only respondents conditions on a post-treatment variable in the same way as
+the regression among the employed in this chapter. The estimate on
+respondents should be reported with the response rate in each arm beside
+it. @sec-broken-experiments is about what can be done.
+
+:::
+
+::: {#exr-rie-districts}
+
+## Compute: districts as covariates
+
+@sec-randomized-experiments analysed the three districts of Thornton's
+experiment as three experiments and averaged them: 0.441. Ignoring the
+districts gave 0.451. Using the full sample `df`, estimate the effect of
+`any` on `got` by regression in three ways: with no covariates, with the
+district indicators `rumphi` and `balaka` added, and with `sp.lm_lin` using
+the same two indicators. Compare with
+`sp.difference_in_means(..., blocks="district")`. (a) Which regression
+reproduces the blocked estimate? (b) The additive regression gives a third
+number. Which average of the three district effects is it?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-districts
+dummies = ["rumphi", "balaka"]
+cols = df[["got", "any"] + dummies]
+r_none = sp.regress("got ~ any", cols, robust="hc2")
+r_add = sp.regress("got ~ any + rumphi + balaka", cols, robust="hc2")
+r_lin = sp.lm_lin(df, "got", "any", dummies)
+r_blocked = sp.difference_in_means(df, "got", "any", blocks="district")
+
+pd.DataFrame(
+    {"estimate": [r_none.params["any"], r_add.params["any"], r_lin.estimate,
+                  r_blocked.estimate],
+     "standard error": [r_none.std_errors["any"], r_add.std_errors["any"],
+                        r_lin.se, r_blocked.se]},
+    index=["no covariates", "district indicators, additive",
+           "district indicators, interacted (Lin)", "blocked difference in means"]
+).round(4)
+```
+
+```{python}
+#| label: ex-districts-weights
+by_d = r_blocked.detail.set_index("block")
+share = df.groupby("district")["any"].mean()
+w_ols = by_d["n"] * share * (1 - share)
+w_ols = w_ols / w_ols.sum()
+print(pd.DataFrame({"effect": by_d["estimate"], "share treated": share,
+                    "weight, blocked": by_d["weight"], "weight, additive": w_ols}).round(3))
+print(f"\neffects averaged with the additive weights: "
+      f"{(w_ols * by_d['estimate']).sum():.4f}")
+```
+
+\(a\) The interacted regression. With indicators for the districts as
+covariates, "a line for each arm" is a mean for each arm in each district.
+The regression predicts both potential outcomes for everyone from those
+means and averages the differences over the sample, which is the blocked
+estimate: 0.4413 both ways, with the same standard error.
+
+\(b\) The additive regression gives 0.4359. It forces the effect to be the
+same in every district, and when the effects differ, least squares
+averages them with weights proportional to $n_k\,p_k(1 - p_k)$, where
+$p_k$ is the share treated in district $k$. That product is largest where
+the arms are most nearly equal. Rumphi, with 64 per cent treated, gets a
+weight of 0.50 instead of its 0.35 of the sample, and Balaka, with 88 per
+cent treated, 0.25 instead of 0.37. Averaging the three effects with these
+weights gives 0.4359 exactly.
+
+So three regressions give three numbers, and each is an average of
+something. The first averages over people with the wrong comparison
+inside it. The second is a fair comparison inside each district, averaged
+with weights that the regression chose for precision and nobody chose for
+meaning. The third is the average effect in the sample. The differences
+are small here because the three effects are not far apart. The additive
+weights are the same ones that appear when regression is used on
+observational data, and @sec-outcome-regression returns to them.
+
+This is the case the last line of the checklist describes. Adding the
+district indicators moved the estimate by a point and a half, far more
+than the four demographic covariates did within Rumphi, and the reason was
+an assignment probability that differs across strata.
+
+:::
+
+::: {#exr-rie-two-problems}
+
+## Compute: one bad control, two problems
+
+The chapter said that controlling for employment at six months does two
+things: it removes the part of the effect that runs through employment,
+and it unbalances drive. Separate them. Drive is unobserved in a real
+study, but the simulation has it, in the array `drive`. Add it to `post`
+and fit four regressions of earnings: on the course; on the course and
+drive; on the course and employment; and on the course, employment and
+drive. (a) What does drive do in the second regression? (b) What does the
+fourth regression estimate, and is it the effect of the course?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-two-problems
+post_d = post.assign(drive=drive)
+formulas = ["earnings ~ course", "earnings ~ course + drive",
+            "earnings ~ course + employed", "earnings ~ course + employed + drive"]
+fits = [sp.regress(f, post_d, robust="hc2") for f in formulas]
+print(f"true effect of the course: {truth:.3f}")
+pd.DataFrame({"coefficient on course": [m.params["course"] for m in fits],
+              "standard error": [m.std_errors["course"] for m in fits]},
+             index=formulas).round(3)
+```
+
+\(a\) Drive was fixed before the course was assigned, so it is a baseline
+covariate. Adding it leaves the estimate at 1.74 and lowers the standard
+error from 0.016 to 0.010. It does what prior earnings did earlier in the
+chapter.
+
+\(b\) With drive in the regression, the employed treated workers and the
+employed controls are compared at the same drive, and the selection is
+undone. The coefficient rises from 0.43 to 1.00. That is the direct effect
+of the course, the 1.0 in the earnings equation: what the course adds for a
+worker whose employment at six months is held fixed.
+
+It is still not the effect of the course, which is 1.73 (the first
+regression estimates it as 1.74). The other 0.73 is
+the course getting people into work, and holding employment fixed discards
+it by construction. So the two problems are separate. Collider bias took
+the estimate from 1.00 down to 0.43, and it can be repaired by adjusting
+for the common cause of employment and earnings, if that cause is measured,
+which here it would not be. The loss of the indirect effect took it from
+1.73 down to 1.00, and no additional control repairs it, because it is not
+a bias in estimating the direct effect. It is the answer to a different
+question.
+
+The fourth regression recovers the direct effect so neatly because the
+simulation is linear and drive is the only thing behind the selection. A
+study that wants a direct effect has to argue for both, and
+@sec-mediation shows how. A study that wants the effect of the course
+needs only the first regression, or the second.
+
+:::
+
+::: {#exr-rie-search}
+
+## Simulation: choosing the covariates afterwards
+
+An experiment has 100 workers, 50 of them treated, and six baseline
+covariates, each of which predicts the outcome a little. The treatment
+does nothing. An analyst fits the regression of the outcome on the
+treatment with every subset of the six covariates, 64 regressions in all,
+each with centred covariates and HC2 standard errors, and reports the one
+with the smallest p-value. A second analyst decided in advance to adjust
+for all six. Simulate 1,000 such experiments with the chapter's `ols`
+function. (a) How often does each analyst report $p < 0.05$? (b) Every one
+of the 64 regressions is a valid analysis of a randomized experiment. What
+went wrong?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: fig-rie-exr-search
+#| fig-cap: "The p-value reported in 1,000 experiments in which the treatment does nothing. Left: one regression chosen in advance. Right: the smallest p-value among 64 regressions that differ in the covariates adjusted for."
+#| fig-alt: "Two histograms of p-values between 0 and 1 with twenty bars each. On the left the bars are of roughly equal height, about 50 experiments each. On the right the first bar, for p below 0.05, holds more than 200 experiments and the bars fall away steeply; none are above 0.7. The first bar of each panel is orange."
+#| fig-height: 3.0
+from scipy import stats
+
+rng_search = np.random.default_rng(607)
+s_n, s_k = 100, 6
+subsets = [c for size in range(s_k + 1) for c in combinations(range(s_k), size)]
+
+p_fixed, p_best = np.empty(1000), np.empty(1000)
+for r in range(len(p_fixed)):
+    Xs = rng_search.normal(size=(s_n, s_k))
+    ys = Xs @ np.full(s_k, 0.4) + rng_search.normal(size=s_n)   # no treatment in here
+    arm = np.zeros(s_n)
+    arm[rng_search.choice(s_n, s_n // 2, replace=False)] = 1
+    Xc = Xs - Xs.mean(0)
+    p_all = []
+    for sub in subsets:
+        beta, hc2, _ = ols(np.column_stack([np.ones(s_n), arm, Xc[:, sub]]), ys)
+        p_all.append(2 * stats.norm.sf(abs(beta[1] / hc2[1])))
+    p_fixed[r], p_best[r] = p_all[-1], min(p_all)
+
+fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.0), sharey=True)
+for ax, values, title in zip(axes, [p_fixed, p_best],
+                             ["All six covariates, chosen in advance",
+                              "Smallest of 64 p-values"]):
+    _, _, patches = ax.hist(values, bins=np.linspace(0, 1, 21), color=BLUE)
+    patches[0].set_facecolor(ORANGE)
+    ax.set_title(title, loc="left", color=INK, fontsize=10)
+    ax.set_xlabel("reported p-value")
+axes[0].set_ylabel("experiments")
+fig.tight_layout()
+plt.show()
+
+print(f"regressions tried per experiment: {len(subsets)}")
+print(f"p < 0.05, covariates chosen in advance: {(p_fixed < 0.05).mean():.3f}")
+print(f"p < 0.05, smallest of the 64          : {(p_best < 0.05).mean():.3f}")
+```
+
+\(a\) The analyst who fixed the covariates in advance reports $p < 0.05$ in
+5 per cent of experiments. The analyst who searched reports it in 25 per
+cent, for a treatment that does nothing.
+
+\(b\) Each regression, taken alone, is unbiased and has a p-value that is
+uniform when the treatment does nothing: the left panel of
+@fig-rie-exr-search. The reported number is not one of them taken alone.
+It is the smallest of 64, and the smallest of several uniform numbers is
+not uniform. The 64 estimates are computed from the same workers and are
+highly correlated, which is why the rate is 25 per cent and not the
+$1 - 0.95^{64} = 96$ per cent that 64 independent tests would give. But
+they are not identical. Each subset of covariates subtracts a different
+multiple of a different chance imbalance, so the estimates differ by
+amounts comparable to a standard error, and the search picks the one that
+landed furthest from zero.
+
+The second fact of this chapter, that the coefficient on treatment
+estimates the same effect with or without covariates, is what makes this
+search tempting: every one of the 64 can be defended. It also shows what
+the defence is worth. Unbiasedness is a property of a procedure fixed in
+advance. "Try the adjustments and keep the best" is a different procedure,
+and its false-positive rate is the one in the right panel.
+
+The remedy costs nothing. Write the covariates down before the outcomes are
+seen, report the unadjusted estimate beside the adjusted one, and tell the
+agent the list, since an agent asked to "control for relevant variables"
+will run this search without being asked and report only where it ended.
+@sec-forking-paths takes the problem up at full scale.
+
+:::
+
+::: {#exr-rie-agent-report}
+
+## Agent: review a report
+
+A training experiment assigned 300 of 1,500 workers to a course by lot. You
+ask a coding agent to "estimate the effect of the course on earnings at
+twelve months, controlling for relevant variables". It returns this.
+
+> I regressed earnings at 12 months on the course and the available
+> covariates: prior earnings, age, sex, hours worked at 6 months and
+> employment at 6 months, after dropping 212 workers with missing hours.
+> The effect of the course is 0.52 (SE 0.21, p = 0.013). Without controls
+> the estimate was 1.90 (SE 0.60), so the controls removed substantial
+> confounding and made the estimate more precise. Allowing the effect to
+> vary with prior earnings, the coefficient on the course rises to 21.4, so
+> the effect is very large once heterogeneity is modelled. Each year of age
+> lowers earnings by 0.08, so the programme should target younger workers.
+
+Find six problems. Then write the instruction you would have given at the
+start to prevent them.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+1. **Two of the controls were measured after treatment.** Hours and
+   employment at six months can be changed by the course. Adjusting for
+   them removes part of the effect and compares workers who differ in
+   whatever got them into work (@exr-rie-two-problems). The fall from 1.90
+   to 0.52 is what that looks like.
+2. **The sample was cut on a post-treatment variable.** Hours at six months
+   are missing for 212 workers, and whether they are missing may depend on
+   the course. Dropping those workers is the same error as controlling for
+   employment, made with a filter.
+3. **"Removed substantial confounding."** There is no confounding to
+   remove: the course was assigned by lot. In an experiment, adjustment for
+   baseline covariates changes precision and moves the estimate only by the
+   slope times a chance imbalance. A move of this size is the warning in
+   the last line of the checklist, and the agent read it as a success.
+4. **The interacted coefficient is the effect at zero.** With an
+   uncentred interaction, 21.4 is the predicted effect for a worker with
+   prior earnings of zero (@fig-centring). The covariate has to be centred
+   for the coefficient to be the average effect. `sp.lm_lin` does it.
+5. **A covariate's coefficient is read as a causal effect.** Age was not
+   randomized. Its coefficient describes how earnings differ with age among
+   these workers, holding the other regressors fixed, and two of those are
+   post-treatment. And a slope of earnings on age says nothing about for
+   whom the *course* works better, which is what targeting needs.
+6. **The form of the regression and the standard error are wrong for the
+   design, or unstated.** One worker in five is treated. That is the case
+   in which the additive regression can be worse than no adjustment and its
+   classical standard error too small (@exr-rie-worth). The report does not
+   say which standard error it used.
+
+Also missing: the number of workers in each arm before and after the
+filter, and any statement of which covariates were chosen before the
+outcomes were seen.
+
+An instruction that prevents most of this:
+
+```text
+This is a randomized experiment: 300 of 1,500 workers were assigned to the
+course by lot. Estimate the average effect of assignment on earnings at 12
+months, for all 1,500 workers.
+
+Covariates:
+- Baseline, may be adjusted for: prior (earnings in the year before), age, male
+- Post-treatment, never a control and never a sample filter: hours_6m, employed_6m
+Do not add, drop or transform covariates. Do not drop any worker.
+
+Report two estimates, in this order:
+1. Difference in means: sp.regress("earnings ~ course", data, robust="hc2")
+2. Adjusted: sp.lm_lin(data, "earnings", "course", ["prior", "age", "male"])
+For each: estimate, HC2 standard error, 95% interval, number of workers in
+each arm.
+
+If the two estimates differ by more than one standard error, do not explain
+it. Stop and show me the imbalance in each covariate. If earnings are missing
+for anyone, stop and report how many in each arm. Do not interpret the
+coefficients on the covariates.
+```
+
+:::
