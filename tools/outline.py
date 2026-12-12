@@ -378,8 +378,8 @@ PARTS = [
      [
         design("instrumental-variables", "Instrumental Variables",
                "what is the return to schooling?",
-               "an encouragement design: randomize the instrument, not the "
-               "treatment",
+               "an encouragement design that randomizes the instrument, not "
+               "the treatment",
                "relevance, exclusion and monotonicity",
                "the Wald ratio and two-stage least squares with NumPy",
                "sp.ivreg; ivregress 2sls and ivreg2",
@@ -438,7 +438,7 @@ PARTS = [
                "D'Haultfoeuille ch. 3, docs/dev/modules/did.md"),
         design("staggered-did", "Staggered Adoption and Event Studies",
                "did castle doctrine laws change homicides?",
-               "a stepped-wedge trial: randomize when each state adopts",
+               "a stepped-wedge trial that randomizes when each state adopts",
                "parallel trends and no anticipation, cohort by cohort",
                "the Goodman-Bacon decomposition of two-way fixed effects",
                "sp.callaway_santanna and sp.sun_abraham; csdid and "
