@@ -12,6 +12,8 @@
 - Commit a chapter together with its `_freeze/` results (render it locally first). CI reuses them; without them CI re-executes the chapter.
 - Python environment: `requirements.txt`, pinned to the versions that produced `_freeze/`. Jupyter kernel name: `statspai-book`.
 - Manual deploy (only if CI is down): `quarto publish gh-pages --no-render --no-prompt` after `quarto render`.
+- Pages load no script from a CDN. `theme/vendor/` holds MathJax and the libraries of Quarto's Observable runtime; `tools/vendor.py` (post-render hook) copies them to `site_libs/vendor/`, rewrites the pages and stops the render if a page would load a script from elsewhere. A chapter that needs another library (`require`, `import "npm:..."`) has to add it there.
+- No page may scroll sideways on a phone: wide tables, formulas and code names are handled in `theme/book.scss` and `theme/local-refs.html`.
 - Old-outline URLs are redirected by `tools/redirects.py` (post-render hook); add an entry there when a published page is renamed or removed.
 
 ## Short versions and glossary
