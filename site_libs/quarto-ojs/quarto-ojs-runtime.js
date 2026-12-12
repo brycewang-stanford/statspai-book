@@ -253,7 +253,7 @@ function parseIdentifier(identifier) {
   };
 }
 
-function resolveFrom(origin = "https://cdn.jsdelivr.net/npm/", mains = ["unpkg", "jsdelivr", "browser", "main"]) {
+function resolveFrom(origin = new URL("../vendor/", import.meta.url).href, mains = ["unpkg", "jsdelivr", "browser", "main"]) {
   if (!/\/$/.test(origin)) throw new Error("origin lacks trailing slash");
 
   function main(meta) {
