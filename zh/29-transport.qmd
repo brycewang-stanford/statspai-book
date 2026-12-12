@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "4ca09bf"
+zh-source: "4be9438"
 ---
 
 # 第 29 章　从试验到目标总体 {#sec-zh-transport .unnumbered}
@@ -320,6 +320,38 @@ print(f"标准化，即同一模型在登记册上求平均：{std_target:.2f}")
 第三行是代价。**有效样本量**（effective sample size）是 $(\sum w)^2 / \sum w^2$：要得到与这个加权均值同样精确的均值，所需的等权重人数。4,420 名参与者经过加权，只剩下 1,365 人的信息量，不到三分之一。目标中满是某一类人（年龄较大、失业时间不长），而试验中这类人很少，现在估计值主要就建立在他们身上。标准误从 0.10 增大到 0.16。
 
 标准化不需要新模型。在试验中拟合的回归，在第二个地区的各行上求平均，就是输出的最后一行。它给出 1.07，与加权得到的 1.09 和真实值 1.00 相近。
+
+```{python}
+#| label: fig-zh-tr-reweight
+#| fig-cap: "逆几率权重对试验做了什么。每个面板是一组求职者，显示其年龄分布，以占整个总体的百分比表示，所以一个面板的面积就是该组所占的份额。蓝色：4,420 名试验参与者。橙色轮廓：第二个地区的 10,000 名求职者。虚线：按逆几率加权后的试验。"
+#| fig-alt: "两个直方图面板，共用纵轴，即占总体的百分比，从 0 到约 17；横轴为年龄，从 14 到 78。左图为长期失业者：一个高高的蓝色直方图在 38 至 42 岁处达到约 12% 的峰值，占试验的 61%；橙色轮廓和虚线都较低，在 42 至 50 岁处达到约 4% 到 4.6% 的峰值，分别占 20% 和 21%。右图为其他人：蓝色直方图较低，在 38 至 42 岁处达到约 8% 的峰值，占试验的 39%；橙色轮廓和虚线都在 42 至 50 岁处达到约 15% 到 16% 的峰值，分别占 80% 和 79%。在两个面板中，虚线都紧跟橙色轮廓。例外是右图 62 岁以上的部分，虚线在那里够不着橙色轮廓；那里的注释写着：62 岁及以上，占地区的 2.2%，试验中 1 人，占权重的 0.4%。"
+#| fig-height: 3.2
+rw_bins = np.arange(14, 79, 4)
+fig, axes = plt.subplots(1, 2, figsize=(7, 3.2), sharey=True)
+for ax, (grp, label) in zip(axes, [(1, "长期失业者"), (0, "其他人")]):
+    in_tr, in_rg = (trial.long == grp).to_numpy(), (register.long == grp).to_numpy()
+    ax.stairs(100 * np.histogram(trial.age[in_tr], rw_bins)[0] / len(trial), rw_bins,
+              fill=True, color=BLUE, alpha=0.35, lw=0)
+    ax.stairs(100 * np.histogram(register.age[in_rg], rw_bins)[0] / len(register), rw_bins, color=ORANGE, lw=2)
+    ax.stairs(100 * np.histogram(trial.age[in_tr], rw_bins, weights=w_tr[in_tr])[0] / w_tr.sum(), rw_bins,
+              color=INK, lw=1.2, ls="--")
+    ax.set_title(f"{label}\n试验 {in_tr.mean():.0%}，加权后 {w_tr[in_tr].sum() / w_tr.sum():.0%}，"
+                 f"第二个地区 {in_rg.mean():.0%}", fontsize=9, loc="left", color=INK)
+    ax.set_xlabel("年龄")
+axes[0].set_ylabel("占总体的百分比")
+axes[1].text(15, 15, "试验", color=BLUE, fontsize=9)
+axes[1].text(15, 13.4, "试验，加权后", color=INK, fontsize=9)
+axes[1].text(15, 11.8, "第二个地区", color=ORANGE, fontsize=9)
+old_tr, old_rg = (trial.long == 0) & (trial.age >= 62), (register.long == 0) & (register.age >= 62)
+axes[1].annotate(f"62 岁及以上：\n占地区的 {old_rg.mean():.1%}\n试验中 {old_tr.sum()} 人\n"
+                 f"占权重的 {w_tr[old_tr.to_numpy()].sum() / w_tr.sum():.1%}",
+                 (65, 0.8), xytext=(80, 10.5), ha="right", va="bottom", fontsize=8, color=INK,
+                 arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.8))
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-tr-reweight 显示了权重做了什么。蓝色的试验主要是三四十岁的长期失业者。虚线所示的加权后试验，在两个面板中都紧跟第二个地区的橙色轮廓：权重把长期失业者在总数中的比例从 61% 压到 21%，把平均年龄从 39.2 岁移到 45.6 岁。每名参与者保留自己的结果，变的只是他们各自算多少。在右侧面板中，虚线在 62 岁以上处够不着橙色轮廓：第二个地区有 2.2% 的人年龄这么大、又不是长期失业者，而试验中这样的参与者只有一人，他承载了 0.4% 的权重。这个缺口是下文要讨论的重叠问题的第一个迹象。
 
 ### sp.transport 做了什么
 
@@ -817,6 +849,79 @@ plt.show()
 ```
 
 @fig-zh-tr-forest 是一张**森林图**（forest plot），它是元分析的标准图示；`ma.forest_plot()` 可以从结果直接画出一张。固定效应区间比它所概括的各地点的离散范围还要窄。预测区间则覆盖了它们。
+
+固定效应估计值和随机效应估计值是同一个公式，里面有一个旋钮 $\hat\tau^2$，而五项研究只能粗略地设定这个旋钮。下图让你亲手转动它。
+
+```{python}
+#| label: ojs-tau
+#| echo: false
+ojs_define(rf=dict(
+    site=studies.site.tolist(), est=studies.est.tolist(), se=studies.se.tolist(),
+    tau_dl=float(np.sqrt(tau2)), t_crit=float(t_crit), fixed=float(fixed),
+    tau_reml=float(np.sqrt(sp.meta_analysis(studies.est, studies.se, method="REML").tau2)),
+))
+```
+
+::: {.interactive}
+**动手试试：把地点之间的离散当作一个旋钮。** 滑块设定 $\tau$，即各地点真实效应的标准差，其余一切都按上面的随机效应公式随之而变。每个方块的大小取决于该地点所占的权重份额，份额标在右侧。橙色菱形是随机效应均值及其 95% 区间，绿色条是预测区间，虚线是固定效应估计值。
+
+滑块的初始位置是 DerSimonian-Laird 估计值 0.305，读数重复 @fig-zh-tr-forest 中的数字。把它拖到零，就得到固定效应模型：地点 B 占 35% 的权重，地点 C 占 10%，均值为 1.455。把它拖到 0.8，每个地点都占大约五分之一。留意什么在动。均值几乎不动：在 0.8 处它是 1.496，接近五个估计值的简单平均 1.50。预测区间几乎与 $\tau$ 同步变宽：在零处它从 1.12 到 1.79，在 0.8 处从 −1.32 到 4.31。Stata 的默认方法限制性最大似然（REML）把 $\tau$ 估计为 0.319（读数的最后一格）。把这个值输入滑块旁的输入框，预测区间就变成 0.32 至 2.65。一个新地点能期待什么，取决于一个五项研究只能粗略估计的数字。
+
+```{ojs}
+//| echo: false
+viewof rf_tau = Inputs.range([0, 0.8], {value: rf.tau_dl, label: "真实效应的离散 τ", format: x => x.toFixed(3)})
+```
+
+```{ojs}
+//| echo: false
+rf_w = rf.se.map(s => 1 / (s * s + rf_tau * rf_tau))
+rf_wsum = d3.sum(rf_w)
+rf_mu = d3.sum(rf_w, (w, i) => w * rf.est[i]) / rf_wsum
+rf_se = 1 / Math.sqrt(rf_wsum)
+rf_half = rf.t_crit * Math.sqrt(rf_tau * rf_tau + rf_se * rf_se)
+rf_rows = rf.site.map((s, i) => ({row: `地点 ${s}`, est: rf.est[i], lo: rf.est[i] - 1.96 * rf.se[i],
+  hi: rf.est[i] + 1.96 * rf.se[i], share: rf_w[i] / rf_wsum}))
+rf_pooled = [
+  {row: "随机效应均值", est: rf_mu, lo: rf_mu - 1.96 * rf_se, hi: rf_mu + 1.96 * rf_se},
+  {row: "预测区间", est: rf_mu, lo: rf_mu - rf_half, hi: rf_mu + rf_half}
+]
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 135,
+  marginTop: 24,
+  x: {domain: [-1.5, 4.6], label: "对收入的效应，千美元"},
+  y: {domain: [...rf_rows.map(d => d.row), "随机效应均值", "预测区间"], label: null},
+  r: {domain: [0, 1], range: [0, 24]},
+  marks: [
+    Plot.ruleX([0], {stroke: "#bbbbbb"}),
+    Plot.ruleX([rf.fixed], {stroke: MUTED, strokeDasharray: "4,3"}),
+    Plot.ruleY(rf_rows, {y: "row", x1: "lo", x2: "hi"}),
+    Plot.dot(rf_rows, {x: "est", y: "row", r: "share", symbol: "square", fill: BLUE}),
+    Plot.text(rf_rows, {x: 4.6, y: "row", text: d => `${(100 * d.share).toFixed(0)}%`, textAnchor: "end"}),
+    Plot.text(["权重份额"], {x: 4.6, frameAnchor: "top", textAnchor: "end", dy: -18, fill: MUTED}),
+    Plot.ruleY(rf_pooled.slice(0, 1), {y: "row", x1: "lo", x2: "hi", stroke: ORANGE, strokeWidth: 2}),
+    Plot.dot(rf_pooled.slice(0, 1), {x: "est", y: "row", symbol: "diamond", r: 7, fill: ORANGE}),
+    Plot.ruleY(rf_pooled.slice(1), {y: "row", x1: "lo", x2: "hi", stroke: GREEN, strokeWidth: 5, clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>τ，以及权重中的 τ²</small><b>${rf_tau.toFixed(3)}，${(rf_tau * rf_tau).toFixed(3)}</b></div>
+<div><small>地点 B 与地点 C 的权重之比</small><b>${(rf_w[1] / rf_w[2]).toFixed(2)}</b></div>
+<div><small>随机效应均值（标准误）</small><b style="color:${ORANGE}">${rf_mu.toFixed(3)}（${rf_se.toFixed(3)}）</b></div>
+<div><small>95% 区间</small><b>${(rf_mu - 1.96 * rf_se).toFixed(2)} 至 ${(rf_mu + 1.96 * rf_se).toFixed(2)}</b></div>
+<div><small>95% 预测区间</small><b style="color:${GREEN}">${(rf_mu - rf_half).toFixed(2)} 至 ${(rf_mu + rf_half).toFixed(2)}</b></div>
+<div><small>τ 的估计值：DerSimonian-Laird，REML</small><b>${rf.tau_dl.toFixed(3)}，${rf.tau_reml.toFixed(3)}</b></div>
+</div>`
+```
+:::
 
 一个模拟表明，这两个区间确实完成了各自被赋予的任务。我们从均值为 1.5、标准差为 0.5 的分布中抽取十个地点效应，做元分析，然后再抽取第十一个地点。
 
