@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "4ca09bf"
+zh-source: "73745ab"
 ---
 
 # 第 17 章　双重/去偏机器学习 {#sec-zh-double-ml .unnumbered}
@@ -43,7 +43,7 @@ logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏�
 
 ```{ojs}
 //| echo: false
-import { scrubber, mean, sd, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+import { scrubber, mean, sd, pnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
 ```
 
 ## 问题：当许多控制变量以灵活的形式进入时，效应是多少？
@@ -505,6 +505,102 @@ html`<div class="book-readout">
 :::
 
 插入式的直方图是两者中较窄的一个：$g$ 已知时，它只是 500 名受训者噪声的简单平均，而部分剔除只用到处理中协变量无法解释的那一部分。但这对它毫无益处。在 $\delta = 0.1$ 时，它的均值是 0.90，偏差是其自身标准差的 2.3 倍；而部分剔除的均值是 0.97，偏差为 0.4 个标准差。在 $\delta = 0.2$ 时，这两个比值分别是 4.4 和 1.4。在 −0.2 时，插入式过冲到 1.20，部分剔除则又是 0.90。
+
+这些数据集都只有 1,000 人。前面几段关于样本量的论证，可以用同样的收缩函数换算成数字，因为两个偏差都有闭式表达。插入式估计量的偏差是 $\delta$ 乘以参加培训者的 $g$ 均值与全体的 $g$ 均值之差，这个差等于 $\operatorname{cov}(g, m)/P(D = 1)$。部分剔除的偏差是 $\delta^2 \operatorname{cov}(g, m) / \bigl(E[m(1-m)] + \delta^2 \operatorname{var}(m)\bigr)$，即两个误差的乘积。由于噪声的标准差为 1，使用真实函数时，插入式估计量的标准误是 $1/\sqrt{n\,P(D = 1)}$，部分剔除的标准误是 $1/\sqrt{n\,E[m(1-m)]}$。我们用一百万个模拟的人算出这四个常数，用上面的 200 个数据集核对标准误，再让学习器的误差从 1,000 人时漏掉 0.1 的份额开始，按 $n^{-a}$ 收缩。
+
+```{python}
+#| label: rates
+pop = world(1_000_000, seed=1701)               # 充当总体
+g_pop, m_pop = pop.g0.to_numpy(), pop.m0.to_numpy()
+pop_c = {"cov(g, m)": np.cov(g_pop, m_pop)[0, 1], "P(D = 1)": m_pop.mean(),
+         "E[m(1 - m)]": np.mean(m_pop * (1 - m_pop)), "var(m)": m_pop.var()}
+print({name: round(float(v), 4) for name, v in pop_c.items()})
+
+def bias_in_se(n, rate, delta_1000=0.1):
+    """每个估计量以其自身标准误计的偏差，以及其 95% 区间的覆盖率。"""
+    c, p, v, vm = pop_c.values()
+    delta = delta_1000 * (n / 1000) ** -rate         # n 人时学习器的误差
+    ratios = {"plug-in": delta * c / p * np.sqrt(n * p),
+              "partialling out": delta ** 2 * c / (v + delta ** 2 * vm) * np.sqrt(n * v)}
+    return {**{f"{k}: bias / se": r for k, r in ratios.items()},
+            **{f"{k}: coverage": stats.norm.cdf(1.96 - abs(r)) - stats.norm.cdf(-1.96 - abs(r))
+               for k, r in ratios.items()}}
+
+print(f"n = 1,000 时的标准误，公式对照 200 个数据集："
+      f"插入式 {1 / np.sqrt(1000 * pop_c['P(D = 1)']):.4f} 对 {pt_terms[:, 0].std(ddof=1):.4f}，"
+      f"部分剔除 {1 / np.sqrt(1000 * pop_c['E[m(1 - m)]']):.4f} 对 "
+      f"{(pt_terms[:, 2] / pt_terms[:, 5]).std(ddof=1):.4f}")
+pd.DataFrame({(f"1/{round(1 / a)}", n): bias_in_se(n, a) for a in (1/2, 1/3, 1/4, 1/5, 1/10)
+              for n in (1_000, 1_000_000)}).round(3)
+```
+
+```{python}
+#| label: ojs-rates
+#| echo: false
+ojs_define(rt=dict(zip(["cov", "p", "v", "vm"], [round(float(x), 5) for x in pop_c.values()])))
+```
+
+::: {.interactive}
+**动手试试：数据更多，学习器还是同一类。** 第一个滑块是学习器在 1,000 人时漏掉的每个函数的份额。按钮设定这个误差随样本增大而收缩的速度，即按 $n^{-a}$ 收缩。两条线是每个估计量以其自身标准误衡量的偏差，横轴是人数；圆点标出最后一个滑块设定的样本量。
+
+初始值与上一个交互图相同，结果也与它的读数接近：插入式偏离 2.3 个标准误，它的 95% 区间在 37% 的样本中包含真值；部分剔除则是 0.36 个标准误和 93%。把样本量移到一百万，即滑块上的 6。这时学习器对每个函数只漏掉百分之一，插入式偏离 7.3 个标准误，它的区间从不覆盖真值；部分剔除偏离 0.11 个标准误，在 95% 的样本中覆盖真值。然后选 $a = 1/4$：蓝线是平的。选 $a = 1/10$ 时蓝线也会上升，在一百万人时达到 2.9 个标准误。
+
+```{ojs}
+//| echo: false
+viewof rt_delta = Inputs.range([0, 0.3], {value: 0.1, step: 0.01, label: "n = 1,000 时漏掉的份额"})
+viewof rt_rate = Inputs.radio([1/2, 1/3, 1/4, 1/5, 1/10], {value: 1/3, label: "误差按 n^−a 收缩，a =", format: a => `1/${Math.round(1 / a)}`})
+viewof rt_logn = Inputs.range([3, 7], {value: 3, step: 0.1, label: "人数，log₁₀ n"})
+```
+
+```{ojs}
+//| echo: false
+rt_at = logn => {
+  const n = 10 ** logn, delta = rt_delta * (n / 1000) ** -rt_rate
+  const plug = delta * rt.cov / rt.p, orth = delta ** 2 * rt.cov / (rt.v + delta ** 2 * rt.vm)
+  const zp = Math.abs(plug) * Math.sqrt(n * rt.p), zo = Math.abs(orth) * Math.sqrt(n * rt.v)
+  const cover = z => pnorm(1.959964 - z) - pnorm(-1.959964 - z)
+  return {n, delta, plug, orth, zp, zo, cp: cover(zp), co: cover(zo)}
+}
+rt_grid = d3.range(3, 7.001, 0.05).map(rt_at)
+rt_now = rt_at(rt_logn)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  marginRight: 110,
+  x: {type: "log", domain: [1e3, 1e7], label: "人数", tickFormat: "~s"},
+  y: {domain: [0, 8], label: "偏差（以标准误计）"},
+  marks: [
+    Plot.ruleY([0]),
+    Plot.line(rt_grid, {x: "n", y: "zp", stroke: ORANGE, strokeWidth: 2.4, clip: true}),
+    Plot.line(rt_grid, {x: "n", y: "zo", stroke: BLUE, strokeWidth: 2.4, clip: true}),
+    Plot.ruleX([rt_now.n], {stroke: MUTED, strokeOpacity: 0.5}),
+    Plot.dot([{y: Math.min(rt_now.zp, 8), c: ORANGE}, {y: rt_now.zo, c: BLUE}],
+      {x: () => rt_now.n, y: "y", fill: "c", r: 5, stroke: "white", clip: true}),
+    Plot.text([{y: Math.min(rt_at(7).zp, 7.8), text: "插入式", c: ORANGE},
+               {y: Math.min(rt_at(7).zo, 7.8) + (Math.abs(rt_at(7).zp - rt_at(7).zo) < 0.5 ? -0.5 : 0), text: "部分剔除", c: BLUE}],
+      {x: 1e7, y: "y", text: "text", fill: "c", textAnchor: "start", dx: 8})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>人数</small><b>${Math.round(rt_now.n).toLocaleString("en-US")}</b></div>
+<div><small>此样本量下漏掉的份额</small><b>${rt_now.delta.toFixed(3)}</b></div>
+<div><small>插入式：偏差 / 标准误</small><b style="color:${ORANGE}">${rt_now.zp.toFixed(2)}</b></div>
+<div><small>插入式：区间包含 1 的比例</small><b style="color:${ORANGE}">${(100 * rt_now.cp).toFixed(0)}%</b></div>
+<div><small>部分剔除：偏差 / 标准误</small><b style="color:${BLUE}">${rt_now.zo.toFixed(2)}</b></div>
+<div><small>部分剔除：区间包含 1 的比例</small><b style="color:${BLUE}">${(100 * rt_now.co).toFixed(0)}%</b></div>
+</div>`
+```
+:::
+
+$a = 1/4$ 时那条平坦的蓝线，就是假设表中那个条件的边界。在这里，两个误差的乘积恰好与标准误收缩得一样快，所以部分剔除在每个样本量下都偏离约 0.36 个标准误。学习器只要更快一些，偏差就会随着数据的积累而淹没在噪声中；更慢一些，偏差终将占据主导，这就是为什么这个条件要用速率来表述。插入式没有这样的边界：即使学习器的误差像正确设定的回归那样按 $n^{-1/2}$ 收缩，它在每个样本量下也偏离 2.3 个标准误，而任何更慢的学习器都只会让它更糟。
 
 ### 真实的学习器：太平滑、太曲折，以及对后者的修正
 
