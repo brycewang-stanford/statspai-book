@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "4ca09bf"
+zh-source: "db63edd"
 ---
 
 # 第 30 章　离策略评估 {#sec-zh-off-policy .unnumbered}
@@ -516,6 +516,104 @@ plt.show()
 ::: {.callout-note title="直观理解"}
 IPS 扔掉了每一个与规则不一致的行，用方差换取无偏性。直接方法保留了每一行，模型错误时则以偏差为代价。双重稳健估计量先让模型说话，然后只用一致的行来修正它，因此权重乘的是模型的误差，而不是奖励本身。
 :::
+
+上面那段话的最后一句可以用一个误差由我们自己设定的奖励模型来检验：把每个行动的真实期望奖励乘以 $1 - \lambda$。当 $\lambda = 0$ 时，模型是完美的。当 $\lambda = 1$ 时，它对一切都预测为零，残差就是全部奖励，双重稳健估计值就是 IPS。在两者之间，双重稳健估计值恰好等于 $\lambda$ 乘以 IPS，加上 $1 - \lambda$ 乘以使用真实模型的双重稳健估计值。因此，在一组新日志上计算一次，就能得到下方交互图的每一个设定。
+
+```{python}
+#| label: ojs-model
+#| echo: false
+def model_error_logs(n_logs=200, n_rows=20_000):
+    """在新日志上计算 IPS，以及使用真实奖励模型的 DM 和 DR；返回相对于真值的误差。"""
+    rs_rng = np.random.default_rng(30001)
+    out, resid = [], []
+    for _ in range(n_logs):
+        d = visits(n_rows, rs_rng)
+        is_new, s, act, rew = d.new.to_numpy(), d.score.to_numpy(), d.action.to_numpy(), d.reward.to_numpy()
+        rows, mu, pa = np.arange(n_rows), mean_reward(is_new, s), as_policy(rule_a(is_new, s))
+        wt = pa[rows, act] / d.prob.to_numpy()
+        ips, dm0 = (wt * rew).mean(), (pa * mu).sum(axis=1).mean()
+        dr0 = dm0 + (wt * (rew - mu[rows, act])).mean()
+        lam = 0.3                                       # 在一个设定上检验这个恒等式
+        dr_lam = ((1 - lam) * (pa * mu).sum(axis=1) + wt * (rew - (1 - lam) * mu[rows, act])).mean()
+        assert abs(dr_lam - (lam * ips + (1 - lam) * dr0)) < 1e-9
+        out.append((ips - V_A, dm0 - V_A, dr0 - V_A))
+        agree = wt > 0
+        resid.append(np.column_stack([rew[agree] - mu[rows, act][agree], mu[rows, act][agree]]))
+    return np.array(out), np.vstack(resid)
+
+rs_err, rs_resid = model_error_logs()
+rs_lambdas = np.round(np.linspace(0, 1, 21), 2)
+ojs_define(rs_data={
+    "truth": round(V_A, 3),
+    "ips": rs_err[:, 0].round(4).tolist(), "dm0": rs_err[:, 1].round(4).tolist(), "dr0": rs_err[:, 2].round(4).tolist(),
+    "lambda": rs_lambdas.tolist(),
+    "rms": [round(float(np.sqrt(((rs_resid[:, 0] + lam * rs_resid[:, 1]) ** 2).mean())), 2) for lam in rs_lambdas],
+})
+```
+
+::: {.interactive}
+**动手试试：让奖励模型变差。** 滑块设定 $\lambda$，即模型在每个期望奖励中漏掉的份额。每一条刻线是某个估计量对规则 A 的误差，即估计值减去真值，来自旧系统产生的 200 份 20,000 行新日志之一。超出坐标轴范围的刻线画在坐标轴边缘。下方的图是每个 $\lambda$ 下双重稳健估计误差的标准差，旁边是不使用模型的 IPS 的标准差。
+
+先把滑块拉到 0，再移到 0.1。直接方法的刻线跳到 −0.9，靠近左边缘，而双重稳健的刻线几乎不动。然后移到 1，看着双重稳健的刻线散开，直到与 IPS 的刻线一模一样。模型从不让它们平移，它只决定它们有多宽。
+
+```{ojs}
+//| echo: false
+viewof rs_lambda = Inputs.range([0, 1], {value: 0.5, step: 0.05, label: "模型漏掉的奖励份额 λ"})
+```
+
+```{ojs}
+//| echo: false
+rs_i = Math.round(rs_lambda * 20)
+rs_dm = rs_data.dm0.map(e => (1 - rs_lambda) * (e + rs_data.truth) - rs_data.truth)
+rs_dr = rs_data.dr0.map((e, j) => rs_lambda * rs_data.ips[j] + (1 - rs_lambda) * e)
+rs_names = ["DM", "IPS", "DR"]
+rs_ticks = [...rs_dm.map(e => ({k: "DM", e})), ...rs_data.ips.map(e => ({k: "IPS", e})), ...rs_dr.map(e => ({k: "DR", e}))]
+rs_sd = rs_data.lambda.map(l => ({l, s: sd(rs_data.dr0.map((e, j) => l * rs_data.ips[j] + (1 - l) * e))}))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 170, marginLeft: 60,
+  x: {domain: [-1, 1], clamp: true, label: "估计值减去真值（美元）"},
+  y: {domain: rs_names, label: null},
+  marks: [
+    Plot.tickX(rs_ticks, {x: "e", y: "k", stroke: d => d.k === "DM" ? ORANGE : BLUE, strokeOpacity: 0.45}),
+    Plot.ruleX([0], {stroke: GREEN, strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190, marginLeft: 60, marginRight: 60,
+  x: {domain: [0, 1], label: "模型漏掉的奖励份额 λ"},
+  y: {domain: [0, 0.2], label: "估计值的标准差"},
+  marks: [
+    Plot.ruleX([rs_lambda], {stroke: MUTED, strokeOpacity: 0.5}),
+    Plot.ruleY([sd(rs_data.ips)], {stroke: BLUE, strokeWidth: 1.2, strokeDasharray: "4,3"}),
+    Plot.line(rs_sd, {x: "l", y: "s", stroke: BLUE, strokeWidth: 2.4}),
+    Plot.dot([rs_sd[rs_i]], {x: "l", y: "s", r: 4, fill: BLUE, stroke: "white"}),
+    Plot.text([{x: 0, y: sd(rs_data.ips)}], {x: "x", y: "y", text: () => "IPS", fill: BLUE, textAnchor: "start", dy: -8}),
+    Plot.text([rs_sd[0]], {x: "l", y: "s", text: () => "DR", fill: BLUE, textAnchor: "start", dy: -10})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>模型预测出</small><b>每个奖励的 ${(100 * (1 - rs_lambda)).toFixed(0)}%</b></div>
+<div><small>DM 的偏差</small><b style="color:${ORANGE}">${mean(rs_dm).toFixed(3)}</b></div>
+<div><small>DR 的平均误差</small><b>${mean(rs_dr).toFixed(3)}</b></div>
+<div><small>DR 的标准差 / IPS 的标准差</small><b>${sd(rs_dr).toFixed(3)} / ${sd(rs_data.ips).toFixed(3)}</b></div>
+<div><small>权重所乘残差的典型大小</small><b>${rs_data.rms[rs_i].toFixed(2)} 美元</b></div>
+</div>`
+```
+:::
+
+使用真实模型时，双重稳健估计值的标准差为 0.070，与上表中使用拟合模型时相当；一致的行上的残差约为 4.0 美元，也就是单次访问中的噪声。当 $\lambda = 0.1$ 时，模型漏掉了每个奖励的十分之一，直接方法在每份日志中都低了 0.90 美元，而双重稳健估计值停在原处，标准差为 0.071。在初始设定 0.5 下，直接方法低了 4.51 美元。双重稳健估计值的平均误差为 −0.015，与使用真实模型时一样，而它的标准差升到了 0.098，因为权重所乘的残差现在约为 6 美元。当 $\lambda = 1$ 时，残差就是奖励本身，约为 9.7 美元，标准差也就成了 IPS 的标准差 0.158。只要记录下来的概率是对的，糟糕的模型让双重稳健估计量付出的代价是精度，而不是偏差。在概率为零的地方，例如下文的规则 B，没有残差可以用来修正，模型的误差会直接进入估计值。
 
 ### 距离的代价
 
