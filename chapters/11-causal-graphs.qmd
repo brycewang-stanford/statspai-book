@@ -17,6 +17,63 @@ graph cannot in general be learned from the data it is meant to explain,
 and a graph that nobody examined gives an adjustment set with the same
 confidence as one that somebody defended.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** Which variables should you adjust for to get the effect of
+quitting smoking on weight, and which must you leave alone?
+
+**The idea.** Draw what you believe causes what, one arrow per direct
+effect. A common cause of treatment and outcome, such as age, opens a
+*backdoor path*: the two move together even if neither affects the other.
+Adjust so that every such path is closed, and never for anything the
+treatment itself affects. The drawing then gives the list by rule.
+
+```python
+import numpy as np, pandas as pd, statspai as sp
+
+r, n = np.random.default_rng(11), 20_000           # simulated; true effect 3 kg
+age, advice, diet = r.normal(size=n), r.binomial(1, 0.3, n), r.normal(size=n)
+quit = r.binomial(1, 1 / (1 + np.exp(-(-1.0 + 0.9 * age + 1.2 * advice))))
+appetite = quit + r.normal(size=n)
+gain = 2 * quit + appetite - 1.5 * age + diet + r.normal(size=n)
+clinic = quit + 0.3 * gain + r.normal(size=n)      # visits to a weight clinic
+df = pd.DataFrame({"age": age, "quit": quit, "appetite": appetite,
+                   "gain": gain, "clinic": clinic})
+
+G = sp.dag("age -> quit; advice -> quit; quit -> appetite; quit -> clinic; "
+           "age -> gain; diet -> gain; quit -> gain; appetite -> gain; "
+           "gain -> clinic")
+print("adjust for:", G.adjustment_sets("quit", "gain"))
+for controls in ["", " + age", " + age + appetite + clinic"]:
+    fit = sp.regress("gain ~ quit" + controls, df, robust="hc1")
+    print(f"{fit.params['quit']:.2f}  gain ~ quit{controls}")
+```
+
+```text
+adjust for: [{'age'}]
+1.91  gain ~ quit
+3.01  gain ~ quit + age
+1.19  gain ~ quit + age + appetite + clinic
+```
+
+**How to read it.** Age alone is enough, and it recovers the true 3 kg. With
+no controls, age hides part of the gain. With all three, the answer is worse
+than with none: appetite carries part of the effect, and clinic visits are a
+result of both quitting and gaining.
+
+**What it rests on.** The arrows you left out, above all those from causes
+nobody measured. The data can sometimes reject a graph. They cannot confirm
+one, and in general they cannot tell you which way its arrows point.
+
+**The usual mistake.** Adding a variable because it predicts the outcome. An
+agent that draws its graph from the column names can end in the same place:
+in the chapter one gets the 1.19, with a correct derivation from a wrong
+graph. Ask when each variable was measured.
+
+**If you read two sections,** read
+[the backdoor criterion](#the-backdoor-criterion) and
+[the right set recovers the effect](#the-right-set-recovers-the-effect-the-wrong-ones-do-not).
+:::
+
 ```{python}
 #| label: setup
 import warnings

@@ -27,6 +27,64 @@ the true effect is known, builds the estimator by hand, and then uses
 should be. Throughout, DML changes how the adjustment is done and not
 what has to be assumed for adjustment to give a causal effect.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** What did a training programme do for earnings, when prior
+earnings affect both who enrols and what they earn later, and not in a
+straight line?
+
+**The idea.** Let a machine learner find the shape. Predict the outcome from
+the controls, predict treatment from the controls, and regress what the first
+prediction missed on what the second missed. Built this way, a small error in
+either prediction hardly moves the answer. Each person is predicted by a
+model that never saw them, which is *cross-fitting*. Without it a flexible
+learner can absorb part of the effect you are after.
+
+```python
+import numpy as np
+import pandas as pd
+import statspai as sp
+from sklearn.ensemble import RandomForestRegressor
+
+r = np.random.default_rng(17)          # simulated data: the true effect is 1
+df = pd.DataFrame({"earn": r.normal(size=1000), "age": r.normal(size=1000)})
+weak = 1 / (1 + np.exp(3 * df.earn))   # the curve: weak attachment to work
+df["train"] = r.binomial(1, 1 / (1 + np.exp(1.2 - 2.4 * weak + 0.5 * df.age)))
+df["y"] = df.train + df.earn - 4 * weak + 0.5 * df.age + r.normal(size=1000)
+
+ols = sp.regress("y ~ train + earn + age", df, robust="hc2")
+forest = RandomForestRegressor(200, min_samples_leaf=10, random_state=0)
+dml = sp.dml(df, y="y", treat="train", covariates=["earn", "age"],
+             ml_g=forest, ml_m=forest, random_state=0)
+print(f"straight lines  {ols.params['train']:.2f}  (se {ols.std_errors['train']:.2f})")
+print(f"double ML       {dml.estimate:.2f}  (se {dml.se:.2f})")
+```
+
+```text
+straight lines  0.83  (se 0.08)
+double ML       1.01  (se 0.07)
+```
+
+**How to read it.** The truth is 1. The regression with straight lines is two
+standard errors short of it, and double ML is close. Another random split of
+the people gives a slightly different number, so with real data repeat the
+split (`n_rep=15`) and report the median.
+
+**What it rests on.** What a regression rests on: everything that drives both
+training and earnings is among the controls, and was measured before the
+training. No learner finds a variable that is not in the file, and the data
+cannot tell you that one is missing. They can show a second condition, that
+people of every kind are found both trained and untrained.
+
+**The usual mistake.** Trying learners until the estimate is significant. In
+data with no effect, 90 versions of this method gave 21 with p below 0.05.
+Choose learners by how well they predict people they were not trained on,
+before you see an estimate.
+
+**If you read two sections,** read
+[why small errors do little harm](#two-estimating-equations-and-a-deliberate-error)
+and [what replaces randomization](#what-replaces-randomization-unconfoundedness-given-high-dimensional-controls).
+:::
+
 ```{python}
 #| label: setup
 import warnings

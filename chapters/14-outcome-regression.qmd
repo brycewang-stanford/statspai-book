@@ -18,6 +18,58 @@ chapter also explains why the coefficient on treatment in a regression is
 sometimes that average and sometimes not, which is a point at which
 agents readily report the wrong number.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** How much more weight would 1,566 smokers have gained, on
+average, if all of them had quit than if none had?
+
+**The idea.** Quitters were older and differed in other ways, so comparing
+the two groups as they are misleads. Instead, fit a model of weight gain
+given quitting and the *covariates*, the characteristics recorded
+beforehand. Use it to predict every person twice, once as a quitter and once
+not. Average each set of predictions and subtract. This is
+*standardization*, also called regression adjustment or g-computation.
+
+```python
+import statspai as sp
+
+nh = sp.load_dataset("nhefs").dropna(subset=["wt82_71"])
+x = ["sex", "race", "age", "I(age**2)", "C(education)", "smokeintensity",
+     "I(smokeintensity**2)", "smokeyrs", "I(smokeyrs**2)", "C(exercise)",
+     "C(active)", "wt71", "I(wt71**2)", "qsmk:smokeintensity"]
+fit = sp.regress("wt82_71 ~ qsmk + " + " + ".join(x), nh)
+for q, who in [(1, "everyone"), (0, "nobody")]:
+    print(f"if {who} had quit: {fit.predict(nh.assign(qsmk=q)).mean():.1f} kg")
+gc = sp.g_computation(nh, y="wt82_71", treat="qsmk", covariates=x, n_boot=1000, seed=14)
+print(f"average effect: {gc.estimate:.1f} kg ({gc.ci[0]:.1f} to {gc.ci[1]:.1f})")
+print(f"coefficient on qsmk: {fit.params['qsmk']:.1f}")
+```
+
+```text
+if everyone had quit: 5.3 kg
+if nobody had quit: 1.8 kg
+average effect: 3.5 kg (2.6 to 4.5)
+coefficient on qsmk: 2.6
+```
+
+**How to read it.** Quitting adds about 3.5 kg on average, if the
+assumptions below hold. The raw difference between the groups is 2.5 kg.
+
+**What it rests on.** Two things. Among people with the same covariates, who
+quit is as good as random; the data cannot check this. And the model has the
+right shape. Where one group has few people like the other, the model
+extends its line without any warning, so compare the groups' covariates
+first.
+
+**The usual mistake.** Reporting a coefficient as the effect. Here the
+model lets the effect vary with cigarettes smoked, so the 2.6 on `qsmk` is
+the effect for someone who smoked none a day. In a logistic model the
+coefficient is not the average effect either, even without such a term.
+
+**If you read two sections,** read
+[when the coefficient is the effect](#when-the-coefficient-is-the-effect-and-when-it-is-not)
+and [what a wrong shape does](#what-a-wrong-shape-does).
+:::
+
 ```{python}
 #| label: setup
 import numpy as np

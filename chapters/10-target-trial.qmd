@@ -17,6 +17,65 @@ time bias, comes from getting the start of follow-up wrong, and it can
 turn a treatment that does nothing into one that appears to halve
 mortality.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** Nobody ran an experiment, and you have records of who took
+a drug and who died. What comparison comes closest to the trial you would
+have run?
+
+**The idea.** Write that trial down before estimating anything: who is
+eligible, what they are assigned to, when follow-up starts, what is
+measured. This is the *target trial*. Its most useful line is *time zero*,
+the one day on which a person is found eligible, is assigned, and starts
+being followed. The simulated drug below does nothing.
+
+```python
+import numpy as np, pandas as pd
+
+rng, n = np.random.default_rng(2026), 6000
+frail = rng.binomial(1, 0.5, n)
+death = rng.geometric(np.where(frail, 0.04, 0.01))         # month of death
+start = rng.geometric(np.where(frail, 0.05, 0.15)) - 1.0   # month drug starts
+start[(start >= death) | (start >= 24)] = np.nan           # never started it
+df = pd.DataFrame({"frail": frail, "start": start, "died": death <= 24,
+                   "months": np.minimum(death, 24)})       # months followed
+
+ever = df["start"].notna()
+print(f"died: {df.died[ever].mean():.0%} of takers, {df.died[~ever].mean():.0%} of others")
+df["off"] = df["start"].fillna(df["months"])               # months not on it
+df["on"] = df["months"] - df["off"]                        # months on it
+for f, g in df.groupby("frail"):
+    off = 100 * g.died[~ever].sum() / g.off.sum()
+    on = 100 * g.died[ever].sum() / g.on.sum()
+    print(f"frail={f}, deaths per 100 months: {off:.1f} off the drug, {on:.1f} on it")
+```
+
+```text
+died: 27% of takers, 78% of others
+frail=0, deaths per 100 months: 0.9 off the drug, 0.9 on it
+frail=1, deaths per 100 months: 4.0 off the drug, 3.9 on it
+```
+
+**How to read it.** Comparing people who ever took the drug with those who
+never did makes a useless drug look as if it cuts deaths by two thirds.
+Takers had to survive until they started, and those months, in which they
+could not die, were credited to the drug. This is *immortal time*. Count
+them as untreated, compare like with like on frailty, and the benefit is
+gone.
+
+**What it rests on.** Time zero you can check. You cannot check that people
+with the same recorded covariates were treated as if by chance. Here frailty
+was the only other difference, because we built the data.
+
+**The usual mistake.** Forming groups by what happened after time zero,
+such as "ever treated", or dropping people for it. An agent can do
+this without saying so, in a `groupby`, and a protocol it writes afterwards
+will describe whatever was run. Ask for the protocol first.
+
+**If you read two sections,** read
+[the protocol](#the-protocol-eligibility-strategies-assignment-follow-up-outcome-contrast)
+and [immortal time](#time-zero-and-immortal-time-bias).
+:::
+
 ```{python}
 #| label: setup
 import warnings

@@ -17,6 +17,60 @@ of marginal structural models, and g-estimation of structural nested
 models. This chapter builds all three on a table of 400 patients that can
 be checked with a pencil, and then runs them at scale.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** A drug is reviewed at each visit and continued or stopped.
+How much better would patients score if everyone took it throughout than if
+nobody ever did?
+
+**The idea.** Doctors give the drug at the second visit mostly to patients
+with symptoms, so symptoms must be adjusted for. But the drug taken at the
+first visit changes the symptoms, so adjusting removes part of its effect.
+This is *treatment-confounder feedback*. The *g-formula* handles one decision
+at a time: take the mean score within each symptom group, then weight the
+groups by how common symptoms are *under the strategy you are asking about*.
+
+```python
+import pandas as pd
+import statspai as sp
+
+# drug first, symptoms, drug later, patients, mean score
+rows = [(0, 0, 0, 64, 57), (0, 0, 1, 16, 62), (0, 1, 0, 24, 42), (0, 1, 1, 96, 47),
+        (1, 0, 0, 96, 59), (1, 0, 1, 24, 64), (1, 1, 0, 16, 44), (1, 1, 1, 64, 49)]
+d = pd.DataFrame(rows, columns=["A0", "L1", "A1", "n", "Y"])
+d = d.loc[d.index.repeat(d.n)].assign(id=range(400))     # one row per patient
+
+reg = sp.regress("Y ~ A0 + A1 + L1", d).params
+always, never = [sp.gformula.ice(
+    d, id_col="id", time_col="id", treatment_cols=["A0", "A1"], outcome_col="Y",
+    confounder_cols=[[], ["L1"]], treatment_strategy=s).value for s in ([1, 1], [0, 0])]
+print(f"regression  {reg['A0'] + reg['A1']:.1f}")
+print(f"g-formula   {always:.1f} - {never:.1f} = {always - never:.1f}")
+```
+
+```text
+regression  7.0
+g-formula   58.0 - 48.0 = 10.0
+```
+
+**How to read it.** The clinic is invented, so the truth is known: 10 points.
+The g-formula finds it. The regression, summing its two drug coefficients, loses
+2 points that the early drug earns by preventing symptoms. It loses 1 more
+because, among patients with equal symptoms, those on the early drug are
+frailer.
+
+**What it rests on.** *Sequential exchangeability*: at each visit, among
+patients with the same recorded history, who gets the drug is as good as
+random. The data cannot check this. If doctors also act on something nobody
+recorded, every method here is biased.
+
+**The usual mistake.** One regression with the covariates of every visit in
+it. It fails even when nothing is unmeasured.
+
+**If you read two sections,** read
+[a covariate with two roles](#a-covariate-with-two-roles) and
+[the g-formula by hand](#standardize-over-symptoms-as-they-would-be-under-each-strategy).
+:::
+
 ```{python}
 #| label: setup
 import warnings

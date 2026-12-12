@@ -16,6 +16,59 @@ model of treatment shows plainly when the treated and untreated are
 different kinds of people, and the data of this chapter are a case where
 they very nearly are.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** Did job training raise the earnings of the 185 men who
+took it, when the only comparison is 2,490 survey respondents who mostly
+look nothing like them?
+
+**The idea.** Estimate each person's *propensity score*: the probability
+that someone with their characteristics is trained. People with the same
+score have, on average, the same characteristics, trained or not. So use the
+score to match each trained man to similar respondents, or to *weight* the
+respondents until the group resembles the trained. The code weights, with a
+simple score model and a richer one, and estimates the effect on the men who
+were trained (`ATT`).
+
+```python
+import statspai as sp
+
+men = sp.load_dataset("nsw_dw", simulated=False)   # the default is simulated
+men["u74"], men["u75"] = 1 * (men.re74 == 0), 1 * (men.re75 == 0)  # no earnings
+simple = ["age", "education", "black", "hispanic", "married", "nodegree", "re74", "re75"]
+richer = simple + ["u74", "u75"] + [f"I({v}**2)" for v in ["age", "education", "re74", "re75"]]
+for name, x in [("simple", simple), ("richer", richer)]:
+    fit = sp.ipw(men, y="re78", treat="treat", covariates=x,
+                 estimand="ATT", se_method="sandwich")
+    print(f"{name}: {fit.estimate:,.0f} dollars (SE {fit.se:.0f}), "
+          f"comparison group worth {fit.model_info['ess_control']:.0f} people")
+```
+
+```text
+simple: 1,759 dollars (SE 918), comparison group worth 43 people
+richer: 2,745 dollars (SE 817), comparison group worth 10 people
+```
+
+**How to read it.** An experiment on the same trained men says 1,794
+dollars. The simple model lands close and the richer one does not. Without
+the experiment you could not tell which to believe. Both standard errors
+(SE) are large, and the last figure says why: after weighting, the 2,490
+respondents carry the information of 43 people, or of 10.
+
+**What it rests on.** Among men with the same recorded characteristics, all
+measured before training, who was trained is as good as random. The data
+cannot check that. They can check *overlap*: whether every kind of trained
+man has untrained counterparts. This survey holds few men like them.
+
+**The usual mistake.** Reporting the estimate and leaving out the overlap.
+Plot the scores, say how many people the comparison group is worth, and
+choose the score model by how alike it makes the two groups, before looking
+at earnings.
+
+**If you read two sections,** read
+[weighting by hand](#weighting) and
+[checking balance](#checking-balance-before-looking-at-the-outcome).
+:::
+
 ```{python}
 #| label: setup
 import numpy as np
@@ -1445,7 +1498,7 @@ two panels are not independent evidence: a comparison group that puts the
 controls above zero tends to put the trained above the experiment as well.
 Here the link is loose, because the score is refitted for the placebo: the
 two errors agree closely for matching and weighting with the eight-covariate
-score and differ by hundreds of dollars in the other four rows. Compare the
+score and differ by 440 to 1,050 dollars in the other four rows. Compare the
 two chapters on the same sample. Regression adjustment gave 791 and 1,536
 for the trained under its two specifications. The propensity methods give
 answers centred nearer the experiment and much further apart from each

@@ -23,6 +23,60 @@ nothing at all, search it the way an agent would, and find a result with
 $p < 0.001$. Then we work out what that p-value is worth, and what would
 have prevented it.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** An agent reports an effect with p < 0.001. What is that
+worth if it fitted 4,608 regressions and showed you the best one?
+
+**The idea.** Every analysis has choices with several defensible answers:
+the outcome, the controls, the sample, the standard errors. These are the
+*forking paths*. A p-value says how often chance alone would give a result
+this extreme, for one analysis fixed in advance. Choose the analysis after
+seeing results and it no longer says that. Here is a policy that was built
+to have no effect.
+
+```python
+from itertools import combinations
+import pandas as pd
+import statspai as sp
+
+url = "https://raw.githubusercontent.com/brycewang-stanford/p-hacking-lab/main/eval/data/null_panel.csv"
+panel = pd.read_csv(url)
+plan = sp.feols("y ~ treat + x1 + x2 | unit + year", panel, vcov={"CRV1": "unit"})
+found = sp.spec_curve(
+    panel, y="y_rate", x="treat", se_types=["hc1", "cluster"], cluster_var="unit",
+    controls=[list(c) for k in range(5) for c in combinations(["x1", "x2", "x3", "x4"], k)],
+    fe=[[], ["unit"], ["unit", "year"], ["region", "year"]],
+    subsets={"all": None, "early": panel.year < 2010, "late": panel.year >= 2010}).results_df
+print(f"planned: estimate {plan.params['treat']:.3f}, p = {plan.pvalues['treat']:.3f}")
+print(f"search:  {found.significant.sum()} of {len(found)} have p < 0.05, smallest {found.pvalue.min():.3f}")
+```
+
+```text
+planned: estimate -0.024, p = 0.745
+search:  62 of 384 have p < 0.05, smallest 0.001
+```
+
+**How to read it.** The planned regression finds nothing, which is right.
+The search finds 62 "effects", all false, and all from robust (`hc1`)
+standard errors, which ignore that the same units are observed every year.
+The chapter's full search, over three outcomes and more options, gets down
+to 0.0008. But deal the treatment histories out to units at random, repeat
+the whole search, and it does as well about half the time: an honest p-value
+of 0.49 for the reported result.
+
+**What protects you.** A specification written down and dated before anyone
+saw an outcome, and a count of everything that was run. The reported result
+cannot tell you that there was a search.
+
+**The usual mistake.** Asking an agent to "try the reasonable
+specifications" and reading the one it prefers. Ask for the planned estimate
+first, then for all the others in one table or figure.
+
+**If you read two sections,** read [honest
+p-values](#honest-p-values-after-a-search) and [the
+prompts](#prompts-that-invite-p-hacking-and-prompts-that-prevent-it).
+:::
+
 ```{python}
 #| label: setup
 import itertools

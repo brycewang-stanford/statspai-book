@@ -21,6 +21,61 @@ survival curves under "everyone quits smoking" and "no one quits", compare
 them at fixed times, and leave the hazard ratio for the section on what goes
 wrong.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** Would more of these 1,629 smokers have been alive after ten
+years if all of them had quit than if none had?
+
+**The idea.** The outcome is a time, and some times are *censored*: follow-up
+ended first, so we know only that the person lived longer. Go month by month.
+Among people alive at the start of a month, the share who die in it is the
+*hazard*. Multiply the shares who get through and you have the *survival
+curve*, the share still alive. To adjust for other differences, model the
+hazard with covariates, predict everyone's curve as a quitter and as a smoker,
+and average each set.
+
+```python
+import numpy as np
+import statspai as sp
+
+nh = sp.load_dataset("nhefs")
+nh["months"] = np.where(nh.death == 1, (nh.yrdth - 83) * 12 + nh.modth, 120).astype(int)
+hazard = "qsmk * (time + I(time**2))"
+covariates = ("sex + race + age + I(age**2) + C(education) + smokeintensity"
+              " + I(smokeintensity**2) + smokeyrs + I(smokeyrs**2)"
+              " + C(exercise) + C(active) + wt71 + I(wt71**2)")
+for name, f in [("unadjusted", hazard), ("adjusted", f"{hazard} + {covariates}")]:
+    g = sp.gformula_survival(nh, duration="months", event="death", treat="qsmk", formula=f)
+    print(f"{name:11s}smoke {g.survival[0]:.3f}  quit {g.survival[1]:.3f}  "
+          f"difference {g.estimate:+.3f} ({g.ci[0]:+.3f} to {g.ci[1]:+.3f})")
+```
+
+```text
+unadjusted smoke 0.820  quit 0.762  difference -0.058 (-0.104 to -0.013)
+adjusted   smoke 0.805  quit 0.807  difference +0.002 (-0.032 to +0.036)
+```
+
+**How to read it.** Quitters died more often, but they were nearly four years
+older. After adjustment the difference in ten-year survival is 0.2 percentage
+points, and the interval runs from 3 points worse to 4 points better. This
+small file cannot detect a benefit. That is not evidence that there is none.
+
+**What it rests on.** Given the covariates, who quit is as good as random. And
+*independent censoring*: people who leave the study have the same risk
+afterwards as those who stay. Here only the calendar ended follow-up, so the
+second holds by design. The data cannot check the first, nor the second in a
+study where people drop out.
+
+**The usual mistake.** Reporting a *hazard ratio*, one group's hazard over the
+other's, as the effect. It compares people still alive, and treatment helped
+decide who they are. In a simulated trial where a drug halves everyone's
+hazard but some people are frailer than others, the estimated ratio is 0.62,
+not 0.5. Report survival at fixed times.
+
+**If you read two sections,** read
+[independent censoring](#independent-censoring) and
+[where the 0.62 comes from](#where-the-0.62-comes-from).
+:::
+
 ```{python}
 #| label: setup
 import warnings

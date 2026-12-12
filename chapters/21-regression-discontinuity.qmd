@@ -22,6 +22,59 @@ how the design fails: when units can choose which side of the threshold they
 land on, and when the analyst can choose the bandwidth and the polynomial until
 the gap looks right.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** Does holding a Senate seat help a party win votes at the
+next election, or do parties simply hold seats in states that favour them?
+
+**The idea.** Compare only the close calls. A party that wins by a hair and
+one that loses by a hair are much alike, except that one holds the seat. Fit
+a line to the elections just above a margin of zero, the *cutoff*, and
+another to those just below. The gap between the two lines at the cutoff is
+the effect. How far from the cutoff you look is the *bandwidth*, and a rule
+chooses it from the data.
+
+```python
+import statspai as sp
+
+senate = sp.load_dataset("lee_2008_senate").dropna()
+won = senate.x >= 0      # x: Democratic margin now, y: vote share next time
+raw = senate.y[won].mean() - senate.y[~won].mean()
+rd = sp.rdrobust(senate, y="y", x="x", c=0)
+info = rd.model_info
+print(f"all winners minus all losers  {raw:.1f}")
+print(f"gap at the cutoff             {info['conventional']['estimate']:.1f}")
+print(f"robust 95% interval           {rd.ci[0]:.1f} to {rd.ci[1]:.1f}")
+print(f"bandwidth chosen              {info['bandwidth_h']:.1f}")
+```
+
+```text
+all winners minus all losers  21.7
+gap at the cutoff             7.4
+robust 95% interval           4.1 to 10.9
+bandwidth chosen              17.8
+```
+
+**How to read it.** Barely winning is worth about 7 points of the vote at the
+next election for the seat. Most of the raw gap of 21.7 points was the kind
+of state. The *robust* interval allows for the error of fitting a line to a
+curve, and it is the one to report. The estimate is for seats decided by
+almost nothing. It says nothing about safe ones.
+
+**What it rests on.** Nothing else changes abruptly at the cutoff, and nobody
+can place themselves just on the right side of it. The data can contradict
+this and cannot prove it. A pile-up of elections on one side would be a
+warning. Here a test finds none (p = 0.45).
+
+**The usual mistake.** Choosing the bandwidth or the curve yourself, after
+seeing results. In 500 simulated datasets with no jump at all, a search over
+46 reasonable-looking versions found a significant jump in every one. Let the
+rule choose, then show the other bandwidths in full.
+
+**If you read two sections,** read
+[what breaks the design](#what-breaks-it-sorting-across-the-cutoff)
+and [bias against variance](#the-bandwidth-trades-bias-for-variance).
+:::
+
 ```{python}
 #| label: setup
 import warnings
@@ -523,7 +576,7 @@ Democrat lost and 323 the Democrat won. The line through the losses reaches
 45.17 per cent at a margin of zero. The line through the wins starts at 52.59.
 The gap is 7.41 points of vote share, and it matches the conventional estimate
 of `sp.rdrobust` to every digit, as does the standard error once we ask
-`sp.rdrobust` for the same heteroskedasticity- robust variance (HC1, on each
+`sp.rdrobust` for the same heteroskedasticity-robust variance (HC1, on each
 side) that the function above computes.
 
 ```{python}
@@ -1099,7 +1152,7 @@ The true jump is zero, and 43 per cent of all the regressions run report one.
 An agent that searches the 46 finds a significant jump in every cohort: on
 average 20 of the 46 specifications are significant. @fig-rd-shopping shows where they are. Local linear fits
 reject at 6 to 10 per cent with a bandwidth of 6 or 8, in a fifth to a half of
-cohorts at 12, and in nine in ten or more from 20 on, for the reason given in
+cohorts at 12, and in about nine in ten or more from 20 on, for the reason given in
 @fig-rd-bias-variance: the bias of a wide line is read as a discontinuity.
 Linear and quadratic global polynomials reject every time. None of this needs
 bad faith. "I tried a wider bandwidth for precision" and "I used all the data

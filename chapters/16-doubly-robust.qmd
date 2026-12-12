@@ -16,6 +16,58 @@ second chance comes from and where it runs out, and then does the same job
 a second way, by repairing the outcome model until no correction is left
 to add.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** You can adjust with a model of the outcome or with a model
+of who gets treated. What if you do not know which of the two is right?
+
+**The idea.** Use both. Start from the outcome model's estimate. Then add a
+weighted average of that model's own errors, with more weight on people
+whose treatment was unlikely for someone like them. The result, called
+*AIPW*, is *doubly robust*: in large samples it is right if either model is
+right. The code asks how much weight quitting smoking adds.
+
+```python
+import statspai as sp
+
+nh = sp.load_dataset("nhefs").dropna(subset=["wt82_71"])
+x = ["sex", "race", "age", "I(age**2)", "C(education)", "smokeintensity",
+     "I(smokeintensity**2)", "smokeyrs", "I(smokeyrs**2)", "C(exercise)",
+     "C(active)", "wt71", "I(wt71**2)"]
+kw = dict(y="wt82_71", treat="qsmk", covariates=x)
+fits = {"outcome model": sp.g_computation(nh, by_arm=True, se_method="analytic", **kw),
+        "treatment model": sp.ipw(nh, se_method="sandwich", **kw),
+        "both (AIPW)": sp.aipw(nh, cross_fit=False, trim=0, se_method="sandwich", **kw)}
+for name, fit in fits.items():
+    print(f"{name:16s}{fit.estimate:.2f} kg  (SE {fit.se:.2f})")
+```
+
+```text
+outcome model   3.44 kg  (SE 0.48)
+treatment model 3.44 kg  (SE 0.49)
+both (AIPW)     3.37 kg  (SE 0.48)
+```
+
+**How to read it.** All three say about 3.4 kg, with a standard error (SE)
+near half a kilogram. Agreement is reassuring and not proof. In the
+chapter's simulation the true effect is 1. The outcome model alone and the
+treatment model alone, both with the wrong shape, average 1.49 and 1.48.
+AIPW averages 1.00 when one of the two is wrong, and 1.53 when both are.
+
+**What it rests on.** Every common cause of treatment and outcome was
+measured, which the data cannot check. Every kind of person has some chance
+of each treatment, which they can help you judge. And one of the two models
+has the right shape.
+
+**The usual mistake.** Running several estimators and choosing after seeing
+the results. On one simulated dataset with no effect at all, 48 of 69
+correctly computed estimates were significant. Name the estimator and both
+models in advance.
+
+**If you read two sections,** read
+[why the bias is a product of two errors](#why-the-bias-is-a-product-of-two-errors)
+and [what double robustness does not give](#what-double-robustness-does-not-give).
+:::
+
 ```{python}
 #| label: setup
 import warnings

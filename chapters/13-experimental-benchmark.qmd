@@ -22,6 +22,60 @@ substitute: a simulation in which we choose the true effect ourselves.
 Chapters 14 to 18 each have a section called "Against the experimental
 benchmark". The numbers and data files they return to are set up here.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** A job training programme admitted men by lot. If the
+randomized controls had been lost, how close would survey data have come to
+the right answer?
+
+**The idea.** The lottery gives an *experimental benchmark*: trained minus
+randomized controls. Now swap the controls for people from a national
+survey, the PSID, and estimate again. The trained men are the same in both
+comparisons, so the gap between the two answers measures the error of the
+observational one.
+
+```python
+import pandas as pd
+import statspai as sp
+
+panel = sp.load_dataset("lalonde_panel")
+print("simulated:", panel.attrs["simulated"])
+men = panel[panel.year == 1975].rename(columns={"re": "re75"})
+men["re78"] = men.id.map(panel[panel.year == 1978].set_index("id").re)
+trial, psid = men[men.dwincl == 1], men[men["sample"] == 3]
+x = " + age + educ + black + hisp + married + nodegree + re74 + re75"
+for name, others in [("experiment", trial[trial.treated == 0]), ("PSID", psid)]:
+    data = pd.concat([trial[trial.treated == 1].assign(treat=1), others.assign(treat=0)])
+    for label, controls in [("means", ""), ("regression", x)]:
+        fit = sp.regress("re78 ~ treat" + controls, data, robust="hc2")
+        print(f"{name:11s}{label:11s}{fit.params['treat']:8,.0f}  (SE {fit.std_errors['treat']:.0f})")
+```
+
+```text
+simulated: False
+experiment means         1,794  (SE 671)
+experiment regression    1,676  (SE 677)
+PSID       means       -15,205  (SE 657)
+PSID       regression      752  (SE 785)
+```
+
+**How to read it.** Training raised 1978 earnings by about 1,800 dollars.
+The raw survey comparison is wrong by 17,000, with a standard error (SE) as
+small as the experiment's. Eight covariates remove most of that error and
+leave the estimate about 1,000 dollars short.
+
+**What it rests on.** The benchmark is an estimate too, for 445 men. Its
+interval, 474 to 3,115 dollars, is wide enough for very different answers to
+pass.
+
+**The usual mistake.** Taking agreement as proof that a method works. Of the
+256 regressions that use some subset of the eight covariates, 65 land inside
+that interval. Fix the specification before you compare.
+
+**If you read two sections,** read
+[adding covariates](#adding-covariates) and
+[how agreement can be found by searching](#agreement-can-be-found-by-searching).
+:::
+
 ```{python}
 #| label: setup
 import itertools

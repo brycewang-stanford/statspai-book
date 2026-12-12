@@ -23,6 +23,59 @@ measured after treatment: the front-door criterion, which uses a mediator
 to identify a total effect that confounding had put out of reach, and
 principal stratification, which says for whom an effect is defined at all.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** Quitting smoking adds weight. How much of the gain comes
+from a larger appetite, and how much by other routes?
+
+**The idea.** Appetite is a *mediator*: quitting changes it, and it changes
+weight. The *indirect effect* runs through it and the *direct effect* does
+not. Estimate what quitting does to appetite and what appetite does to weight,
+and combine the two. The trouble is the second step. A trial that randomizes
+quitting does not randomize appetite.
+
+```python
+import numpy as np, pandas as pd
+import statspai as sp
+
+r, n = np.random.default_rng(28), 5000                   # a simulated trial
+age, taste, quit = r.normal(size=n), r.normal(size=n), r.binomial(1, 0.5, n)
+appetite = quit + 0.5 * age + taste + r.normal(size=n)
+gain = 2 * quit + appetite - 1.5 * age + taste + r.normal(size=n)
+d = pd.DataFrame(dict(quit=quit, age=age, appetite=appetite, gain=gain))    # no taste
+
+fit = sp.mediate(d, y="gain", treat="quit", mediator="appetite", covariates=["age"],
+                 inference="robust", interaction=True).detail.set_index("effect")
+for label, k in [("total", "TE"), ("direct", "NDE"), ("indirect", "NIE")]:
+    low, high = fit.loc[k, ["ci_lower", "ci_upper"]]
+    print(f"{label:9s}{fit.estimate[k]:.2f}  ({low:.2f} to {high:.2f})")
+```
+
+```text
+total    3.01  (2.88 to 3.15)
+direct   1.49  (1.42 to 1.57)
+indirect 1.52  (1.40 to 1.64)
+```
+
+**How to read it.** The simulation adds 2 kg directly and 1 kg through
+appetite. The total is right. The split is wrong, and its intervals exclude
+the truth, because a taste for food raises both appetite and weight and is not
+in the data. More people would not help.
+
+**What it rests on.** *Sequential ignorability*: quitting is as good as random
+(the coin gives this), and so is appetite, among people with the same treatment
+and the same covariates from before it. The trial does not give the second
+part, and the data cannot check it.
+
+**The usual mistake.** Adding the mediator to the regression and reading the
+fall in the treatment coefficient as the share explained. Here that says half,
+and the truth is a third. Report the total first, then the split with its
+assumption and a sensitivity analysis.
+
+**If you read two sections,** read
+[what conditioning on appetite does](#what-conditioning-on-appetite-does-to-the-two-arms)
+and [how wrong the assumption would have to be](#how-wrong-would-the-assumption-have-to-be-sp.mediate_sensitivity).
+:::
+
 ```{python}
 #| label: setup
 import warnings

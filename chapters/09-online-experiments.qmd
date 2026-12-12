@@ -16,6 +16,60 @@ and sequential testing. Online experimentation has its own names for all
 three. The first two are things this book has already done, and the third
 was taken over from clinical trials.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** Did a new home-page ranking make people watch more, when
+the effect is about one minute a week and users differ by tens of minutes?
+
+**The idea.** Most of the difference between users was there before the
+experiment. Subtract the part of each user's outcome that last week's
+viewing predicts, then compare the arms. The industry calls this *CUPED*;
+it is regression adjustment. Before that, check that no users went missing:
+a *sample ratio mismatch* is a split of users too uneven to be chance.
+
+```python
+import numpy as np, pandas as pd, statspai as sp
+
+rng, n = np.random.default_rng(2026), 20_000       # simulated; true effect 1.0
+habit = rng.gamma(2.0, 1.0, n)
+before = (rng.poisson(30 * habit) + rng.normal(0, 4, n).round()).clip(0)
+old = (0.85 * before + 10 + rng.normal(0, 20, n)).clip(0)
+new = (old + 1.0 + rng.normal(0, 2, n)).clip(0)
+arm = rng.binomial(1, 0.5, n)
+ab = pd.DataFrame({"arm": arm, "y": np.where(arm, new, old), "before": before})
+
+print(f"sample-ratio check: p = {sp.srm_test(ab, 'arm').p_value:.2f}")
+for name, fit in [("raw", sp.difference_in_means(ab, "y", "arm")),
+                  ("CUPED", sp.cuped(ab, "y", "arm", ["before"]))]:
+    print(f"{name:6s}{fit.estimate:5.2f}  ({fit.ci[0]:.2f} to {fit.ci[1]:.2f})")
+```
+
+```text
+sample-ratio check: p = 0.22
+raw   -0.16  (-1.31 to 0.98)
+CUPED  0.66  (0.12 to 1.21)
+```
+
+**How to read it.** The split is within chance. Both intervals contain the
+true effect, 1.0, but only the adjusted one excludes zero. The adjustment
+removed 77 per cent of the variance, which is worth as much as having more
+than four times the users.
+
+**What it rests on.** The covariate was measured before anyone was assigned.
+Check its dates: one taken from the first days of the experiment looks more
+precise and removes part of the effect. The ratio check can show that users
+are missing, not which ones, and a small loss can pass it.
+
+**The usual mistake.** Looking every morning and stopping at the first
+significant result. With fourteen looks, an experiment with no effect is
+declared a success about one time in five. Fix the sample size in advance,
+or choose a [sequential design](#sequential-designs), which allows for the
+looks.
+
+**If you read two sections,** read
+[who was lost decides the bias](#who-was-lost-decides-the-bias) and
+[why every look costs](#why-every-look-costs).
+:::
+
 ```{python}
 #| label: setup
 import warnings

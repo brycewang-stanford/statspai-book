@@ -18,6 +18,59 @@ only the clean ones, and reads the plot they produce, the event study,
 with a tool that says how much of a violation of parallel trends the
 conclusion survives.
 
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** Between 2005 and 2009, 21 American states widened the right
+to use lethal force in self-defence. Did these *castle doctrine* laws change
+the homicide rate?
+
+**The idea.** The states adopted in different years. The usual regression,
+with an effect for each state and each year (*two-way fixed effects*), then
+also compares late adopters with early ones whose law is already in force. If
+effects grow over time, that growth is mistaken for a trend and subtracted.
+The repair is to take each *cohort*, the states that adopted in the same year,
+and compare its change since the year before adoption with the change in
+states that never adopted. Average those effects afterwards.
+
+```python
+import statspai as sp
+
+castle = sp.load_dataset("castle_doctrine")              # state by year
+castle["g"] = castle.effyear.fillna(0).astype(int)       # year of law, 0 = never
+
+twfe = sp.feols("l_homicide ~ post | sid + year", castle, vcov={"CRV1": "sid"})
+cs = sp.callaway_santanna(castle, y="l_homicide", g="g", t="year", i="sid")
+print(f"two-way fixed effects  {twfe.params['post']:.3f}  "
+      f"(se {twfe.std_errors['post']:.3f})")
+print(f"cohort by cohort       {cs.estimate:.3f}  (se {cs.se:.3f})")
+```
+
+```text
+two-way fixed effects  0.069  (se 0.056)
+cohort by cohort       0.110  (se 0.039)
+```
+
+**How to read it.** The outcome is a logarithm, so 0.110 is about 12 per cent
+more homicides. Here the gap between the rows comes mostly from which years
+count as "before": the column `post` calls the year of the law untreated, and
+the regression averages all earlier years. The smaller standard error is not
+a gain to rely on: it is computed differently.
+
+**What it rests on.** *Parallel trends* for every cohort: without the law its
+rate would have moved as it did in the states that never adopted. And a year
+before adoption that the law has not touched. The data cannot prove the first.
+The finding is fragile. For the effect in the year of adoption, a drift between
+the groups a quarter as large as the largest yearly one seen before is enough
+to make the interval include zero.
+
+**The usual mistake.** Running two-way fixed effects by default. In a
+simulation where every effect is positive and the average is 3.79, it returns
+−0.32, with no warning.
+
+**If you read two sections,** read
+[a regression with the wrong sign](#a-regression-with-the-wrong-sign) and
+[how wrong could parallel trends be](#how-wrong-could-parallel-trends-be-sp.honest_did).
+:::
+
 ```{python}
 #| label: setup
 import warnings
@@ -131,7 +184,7 @@ print(f"coefficient on post: {default.params['post']:.4f}   se {default.std_erro
 ```
 
 The coefficient is 0.069 log points, about 7 per cent, with an interval
-that runs from 4 per cent fewer homicides to 18 per cent more. The agent
+that runs from 4 per cent fewer homicides to 20 per cent more. The agent
 reports that the laws had no detectable effect. By the end of the chapter
 the same 550 rows give 0.110 with an interval that excludes zero, and we
 will know where each part of the gap comes from and how far to trust
@@ -765,7 +818,7 @@ print(f"\nATT(2009, 2002), seven years before Montana's law: {montana.att:.3f}  
 ```
 
 The overall estimate is 0.110 with a standard error of 0.039: homicide
-rates about 11 per cent higher than they would have been, against the
+rates about 12 per cent higher than they would have been, against the
 regression's 0.069 with the file's `post` and 0.082 with our `treated`.
 Four of the five cohort averages lie between 0.09 and 0.13.
 
