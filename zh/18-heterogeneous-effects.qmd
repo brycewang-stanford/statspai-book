@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "da5d4fb"
+zh-source: "71a0f27"
 ---
 
 # 第 18 章　异质性效应与政策学习 {#sec-zh-heterogeneous-effects .unnumbered}
@@ -39,7 +39,7 @@ logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏�
 
 ```{ojs}
 //| echo: false
-import { rng, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+import { rng, pnorm, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
 ```
 
 ## 问题：谁从处理中获益最多？
@@ -139,7 +139,7 @@ plt.show()
 
 **它取决于尺度。** 在差值尺度上，两组相差 3.6 个百分点。在比率尺度上，激励使住得近的人的领取率乘以 $0.811/0.381 = 2.1$，使住得远的人的领取率乘以 $0.775/0.309 = 2.5$。假如住得远的处理组领取率是 73.9%，两个差值就会相等，而两个比率仍然不等。在指明尺度之前，“是否存在效应修饰？”这个问题没有答案。除非另有说明，本书使用差值，因为差值数的是人：46.6 个百分点，意味着每提供一千份激励，就多领取 466 份检测结果。
 
-**它不是这个特征本身的效应。** 从袋子里摸筹码随机分配的是激励，而不是人们住在哪里。即使住得远的人效应更大，也不能说明让一个人搬得更远会使他对钱更敏感。住得远的人可能更穷、年龄更大，或者不那么担心自己的感染状况，而起作用的可能是其中任何一个因素。效应修饰因子标出的是效应在哪里大。它是否*导致*效应变大，是另一个因果问题，关乎对距离的干预；Hernán 和 Robins 把*交互作用*（interaction）一词留给这种情形。
+**它不是这个特征本身的效应。** 从袋子里摸筹码随机分配的是激励，而不是人们住在哪里。即使住得远的人效应更大，也不能说明让一个人搬得更远会使他对钱更敏感。住得远的人可能更穷、年龄更大，或者不那么担心自己的感染状况，而起作用的可能是其中任何一个因素。效应修饰因子标出的是效应在哪里大。它是否*导致*效应变大，是另一个因果问题，关乎对距离的干预；Hernán 和 Robins 把*交互作用*（interaction）一词留给这种情形 [@hernan2020causal]。
 
 ## 目标试验：一项大到足以按子群估计效应的试验
 
@@ -167,6 +167,110 @@ print(f"差值的标准误 / 总体效应的标准误：{gap_se / overall['se']:
 最后一行用一个数字概括了整章的算术。两半之间差距的标准误是总体效应标准误的两倍：$\sqrt{0.0326^2 + 0.0271^2} = 0.0424$，而后者为 0.0209。原因是普遍的。两个相等的半边，各自只有一半的人，所以各自效应的标准误是原来的 $\sqrt{2}$ 倍；两者之差的标准误又是这个数的 $\sqrt{2}$ 倍。标准误翻倍，意味着要达到同样的精度需要四倍的样本。估计出的 3.6 个百分点的差距离零只有 0.85 个标准误，这项试验无法把它与没有差距区分开。
 
 真实的修饰因子也不太可能和效应本身一样大。如果两半之间的差异是平均效应的一半，要检测出它，需要四乘以四，也就是十六倍的人数。围绕平均效应设计的试验，对子群来说几乎总是太小；方案必须说明，试验是为哪几个子群而扩大的。
+
+十六这个数可以用蛮力来核对。按通常的方式设计一项试验，使它对 0.2 个结果标准差的平均效应有 80% 的功效。然后，在抽签之前用抛硬币选出其中一半的人，让他们的效应为 0.25，另一半为 0.15，于是两半之间的差距是平均效应的一半。分别按计划的规模和更大的规模模拟这项试验，数一数每个检验拒绝原假设的频率。
+
+```{python}
+#| label: interaction-power
+z_80 = stats.norm.ppf(0.975) + stats.norm.ppf(0.80)       # 80% 的功效：效应等于 2.80 个标准误
+planned_n = int(np.ceil((2 * z_80 / 0.2) ** 2))           # 一半接受处理，结果的标准差为 1：se = 2 / sqrt(n)
+
+def power_by_formula(true_value, se):
+    return stats.norm.cdf(true_value / se - 1.96) + stats.norm.cdf(-true_value / se - 1.96)
+
+def share_significant(n, reps, draw):
+    """模拟试验中，平均效应显著的比例，以及两半之间的差距显著的比例。"""
+    hits = np.zeros(2)
+    for _ in range(reps):
+        treated = draw.permutation(n) < n // 2
+        group = draw.random(n) < 0.5                       # 在抽签之前测量，与任何东西都无关
+        outcome = draw.normal(0, 1, n) + np.where(group, 0.25, 0.15) * treated
+
+        def diff(rows):
+            a, b = outcome[rows & treated], outcome[rows & ~treated]
+            return a.mean() - b.mean(), a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b)
+
+        (e_all, v_all), (e_1, v_1), (e_0, v_0) = diff(np.ones(n, bool)), diff(group), diff(~group)
+        hits += [abs(e_all) > 1.96 * np.sqrt(v_all), abs(e_1 - e_0) > 1.96 * np.sqrt(v_1 + v_0)]
+    return hits / reps
+
+power_rng = np.random.default_rng(1801)
+size_check = {}
+for times in (1, 2, 4, 8, 16, 32):
+    people = times * planned_n
+    sim_average, sim_gap = share_significant(people, 1000, power_rng)
+    size_check[f"{times} x {planned_n}"] = {
+        "people": people, "average, simulated": sim_average, "average, formula": power_by_formula(0.2, 2 / np.sqrt(people)),
+        "gap, simulated": sim_gap, "gap, formula": power_by_formula(0.1, 4 / np.sqrt(people))}
+size_check = pd.DataFrame(size_check).T
+size_check.round(3).astype({"people": int})
+```
+
+每一行是一千次模拟试验。在 785 人时，对平均效应的检验在其中 79% 的试验中拒绝原假设，与计划一致。在同样这些试验上，对差距的检验大约十次中只拒绝一次。只有到十六倍的规模时，它才达到 80%：模拟中为 0.78，公式给出 0.80。公式那两列使用标准误 $2/\sqrt{n}$ 和 $4/\sqrt{n}$，与模拟结果的差别在模拟噪声的范围之内。下面的交互图对任意的差距和任意的分割画出这一公式。
+
+```{python}
+#| label: ojs-interaction-power
+#| echo: false
+ojs_define(ip={"z80": round(float(z_80), 4), "planned": planned_n, "times": [1, 2, 4, 8, 16, 32],
+               "average": size_check["average, simulated"].round(3).tolist(),
+               "gap": size_check["gap, simulated"].round(3).tolist()})
+```
+
+::: {.interactive}
+**动手试试：试验需要扩大多少？** 横轴是试验的规模，表示为针对平均效应所计划规模的倍数。蓝色曲线是对平均效应的检验的功效，橙色曲线是对两个子群之间差距的检验的功效。第一个滑块设定真实差距与平均效应之比，第二个滑块设定较小子群中的人所占的比例。在初始取值下，圆点就是上面的模拟。
+
+在初始取值下，橙色曲线在计划规模的 16 倍处到达 80% 的虚线。把第二个滑块移到 0.2，即子群只占五分之一的人，就需要 25 倍：分割均等时，差距的标准误最小。然后把它移回 0.5，再把第一个滑块移到 2。两条曲线重合了。只有当差距是平均效应的两倍时，它才和平均效应一样容易检测出来；在两半人数相等时，这意味着处理对其中一半毫无作用，对另一半的效应则是平均效应的两倍。
+
+```{ojs}
+//| echo: false
+viewof ip_r = Inputs.range([0.2, 2], {value: 0.5, step: 0.05, label: "差距 ÷ 平均效应"})
+viewof ip_p = Inputs.range([0.1, 0.5], {value: 0.5, step: 0.05, label: "较小子群所占比例"})
+```
+
+```{ojs}
+//| echo: false
+ip_power = z => pnorm(z - 1.959964) + pnorm(-z - 1.959964)
+ip_ratio = 1 / Math.sqrt(ip_p * (1 - ip_p))                  // 差距的标准误 ÷ 平均效应的标准误
+ip_need = (ip_ratio / ip_r) ** 2                             // 达到 80% 功效所需规模，为计划规模的倍数
+ip_grid = d3.range(0, 201).map(i => {
+  const m = 0.5 * 1000 ** (i / 200);
+  return {m, average: ip_power(ip.z80 * Math.sqrt(m)), gap: ip_power(ip.z80 * ip_r / ip_ratio * Math.sqrt(m))};
+})
+ip_default = Math.abs(ip_r - 0.5) < 1e-9 && Math.abs(ip_p - 0.5) < 1e-9
+ip_dots = ip_default ? ip.times.flatMap((m, j) => [{m, v: ip.average[j], c: BLUE}, {m, v: ip.gap[j], c: ORANGE}]) : []
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 50, marginRight: 20,
+  x: {type: "log", domain: [0.5, 500], ticks: [0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256], tickFormat: d => `${d}×`,
+      label: "试验规模，为平均效应所计划规模的倍数"},
+  y: {domain: [0, 1], label: "功效", tickFormat: "%"},
+  marks: [
+    Plot.ruleY([0.8], {stroke: MUTED, strokeDasharray: "4,3"}),
+    Plot.ruleX([1], {stroke: MUTED, strokeOpacity: 0.5}),
+    Plot.line(ip_grid, {x: "m", y: "average", stroke: BLUE, strokeWidth: 2.4}),
+    Plot.line(ip_grid, {x: "m", y: "gap", stroke: ORANGE, strokeWidth: 2.4}),
+    Plot.dot(ip_dots, {x: "m", y: "v", r: 4, fill: "c", stroke: "white"}),
+    Plot.ruleX([ip_need].filter(m => m <= 500), {y1: 0, y2: 0.8, stroke: ORANGE, strokeDasharray: "2,3"}),
+    Plot.dot([ip_need].filter(m => m <= 500), {x: d => d, y: 0.8, r: 5.5, fill: ORANGE, stroke: "white"}),
+    Plot.text([{m: 480, v: 0.11, t: "平均效应", c: BLUE}, {m: 480, v: 0.04, t: "子群之间的差距", c: ORANGE}],
+              {x: "m", y: "v", text: "t", fill: "c", textAnchor: "end"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>差距的标准误 ÷ 平均效应的标准误</small><b>${ip_ratio.toFixed(2)}</b></div>
+<div><small>计划规模下差距检验的功效</small><b>${(100 * ip_power(ip.z80 * ip_r / ip_ratio)).toFixed(1)}%</b></div>
+<div><small>差距检验达到 80% 功效所需的规模</small><b style="color:${ORANGE}">计划规模的 ${ip_need.toFixed(1)} 倍</b></div>
+<div><small>所需人数（平均效应为 0.2 个标准差时）</small><b>${Math.round(ip_need * ip.planned).toLocaleString("en-GB")}</b></div>
+</div>`
+```
+:::
 
 ## 用什么代替随机分配：每个子群内的无混杂性
 
