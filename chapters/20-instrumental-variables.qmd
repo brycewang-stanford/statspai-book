@@ -85,7 +85,7 @@ plt.rcParams.update({
 
 ```{ojs}
 //| echo: false
-import { rng, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+import { rng, mean, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
 ```
 
 ## The question: what is the return to schooling?
@@ -1766,6 +1766,361 @@ were assumptions in the experiment too. A natural experiment adds the
 independence row to them, and it is the row readers forget to ask about,
 because the word "instrument" sounds like something that was assigned.
 
+## An instrument made of many shocks: shift-share designs with sp.bartik
+
+Between 1990 and 2007 American imports from China grew several times over.
+Furniture, toys and textiles were hit hard, aircraft and chemicals were not,
+and so places that made furniture were hit hard too. Did import competition
+cost those places their manufacturing jobs? Autor, Dorn and Hanson
+[-@autor2013china] put the question to 722 commuting zones over two periods.
+Regressing the change in manufacturing employment on the growth of Chinese
+imports per worker will not do. Imports also rise when American demand
+does, and demand raises employment.
+
+The instrument they built has a form used all over labour, trade and urban
+economics. No region was assigned anything. Each *industry* got a shock, and
+each region got the shocks of the industries it happened to have.
+
+### Three regions by hand
+
+A **shift-share** instrument, or Bartik instrument, is a weighted average:
+the national shock to each industry $k$, weighted by the industry's share
+of employment in region $i$ *before* the period,
+
+$$
+z_i \;=\; \sum_k s_{ik}\, g_k .
+$$ {#eq-iv-shift-share}
+
+| Region | Furniture | Aircraft | Everything else | Instrument |
+|:--|--:|--:|--:|--:|
+| Shock $g_k$ | 10 | 1 | 0 | |
+| Hickory | 0.30 | 0.00 | 0.70 | $0.30 \times 10 = 3.0$ |
+| Seattle | 0.01 | 0.20 | 0.79 | $0.1 + 0.2 = 0.3$ |
+| Orlando | 0.01 | 0.01 | 0.98 | $0.1 + 0.01 = 0.11$ |
+
+(The numbers are made up.) All the variation in the last column comes from
+two ingredients: what each region made before, and what then happened to
+each industry nationally. For the shocks, Autor, Dorn and Hanson do not use
+American imports, which move with American demand. They use the growth of
+Chinese exports to eight other rich countries in the same industries, on the
+argument that what these have in common with American imports is the rise of
+Chinese supply.
+
+### The estimate, in StatsPAI and in Stata
+
+The file has the instrument ready made. The outcome is the change, in
+percentage points, of the share of working-age adults employed in
+manufacturing. `d_tradeusch_pw` is the growth of imports from China in
+thousands of dollars per worker.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: china-shock
+adh = sp.load_dataset("china_shock")
+print("simulated:", adh.attrs["simulated"], "|", adh.attrs["paper"][:30])
+regions = " + ".join(c for c in adh if c.startswith("reg_"))
+specs = {
+    "period only": "t2",
+    "+ manufacturing share": "t2 + l_shind_manuf_cbp",
+    "+ region and workforce": f"t2 + l_shind_manuf_cbp + {regions} + l_sh_popedu_c + l_sh_popfborn"
+                              " + l_sh_empl_f + l_sh_routine33 + l_task_outsource",
+}
+china = {}
+for name, spec in specs.items():
+    fit_ols = sp.regress(f"d_sh_empl_mfg ~ {spec} + d_tradeusch_pw", data=adh, weights="timepwt48", cluster="statefip")
+    fit_iv = sp.ivreg(f"d_sh_empl_mfg ~ {spec} + (d_tradeusch_pw ~ d_tradeotch_pw_lag)", data=adh,
+                  weights="timepwt48", cluster="statefip")
+    china[name] = {"OLS": fit_ols.params["d_tradeusch_pw"], "2SLS": fit_iv.params["d_tradeusch_pw"],
+                  "standard error": fit_iv.std_errors["d_tradeusch_pw"],
+                  "first-stage F": fit_iv.diagnostics["First-stage F (d_tradeusch_pw)"]}
+pd.DataFrame(china).T.round(3)
+```
+
+## Stata
+
+`adh20.dta` holds the columns used here. This is the last row of the table.
+
+```stata
+use adh20, clear
+ivregress 2sls d_sh_empl_mfg t2 l_shind_manuf_cbp reg_* l_sh_popedu_c ///
+    l_sh_popfborn l_sh_empl_f l_sh_routine33 l_task_outsource ///
+    (d_tradeusch_pw = d_tradeotch_pw_lag) [aweight=timepwt48], vce(cluster statefip)
+estat firststage
+```
+
+```text
+Instrumental variables 2SLS regression            Number of obs   =      1,444
+                                                  Wald chi2(16)   =     702.76
+                                                  Prob > chi2     =     0.0000
+                                                  R-squared       =     0.3429
+                                                  Root MSE        =     1.4145
+
+                              (Std. err. adjusted for 48 clusters in statefip)
+------------------------------------------------------------------------------
+             |               Robust
+d_sh_empl_~g | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+d_tradeusc~w |  -.5963601   .0987739    -6.04   0.000    -.7899533   -.4027668
+------------------------------------------------------------------------------
+
+  --------------------------------------------------------------------------
+               |            Adjusted      Partial       Robust
+      Variable |   R-sq.       R-sq.        R-sq.       F(1,47)   Prob > F
+  -------------+------------------------------------------------------------
+  d_tradeusc~w |  0.5848      0.5802       0.2721       47.6428    0.0000
+  --------------------------------------------------------------------------
+```
+
+The other 15 coefficients are left out.
+
+:::
+
+The estimates, $-0.746$ with a period effect alone and $-0.596$ with all the
+controls, are those of columns 1 and 6 of Table 3 in the paper. A thousand
+dollars more of Chinese imports per worker lowered the share of adults in
+manufacturing by 0.6 percentage points. OLS gives $-0.17$, which is what a
+demand shock that raises both imports and jobs would do to it. The programs
+agree on the estimates and on the first-stage F; `sp.ivreg` applies a
+small-sample factor to the standard error, 0.100 against 0.099, that
+`ivregress` applies only with the option `small`.
+
+### Who was randomized?
+
+A shift-share instrument has two ingredients, so there are two stories in
+which it is as good as random. They are different target trials, and an
+analyst has to choose one [@goldsmithpinkham2020bartik; @borusyak2022quasi].
+
+| | The shares were as good as random | The shocks were as good as random |
+|:--|:--|:--|
+| The trial | Toss a coin for which regions make furniture | Draw a shock for each industry from a hat |
+| Exclusion says | Regions with much furniture would have done as well as others but for the shock to furniture | Industries hit hard were not already on another path |
+| Balance check | Do the shares predict earlier trends, or other features of the region? | Do the shocks predict earlier trends of the industries? |
+| What gives precision | Many regions | Many industries, none of them dominant |
+
+For the China shock the second story is the natural one. Nobody thinks that
+Hickory, North Carolina makes furniture by accident. The argument is that which
+*industries* China came to dominate had to do with China and not with the
+places in America that made the same things.
+
+That story has a consequence the regression does not announce. The shares in
+the table of three regions add up to one only with "everything else"
+included. In this design everything else is all of the economy outside
+manufacturing, and its shock is zero by definition. So a region with more
+manufacturing gets a larger instrument whatever the shocks are, and
+manufacturing was declining for other reasons. If the shocks are what was
+randomized, the regression has to compare regions with the *same* total
+share, separately in each period, because the average shock was larger in the
+second.
+
+```{python}
+#| label: china-total-share
+adh["manufacturing_in_t2"] = adh.t2 * adh.l_shind_manuf_cbp
+iv_total = sp.ivreg(f"d_sh_empl_mfg ~ {specs['+ region and workforce']} + manufacturing_in_t2"
+                    " + (d_tradeusch_pw ~ d_tradeotch_pw_lag)", data=adh, weights="timepwt48", cluster="statefip")
+print(f"one effect of the manufacturing share:       {china['+ region and workforce']['2SLS']:.3f}")
+print(f"one in each period: {iv_total.params['d_tradeusch_pw']:.3f} "
+      f"(standard error {iv_total.std_errors['d_tradeusch_pw']:.3f})")
+```
+
+One added column moves the estimate from $-0.60$ to $-0.42$. The direction
+stands and the size does not. This is the point made by Borusyak, Hull and
+Jaravel, who control for the total share of the exact shares behind the
+instrument; the column used here is the nearest one in the file. The
+authors' own second control, the manufacturing share, was already a step in
+this direction: it took the first row of the table to the second.
+
+### Regions that share a shock share an error
+
+Clustering by state allows for neighbouring regions moving together. In this
+design the regions that move together need not be neighbours. A furniture
+town in North Carolina and one in Mississippi get nearly the same instrument,
+and anything *else* that happens to furniture, a change in technology or in
+taste, reaches both. Adão, Kolesár and Morales [-@ado2019shift] showed what
+that does to standard errors, with a placebo. Draw the industry shocks at
+random, with no connection to anything, and count how often the regression
+finds an effect.
+
+```{python}
+#| label: placebo-shocks
+def exposure(seed, n=400, industries=40):
+    """Employment shares of n regions: a few industries each, 20 to 60 per cent of jobs in total."""
+    r = np.random.default_rng(seed)
+    return r.dirichlet(np.full(industries, 0.15), size=n) * r.uniform(0.2, 0.6, (n, 1))
+
+def placebo(shares, common, draws=400, seed=2022):
+    """t statistics for a shift-share variable with no effect. `common`: size of other industry-wide shocks."""
+    r = np.random.default_rng(seed)
+    n, k = shares.shape
+    out = []
+    for _ in range(draws):
+        frame = pd.DataFrame({"y": common * shares @ r.normal(size=k) + r.normal(0, 0.3, n),
+                              "z": shares @ r.normal(size=k), "total": shares.sum(1),
+                              "state": np.repeat(np.arange(n // 10), 10)})
+        fit = sp.ssaggregate(frame, y="y", x="z", shares=shares, controls=["total"], cluster="state")
+        out.append([fit.params["z"] / fit.diagnostics[f"SE ({kind})"] for kind in ("EHW", "Reg. cluster", "AKM")])
+    return pd.DataFrame(out, columns=["robust", "clustered by state", "by shock (AKM)"])
+
+shares = exposure(2021)
+t_stats = {common: placebo(shares, common) for common in (0, 1, 2)}
+pd.DataFrame({f"other shocks: {c}": (t.abs() > 1.96).mean() for c, t in t_stats.items()}).T.round(3)
+```
+
+Every rejection in that table is false, and 5 in 100 is the rate we asked
+for. When regions have nothing in common but the instrument, the usual
+standard errors are fine. When the same industries carry other shocks as
+well, robust and state-clustered errors find an "effect" in a quarter or more
+of the draws. `sp.ssaggregate` reports standard errors built on the shocks
+instead of the regions, the last column. They are much closer to 5 per cent,
+though not at it: with 40 industries there are only 40 independent things in
+the data, the few-clusters problem of @sec-cluster-block-power.
+
+```{python}
+#| label: fig-iv-placebo
+#| fig-cap: "Four hundred placebo regressions with industry shocks drawn at random and no effect, when the same industries also carry other shocks of size 1. Left: t statistics with standard errors clustered by state; orange bars are the false rejections. Right: with standard errors by shock. The curve is the normal distribution that a test at the 5 per cent level assumes."
+#| fig-alt: "Two histograms of t statistics with the same normal curve, peak about 53. Left, clustered by state, 26 per cent rejected: a wide, flat histogram from about minus 4.7 to 4.3, with orange bars in both tails well outside the curve. Right, by shock, 6 per cent rejected: the histogram follows the curve closely, with a few orange bars beyond plus and minus 2."
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 2.9), sharex=True, sharey=True)
+bins, line = np.linspace(-7, 7, 43), np.linspace(-7, 7, 200)
+for ax, kind in zip(axes, ["clustered by state", "by shock (AKM)"]):
+    t = t_stats[1][kind]
+    ax.hist(t[t.abs() <= 1.96], bins=bins, color=BLUE, alpha=0.8)
+    ax.hist(t[t.abs() > 1.96], bins=bins, color=ORANGE, alpha=0.9)
+    ax.plot(line, len(t) * (bins[1] - bins[0]) * np.exp(-line ** 2 / 2) / np.sqrt(2 * np.pi), color=INK, lw=1.2)
+    ax.set_title(f"{kind}: {(t.abs() > 1.96).mean():.0%} rejected", loc="left", fontsize=9.5, color=INK)
+    ax.set_xlabel("t statistic")
+    ax.set_xticks([-6, -3, 0, 3, 6])
+axes[0].set_ylabel("placebo regressions")
+fig.tight_layout()
+plt.show()
+```
+
+::: {.interactive}
+**Try it: placebo shocks.** Two hundred regions, and an instrument with no
+effect. Choose how many industries there are and how much else the
+industries have in common, and read off how often a robust t-test at the 5
+per cent level finds an effect.
+
+```{ojs}
+//| echo: false
+viewof ss_k = Inputs.range([5, 100], {value: 20, step: 5, label: "Number of industries"})
+viewof ss_common = Inputs.range([0, 3], {value: 1, step: 0.25, label: "Size of other industry shocks"})
+```
+
+```{ojs}
+//| echo: false
+ss_t = {
+  const n = 200, draws = 300, r = rng(2023), out = [];
+  // each region has four industries, with random weights, and half its jobs outside them
+  const S = d3.range(n).map(() => {
+    const w = d3.range(4).map(() => -Math.log(r.uniform())), tot = d3.sum(w);
+    return w.map(v => [Math.floor(r.uniform() * ss_k), 0.5 * v / tot]);
+  });
+  for (let b = 0; b < draws; b++) {
+    const g = d3.range(ss_k).map(() => r.normal()), h = d3.range(ss_k).map(() => r.normal());
+    const z = S.map(s => d3.sum(s, ([k, v]) => v * g[k]));
+    const y = S.map(s => ss_common * d3.sum(s, ([k, v]) => v * h[k]) + r.normal(0, 0.3));
+    const mz = mean(z), my = mean(y), szz = d3.sum(z, v => (v - mz) ** 2);
+    const beta = d3.sum(z, (v, i) => (v - mz) * (y[i] - my)) / szz;
+    const meat = d3.sum(z, (v, i) => ((v - mz) * (y[i] - my - beta * (v - mz))) ** 2);
+    out.push(beta / (Math.sqrt(meat) / szz));
+  }
+  return out;
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 230,
+  marginLeft: 46,
+  x: {domain: [-10, 10], label: "t statistic, true effect zero"},
+  y: {label: "Placebo regressions"},
+  marks: [
+    Plot.rectY(ss_t.map(t => Math.max(-9.9, Math.min(9.9, t))), Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-10, 10.1, 0.5), fill: BLUE, fillOpacity: 0.8})),
+    Plot.ruleX([-1.96, 1.96], {stroke: ORANGE, strokeWidth: 2, strokeDasharray: "5 4"}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>regions</small><b>200</b></div>
+  <div><small>rejections expected</small><b>5%</b></div>
+  <div><small>rejections found</small><b>${(100 * mean(ss_t.map(t => Math.abs(t) > 1.96 ? 1 : 0))).toFixed(0)}%</b></div>
+</div>`
+```
+
+With the second slider at 0 the test behaves. Raise it and the histogram
+spreads past the dashed lines. Then raise the number of industries: the
+more shocks there are, the less any two regions share, and the rejections
+come down again. The regression reports 200 observations at every setting.
+:::
+
+### Which industries carry the estimate
+
+Under the first story, where the shares are what is as good as random, each
+industry's share is an instrument by itself, and the shift-share estimate is
+a weighted average of the estimates from each one. The weights are called
+Rotemberg weights. They say which industries the answer rests on, and so
+whose exogeneity is worth arguing about. `sp.bartik` returns them. The next
+world has 40 industries, a true effect of $-0.6$, and one industry with a
+far larger shock than the rest. Regions that had that industry were also
+losing jobs for a reason of their own.
+
+```{python}
+#| label: rotemberg
+draw = np.random.default_rng(2024)
+industry_names = [f"industry {k + 1}" for k in range(shares.shape[1])]
+shock = pd.Series(np.abs(draw.normal(0, 2, len(industry_names))), index=industry_names)
+shock["industry 7"] = 10.0                                            # one large shock
+S = pd.DataFrame(shares, columns=industry_names)
+demand = draw.normal(size=len(S))
+towns = pd.DataFrame({"total": shares.sum(1)})
+towns["imports"] = S @ shock + 0.3 * demand + draw.normal(0, 0.2, len(S))
+towns["jobs"] = -0.6 * towns.imports + 0.3 * demand - 4 * S["industry 7"] + draw.normal(0, 0.1, len(S))
+
+ss = sp.bartik(towns, y="jobs", endog="imports", shares=S, shocks=shock, covariates=["total"])
+rotemberg = ss.model_info["rotemberg_weights"].sort_values("weight", ascending=False)
+print(f"shift-share estimate {ss.params['imports']:.3f}; truth -0.6")
+print(rotemberg.head(4).round(3).to_string(index=False))
+
+rest = S.drop(columns="industry 7")
+without = sp.bartik(towns.assign(seven=S["industry 7"]), y="jobs", endog="imports", shares=rest,
+                    shocks=shock.drop("industry 7"), covariates=["total", "seven"])
+print(f"without industry 7, holding its share fixed: {without.params['imports']:.3f} "
+      f"(standard error {without.std_errors['imports']:.3f})")
+```
+
+The estimate is too negative by half, and three quarters of it is industry 7.
+The table says where to look: is there another reason why regions that had
+industry 7 lost jobs? In this world there is. Taking the industry out of the
+instrument and holding its share fixed brings the estimate back to within a
+standard error of the truth, at the price of most of the variation. In a real
+study the weights do not say that the top industry is a problem. They say
+that a paragraph about it is owed to the reader. The other numbers in the
+last column are noisier, and one industry at a time is a weak instrument.
+
+### What agents do with it
+
+Ask an agent for "a Bartik instrument" and the code will run. Three things
+need asking for.
+
+- **Which story.** The prompt should say whether the shares or the shocks are
+  supposed to be as good as random, because the balance checks, the controls
+  and the standard errors all follow from it.
+- **The total share.** When the shares do not add up to one, their sum,
+  interacted with period, belongs among the controls. Ask
+  whether it is there.
+- **Standard errors by shock.** "Clustered by state" looks careful and answers
+  a different question. `sp.ssaggregate` or `sp.shift_share_se` needs the
+  matrix of shares, so ask for that matrix at the start. The China shock file
+  does not contain it, and for that reason this section could not redo the
+  paper's standard errors.
+
 ## Checklist
 
 Before reporting an instrumental-variable estimate:
@@ -1795,6 +2150,9 @@ Before reporting an instrumental-variable estimate:
 - [ ] No control is a consequence of the instrument.
 - [ ] If exclusion or independence is in real doubt, bounds are reported
   beside the point estimate.
+- [ ] With a shift-share instrument: the report says whether the shares or
+  the shocks are as good as random, controls for the total share, and gives
+  standard errors by shock.
 
 | Estimator or check | StatsPAI | Stata |
 |---|---|---|
@@ -1805,6 +2163,8 @@ Before reporting an instrumental-variable estimate:
 | Imperfect instrument | `sp.iv_bounds` | none built in |
 | Bounds on the average effect | `sp.balke_pearl` | none built in |
 | Summary-data Mendelian randomization | `sp.mendelian_randomization` | none built in |
+| Shift-share 2SLS and Rotemberg weights | `sp.bartik` | `ivregress`; `bartik_weight` (community, not run here) |
+| Shift-share standard errors by shock | `sp.ssaggregate`, `sp.shift_share_se` | `reg_ss`, `ivreg_ss` (community, not run here) |
 
 An instrument sorts people by something outside the treatment. The next
 chapter uses a sorting rule that is known exactly: a threshold, with
@@ -2197,6 +2557,46 @@ idea, like Card's two kinds of college, tend to be wrong together. This is
 why the J test in the agent's paragraph of this chapter deserved no
 weight. When two instruments disagree, report both estimates and describe
 whom each one moves. Do not pool them and do not pick one by the result.
+
+:::
+
+::: {#exr-iv-shift-share}
+
+## By hand: whose shock?
+
+In a country with two exposed industries, steel gets a shock of 4 and shoes
+a shock of 1. Everything else gets none. Region A has 20 per cent of its
+jobs in steel and 10 per cent in shoes. Region B has 5 per cent in steel and
+60 per cent in shoes.
+
+\(a\) Compute the instrument for both. (b) The two regions have different
+total shares. Suppose the average shock had been 2 in both industries. What
+would the instruments have been, and why does that matter if it is the
+shocks that were as good as random? (c) Region C has exactly A's shares and
+lies a thousand miles away, in another state. Why can A and C not count as
+two independent observations?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Region A: $0.20 \times 4 + 0.10 \times 1 = 0.9$. Region B:
+$0.05 \times 4 + 0.60 \times 1 = 0.8$. Nearly the same, for different
+reasons.
+
+\(b\) A: $0.30 \times 2 = 0.6$. B: $0.65 \times 2 = 1.3$. With equal shocks,
+where nothing distinguishes one industry from another, B would still get
+twice the instrument of A, only because it has more exposed industry. That
+part of the instrument is not random. It is a feature of the region, and
+regions with much industry differ from the rest in other ways. Controlling
+for the total share (0.30 and 0.65) removes it and leaves the part that
+comes from which industry was hit.
+
+\(c\) A and C get the same instrument by construction, and anything else that
+happens to steel or shoes nationally also reaches both. If their outcomes
+move together for that reason, the second observation repeats the first.
+Clustering by state does not notice, because they are in different states.
+Standard errors by shock do.
 
 :::
 

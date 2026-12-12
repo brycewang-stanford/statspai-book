@@ -21,7 +21,8 @@ it. We compute the estimate by hand from four means, show which regression
 gives the same number, and spend some time on the standard error, which goes
 wrong more often than the estimate does. Then we look at the check everyone
 runs, the test for diverging trends before the policy, and at why passing it
-proves less than it seems to.
+proves less than it seems to. Two extensions close the chapter: a third
+difference, and treatments that come in doses.
 
 ::: {.callout-note collapse="false" title="The short version"}
 **The question.** In January 2014 about half of the American states widened
@@ -1695,6 +1696,562 @@ and the other two. Then keep the all-years DiD and switch the assignment
 rule from the second to the third.
 :::
 
+## A second comparison group: triple differences with sp.ddd
+
+Parallel trends fails when something else happened to the expanding states in
+2014: a better labour market, a different path of the opioid epidemic. One
+answer is to look inside those states for people the policy should not have
+touched. If they moved too, the movement was not the policy. Subtracting it
+is **difference-in-difference-in-differences**, or **triple differences**
+(DDD). Gruber's study of laws that made employers insure maternity care is
+the classic case [@gruber1994incidence]. It compared wages in states that
+passed the laws with wages in states that did not, before and after, for
+married women aged 20 to 40, whose insurance became dearer, and again for
+people the laws could not affect.
+
+### Two DiDs and their difference
+
+Medicaid expansion reached adults with incomes up to 138 per cent of the
+poverty line. A county where many adults are poor has many of them; a rich
+county has few. Split the counties at the median poverty rate of 2013, the
+year before the expansion, and run the two-by-two table twice.
+
+```{python}
+#| label: ddd-by-hand
+pov13 = med[med.year == 2013].set_index("county_code").poverty_rate
+med["poor"] = (med.county_code.map(pov13) >= pov13.median()).astype(int)      # fixed before treatment
+two = med[med.year.isin([2013, 2014])].copy()
+
+cells = (two.groupby(["poor", "expand", "year"])
+         .apply(lambda g: np.average(g.rate, weights=g.set_wt), include_groups=False).unstack())
+cells["change"] = cells[2014] - cells[2013]
+print(f"median poverty rate in 2013: {pov13.median():.1f} per cent")
+print(cells.round(2), "\n")
+
+dd = cells.change.unstack()                       # rows: poor; columns: expand
+dd = dd[1] - dd[0]
+print(f"DiD, low-poverty counties:  {dd[0]:.2f}")
+print(f"DiD, high-poverty counties: {dd[1]:.2f}")
+print(f"triple difference:          {dd[1] - dd[0]:.2f}")
+```
+
+If insurance saved lives, it should have saved more of them where more
+people gained it, and the triple difference should be negative. It is
+positive. Most of the gap that the chapter has been calling $-2.56$ comes
+from the low-poverty counties, where the policy had the least to work with.
+
+### What the third difference assumes
+
+Write each DiD as the effect it is after plus the error it makes. For the
+counties of type $g$, let $\Delta_g$ be the amount by which the expanding
+states would have moved differently from the others with no expansion. Then
+$\text{DiD}_g = ATT_g + \Delta_g$, and
+
+$$
+\text{DDD} \;=\; \bigl(ATT_{\text{poor}} - ATT_{\text{rich}}\bigr) \;+\; \bigl(\Delta_{\text{poor}} - \Delta_{\text{rich}}\bigr) .
+$$ {#eq-did-ddd}
+
+In words: the triple difference is a difference between two effects, plus a
+difference between two errors. Two conditions turn it into the effect on the
+poor counties.
+
+- **The same error in both.** $\Delta_{\text{poor}} = \Delta_{\text{rich}}$.
+  Neither DiD has to satisfy parallel trends. Both can be wrong, as long as
+  they are wrong by the same amount [@olden2022triple].
+- **No effect on the comparison group.** $ATT_{\text{rich}} = 0$. Otherwise
+  the triple difference is how much *more* the poor counties gained.
+
+The second condition is false here by construction: low-poverty counties
+have poor adults too. So the estimate is a difference in effects, and it
+should be reported as one. In Gruber's design the second condition is much
+easier to defend, because an unmarried man does not need maternity cover. A
+good triple difference starts from a group that the policy cannot reach.
+
+::: {.interactive}
+**Try it: what the third difference removes.** The true effect on the
+affected group is $-10$. Give the expanding states a shock of their own and
+watch the DiD go wrong and the triple difference stay put. Then let the
+shock reach the two groups unequally, or let the policy leak into the
+comparison group.
+
+```{ojs}
+//| echo: false
+viewof td_shock = Inputs.range([-15, 15], {value: 6, step: 1, label: "Other shock to expanding states"})
+viewof td_share = Inputs.range([0, 1.5], {value: 1, step: 0.1, label: "Share of it that hits the comparison group"})
+viewof td_leak = Inputs.range([-10, 0], {value: 0, step: 1, label: "Effect of the policy on the comparison group"})
+```
+
+```{ojs}
+//| echo: false
+td_rows = {
+  const a = -10 + td_shock, c = td_leak + td_shock * td_share;
+  return [
+    {name: "DiD, affected group", v: a, k: "a"},
+    {name: "DiD, comparison group", v: c, k: "c"},
+    {name: "triple difference", v: a - c, k: "d"}
+  ];
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190,
+  marginLeft: 160,
+  x: {domain: [-35, 30], label: "Estimate"},
+  y: {domain: td_rows.map(d => d.name), label: null},
+  marks: [
+    Plot.barX(td_rows, {x: "v", y: "name", fill: d => ({a: ORANGE, c: MUTED, d: BLUE})[d.k], fillOpacity: 0.85}),
+    Plot.ruleX([0]),
+    Plot.ruleX([-10], {stroke: GREEN, strokeWidth: 2}),
+    Plot.text([-10], {x: d => d, frameAnchor: "top", dy: -12, fill: GREEN, text: () => "true effect"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>error of the DiD</small><b>${td_shock}</b></div>
+  <div><small>error of the triple difference</small><b>${(td_rows[2].v + 10).toFixed(1)}</b></div>
+</div>`
+```
+
+With the last two sliders at 1 and 0 the triple difference is right whatever
+the shock. Now set the share to 0: the shock hits only the affected group,
+the comparison group shows nothing, and the third difference has removed
+nothing. A flat comparison group is reassuring only if the shock you fear
+would have shown up in it.
+:::
+
+### In StatsPAI and in Stata
+
+`sp.ddd` fits the regression with all the interactions of the three
+indicators. The coefficient on the triple product is the number above.
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-ddd
+ddd = sp.ddd(two, y="rate", treat="expand", time="post", subgroup="poor", weights="set_wt", cluster="state")
+print(f"triple difference {ddd.estimate:.4f}, standard error {ddd.se:.4f}, "
+      f"95% interval {ddd.ci[0]:.2f} to {ddd.ci[1]:.2f}")
+```
+
+## Stata
+
+`ddd23.dta` is the county file with `poor` added.
+
+```stata
+use ddd23, clear
+keep if inlist(year, 2013, 2014)
+regress rate i.expand##i.post##i.poor [aweight=set_wt], vce(cluster state_id)
+```
+
+```text
+Linear regression                               Number of obs     =      4,400
+                                                R-squared         =     0.1640
+
+                              (Std. err. adjusted for 39 clusters in state_id)
+------------------------------------------------------------------------------
+             |               Robust
+        rate | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+ expand#post |
+        1 1  |   -3.64594   2.248509    -1.62   0.113    -8.197808    .9059273
+             |
+   post#poor |
+        1 1  |  -1.136325   1.882889    -0.60   0.550    -4.948034    2.675384
+             |
+ expand#post#|
+        poor |
+      1 1 1  |   2.535812   2.785559     0.91   0.368    -3.103257    8.174882
+------------------------------------------------------------------------------
+```
+
+We have kept three of the eight coefficients.
+
+:::
+
+The estimates and the standard errors agree. The intervals differ slightly
+because Stata uses a $t$ distribution with 38 degrees of freedom and `sp.ddd`
+the normal. The interval is wider than the one for the DiD, as it has to be:
+eight means are noisier than four. It runs from a benefit for poor counties
+larger than the whole DiD estimate to a harm. The triple difference has not
+shown that the expansion worked less well in poor counties. It has shown that
+the pattern an insurance effect should leave is not visible in these data.
+
+With more years the same design is usually written with fixed effects: one
+for each county, one for each poverty group in each year, and one for each
+*state in each year*.
+
+```{python}
+#| label: ddd-fe
+med["triple"] = med.expand * med.post * med.poor
+med["state_year"] = med.state.astype(str) + " " + med.year.astype(str)
+med["poor_year"] = med.poor.astype(str) + " " + med.year.astype(str)
+for label, years in [("2013 and 2014", [2013, 2014]), ("all eleven years", range(2009, 2020))]:
+    ddd_fe = sp.feols("rate ~ triple | county_code + state_year + poor_year", data=med[med.year.isin(years)],
+                      weights="set_wt", vcov={"CRV1": "state"})
+    print(f"{label}: {ddd_fe.params['triple']:.4f} (standard error {ddd_fe.std_errors['triple']:.4f})")
+```
+
+Stata gives the same two estimates with
+`reghdfe rate treated [aweight=set_wt], absorb(county_code state_id#year poor#year) vce(cluster state_id)`,
+where `treated` is the triple product. Its `didregress` fits this design too:
+with `group(state_id poor)` and the two years it prints 1.2979. The
+state-by-year effects are the point.
+They absorb everything that happened to a state in a year, whether or not we
+can name it. A DiD cannot include them, because the expansion is itself
+something that happened to a state in a year. The triple difference can,
+because it uses only the contrast between poor and rich counties within each
+state and year. That is also why the two-year answer is 1.30 and not 2.54:
+the eight means pooled the counties of all states before taking the
+contrast.
+
+The sign has changed between the two lines, and the next figure shows why.
+
+```{python}
+#| label: fig-did-ddd
+#| fig-cap: "Expanding states minus the others, relative to 2013, for counties above and below the median poverty rate. Left: the two DiDs, year by year. Right: the triple difference from the fixed-effects regression, which takes the contrast within each state, with 95 per cent intervals clustered by state. The estimates before 2014 are as large as any after it."
+#| fig-alt: "Two panels over 2009 to 2019, both zero in 2013. Left: a blue line for high-poverty counties starts at about 8 in 2009, falls to zero in 2013 and about minus 1 in 2014, then stays between 2 and 5; an orange line for low-poverty counties starts near 1, dips to minus 5 in 2010, is near zero from 2011 to 2013, falls to about minus 5 in 2015 and ends near 1. Right: points with intervals at 9, 12, 7 and 4 before 2013, then 1, 6, 6, 6, 7 and 4 after it; only the interval for 2010 lies clearly above zero."
+event = med.assign(**{f"t{y}": med.expand * med.poor * (med.year == y) for y in range(2009, 2020) if y != 2013})
+names = [c for c in event.columns if c.startswith("t2")]
+ddd_ev = sp.feols("rate ~ " + " + ".join(names) + " | county_code + state_year + poor_year", data=event,
+                  weights="set_wt", vcov={"CRV1": "state"})
+series = (med.groupby(["year", "poor", "expand"])
+          .apply(lambda g: np.average(g.rate, weights=g.set_wt), include_groups=False).unstack())
+series = (series[1] - series[0]).unstack()
+series = series - series.loc[2013]
+
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 3.1), sharey=True)
+for g, colour, label in [(1, BLUE, "high-poverty counties"), (0, ORANGE, "low-poverty counties")]:
+    axes[0].plot(series.index, series[g], color=colour, lw=2, marker="o", ms=4, label=label)
+axes[0].legend(frameon=False, fontsize=8.5, loc="upper right")
+axes[0].set_title("two DiDs", loc="left", fontsize=9.5, color=INK)
+axes[0].set_ylabel("deaths per 100,000, against 2013")
+b = pd.Series({int(c[1:]): ddd_ev.params[c] for c in names} | {2013: 0.0}).sort_index()
+s = pd.Series({int(c[1:]): ddd_ev.std_errors[c] for c in names} | {2013: 0.0}).sort_index()
+axes[1].errorbar(b.index, b, yerr=1.96 * s, fmt="o", ms=4.5, color=INK, ecolor="#999999", elinewidth=1.2)
+axes[1].set_title("their difference", loc="left", fontsize=9.5, color=INK)
+for ax in axes:
+    ax.axhline(0, color="#bbbbbb", lw=0.8)
+    ax.axvline(2013.5, color=MUTED, lw=0.8, ls=":")
+    ax.set_xticks(range(2009, 2020, 2))
+fig.tight_layout()
+plt.show()
+print(pd.DataFrame({"triple difference": b, "standard error": s}).T.round(1).to_string())
+```
+
+@fig-did-ddd is the check to run before believing a triple difference. The
+extra assumption, that the two errors are equal, has a pre-period just as
+parallel trends does, and here it looks bad. Between 2010 and 2013 the
+contrast between poor and rich counties moved by 11.7 deaths per 100,000, with
+no policy to move it. That slide is also where the change of sign comes from.
+The eleven-year regression compares the average after 2013, about 5, with the
+average before, about 6, and calls the difference $-1.3$. The two-year
+regression compares 2014 with 2013, the lowest point of the slide, and gets
+$+1.3$. Neither is the effect of insurance. A third difference is not a
+stronger design by virtue of having more differences in it.
+
+Three mistakes turn up when an agent is asked to "add a triple difference
+for robustness".
+
+- **The group is chosen after the results.** Poverty, income, race, age and
+  rural status all define a comparison group, and one of them will give a
+  negative third difference. Name the group, and why the policy cannot
+  reach it, before running anything (@sec-forking-paths).
+- **The group is defined by something the policy changed.** Counties split
+  by their poverty rate in 2015, or people split by whether they have
+  insurance, are sorted partly by the treatment. Split on values from before.
+- **Covariates are added to the regression.** Under conditional parallel
+  trends the eight-cell regression with controls no longer estimates the
+  effect [@ortiz2025better], and `sp.ddd` warns when it is asked to. Use
+  `method="dr"`, or `sp.ddd_heterogeneous`, which also handles adoption at
+  different dates (@sec-staggered-did).
+
+## When treatment comes in doses: sp.cgs_continuous_did
+
+Many treatments are not on or off. A minimum wage rises by different
+amounts in different states, a tariff hits one region harder than another, a
+clinic gives one, two or three sessions. The usual regression puts the dose
+where the treatment indicator was, reads the coefficient as the effect of
+one more unit, and calls it DiD. The coefficient is not that, even when
+parallel trends holds [@callaway2024difference].
+
+### Three groups by hand
+
+Three equal groups of clinics. One gets nothing, one gets one session a
+week, one gets two. Every clinic would have improved by 5 without any. Here
+is what the sessions do, which nobody sees in full.
+
+| Group | Effect of one session | Effect of two | Dose it got | Its observed change |
+|:--|--:|--:|--:|--:|
+| None | | | 0 | 5 |
+| Low | 2 | 3 | 1 | 5 + 2 = 7 |
+| High | 4 | 6 | 2 | 5 + 6 = 11 |
+
+Subtract the change of the group that got nothing. One session was worth 2 to
+those who got one, and two sessions were worth 6 to those who got two. Both
+are right. They are DiDs, each against the untreated.
+
+Now ask what the second session is worth. The tempting answer is
+$6 - 2 = 4$. Look at the table. It was worth 2 to the high group and would be
+worth 1 to the low group. The other 2 is there because the clinics that took
+two sessions are the ones that gain more from any session.
+
+Write $ATT(d \mid d')$ for the average effect of dose $d$ on the units that
+chose dose $d'$. Then
+
+$$
+\underbrace{ATT(2 \mid 2) - ATT(1 \mid 1)}_{4} \;=\;
+\underbrace{ATT(2 \mid 2) - ATT(1 \mid 2)}_{\text{second session, high group: } 2} \;+\;
+\underbrace{ATT(1 \mid 2) - ATT(1 \mid 1)}_{\text{selection on gains: } 2} .
+$$ {#eq-did-dose}
+
+In words: comparing two doses compares two doses *and* two kinds of unit.
+Parallel trends does not help, because it is a statement about what happens
+without treatment, and the second term is about what happens with it.
+
+So there are two questions, with two prices.
+
+- **How much did dose $d$ do for those who got it?** Parallel trends is
+  enough. Compare them with the untreated.
+- **How much would more of the dose do?** This needs **strong parallel
+  trends**: at every dose, the units that got it would have responded as the
+  treated units in general would have. It rules out selection on gains. An
+  experiment that randomizes the dose delivers it, as drawing the size of the
+  cash incentive out of a bag did in @sec-randomized-experiments. Nothing
+  else delivers it for free.
+
+### What the regression does with the doses
+
+The two-way fixed effects slope on these three groups is
+$(11 - 5)/2 = 3$. The true value of a session is 2 or 1 in the low group, 4
+or 2 in the high group, and 2.25 on average over the four. The slope is a
+weighted sum of the group effects,
+
+$$
+\hat\beta \;=\; \sum_{d > 0} w_d \, ATT(d \mid d), \qquad
+w_d = \frac{p_d\,(d - \bar d)}{\operatorname{Var}(D)},
+$$
+
+where $p_d$ is the share of units at dose $d$ and $\bar d$ the mean dose.
+Any dose *below the mean* gets a negative weight: the regression uses those
+units as a comparison group for the higher doses, although they were treated.
+
+```{python}
+#| label: dose-weights
+doses, effect = np.array([0, 1, 2]), np.array([0, 2, 6])
+for shares in ([1/3, 1/3, 1/3], [0.2, 0.5, 0.3], [0.1, 0.6, 0.3]):
+    p = np.array(shares)
+    dbar = p @ doses
+    w = p * (doses - dbar) / (p @ (doses - dbar) ** 2)
+    print(f"shares {p.round(2)}: mean dose {dbar:.2f}, weight on low {w[1]:+.2f}, on high {w[2]:+.2f}, "
+          f"slope {w @ effect:.2f}")
+```
+
+Nobody's response changed between the three lines. Only the number of
+clinics at each dose did, and the "effect of a session" moved with it.
+
+### Two worlds
+
+In the simulation each of 3,000 units has its own gain from treatment, and
+the response flattens out: the first units of dose do more than the last. A
+quarter are untreated. In the first world the dose is drawn at random among
+the treated. In the second, units that gain more take more.
+
+```{python}
+#| label: dose-worlds
+def dose_world(selection, n=3000, seed=2301):
+    """Two periods. selection=0: the dose is random. selection=1: it follows the gain."""
+    r = np.random.default_rng(seed)
+    gain, treated = r.uniform(size=n), r.uniform(size=n) < 0.75
+    order = pd.Series(selection * gain + (1 - selection) * r.uniform(size=n))
+    dose = np.where(treated, 0.05 + 0.95 * order.rank(pct=True), 0.0)
+    before = 50 + r.normal(0, 5, n)
+    after = before + 2 + r.normal(size=n) + 20 * gain * (dose - dose ** 2 / 2)
+    wide = pd.DataFrame({"unit": range(n), "gain": gain, "dose": dose, "y1": before, "y2": after})
+    long = wide.melt(["unit", "gain", "dose"], ["y1", "y2"], var_name="t", value_name="y")
+    long["t"] = long.t.str[1].astype(int)
+    long["first"] = np.where(long.dose > 0, 2, 0)          # first treated period, 0 if never
+    return wide, long
+
+worlds, fits, rows = {}, {}, {}
+for name, selection in [("random dose", 0.0), ("higher gain, higher dose", 1.0)]:
+    wide, long = dose_world(selection)
+    fit = sp.cgs_continuous_did(long, y="y", dose="dose", time="t", unit="unit", cohort="first",
+                                dose_grid=np.linspace(0.1, 0.95, 18))
+    slope = sp.feols("y ~ now | unit + t", data=long.assign(now=long.dose * (long.t == 2)),
+                     vcov={"CRV1": "unit"}).params["now"]
+    on = wide[wide.dose > 0]
+    rows[name] = {"true effect of the dose taken": (20 * on.gain * (on.dose - on.dose ** 2 / 2)).mean(),
+                  "estimate": fit.overall_att,
+                  "true effect of one more unit": (20 * on.gain * (1 - on.dose)).mean(),
+                  "estimate ": fit.overall_acrt, "fixed-effects slope": slope}
+    worlds[name], fits[name] = wide, fit
+pd.DataFrame(rows).round(2)
+```
+
+`sp.cgs_continuous_did` implements the estimator of
+@callaway2024difference. It takes the dose, zero for untreated units, and
+the first treated period. It fits a smooth curve of the change in the
+outcome against the dose among the treated and subtracts the mean change of
+the untreated. `overall_att` averages that curve over the treated. `acrt` is
+its derivative, the **average causal response**, the estimate of what one
+more unit of dose does.
+
+The first pair of rows is right in both worlds: parallel trends holds in
+both. The second pair is right only where the dose was random. With selection
+on gains the estimated response is more than three times the truth, 10.8
+against 3.2, and the fixed-effects slope is nearly as far off. The estimator
+does not repair that. It separates the question that parallel trends can
+answer from the one it cannot. The slope misses even when the dose is random,
+5.7 against 4.7, because of the weights above.
+
+```{python}
+#| label: fig-did-dose
+#| fig-cap: "The same response in two worlds. Grey: 18 groups of treated units by dose, mean change less the mean change of the untreated. Blue: the curve from sp.cgs_continuous_did. Green dashes: what each dose would do on average for all units. With a random dose the two curves coincide. When units that gain more take more, every grey point is still the true effect of that dose on the units that took it, and the curve through them is not a dose response."
+#| fig-alt: "Two panels, dose from 0 to 1 against effect from 0 to 10. Left, random dose: grey points, a blue curve and a green dashed curve rise together from about 0.5 to 5 and flatten. Right, higher gain with higher dose: the grey points and the blue curve start at zero, run below the green dashed curve until a dose of about 0.55, cross it, and climb steeply to about 9.7 while the green curve levels off at 5."
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 3.2), sharey=True)
+grid = np.linspace(0.05, 1, 60)
+for ax, (name, wide) in zip(axes, worlds.items()):
+    on, off = wide[wide.dose > 0], wide[wide.dose == 0]
+    base = (off.y2 - off.y1).mean()
+    bins = (on.y2 - on.y1 - base).groupby(pd.cut(on.dose, 18)).mean()
+    ax.plot([i.mid for i in bins.index], bins, "o", ms=5, color=MUTED, alpha=0.7)
+    ax.plot(fits[name].dose, fits[name].att_d, color=BLUE, lw=2.2)
+    ax.plot(grid, 10 * (grid - grid ** 2 / 2), color=GREEN, lw=1.8, ls="--")
+    ax.set_title(name, loc="left", fontsize=9.5, color=INK)
+    ax.set_xlabel("dose")
+axes[0].set_ylabel("effect against no treatment")
+axes[0].text(0.07, 8.6, "estimated curve", color=BLUE, fontsize=9)
+axes[0].text(0.07, 7.8, "true average response", color=GREEN, fontsize=9)
+fig.tight_layout()
+plt.show()
+```
+
+In the right-hand panel of @fig-did-dose the estimated curve bends upwards
+over its first half, as if each extra unit of dose did more than the last.
+Every unit in the simulation has a response that bends the other way.
+
+::: {.interactive}
+**Try it: how much selection does it take?** At 0 the dose is drawn at
+random among the treated. At 1 it follows the unit's own gain. The grey
+points are DiDs against the untreated, one for each tenth of the treated.
+
+```{ojs}
+//| echo: false
+viewof ds_sel = Inputs.range([0, 1], {value: 0.4, step: 0.05, label: "Selection on gains"})
+```
+
+```{ojs}
+//| echo: false
+ds_base = {
+  const r = rng(2302);
+  return d3.range(4000).map(() => ({gain: r.uniform(), other: r.uniform(), e: r.normal()}));
+}
+ds_fit = {
+  const s = ds_base.map(u => ({...u, score: ds_sel * u.gain + (1 - ds_sel) * u.other}));
+  s.sort((a, b) => a.score - b.score);
+  s.forEach((u, i) => { u.d = 0.05 + 0.95 * (i + 0.5) / s.length; u.eff = 20 * u.gain * (u.d - u.d * u.d / 2); u.y = u.eff + u.e; });
+  const k = s.length / 10;
+  const tenths = d3.range(10).map(j => { const g = s.slice(j * k, (j + 1) * k); return {d: mean(g.map(u => u.d)), y: mean(g.map(u => u.y))}; });
+  // the two-way fixed effects slope, with a quarter of the units at dose zero
+  const n0 = s.length / 3, N = s.length + n0, db = d3.sum(s, u => u.d) / N;
+  const slope = d3.sum(s, u => (u.d - db) * u.y) / (d3.sum(s, u => (u.d - db) ** 2) + n0 * db * db);
+  return {tenths, slope, step: mean(s.map(u => 20 * u.gain * (1 - u.d))), att: mean(s.map(u => u.y)), truth: mean(s.map(u => u.eff))};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290,
+  marginLeft: 46,
+  x: {domain: [0, 1], label: "Dose"},
+  y: {domain: [-0.5, 10], label: "Effect against no treatment"},
+  marks: [
+    Plot.line(d3.range(0, 1.01, 0.02).map(d => ({d, y: 10 * (d - d * d / 2)})), {x: "d", y: "y", stroke: GREEN, strokeWidth: 2, strokeDasharray: "5 4"}),
+    Plot.line(ds_fit.tenths, {x: "d", y: "y", stroke: BLUE, strokeWidth: 2}),
+    Plot.dot(ds_fit.tenths, {x: "d", y: "y", fill: MUTED, r: 5}),
+    Plot.text([[0.97, 5]], {text: () => "true average response", dy: 14, textAnchor: "end", fill: GREEN}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>effect of the dose taken: truth</small><b>${ds_fit.truth.toFixed(2)}</b></div>
+  <div><small>estimate</small><b>${ds_fit.att.toFixed(2)}</b></div>
+  <div><small>effect of one more unit: truth</small><b>${ds_fit.step.toFixed(2)}</b></div>
+  <div><small>fixed-effects slope</small><b>${ds_fit.slope.toFixed(2)}</b></div>
+</div>`
+```
+
+The first pair of numbers agrees at every setting. The second pair separates
+as soon as the slider leaves the left end. Nothing in the grey points says
+where the slider is.
+:::
+
+### In Stata
+
+Stata has no built-in command for this design, and with two periods it needs
+none. With its defaults, `sp.cgs_continuous_did` fits a cubic in the dose, and
+`regress` can do that. `dose23.dta` holds the second world, one row per unit,
+with `change` the outcome after minus the outcome before.
+
+```stata
+use dose23, clear
+quietly summarize change if dose == 0
+scalar base = r(mean)
+quietly regress change c.dose##c.dose##c.dose if dose > 0, vce(robust)
+margins, expression(predict(xb) - scalar(base))
+margins, dydx(dose) vce(unconditional)
+```
+
+```text
+Expression: predict(xb) - scalar(base)
+------------------------------------------------------------------------------
+             |            Delta-method
+             |     Margin   std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       _cons |   4.159346   .0216258   192.33   0.000     4.116961    4.201732
+------------------------------------------------------------------------------
+
+Expression: Linear prediction, predict()
+dy/dx wrt:  dose
+------------------------------------------------------------------------------
+             |            Unconditional
+             |      dy/dx   std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+        dose |   10.80836   .1679557    64.35   0.000       10.479    11.13772
+------------------------------------------------------------------------------
+```
+
+```{python}
+#| label: dose-stata-check
+f = fits["higher gain, higher dose"]
+print(f"overall ATT {f.overall_att:.6f}, overall ACRT {f.overall_acrt:.6f} (standard error {f.overall_acrt_se:.6f})")
+```
+
+The two point estimates are Stata's. The standard errors of the response
+differ only by a degrees-of-freedom factor, $\sqrt{2263/2267}$ for 2,267
+treated units and four coefficients. Stata's first standard error treats
+`base` as known, so it is too small and should not be quoted.
+
+When the treatment has doses, then, report the effect of the doses that were
+taken, against units that got none. Draw the curve and label it as effects
+on different groups. Call its slope the effect of more treatment only with an
+argument for why the units that took more were not the ones with more to
+gain. When every unit got some dose, there is no untreated group to anchor
+the curve, and the comparison is between doses from the start. The import
+shock of @sec-instrumental-variables is a design of that kind.
+
 ## Checklist
 
 Before reporting a difference-in-differences estimate:
@@ -1724,6 +2281,11 @@ Before reporting a difference-in-differences estimate:
   (`sp.power_did`), and whether an effect of that size is plausible.
 - [ ] If units were treated at different dates, the analysis is not a
   two-way fixed effects regression (@sec-staggered-did).
+- [ ] With a triple difference: the comparison group was named in advance, the
+  policy cannot reach it or the estimate is reported as a difference in
+  effects, and the third difference has its own pre-period plot.
+- [ ] With doses: each dose is compared with the untreated, and the slope is
+  called an effect only with an argument against selection on gains.
 
 For the Medicaid expansion of 2014 the result is this. In the 22 states that
 expanded, the death rate of adults aged 20 to 64 rose by 2.6 per 100,000 less
@@ -2019,6 +2581,85 @@ counties the same weight as Los Angeles fills the estimate with that noise.
 For a question about how many deaths the policy prevented, the weighted
 estimand is the relevant one. For a question about rural places, restrict
 the sample to them and say so, instead of reweighting.
+
+:::
+
+::: {#exr-did-third-difference}
+
+## By hand: a third difference
+
+A city in one region makes buses free for people over 65. Mean weekly bus
+trips per person, before and after:
+
+| | Over 65, before | Over 65, after | Aged 50 to 64, before | Aged 50 to 64, after |
+|:--|--:|--:|--:|--:|
+| The city | 4.0 | 6.5 | 3.0 | 4.0 |
+| Other cities | 4.2 | 4.6 | 3.1 | 3.4 |
+
+\(a\) Compute the two DiDs and the triple difference. (b) The city also
+opened a new bus line that year. Under what condition does the triple
+difference remove its effect? (c) People over 65 now often travel with a
+younger spouse. Which condition does that break, and in which direction is
+the triple difference wrong?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Over 65: $(6.5 - 4.0) - (4.6 - 4.2) = 2.1$. Aged 50 to 64:
+$(4.0 - 3.0) - (3.4 - 3.1) = 0.7$. Triple difference: $2.1 - 0.7 = 1.4$
+trips a week.
+
+\(b\) The new line has to add the same number of trips per person in both age
+groups. Then it adds equally to both DiDs and drops out. If the line serves
+a hospital and mostly carries older people, part of its effect stays in the
+1.4.
+
+\(c\) The comparison group is no longer unaffected: the policy raises its
+trips through the spouse, so $ATT$ is positive for the 50 to 64 group. The
+triple difference subtracts that effect as if it were a shock and is too
+small. It is the effect on the old minus the effect on the middle-aged.
+
+:::
+
+::: {#exr-did-dose-shares}
+
+## Compute: the same clinics, a different slope
+
+Take the three groups of clinics of the dose section, with effects of 2 for
+the low dose and 6 for the high dose. (a) Find shares of the three groups for
+which the fixed-effects slope is as large as it can be, and shares for which
+it is close to 2. (b) What does the range say about comparing the "effect per
+session" across two studies?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-dose-shares
+slopes = []
+for none in np.arange(0.02, 0.97, 0.02):
+    for low in np.arange(0.02, 0.985 - none, 0.02):
+        p = np.array([none, low, 1 - none - low])
+        dbar = p @ doses
+        slopes.append((*p.round(2), p @ ((doses - dbar) * effect) / (p @ (doses - dbar) ** 2)))
+slopes = pd.DataFrame(slopes, columns=["none", "low", "high", "slope"]).sort_values("slope")
+print(slopes.iloc[[0, -1]].round(2).to_string(index=False))
+```
+
+With almost no high-dose clinics the regression compares the low dose with
+nothing, and the slope is near $2 - 0 = 2$. With almost no untreated
+clinics it compares the high dose with the low one, and the slope is near
+$6 - 2 = 4$. At any mix it lies between the two.
+
+Two studies of the same treatment, with the same responses in every group,
+can report effects per session that differ by a factor of two because
+different numbers of clinics chose each dose. Compare the effects at each
+dose, with the same untreated baseline. The slope is a property of the
+sample as much as of the treatment. And the 4 is not the value of a second
+session for anyone: in the table it was worth 1 to one group and 2 to the
+other.
 
 :::
 

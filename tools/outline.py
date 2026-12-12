@@ -38,11 +38,16 @@ def _shaped(shape, stem, title, tails, data, funcs, stata, source):
 
 
 def design(stem, title, question, trial, replaces, by_hand, code, agent,
-           benchmark, data, funcs, stata, source):
-    """An observational or quasi-experimental design chapter."""
-    return _shaped(DESIGN, stem, title,
-                   [question, trial, replaces, by_hand, code, agent, benchmark],
-                   data, funcs, stata, source)
+           benchmark, data, funcs, stata, source, extra=()):
+    """An observational or quasi-experimental design chapter.
+
+    `extra` sections come between the benchmark and the checklist.
+    """
+    chapter = _shaped(DESIGN, stem, title,
+                      [question, trial, replaces, by_hand, code, agent, benchmark],
+                      data, funcs, stata, source)
+    chapter[2][-1:-1] = list(extra)
+    return chapter
 
 
 def experiment(stem, title, question, the_design, by_hand, code, agent,
@@ -386,13 +391,15 @@ PARTS = [
                "weak instruments and an exclusion story nobody checked",
                "the noncompliance experiment of Chapter 8, where the "
                "instrument was randomized",
-               "card_1995, angrist_krueger_1991, thornton_hiv",
+               "card_1995, angrist_krueger_1991, thornton_hiv, china_shock (fetched)",
                ["sp.ivreg", "sp.iv", "sp.anderson_rubin_test", "sp.iv_bounds",
                 "sp.mendelian_randomization"],
                "ivregress 2sls, estat firststage, ivreg2 and weakiv "
                "(community)",
                "What If ch. 16, Ding ch. 21-25, Mostly Harmless Econometrics "
-               "ch. 4, notebook 05"),
+               "ch. 4, notebook 05",
+               extra=["An instrument made of many shocks: shift-share "
+                      "designs with sp.bartik"]),
         design("regression-discontinuity", "Regression Discontinuity",
                "does incumbency help win the next election?",
                "randomize treatment among units at the cutoff",
@@ -435,7 +442,11 @@ PARTS = [
                 "sp.dgp_did"],
                "didregress, xtdidregress, reghdfe (community)",
                "Mostly Harmless Econometrics ch. 5, de Chaisemartin and "
-               "D'Haultfoeuille ch. 3, docs/dev/modules/did.md"),
+               "D'Haultfoeuille ch. 3, docs/dev/modules/did.md",
+               extra=["A second comparison group: triple differences with "
+                      "sp.ddd",
+                      "When treatment comes in doses: "
+                      "sp.cgs_continuous_did"]),
         design("staggered-did", "Staggered Adoption and Event Studies",
                "did castle doctrine laws change homicides?",
                "a stepped-wedge trial that randomizes when each state adopts",
