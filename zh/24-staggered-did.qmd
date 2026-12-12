@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "4ca09bf"
+zh-source: "71a0f27"
 ---
 
 # 第 24 章　交错处理与事件研究 {#sec-zh-staggered-did .unnumbered}
@@ -105,7 +105,7 @@ print(f"post 的系数：{default.params['post']:.4f}   标准误 {default.std_e
 
 本章还会用到另外两个数据集。`bacon_divorce` 是关于离婚法改革与女性自杀的真实州面板，@goodmanbacon2021difference 用它来介绍他的分解方法。StatsPAI 会在首次使用时下载它。`mpdta` 是 @callaway2021difference 使用的县级面板，内容是青少年就业与最低工资。`sp.load_dataset("mpdta")` 返回的是一份结构相同的模拟副本，我们只用它来核对算术。
 
-## 目标试验：阶梯楔形试验——随机决定每个州何时采用
+## 目标试验：随机决定每个州何时采用的阶梯楔形试验
 
 这种设计所模仿的实验确实存在，而且有自己的名字。在**阶梯楔形试验**（stepped-wedge trial）中，每个整群一开始都未接受处理。每到一步，就有一组随机抽出的整群转入处理，并且没有一个会再转回来。医院逐个病区推行洗手规程就是标准的例子：推行本来就要逐步进行，把推行顺序随机化，就把它变成了一项实验。这样一项试验的图景，就是把 @fig-zh-stag-rollout 中各行的顺序用抛硬币打乱。
 
@@ -632,6 +632,40 @@ print(pd.DataFrame({k: {"estimate": r.estimate, "se": r.se} for k, r in timing.i
 
 用较晚的日期时，估计值为 0.019。各州本身没有任何变化，变化的是基期：对于法律在 2006 年内生效的十三个州，“处理前一年”现在就是 2006 年本身，而那一年法律已经生效了大约半年（@fig-zh-stag-rollout），根据事件研究，凶杀率已经高了 0.10。之后每一年都与一个已包含效应的基期作比较，差异自然接近零。这是由编码决定造成的对无预期假设的违背。第三行在函数内部修复了它：`anticipation=1` 把基期再往前移一年，估计值回到 0.11。
 
+```{python}
+#| label: fig-zh-stag-baseyear
+#| fig-cap: "由 sp.callaway_santanna 在两种采用日期下得到的城堡法事件研究，画在同一条“法律生效后的年数”横轴上。蓝色：法律生效当年是首个处理年，所以基期是它的前一年。橙色：用文件中的 post，所以基期就是法律生效当年本身。空心点是每个版本的参照年份，按构造取零。竖线是 95% 区间。"
+#| fig-alt: "点与区间图，事件时间从负 6 到 5，有两组序列。蓝点以法律生效前一年为基期，就是前面那张图中的事件研究：法律生效前介于负 0.01 和 0.06 之间，负 1 处是位于零的空心点，0 到 5 处介于 0.09 和 0.14 之间。橙点以法律生效当年为基期，0 处是位于零的空心点，整体比蓝点低约 0.1：负 6 到负 2 处介于负 0.105 和负 0.039 之间，负 1 处为负 0.097，区间从负 0.175 到负 0.020，1 到 4 处介于 0.00 和 0.03 之间。位于 5 处的最后一个橙点只依据佛罗里达州一个州，取值 0.23。"
+#| fig-height: 3.4
+ev_next = sp.aggte(timing["下一年为首个处理年（post）"], type="dynamic"
+                   ).detail.set_index("relative_time")
+ev_next.index = ev_next.index + 1                     # 从法律生效当年算起，而不是从下一年算起
+base_shift = pd.DataFrame({"基期：法律生效前一年": event.att, "基期：法律生效当年": ev_next.att}).loc[-6:5]
+base_shift["蓝减橙"] = base_shift.iloc[:, 0] - base_shift.iloc[:, 1]
+
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.axhline(0, color=INK, lw=0.8)
+ax.axvline(-0.5, color=MUTED, lw=0.8, ls=":")
+for ev, colour, shift, ref in [(event, BLUE, -0.12, -1), (ev_next, ORANGE, 0.12, 0)]:
+    ev = ev.loc[-6:5].drop(ref, errors="ignore")
+    ax.errorbar(ev.index + shift, ev.att, yerr=1.96 * ev.se, fmt="o", color=colour, ms=4.5, lw=1.2)
+    ax.plot(ref + shift, 0, "o", mfc="white", mec=colour, ms=6)
+ax.text(-6.2, 0.31, "基期为法律生效前一年（本书做法）", color=BLUE, fontsize=8.5)
+ax.text(-6.2, 0.25, "基期为法律生效当年（文件中的 post）", color=ORANGE, fontsize=8.5)
+ax.set_xticks(range(-6, 6))
+ax.set_ylim(-0.3, 0.36)
+ax.set_xlabel("法律生效后的年数")
+ax.set_ylabel("对凶杀率对数的效应")
+fig.tight_layout()
+plt.show()
+print(base_shift.T.round(3).to_string())
+bs_lead = ev_next.loc[-1]
+print(f"\n橙点在法律生效前一年的取值：{bs_lead.att:.3f}，"
+      f"区间 {bs_lead.att - 1.96 * bs_lead.se:.3f} 至 {bs_lead.att + 1.96 * bs_lead.se:.3f}")
+```
+
+@fig-zh-stag-baseyear 把两个事件研究画在同一条轴上。橙色曲线就是把蓝色曲线整体下移法律生效当年的效应，即 0.097。从 $-6$ 到 4，每个点都下降了 0.09 到 0.11。每个橙色比较都是从法律生效当年量起的，所以丢掉了其队列在法律生效当年的效应；每个点上的下降，就是这一效应在该点背后各队列之间的平均值。最后一个点只依据佛罗里达州一个州，该州自己在法律生效当年的效应是 $-0.12$，所以这个点朝相反的方向移动。单独来看，橙色的图在法律生效前一年显示出一个 $-0.097$ 的前导项，其区间不包含零，而在法律生效当年之后的四年里效应都接近零：既有事前趋势，又没有效应。两者其实都是法律生效当年的效应，只不过是从一个已经包含了这一效应的基期去看的。
+
 回归的变动要小得多，从 0.069 变为 0.082，因为它把处理年份与之前所有年份的平均值作比较，七年中被污染的一年被稀释了。干净的估计量则把一切都押在第 $g-1$ 年上。这就是只使用在假设下有效的比较所付出的代价：作为锚点的那一年必须是对的。
 
 ### Sun 和 Abraham：由一个回归得到同样的效应
@@ -689,6 +723,82 @@ check.round(3).T
 ```
 
 饱和回归分别给出两个队列的效应：晚期队列在每个事件时间上都接近 0.5，早期队列的效应则不断增长；两者的平均值就是 `sp.sun_abraham` 报告的结果。一个对队列和事件时间饱和的回归拟合的是格子均值，所以每个系数都是以从未处理组为对照的 @eq-zh-stag-attgt 中的四均值表达式。在没有协变量的平衡面板上，这两个估计量给出相同的数字，只是标准误不同。
+
+普通回归出错，只是因为两个队列的效应不同。为了看清这一点，我们把它拟合到这些地区的无噪声副本上，并换用其他的增长率。它的系数是各效应的线性函数，所以三次拟合就能给出每一种设定：一次对应采用时的跳跃，另外两次各对应一个队列的增长。
+
+```{python}
+#| label: contam-basis
+def plain_event_study(jump, growth):
+    """在上文地区数据的无噪声副本上得到的普通事件研究系数。"""
+    p = make_panel(n=(200, 200, 100), starts=(4, 7, 0), jump=jump, growth=growth, noise=0, seed=2401)
+    p["first_nan"] = p["first"].replace(0, np.nan)
+    return sp.event_study(p, y="y", treat_time="first_nan", time="t", unit="unit",
+                          window=(-6, 6)).detail.set_index("relative_time").att
+
+cz_basis = pd.DataFrame({"jump": plain_event_study(1, (0, 0)),
+                         "early": plain_event_study(0, (1, 0)),
+                         "late": plain_event_study(0, (0, 1))})
+cz_gap = (plain_event_study(0.5, (1, 0)) - cz_basis @ [0.5, 1, 0]).abs().max()
+print((cz_basis.T.round(3) + 0.0)                          # + 0.0 把 -0.0 变成 0.0
+      .rename(index={"jump": "采用时的跳跃", "early": "早期队列的增长", "late": "晚期队列的增长"})
+      .to_string())
+print(f"\n跳跃 0.5、增长 1 和 0：各部分之和与直接拟合相比，最大差距 {cz_gap:.0e}")
+ojs_define(cz=dict(e=[int(e) for e in cz_basis.index],
+                   **{k: [round(float(v), 4) for v in cz_basis[k]] for k in cz_basis}))
+```
+
+这几行直接说明了问题。早期队列的增长每多一个单位，$e = -6$ 处的前导项就加上 0.92；晚期队列的增长每多一个单位，它就减去 0.92。采用时的跳跃不会移动任何一个前导项。
+
+::: {.interactive}
+**动手试试：虚假的前导项从哪里来。** 两个滑块设定每个队列的效应在 0.5 的跳跃之后每年增长多快。绿线是每个事件时间上的真实平均效应，橙点是普通事件研究回归，蓝点是 `sp.sun_abraham`。初始设定就是去掉噪声的 @fig-zh-stag-contam：早期队列每年增长 1，晚期队列不增长。$e = -6$ 到 $-4$ 处的前导项为 0.92、0.88 和 0.75，采用当年的效应为 0.17，而真值是 0.5。
+
+把晚期队列的增长也设为 1。前导项降到零，每个橙点都落在绿线上，尽管效应仍然每年增长 1：当各队列的效应路径相同时，每个事件时间一个系数就是对的。现在把早期队列的增长设为 0，晚期队列保持为 1。前导项变为负值，$e = -6$ 处为 $-0.92$，这是采用前的一次下沉，它同样并不存在。对前导项而言，只有两个增长率之差才起作用：增长 1 和 0.5 给出的前导项，与 0.5 和 0 给出的相同。在每一种设定下，蓝点都停在绿线上。
+
+```{ojs}
+//| echo: false
+viewof cz_early = Inputs.range([0, 1], {value: 1, step: 0.05, label: "早期队列每年的增长"})
+viewof cz_late = Inputs.range([0, 1], {value: 0, step: 0.05, label: "晚期队列每年的增长"})
+```
+
+```{ojs}
+//| echo: false
+cz_rows = cz.e.map((e, i) => ({
+  e,
+  plain: 0.5 * cz.jump[i] + cz_early * cz.early[i] + cz_late * cz.late[i],
+  truth: e < 0 ? 0 : e <= 3 ? 0.5 + e * (cz_early + cz_late) / 2 : 0.5 + e * cz_early
+}))
+cz_at = e => cz_rows.find(d => d.e === e)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 50,
+  x: {domain: [-6.5, 6.5], ticks: d3.range(-6, 7), label: "采用后的年数"},
+  y: {domain: [-1.2, 7.5], label: "估计值"},
+  marks: [
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.ruleX([-0.5], {stroke: MUTED, strokeDasharray: "2,3"}),
+    Plot.line(cz_rows, {x: "e", y: "truth", curve: "step", stroke: GREEN, strokeWidth: 2}),
+    Plot.dot(cz_rows.filter(d => d.e !== -1), {x: d => d.e - 0.14, y: "plain", r: 4.5, fill: ORANGE}),
+    Plot.dot(cz_rows.filter(d => d.e !== -1), {x: d => d.e + 0.14, y: "truth", r: 4.5, fill: BLUE}),
+    Plot.dot([{e: -1}], {x: "e", y: 0, r: 4.5, stroke: MUTED, fill: "white"}),
+    Plot.text([{t: "真值", c: GREEN, y: 7.1}, {t: "普通事件研究回归", c: ORANGE, y: 6.5},
+               {t: "Sun-Abraham", c: BLUE, y: 5.9}], {x: -6.3, y: "y", text: "t", fill: "c", textAnchor: "start"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>增长率之差，早期减晚期</small><b>${(cz_early - cz_late).toFixed(2)}</b></div>
+<div><small>普通回归，e = −6 处的前导项</small><b style="color:${ORANGE}">${cz_at(-6).plain.toFixed(2)}</b></div>
+<div><small>普通回归，e = 0 处</small><b style="color:${ORANGE}">${cz_at(0).plain.toFixed(2)}</b></div>
+<div><small>真值与 Sun-Abraham，e = 0 处</small><b style="color:${GREEN}">${cz_at(0).truth.toFixed(2)}</b></div>
+</div>`
+```
+:::
 
 ::: {.panel-tabset}
 
