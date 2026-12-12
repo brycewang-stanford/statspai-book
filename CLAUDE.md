@@ -14,6 +14,11 @@
 - Manual deploy (only if CI is down): `quarto publish gh-pages --no-render --no-prompt` after `quarto render`.
 - Old-outline URLs are redirected by `tools/redirects.py` (post-render hook); add an entry there when a published page is renamed or removed.
 
+## Short versions and glossary
+
+- Every chapter opens with a callout titled "The short version", placed after the opening paragraphs: at most 330 words of prose and one self-contained ` ```python ` block with its ` ```text ` output. The blocks are static; `python tools/short_versions.py [NN ...]` runs them in a fresh interpreter and compares. Run it after editing a box, after changing a number the box quotes, and after any change of StatsPAI version.
+- Appendix E is generated: edit `tools/glossary.tsv`, then run `python tools/glossary.py` (writes `chapters/E-glossary.qmd` and `zh/E-glossary.qmd`). Its Chinese column is the book's one translation of each term; Chinese pages use it.
+
 ## Jupyter notebooks (`notebooks/`)
 
 - `python tools/notebooks.py` writes one code-only notebook per chapter and appendix: `notebooks/<stem>.ipynb` from `chapters/`, `notebooks/zh/<stem>.ipynb` from `zh/`, and the index `notebooks/README.md`. A notebook holds the page's Python cells (Quarto `#|` options dropped, `ojs_define` calls removed), its Stata/shell/config blocks as Markdown, the section headings and the exercise statements; the prose stays in the online book. Notebooks are generated: edit the `.qmd`, never the `.ipynb`.
@@ -23,7 +28,7 @@
 ## Chinese edition (`zh/`)
 
 - English is the primary edition. Day-to-day work changes only the English files; do **not** update `zh/` alongside an English change unless the user asks for it. The Chinese pages are brought up to date in periodic sync passes.
-- The whole book is translated: `zh/index.qmd` (preface and contents), the eight part pages, chapters 1–34 and appendices A–D (`zh/A-translation-table.qmd` … `zh/D-mcp-reference.qmd`). Appendices A, B and D read the English chapter files (`../chapters`) for their checks and link to the zh pages. Each zh page's front matter has `zh-source:`, the English commit it was translated from; a sync pass diffs the English file from that commit (`git diff <commit> -- chapters/<file>`), ports the changes and updates `zh-source`.
+- The whole book is translated: `zh/index.qmd` (preface and contents), the eight part pages, chapters 1–34 and appendices A–E (`zh/A-translation-table.qmd` … `zh/E-glossary.qmd`). Appendices A, B and D read the English chapter files (`../chapters`) for their checks and link to the zh pages. Each zh page's front matter has `zh-source:`, the English commit it was translated from; a sync pass diffs the English file from that commit (`git diff <commit> -- chapters/<file>`), ports the changes and updates `zh-source`.
 - Zh pages are unnumbered (`第 N 章` is written in the heading) so English chapter numbers are unchanged. Their `fig-`/`sec-`/`tbl-`/`eq-` labels carry a `zh-` prefix (`fig-zh-dags`), and links to other chapters are plain Markdown links, not `@sec-` references. The setup cell adds CJK fonts to `font.family`. To add a translated page, list it in `ZH_PAGES` in `tools/outline.py` and in `_quarto.yml`, and link it from the contents in `zh/index.qmd`.
 - The sidebar shows one language per page: `theme/book.scss` hides the Chinese part on English pages, and on Chinese pages hides everything else (untranslated pages are reached from the contents in `zh/index.qmd`). `theme/local-refs.html` adds the 中文/EN link beside the sidebar title, puts the Chinese title there on Chinese pages, and keeps the previous/next links inside the visible sidebar.
 - `zh/_metadata.yml` gives every zh page the Chinese bibliography heading (参考文献). Citations stay as `@key` in the translations.

@@ -5,7 +5,7 @@
 *Empirical Analysis in Python with StatsPAI*
 
 Source of the online book, built with [Quarto](https://quarto.org/).
-All 34 chapters and the four appendices are written; the book is still being revised.
+All 34 chapters and the five appendices are written; the book is still being revised.
 Read it at <https://brycewang-stanford.github.io/statspai-book/>.
 The Chinese edition (`zh/`) covers the whole book.
 
