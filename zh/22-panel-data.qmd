@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "4ca09bf"
+zh-source: "3dc7208"
 ---
 
 # 第 22 章　面板数据与固定效应 {#sec-zh-panel-data .unnumbered}
@@ -441,6 +441,92 @@ plt.show()
 
 从上往下读 @fig-zh-fe-scenarios。没有混杂时，两个估计量都正确。当城镇效应驱动警察人数时，混合 OLS 落在 $-1$，组内估计量落在 $-2$。当年度冲击同时驱动两者时，两个估计量错得一样多：去均值什么也没有消除，因为这个冲击没有城镇层面的成分。在最后一行，混合 OLS 是对的，组内估计量却不对。入室盗窃多发的一年会推高下一年的警察人数。这对混合 OLS 无害，因为下一年的冲击与它无关。但组内估计量是用城镇的平均水平来衡量每一年的入室盗窃的，而这个平均水平包含了那个糟糕的年份。表格显示了偏误的大小：三年时为 0.14，五年时为 0.08，二十年时为 0.02。这是短面板特有的偏误，量级为 $1/T$，而应用研究中的大多数面板都很短。
 
+一阶差分同样能消除城镇效应，于是人们自然希望它也能躲开反馈。它躲不开。一阶差分拿今年与去年比较，而正是去年的冲击推高了今年的警察人数。下一个单元格对从 2 年到 20 年的每一种面板长度，以及从 0 到 1、步长为 0.05 的每一种反馈强度，重新运行最后一个情景，并把一阶差分斜率（前面四个城镇用过的那种）与另外两个估计量放在一起。
+
+```{python}
+#| label: feedback-years
+def first_diff(x, y):
+    """形状为 (..., 单位, 时期) 的数组的一阶差分斜率。"""
+    dx, dy = np.diff(x, axis=-1), np.diff(y, axis=-1)
+    return (dx * dy).sum((-1, -2)) / (dx ** 2).sum((-1, -2))
+
+fb_strengths = np.round(np.arange(0, 1.001, 0.05), 2)       # 上一年冲击每增加一个单位，额外增加的警察人数
+fb_years = np.arange(2, 21)
+fb_est = {k: np.empty((len(fb_strengths), len(fb_years))) for k in ("pooled", "within", "fd")}
+for i, phi in enumerate(fb_strengths):
+    for j, n_years in enumerate(fb_years):
+        fb_x, fb_y = town_panel(n_years, feedback=phi, reps=200, seed=2201)
+        for name, estimator in [("pooled", pooled), ("within", within), ("fd", first_diff)]:
+            fb_est[name][i, j] = estimator(fb_x, fb_y).mean()
+
+fb_half = list(fb_strengths).index(0.5)
+pd.DataFrame({name: est[fb_half] for name, est in fb_est.items()},
+             index=pd.Index(fb_years, name="years")).loc[[2, 3, 5, 10, 20]].T.round(3).rename(
+    index={"pooled": "混合", "within": "组内", "fd": "一阶差分"})
+```
+
+```{python}
+#| label: ojs-feedback
+#| echo: false
+ojs_define(fb={"phi": fb_strengths.tolist(), "years": fb_years.tolist(),
+               **{k: v.round(4).tolist() for k, v in fb_est.items()}})
+```
+
+反馈为 0.5 时，这张表用新的抽样重现了上面那些情景的最后一行。随着面板变长，组内估计值趋近真值。一阶差分估计值则不然：无论面板多长，它都比真值低大约 0.2。
+
+::: {.interactive}
+**动手试试：反馈强度与面板长度。** 第一个滑块是反馈的强度，即上一年的入室盗窃冲击每增加一个单位，城镇额外雇用的每千名居民警察人数。第二个滑块是年数。每条线是 200 个模拟面板（每个面板 200 个城镇）的平均估计值，覆盖每一种面板长度；圆点标出所选的长度。虚线是真值 $-2$。
+
+滑块的初始位置是 0.5 和五年，即 @fig-zh-fe-scenarios 的最后一行：读数显示组内估计值为 $-2.08$，一阶差分为 $-2.21$，混合 OLS 落在真值上。把年数移到 2：蓝点和绿点重合，因为只有两期时，去均值和差分是同一个估计量。把年数移到 20：组内估计值向真值靠拢，一阶差分估计值停在原处。再把反馈调到 0，三条线都落在真值上。
+
+```{ojs}
+//| echo: false
+viewof fb_phi = Inputs.range([0, 1], {value: 0.5, step: 0.05, label: "反馈：上一年每单位冲击带来的警察人数"})
+viewof fb_T = Inputs.range([2, 20], {value: 5, step: 1, label: "面板的年数"})
+```
+
+```{ojs}
+//| echo: false
+fb_i = Math.round(fb_phi * 20)
+fb_j = fb_T - 2
+fb_names = [["pooled", "混合", ORANGE], ["within", "组内", BLUE], ["fd", "一阶差分", GREEN]]
+fb_rows = fb_names.flatMap(([k, label, c]) => fb.years.map((T, j) => ({T, v: fb[k][fb_i][j], label, c})))
+fb_now = fb_names.map(([k, label, c]) => ({T: fb_T, v: fb[k][fb_i][fb_j], label, c}))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300,
+  marginLeft: 50,
+  marginRight: 120,
+  x: {domain: [2, 20], label: "面板的年数"},
+  y: {domain: [-2.4, -1.9], label: "警察效应的平均估计值"},
+  marks: [
+    Plot.ruleY([-2], {stroke: MUTED, strokeDasharray: "5,4"}),
+    Plot.ruleX([fb_T], {stroke: MUTED, strokeOpacity: 0.5}),
+    Plot.line(fb_rows, {x: "T", y: "v", z: "label", stroke: "c", strokeWidth: 2.4}),
+    Plot.dot(fb_now, {x: "T", y: "v", fill: "c", r: 5.5, stroke: "white"}),
+    ...fb_names.map(([k, label, c], m) => Plot.text([fb[k][fb_i][18]], {x: 20, y: d => d, text: [label],
+      fill: c, textAnchor: "start", dx: 8, dy: [-10, 0, 10][m]}))
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>年数</small><b>${fb_T}</b></div>
+<div><small>混合 OLS</small><b style="color:${ORANGE}">${fb_now[0].v.toFixed(2)}</b></div>
+<div><small>组内</small><b style="color:${BLUE}">${fb_now[1].v.toFixed(2)}</b></div>
+<div><small>一阶差分</small><b style="color:${GREEN}">${fb_now[2].v.toFixed(2)}</b></div>
+<div><small>真值</small><b>−2.00</b></div>
+</div>`
+```
+:::
+
+即使反馈取滑块上的最大值 1，五年面板的组内估计值也只是 $-2.11$：偏误确实存在，但与 @fig-zh-fe-scenarios 中城镇效应使混合 OLS 偏离的整整一个单位相比，它很小。这个交互图也为本章末尾清单中的一条提供了理由。反馈使组内估计值和一阶差分估计值产生的偏误大小不同，所以在长面板中，两者之间的差距是值得追查的征兆：反馈为 0.5、面板为 20 年时，读数显示组内估计值为 $-2.02$，一阶差分估计值为 $-2.20$。在两期面板中，这种比较说明不了任何问题，因为两者是同一个数。
+
 ### 不变的东西无法估计
 
 在包含服务提供者效应的模型中，求服务提供者面板里的教育回报。
@@ -635,6 +721,54 @@ $$
 $$
 
 用文字说：每个单位自身的效应 $\tau_i$，按其处理变动的幅度计入。四期中有一期受处理的患者，$V_i = \tfrac14 \times \tfrac34 = 0.1875$。四期中有两期受处理的患者为 $0.25$。从未受处理的患者为零。因此 $(0.1875 \times 3 + 0.25 \times 1)/0.4375 = 1.86$。从未受处理的那三分之一患者本来会获益最多，达到 5，而回归对他们只字未提。在含有时期效应的模型中，他们会帮助估计时期效应，仅此而已。
+
+@fig-zh-fe-weights 画出了这些权重。左图是一个单位在比例为 $p$ 的时期中受处理时的 $V_i = p(1 - p)$：它在二分之一处最大，在两端为零，所以始终受处理的单位与从未受处理的单位一样，在回归中一言不发。右图是三组患者，分别画出它们在患者中所占的份额和在权重中所占的份额。
+
+```{python}
+#| label: fig-zh-fe-weights
+#| fig-cap: "组内估计量报告的是谁的效应。左：一个单位的权重，即其处理在单位内部的方差，对该单位受处理时期所占比例作图；圆点是四期时可能出现的比例。右：30,000 名模拟患者在样本中所占的份额和在权重中所占的份额，颜色与左图相同。"
+#| fig-alt: "两幅图。左图是一条拱形曲线，即处理在单位内部的方差 p 乘以 1 减 p，横轴为受处理时期所占比例，从 0 到 1，在二分之一处达到峰值 0.25。五个圆点标出四期时可能出现的比例 0、0.25、0.5、0.75 和 1，高度分别为 0、0.1875、0.25、0.1875 和 0。位于 0、0.25 和 0.5 的圆点分别为灰色、橙色和蓝色，标注依次为从未受处理、效应 5；4 期中 1 期、效应 3；4 期中 2 期、效应 1。右图有两根堆叠的水平条形，颜色与左图相同。患者的条形分成三等份，每段都标为 33%（实际为 33.5%、33.3% 和 33.2%）。权重的条形没有灰色部分：43% 为橙色，对应在一期受处理的患者；57% 为蓝色，对应在两期受处理的患者。"
+#| fig-height: 2.8
+wt_groups = pd.DataFrame({
+    "patients": pd.Series(periods_treated).value_counts(normalize=True).sort_index(),
+    "weight": pd.Series(v).groupby(periods_treated).sum() / v.sum()})
+print(wt_groups.round(3).rename(index={0: "从未受处理", 1: "4 期中 1 期", 2: "4 期中 2 期"},
+                                columns={"patients": "患者", "weight": "权重"}).T)
+
+wt_colours = [MUTED, ORANGE, BLUE]
+wt_labels = ["从未受处理\n效应 5", "4 期中 1 期\n效应 3", "4 期中 2 期\n效应 1"]
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 2.8), gridspec_kw={"width_ratios": [1, 1.25]})
+p_grid = np.linspace(0, 1, 101)
+axes[0].plot(p_grid, p_grid * (1 - p_grid), color="#bbbbbb", lw=1.6)
+p_dots = np.arange(5) / 4
+axes[0].scatter(p_dots, p_dots * (1 - p_dots), s=44, zorder=3,
+                color=wt_colours + ["#bbbbbb", "#bbbbbb"], clip_on=False)
+for k, (dx, dy, ha) in enumerate([(0.03, 0.025, "left"), (0, 0.02, "center"), (0, 0.012, "center")]):
+    axes[0].text(p_dots[k] + dx, p_dots[k] * (1 - p_dots[k]) + dy, wt_labels[k],
+                 color=wt_colours[k], fontsize=8.5, ha=ha, va="bottom")
+axes[0].set_ylim(0, 0.34)
+axes[0].set_xticks(p_dots)
+axes[0].set_xlabel("受处理时期所占比例 p")
+axes[0].set_ylabel("权重 p(1 − p)")
+for row, col in enumerate(["weight", "patients"]):
+    left = 0.0
+    for k, share in enumerate(wt_groups[col]):
+        axes[1].barh(row, share, left=left, color=wt_colours[k], height=0.55)
+        if share > 0.05:
+            axes[1].text(left + share / 2, row, f"{share:.0%}", color="white", fontsize=9,
+                         ha="center", va="center")
+        left += share
+axes[1].set_yticks([0, 1])
+axes[1].set_yticklabels(["在权重中\n的份额", "在患者中\n的份额"])
+axes[1].tick_params(axis="y", length=0, labelcolor=INK)
+axes[1].spines["left"].set_visible(False)
+axes[1].set_xlim(0, 1)
+axes[1].set_xlabel("份额")
+fig.tight_layout()
+plt.show()
+```
+
+从未受处理的那三分之一在权重中一点份额也没有；在两期受处理的那三分之一效应最小，却占了一半以上的权重。
 
 服务提供者面板在真实数据上展示了同样的现象。只有 66 名服务提供者的 `unsafe` 发生过变化。
 
