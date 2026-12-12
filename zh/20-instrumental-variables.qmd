@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c38c12b"
+zh-source: "71a0f27"
 ---
 
 # 第 20 章　工具变量 {#sec-zh-instrumental-variables .unnumbered}
@@ -128,7 +128,7 @@ plt.show()
 
 工具变量换来了对混杂因素的免疫，代价是方差：它的估计值分散程度约为回归的八倍。这种交换就是这个方法的全部。本章其余部分讨论这笔交换在什么条件下是诚实的。
 
-## 目标试验：鼓励设计——随机分配工具变量，而不是处理
+## 目标试验：一项随机分配工具变量而不是处理的鼓励设计
 
 没有人能够分配受教育年限。但一项试验可以分配某种能改变部分人受教育年限的东西：一笔奖学金，或者在附近建一所大学。这就是[第 8 章](08-broken-experiments.qmd)的鼓励设计，上面的模拟运行的正是它。下表用[第 10 章](10-target-trial.qmd)的术语写出它的方案，并在旁边列出 Card 的数据所能提供的替代。
 
@@ -276,6 +276,101 @@ Wald 比率为 0.51，在抽样误差范围内等于依从者的收益 0.50，�
 
 单调性保证了这个比率是某一群人的平均效应。假设 30% 的男性是依从者，收益为 0.2；10% 是违抗者，收益为 0.6。简约式为 $0.3 \times 0.2 - 0.1 \times 0.6 =
 0$，第一阶段为 $0.3 - 0.1 = 0.2$。Wald 比率为零，尽管这些人中的每一个都能从上大学中获益。
+
+一般而言，简约式等于依从者的比例乘以他们的收益，减去违抗者的比例乘以他们的收益；第一阶段则是这两个比例之差。总是接受者和从不接受者在两者中都不出现。我们在 200,000 名模拟男性身上核对这笔算术：上面的两组人，再加上各占 30% 的总是接受者和从不接受者。
+
+```{python}
+#| label: defiers
+def wald_by_type(share, gain):
+    """由每种类型的比例和平均收益计算简约式、第一阶段和 Wald 比率。"""
+    reduced = share["complier"] * gain["complier"] - share["defier"] * gain["defier"]
+    first = share["complier"] - share["defier"]
+    return reduced, first, reduced / first
+
+type_share = {"always-taker": 0.3, "complier": 0.3, "defier": 0.1, "never-taker": 0.3}
+type_gain = {"always-taker": 0.25, "complier": 0.2, "defier": 0.6, "never-taker": 0.2}
+rng_def = np.random.default_rng(2041)
+n_def = 200_000
+kind_def = rng_def.choice(list(type_share), n_def, p=list(type_share.values()))
+gain_def = rng_def.normal(pd.Series(kind_def).map(type_gain).to_numpy(), 0.08)
+near_def = rng_def.binomial(1, 0.5, n_def)
+college_def = ((kind_def == "always-taker") | ((kind_def == "complier") & (near_def == 1))
+               | ((kind_def == "defier") & (near_def == 0))).astype(int)   # 违抗者只在附近没有大学时才上
+defy = pd.DataFrame({"near": near_def, "college": college_def,
+                     "wage": 6 + rng_def.normal(0, 0.3, n_def) + gain_def * college_def})
+iv_def = sp.ivreg("wage ~ (college ~ near)", defy)
+
+print("按公式：简约式 {:.3f}，第一阶段 {:.3f}，Wald 比率 {:.3f}".format(
+    *wald_by_type(type_share, type_gain)))
+print(f"模拟  ：Wald 比率 {iv_def.params['college']:.3f}（标准误 {iv_def.std_errors['college']:.3f}）")
+print(f"所有人的平均收益：{gain_def.mean():.3f}")
+```
+
+```{python}
+#| label: ojs-defiers
+#| echo: false
+ojs_define(mo={"share": type_share, "gain": type_gain})
+```
+
+模拟得到的比率在抽样误差范围内为零。下面的交互图让违抗者的人数增加，并改变他们的收益。
+
+::: {.interactive}
+**动手试试：让一些人违抗工具变量。** 30% 的男性是依从者，另有 30% 是总是接受者，收益为 0.25。第一个滑块把一部分男性从收益为 0.20 的从不接受者移入违抗者，违抗者只在附近没有大学时才上大学。橙色曲线是 Wald 比率随违抗者比例的变化，圆点标出当前设定。蓝线是依从者的收益，绿色虚线是所有人的平均收益。
+
+起点就是上面的例子：比率为 0.000，而平均收益为 0.255。把违抗者的比例设为零，比率就等于依从者的 0.20，违抗者的收益也不再影响它。把违抗者的收益设为 0.20，与依从者相同，曲线就变平了：只有当违抗者的收益与依从者不同时，他们才会造成损害。改为把它设为零，比率就是 0.30，高于任何一种类型的平均收益。然后把违抗者的比例推向 0.3，在那里违抗者在第一阶段中与依从者相互抵消，看着比率冲出坐标轴。
+
+```{ojs}
+//| echo: false
+viewof mo_pd = Inputs.range([0, 0.4], {value: mo.share.defier, step: 0.01, label: "违抗者的比例"})
+viewof mo_gd = Inputs.range([0, 1], {value: mo.gain.defier, step: 0.01, label: "违抗者的收益"})
+viewof mo_gc = Inputs.range([0, 1], {value: mo.gain.complier, step: 0.01, label: "依从者的收益"})
+```
+
+```{ojs}
+//| echo: false
+mo_pc = mo.share.complier
+mo_pool = mo.share.defier + mo.share["never-taker"]
+mo_at = p => {
+  const first = mo_pc - p, reduced = mo_pc * mo_gc - p * mo_gd;
+  const all = mo.share["always-taker"] * mo.gain["always-taker"] + mo_pc * mo_gc + p * mo_gd
+    + (mo_pool - p) * mo.gain["never-taker"];
+  return {p, first, reduced, wald: Math.abs(first) < 1e-9 ? NaN : reduced / first, all,
+          side: p < mo_pc ? "below" : "above"};
+}
+mo_curve = d3.range(0, 0.40001, 0.0025).filter(p => Math.abs(p - mo_pc) > 1e-6).map(mo_at)
+mo_now = mo_at(mo_pd)
+mo_fmt = v => (Math.abs(v) < 5e-4 ? 0 : v).toFixed(3)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 300, marginLeft: 55,
+  x: {domain: [0, 0.4], label: "违抗者在男性中所占的比例 →"},
+  y: {domain: [-1, 1], label: "↑ 对数工资收益", grid: true},
+  marks: [
+    Plot.ruleY([0]),
+    Plot.ruleX([mo_pc], {stroke: MUTED, strokeDasharray: "3,3"}),
+    Plot.text([{x: mo_pc, y: 0.92}], {x: "x", y: "y", text: () => "违抗者与依从者一样多", textAnchor: "end", dx: -6, fill: MUTED}),
+    Plot.ruleY([mo_gc], {stroke: BLUE, strokeWidth: 1.6}),
+    Plot.line(mo_curve, {x: "p", y: "all", stroke: GREEN, strokeWidth: 2, strokeDasharray: "5,4", clip: true}),
+    Plot.line(mo_curve, {x: "p", y: "wald", z: "side", stroke: ORANGE, strokeWidth: 2.4, clip: true}),
+    Plot.dot(Number.isFinite(mo_now.wald) ? [mo_now] : [], {x: "p", y: "wald", r: 6, fill: ORANGE, stroke: "white", clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>第一阶段 = ${mo_pc} − ${mo_pd.toFixed(2)}</small><b>${mo_fmt(mo_now.first)}</b></div>
+<div><small>简约式 = ${mo_pc} × ${mo_gc.toFixed(2)} − ${mo_pd.toFixed(2)} × ${mo_gd.toFixed(2)}</small><b>${mo_fmt(mo_now.reduced)}</b></div>
+<div><small>Wald 比率</small><b style="color:${ORANGE}">${Number.isFinite(mo_now.wald) ? mo_fmt(mo_now.wald) : "没有第一阶段"}</b></div>
+<div><small>依从者的收益</small><b style="color:${BLUE}">${mo_gc.toFixed(3)}</b></div>
+<div><small>所有人的平均收益</small><b style="color:${GREEN}">${mo_fmt(mo_now.all)}</b></div>
+</div>`
+```
+:::
 
 Card 数据中的教育以年计，因此不存在单一的依从者群体。附近的一所大学可能让一个人的受教育年限从 11 年变为 12 年，让另一个人从 12 年变为 16 年。当处理取多个值时，2SLS 对工具变量推动人们跨越的每一级台阶上的每年效应求平均，每一级的权重是被推过这一级的人所占的比例 [@angrist1995two]。这些比例可以估计：对每个 $j$，把指示变量“至少受过 $j$ 年教育”对工具变量和控制变量做回归。
 
@@ -978,6 +1073,40 @@ for label, kw in [("有效变体", {}), ("定向多效性", dict(direct_mean=0.0
     est = mr.estimates.set_index(mr.estimates.columns[0]).iloc[:, :2].round(3)
     print(f"{label}：手工计算的 IVW {(w * snp.bx * snp.by).sum() / (w * snp.bx ** 2).sum():.4f}")
     print(est.to_string(), "\n")
+```
+
+每个变体是一个点：横坐标是它与暴露的关联，纵坐标是它与结果的关联。它的 Wald 比率就是从原点到这个点的直线的斜率。IVW 拟合一条过原点的直线，按各点的精度加权。MR-Egger 拟合同样的加权直线，但允许它在纵轴上的截距不为零，平均的直接效应就进入这个截距（@fig-zh-iv-mr）。
+
+```{python}
+#| label: fig-zh-iv-mr
+#| fig-cap: "30 个模拟遗传变体的汇总数据，附 95% 区间。左：有效变体。右：每个变体还直接影响结果，平均影响为 0.03。IVW 是一条过原点的直线，MR-Egger 是一条带截距的直线，虚线是真实效应 0.3。存在多效性时，IVW 直线向上倾斜到斜率 0.56；MR-Egger 直线被它 0.031 的截距抬高，斜率保持在 0.28。"
+#| fig-alt: "两个散点图，各有三十个带浅色误差线的灰点。横轴是变体与暴露的关联，从 0 到 0.21；纵轴是它与结果的关联，约从 −0.09 到 0.15。左图（有效变体）中，斜率为 0.27 的橙色 IVW 直线、斜率为 0.30 且截距接近零的蓝色 MR-Egger 直线，以及斜率为 0.3 的虚线真值线几乎重合。右图（定向多效性）中，各点的位置更高。橙色 IVW 直线从原点出发，斜率为 0.56，位于虚线真值线上方。蓝色 MR-Egger 直线从纵轴上的 0.031 处出发，与虚线平行，斜率为 0.28。"
+#| fig-height: 3
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3), sharey=True)
+x_line = np.array([0, 0.21])
+for ax, (label, kw) in zip(axes, [("有效变体", {}),
+                                  ("定向多效性", dict(direct_mean=0.03, direct_sd=0.02))]):
+    variants = gene_summaries(7, **kw)
+    weight = 1 / variants.sy ** 2
+    ivw = (weight * variants.bx * variants.by).sum() / (weight * variants.bx ** 2).sum()
+    egger_slope, egger_intercept = np.polyfit(variants.bx, variants.by, 1, w=np.sqrt(weight))
+    print(f"{label}：IVW {ivw:.3f}；MR-Egger 斜率 {egger_slope:.3f}，截距 {egger_intercept:.4f}")
+    ax.errorbar(variants.bx, variants.by, xerr=1.96 * variants.sx, yerr=1.96 * variants.sy,
+                fmt="o", ms=3.5, color=MUTED, ecolor="#cccccc", elinewidth=0.8, zorder=2)
+    ax.plot(x_line, 0.3 * x_line, color=INK, lw=1.2, ls="--")
+    ax.plot(x_line, ivw * x_line, color=ORANGE, lw=2)
+    ax.plot(x_line, egger_intercept + egger_slope * x_line, color=BLUE, lw=2)
+    ax.axhline(0, color="#bbbbbb", lw=0.8)
+    ax.set_xlim(0, 0.21)
+    ax.set_title(label, loc="left", fontsize=9.5, color=INK)
+    ax.set_xlabel("与暴露的关联")
+axes[0].set_ylabel("与结果的关联")
+for yy, text, colour in [(0.14, "IVW：一条过原点的直线", ORANGE),
+                         (0.125, "MR-Egger：一条带截距的直线", BLUE),
+                         (0.11, "虚线：真实效应 0.3", INK)]:
+    axes[0].text(0.006, yy, text, color=colour, fontsize=8.5, va="center")
+fig.tight_layout()
+plt.show()
 ```
 
 变体有效时，三个估计量都在 0.3 的一个标准误之内。IVW 略低于 0.3：在双样本设计中，暴露关联的估计误差把它拉向零。存在定向多效性时，IVW 和加权中位数（weighted median）都报告约 0.55，标准误很小。MR-Egger 加入一个截距来吸收平均的直接效应，它回到约 0.3，标准误则大了三倍。它在这里有效，是因为我们构造的违背正是它所假设的那种：直接效应与变体的强度无关。加权中位数失败，是因为它需要一半的权重落在有效变体上，而这里没有一个变体有效。每个估计量都用一个不同的、无法检验的假设取代了排他性约束，它们之间的一致，只有在这些假设彼此不同的程度上才令人放心。我们就此打住：真实的应用取决于连锁（linkage）、群体结构和样本重叠，而这个模拟里都没有这些。
