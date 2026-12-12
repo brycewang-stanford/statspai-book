@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "4ca09bf"
+zh-source: "89fa8f6"
 ---
 
 # 第 28 章　中介效应与作用机制 {#sec-zh-mediation .unnumbered}
@@ -10,6 +10,43 @@ zh-source: "4ca09bf"
 到目前为止，每一章问的都是：处理是否改变了结果，改变了多少。接受了这个答案的读者会马上问出下一个问题：是怎么改变的？戒烟会使体重增加。这是因为戒烟的人吃得更多，还是因为他们的新陈代谢变慢了？一门培训课程提高了收入。起作用的是技能，还是证书？处于中间的那个变量是**中介变量**（mediator），而把一个效应拆分为经过它的部分和不经过它的部分，就是**中介分析**（mediation analysis）。
 
 在前面的章节里，中介变量只是作为应当排除在回归之外的东西出现（[第 6 章](06-regression-in-experiments.qmd)、[第 12 章](12-bias.qmd)）。本章说明，要把它放进回归，需要什么条件成立。答案比迄今研究过的任何效应都更苛刻。作用机制是关于两个原因的论断，即处理和中介变量，而一项对前者做了随机分配的研究，对后者什么也没做。人们想要的某些量，还是由一对任何实验都无法同时产生的潜在结果定义的。本章把实验能够测量的效应，与那些需要一个任何实验都无法提供的假设的效应区分开来，用 `sp.mediate` 估计这两类效应，并展示当假设不成立时估计值会偏移多远。随后本章转向处理之后测得的变量的另外两种用途：前门准则（front-door criterion），它利用中介变量来识别一个因混杂而无法触及的总效应；以及主分层（principal stratification），它说明一个效应究竟是对谁定义的。
+
+::: {.callout-note collapse="false" title="本章速览"}
+**问题。** 戒烟会使体重增加。其中有多少是因为食欲变大，又有多少来自其他途径？
+
+**思路。** 食欲是**中介变量**：戒烟改变食欲，食欲又改变体重。**间接效应**经过它，**直接效应**不经过它。先估计戒烟对食欲的作用，再估计食欲对体重的作用，然后把两者合起来。麻烦在第二步：随机分配戒烟的试验，并没有随机分配食欲。
+
+```python
+import numpy as np, pandas as pd
+import statspai as sp
+
+r, n = np.random.default_rng(28), 5000                   # 模拟的试验
+age, taste, quit = r.normal(size=n), r.normal(size=n), r.binomial(1, 0.5, n)
+appetite = quit + 0.5 * age + taste + r.normal(size=n)
+gain = 2 * quit + appetite - 1.5 * age + taste + r.normal(size=n)
+d = pd.DataFrame(dict(quit=quit, age=age, appetite=appetite, gain=gain))    # 没有 taste
+
+fit = sp.mediate(d, y="gain", treat="quit", mediator="appetite", covariates=["age"],
+                 inference="robust", interaction=True).detail.set_index("effect")
+for label, k in [("总效应","TE"), ("直接效应","NDE"), ("间接效应","NIE")]:
+    low, high = fit.loc[k, ["ci_lower", "ci_upper"]]
+    print(f"{label}：{fit.estimate[k]:.2f}（{low:.2f} 至 {high:.2f}）")
+```
+
+```text
+总效应：3.01（2.88 至 3.15）
+直接效应：1.49（1.42 至 1.57）
+间接效应：1.52（1.40 至 1.64）
+```
+
+**怎么读结果。** 模拟中，戒烟直接增加 2 千克，通过食欲增加 1 千克。总效应是对的，拆分却是错的，而且区间排除了真实值。原因是对食物的喜好（taste）同时提高食欲和体重，却不在数据中。增加人数也无济于事。
+
+**依赖什么假设。** **序贯可忽略性**：戒烟近似随机（抛硬币保证了这一点）；并且在处理相同、处理前协变量也相同的人中，食欲同样近似随机。试验保证不了后一部分，数据也无法检验它。
+
+**常见错误。** 在回归中加入中介变量，再把处理系数下降的部分读作“被解释的份额”。这里这样做会得出一半，而真实答案是三分之一。应当先报告总效应，再给出拆分、它所依赖的假设，以及敏感性分析。
+
+**如果只读两节，** 请读[以食欲为条件会怎样](#以食欲为条件对两组做了什么)和[假设要错到什么程度](#假设要错到什么程度sp.mediate_sensitivity)。
+:::
 
 ```{python}
 #| label: setup

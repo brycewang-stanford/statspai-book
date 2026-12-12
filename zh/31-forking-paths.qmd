@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "fe579bf"
+zh-source: "89fa8f6"
 ---
 
 # 第 31 章　机器速度下的岔路花园 {#sec-zh-forking-paths .unnumbered}
@@ -14,6 +14,42 @@ zh-source: "fe579bf"
 新的是速度。坐在键盘前的研究者，一个下午也许会尝试十几个模型设定，并为此感到不安。一个被要求“检查稳健性”的智能体，可以写一个嵌套循环，在几秒钟内拟合几千个模型，把它们排好序，再用漂亮的文字汇报回来。花园并没有变。走遍它所需的时间，从几个星期变成了几秒钟。
 
 所以我们有意去走一遍。我们取一份处理完全没有作用的数据，像智能体那样去搜索它，并找到一个 $p < 0.001$ 的结果。然后我们算出这个 p 值值多少，以及什么本来可以阻止它。
+
+::: {.callout-note collapse="false" title="本章速览"}
+**问题。** 智能体报告了一个 p < 0.001 的效应。如果它跑了 4,608 个回归，只给你看最好的那一个，这个结果还值多少？
+
+**思路。** 每项分析都有一些选择，各有好几个站得住脚的答案：用哪个结果变量、哪些控制变量、哪个样本、哪种标准误。这些就是**岔路**。p 值说的是：对一项事先确定的分析，仅凭偶然得到这样极端的结果有多常见。看过结果再选分析，p 值就不再有这个含义。下面这项政策，在构造数据时就设定为毫无效应。
+
+```python
+from itertools import combinations
+import pandas as pd
+import statspai as sp
+
+url = "https://raw.githubusercontent.com/brycewang-stanford/p-hacking-lab/main/eval/data/null_panel.csv"
+panel = pd.read_csv(url)
+plan = sp.feols("y ~ treat + x1 + x2 | unit + year", panel, vcov={"CRV1": "unit"})
+found = sp.spec_curve(
+    panel, y="y_rate", x="treat", se_types=["hc1", "cluster"], cluster_var="unit",
+    controls=[list(c) for k in range(5) for c in combinations(["x1", "x2", "x3", "x4"], k)],
+    fe=[[], ["unit"], ["unit", "year"], ["region", "year"]],
+    subsets={"all": None, "early": panel.year < 2010, "late": panel.year >= 2010}).results_df
+print(f"事先计划：估计值 {plan.params['treat']:.3f}，p = {plan.pvalues['treat']:.3f}")
+print(f"搜索：{len(found)} 个中有 {found.significant.sum()} 个 p < 0.05，最小为 {found.pvalue.min():.3f}")
+```
+
+```text
+事先计划：估计值 -0.024，p = 0.745
+搜索：384 个中有 62 个 p < 0.05，最小为 0.001
+```
+
+**怎么读结果。** 事先计划的回归什么也没有发现，这是对的。搜索找到了 62 个“效应”，全都是假的，而且全部来自稳健标准误（`hc1`），它忽略了同一批单位每年都被观测这一事实。本章的完整搜索涵盖三个结果变量和更多选项，p 值低至 0.0008。把各单位的处理历史随机重新分配，再重复整个搜索，大约有一半的次数能得到同样好的结果。诚实的 p 值是 0.49。
+
+**靠什么保护你。** 在任何人看到结果之前就写下并注明日期的模型设定，以及一份所有已运行分析的计数。单看报告出来的结果，你无从知道背后有过一场搜索。
+
+**常见错误。** 让智能体“试试各种合理的设定”，然后只读它偏爱的那一个。应当先要事先计划的估计值，再要求把其余所有结果放在一张表或一幅图里。
+
+**如果只读两节，** 请读[诚实的 p 值](#搜索之后的诚实-p-值)和[提示词](#招致-p-hacking-的提示词与防止它的提示词)。
+:::
 
 ```{python}
 #| label: setup

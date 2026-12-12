@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "4ca09bf"
+zh-source: "89fa8f6"
 ---
 
 # 第 11 章　因果图与结构因果模型 {#sec-zh-causal-graphs .unnumbered}
@@ -10,6 +10,48 @@ zh-source: "4ca09bf"
 [第 10 章](10-target-trial.qmd)结尾留下了一个任何表格都无法检验的假设：在测得的协变量相同的吸烟者中，是否戒烟如同随机决定。它留下的问题是，协变量中是否漏掉了某个同时影响戒烟和体重变化的因素，而那一章并没有给出推理这个问题的办法。
 
 因果图就是这个办法。它把分析者认为什么导致什么画成一张图，并把假设变成关于路径的陈述，这些陈述可以按规则从图上直接读出。[第 1 章](01-causal-questions.qmd)画过第一张因果图，只有三个节点。本章给出规则：一支箭头声称了什么，缺少一支箭头又声称了什么；干预如何改变一张图；哪些变量应当调整，哪些应当放着不动；以及一张图对潜在结果能说些什么。本章最后给出两点警告。一般而言，一张图无法从它要解释的数据中学出来；而一张没有人检查过的图给出调整集时，和一张有人为之辩护过的图同样自信。
+
+::: {.callout-note collapse="false" title="本章速览"}
+**问题。** 要得到戒烟对体重的效应，应当调整哪些变量？哪些绝对不能动？
+
+**思路。** 把你认为的因果关系画出来，每个直接效应画一个箭头。处理和结果的共同原因（例如年龄）会打开一条**后门路径**：即使两者互不影响，也会一起变动。调整的目标是关闭每一条这样的路径，并且绝不调整处理本身会影响的变量。有了图，按规则就能得到变量清单。
+
+```python
+import numpy as np, pandas as pd, statspai as sp
+
+r, n = np.random.default_rng(11), 20_000           # 模拟数据，真实效应为 3 千克
+age, advice, diet = r.normal(size=n), r.binomial(1, 0.3, n), r.normal(size=n)
+quit = r.binomial(1, 1 / (1 + np.exp(-(-1.0 + 0.9 * age + 1.2 * advice))))
+appetite = quit + r.normal(size=n)
+gain = 2 * quit + appetite - 1.5 * age + diet + r.normal(size=n)
+clinic = quit + 0.3 * gain + r.normal(size=n)      # 去减重门诊的次数
+df = pd.DataFrame({"age": age, "quit": quit, "appetite": appetite,
+                   "gain": gain, "clinic": clinic})
+
+G = sp.dag("age -> quit; advice -> quit; quit -> appetite; quit -> clinic; "
+           "age -> gain; diet -> gain; quit -> gain; appetite -> gain; "
+           "gain -> clinic")
+print("需要调整：", G.adjustment_sets("quit", "gain"))
+for controls in ["", " + age", " + age + appetite + clinic"]:
+    fit = sp.regress("gain ~ quit" + controls, df, robust="hc1")
+    print(f"{fit.params['quit']:.2f}  gain ~ quit{controls}")
+```
+
+```text
+需要调整： [{'age'}]
+1.91  gain ~ quit
+3.01  gain ~ quit + age
+1.19  gain ~ quit + age + appetite + clinic
+```
+
+**怎么读结果。** 只调整年龄就够了，得到的正是真实的 3 千克。不加控制变量时，年龄掩盖了一部分增重。三个变量都加进去，结果比一个都不加还差：食欲传递了一部分效应，而去门诊是戒烟和增重共同的结果。
+
+**依赖什么假设。** 依赖你没有画出来的箭头，尤其是那些来自未测量原因的箭头。数据有时能否定一张图，但不能证实一张图；一般来说，数据也不能告诉你箭头指向哪一边。
+
+**常见错误。** 因为某个变量能预测结果，就把它加进去。智能体如果根据列名来画图，也会落到同样的地步：本章中就有一个智能体得到了那个 1.19，推导完全正确，图却是错的。要问清楚每个变量是什么时候测量的。
+
+**如果只读两节，** 请读[后门准则](#后门准则)和[正确的集合能还原效应](#正确的集合能找回效应错误的不能)。
+:::
 
 ```{python}
 #| label: setup

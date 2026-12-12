@@ -18,7 +18,7 @@
 
 ## Short versions and glossary
 
-- Every chapter opens with a callout titled "The short version", placed after the opening paragraphs: at most 330 words of prose and one self-contained ` ```python ` block with its ` ```text ` output. The blocks are static; `python tools/short_versions.py [NN ...]` runs them in a fresh interpreter and compares. Run it after editing a box, after changing a number the box quotes, and after any change of StatsPAI version.
+- Every chapter opens with a callout titled "The short version", placed after the opening paragraphs: at most 330 words of prose and one self-contained ` ```python ` block with its ` ```text ` output. The blocks are static; `python tools/short_versions.py [NN ...]` runs them in a fresh interpreter and compares. Run it after editing a box, after changing a number the box quotes, and after any change of StatsPAI version. The Chinese pages carry the same callout under the title "本章速览", with printed labels and comments in Chinese; the script checks those too.
 - Appendix E is generated: edit `tools/glossary.tsv`, then run `python tools/glossary.py` (writes `chapters/E-glossary.qmd` and `zh/E-glossary.qmd`). Its Chinese column is the book's one translation of each term; Chinese pages use it.
 
 ## Jupyter notebooks (`notebooks/`)

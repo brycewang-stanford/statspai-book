@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "b278662"
+zh-source: "89fa8f6"
 ---
 
 # 第 14 章　结果回归与标准化 {#sec-zh-outcome-regression .unnumbered}
@@ -10,6 +10,42 @@ zh-source: "b278662"
 [第 10 章](10-target-trial.qmd)写下了我们希望在 NHEFS 吸烟者身上开展的那项试验，并用加权估计了它的结果。本章从另一侧估计同一个量。加权是对谁接受处理建模；这里我们对结果建模：一个具有给定特征的人，如果戒烟，体重会增加多少；如果不戒烟，又会增加多少。有了这个模型，我们就可以向它提出一个任何调查都无法直接回答的问题：假如全部 1,566 人都戒了烟，会发生什么；假如没有一个人戒烟，又会怎样。
 
 这种方法在流行病学中称为**标准化**（standardization），在计量经济学中称为**回归调整**（regression adjustment），在沿袭 Robins [-@robins1986new] 的文献中称为**参数 g 公式**（parametric g-formula）或 **g 计算**（g-computation）；@snowden2011implementation 给出了一个带实例的入门介绍。它们是同一个程序：建立结果关于处理和协变量的模型，预测每个人在每种处理下的结果，然后取平均。本章还会解释，为什么回归中处理变量的系数有时恰好是这个平均，有时却不是；智能体很容易在这一点上报告错误的数字。
+
+::: {.callout-note collapse="false" title="本章速览"}
+**问题。** 有 1,566 名吸烟者。与没有人戒烟相比，如果所有人都戒了烟，平均会多增重多少？
+
+**思路。** 戒烟者年龄较大，其他方面也有差别，所以直接比较两组会误导人。换一种做法：先用戒烟与否和**协变量**（事先记录的特征）拟合一个增重的模型；再用它对每个人预测两次，一次当作戒烟者，一次当作未戒烟者；最后对两组预测值分别取平均并相减。这就是**标准化**，也叫回归调整或 g 计算。
+
+```python
+import statspai as sp
+
+nh = sp.load_dataset("nhefs").dropna(subset=["wt82_71"])
+x = ["sex", "race", "age", "I(age**2)", "C(education)", "smokeintensity",
+     "I(smokeintensity**2)", "smokeyrs", "I(smokeyrs**2)", "C(exercise)",
+     "C(active)", "wt71", "I(wt71**2)", "qsmk:smokeintensity"]
+fit = sp.regress("wt82_71 ~ qsmk + " + " + ".join(x), nh)
+for q, who in [(1, "所有人都"), (0, "没有人")]:
+    print(f"如果{who}戒烟：{fit.predict(nh.assign(qsmk=q)).mean():.1f} 千克")
+gc = sp.g_computation(nh, y="wt82_71", treat="qsmk", covariates=x, n_boot=1000, seed=14)
+print(f"平均效应：{gc.estimate:.1f} 千克（{gc.ci[0]:.1f} 至 {gc.ci[1]:.1f}）")
+print(f"qsmk 的系数：{fit.params['qsmk']:.1f}")
+```
+
+```text
+如果所有人都戒烟：5.3 千克
+如果没有人戒烟：1.8 千克
+平均效应：3.5 千克（2.6 至 4.5）
+qsmk 的系数：2.6
+```
+
+**怎么读结果。** 如果下面的假设成立，戒烟平均使体重多增加约 3.5 千克。两组的原始差值是 2.5 千克。
+
+**依赖什么假设。** 有两条。第一，在协变量相同的人中，谁戒烟近似随机，数据无法检验这一点。第二，模型的形式正确。如果一组中很少有与另一组相似的人，模型会直接把线延伸过去，而且不给任何警告，所以要先比较两组的协变量。
+
+**常见错误。** 把系数当作效应来报告。这里的模型允许效应随吸烟量变化，所以 `qsmk` 的 2.6 是对每天吸零支烟的人的效应。在 logistic 模型中，即使没有这样的交互项，系数也不是平均效应。
+
+**如果只读两节，** 请读[系数何时就是效应](#系数什么时候是效应什么时候不是)和[形状错了会怎样](#错误的形状会造成什么)。
+:::
 
 ```{python}
 #| label: setup

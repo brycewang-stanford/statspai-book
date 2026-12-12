@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "73745ab"
+zh-source: "89fa8f6"
 ---
 
 # 第 17 章　双重/去偏机器学习 {#sec-zh-double-ml .unnumbered}
@@ -12,6 +12,45 @@ zh-source: "73745ab"
 这个提议有一个代价。学习器是为预测而建的，而好的预测并不等于好的效应估计。每个学习器都用一些偏差去换取更小的方差，这份偏差会进入效应估计。每个灵活的学习器还会拟合它所训练的那份样本中的一部分噪声，这部分也会进入效应估计。**双重/去偏机器学习**（double/debiased machine learning，DML）由 @chernozhukov2018double 提出，它是一套配方，用两种成分在一阶意义上消除这两个问题。第一种成分是一个由两个预测构成的估计方程，一个预测结果，一个预测处理，其构造方式使得两者中任何一个的小误差都不会改变答案。第二种成分是交叉拟合（cross-fitting）：每个人的预测都来自一个从未见过这个人的模型。
 
 本章在真实效应已知的模拟数据中展示每种成分各自如何起作用，手工构建这个估计量，然后使用 `sp.dml` 以及 Stata 的 `xporegress` 和 `ddml`。本章最后回到[第 13 章](13-experimental-benchmark.qmd)的 NSW 数据，那里有一项实验告诉我们答案应该是多少。贯穿全章的一点是：DML 改变的是调整的做法，而不是为了让调整给出因果效应而必须作出的假设。
+
+::: {.callout-note collapse="false" title="本章速览"}
+**问题。** 往年收入既影响谁参加培训，也影响后来的收入，而且关系不是直线。这时怎样估计培训对收入的效应？
+
+**思路。** 让机器学习去找曲线的形状。用控制变量预测结果，再用控制变量预测处理，然后用第二次预测的误差对第一次预测的误差作回归。这样构造之后，任何一次预测中的小误差都几乎不影响答案。每个人的预测值都来自没有见过此人的模型，这叫**交叉拟合**。没有它，灵活的学习器可能把你要估计的效应也吸收掉一部分。
+
+```python
+import numpy as np
+import pandas as pd
+import statspai as sp
+from sklearn.ensemble import RandomForestRegressor
+
+r = np.random.default_rng(17)          # 模拟数据：真实效应为 1
+df = pd.DataFrame({"earn": r.normal(size=1000), "age": r.normal(size=1000)})
+weak = 1 / (1 + np.exp(3 * df.earn))   # 曲线关系：就业不稳定
+df["train"] = r.binomial(1, 1 / (1 + np.exp(1.2 - 2.4 * weak + 0.5 * df.age)))
+df["y"] = df.train + df.earn - 4 * weak + 0.5 * df.age + r.normal(size=1000)
+
+ols = sp.regress("y ~ train + earn + age", df, robust="hc2")
+forest = RandomForestRegressor(200, min_samples_leaf=10, random_state=0)
+dml = sp.dml(df, y="y", treat="train", covariates=["earn", "age"],
+             ml_g=forest, ml_m=forest, random_state=0)
+print(f"直线回归：{ols.params['train']:.2f}（标准误 {ols.std_errors['train']:.2f}）")
+print(f"双重机器学习：{dml.estimate:.2f}（标准误 {dml.se:.2f}）")
+```
+
+```text
+直线回归：0.83（标准误 0.08）
+双重机器学习：1.01（标准误 0.07）
+```
+
+**怎么读结果。** 真实值是 1。用直线的回归低了两个标准误，双重机器学习则很接近。把人重新随机划分一次，结果会略有不同，所以处理真实数据时要重复划分（`n_rep=15`）并报告中位数。
+
+**依赖什么假设。** 与回归所依赖的相同：凡是同时影响培训和收入的因素，都在控制变量之中，而且是在培训之前测量的。没有哪个学习器能找到文件里没有的变量，数据也无法告诉你缺了一个。还有一个条件可以用数据检查：每一类人中都既有受训者，也有未受训者。
+
+**常见错误。** 不断更换学习器，直到估计值显著。在毫无效应的数据上，这一方法的 90 个版本中有 21 个 p 值低于 0.05。应当在看到任何估计值之前，按照对未参与训练的人的预测效果来选择学习器。
+
+**如果只读两节，** 请读[为什么小误差危害不大](#两个估计方程和一个刻意制造的误差)和[用什么代替随机分配](#什么取代了随机分配给定高维控制变量下的无混杂性)。
+:::
 
 ```{python}
 #| label: setup

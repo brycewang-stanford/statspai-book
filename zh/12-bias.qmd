@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "4ca09bf"
+zh-source: "89fa8f6"
 ---
 
 # 第 12 章　混杂、选择偏差与测量偏差 {#sec-zh-bias .unnumbered}
@@ -10,6 +10,41 @@ zh-source: "4ca09bf"
 [第 10 章](10-target-trial.qmd)列出了观察分析与它所仿效的试验之间的种种差距，[第 11 章](11-causal-graphs.qmd)提供了一套画出这些差距的语言。本章把这些差距分成三类，并逐一展示它们如何起作用。处理组和未处理组可能在处理之前就已经不同，这是**混杂**（confounding）。进入分析的人可能是按照某种依赖于处理和结果的方式挑出来的，这是**选择偏差**（selection bias）。数据文件中的变量可能并不是问题所关心的那些量，这是**测量偏差**（measurement bias）。这一分类沿用 @hernan2020causal。
 
 三类偏差的成因不同，修正办法也不同，而且修正一种偏差可能制造出另一种。加入一个控制变量，如果它是共同原因，就能消除混杂；如果它是共同结果，就会制造选择偏差。回归无法判断自己拿到的是哪一种，只看列名的智能体也一样。下面的每个例子都是模拟的，因此真实效应已知，每一个错误答案偏离多少都可以量出来。
+
+::: {.callout-note collapse="false" title="本章速览"}
+**问题。** 在一份数据里，参加课程与收入较高同时出现。这个比较可能错在哪里？应当调整哪些列？
+
+**思路。** 错法有三种。**混杂**：某个因素同时导致了参加课程和收入。**选择偏差**：你保留下来的行，取决于课程和收入两者，或取决于它们的原因。**测量偏差**：某一列只是你想要的量的一个带噪声的副本。三种错误各有各的修正办法，而修正第一种可能造成第二种。所以在选控制变量之前，先用箭头把原因画出来。
+
+```python
+import statspai as sp
+
+graph = sp.dag("""ability -> course; ability -> earnings; age -> earnings;
+    voucher -> course; course -> earnings; course -> hours;
+    hours -> earnings; grit -> hours; grit -> earnings;
+    trust -> course; trust -> registered; health -> registered;
+    health -> earnings; earnings -> car""",
+    latent=["grit", "trust", "health"])          # 数据中没有
+print("需要调整：", graph.adjustment_sets("course", "earnings"))
+for column, why in graph.bad_controls("course", "earnings").items():
+    print(f"不要调整 {column}：", "; ".join(w.split(" — ")[0] for w in why))
+```
+
+```text
+需要调整： [{'ability'}]
+不要调整 car： descendant_of_treatment
+不要调整 hours： mediator; collider
+不要调整 registered： collider
+```
+
+**怎么读结果。** 能力（ability）同时影响两者，所以要加入。工作时数（hours）和买车（car）是课程的结果（**中介变量**传递了课程的一部分效应），所以不加。在就业中心登记（`registered`）发生在课程之前，加进去仍然有害：它是**对撞因子**，即两个原因的共同结果，把它固定住就会使这两个原因相互关联。
+
+**依赖什么假设。** 依赖这些箭头。它们来自对问题本身的了解，数据无法证实。
+
+**常见错误。** 把文件里的每一列都控制住。在本章的模拟中，真实效应是 2.0 千美元。调整能力得到 1.96；加入所有列得到 −0.31，而它的拟合优度却是最高的。
+
+**如果只读两节，** 请读[把所有变量都放进去的回归](#把数据文件里的一切都放进去)和[从奇怪的相关到错误的效应](#从奇怪的相关到错误的效应)。
+:::
 
 ```{python}
 #| label: setup

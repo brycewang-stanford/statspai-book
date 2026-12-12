@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "b278662"
+zh-source: "89fa8f6"
 ---
 
 # 第 13 章　实验基准：观察数据的估计偏离多远？ {#sec-zh-experimental-benchmark .unnumbered}
@@ -12,6 +12,45 @@ zh-source: "b278662"
 我们用它做三件事。第一，确定实验给出的答案，以及这个答案的精确程度。第二，用调查受访者替换随机对照组，看看均值比较以及随后的回归离这个答案有多远。第三，说明把估计值与基准相比较，能说明方法的什么，又不能说明什么。大多数研究并没有实验可供核对，所以本章还要构建它的替代品：一个由我们自己设定真实效应的模拟。
 
 第 14 章到第 18 章各有一节，题为“对照实验基准”。它们要用到的数字和数据文件都在这里准备好。
+
+::: {.callout-note collapse="false" title="本章速览"}
+**问题。** 一个职业培训项目用抽签录取男性。假如随机分配的对照组丢失了，用调查数据能多接近正确答案？
+
+**思路。** 抽签给出了**实验基准**：受训者减去随机对照组。现在把对照组换成全国性调查 PSID 中的人，再估计一次。两次比较中的受训者是同一批人，所以两个答案之差，就是观察性估计的误差。
+
+```python
+import pandas as pd
+import statspai as sp
+
+panel = sp.load_dataset("lalonde_panel")
+print("是否模拟数据：", panel.attrs["simulated"])
+men = panel[panel.year == 1975].rename(columns={"re": "re75"})
+men["re78"] = men.id.map(panel[panel.year == 1978].set_index("id").re)
+trial, psid = men[men.dwincl == 1], men[men["sample"] == 3]
+x = " + age + educ + black + hisp + married + nodegree + re74 + re75"
+for name, others in [("实验", trial[trial.treated == 0]), ("PSID", psid)]:
+    data = pd.concat([trial[trial.treated == 1].assign(treat=1), others.assign(treat=0)])
+    for label, controls in [("均值", ""), ("回归", x)]:
+        fit = sp.regress("re78 ~ treat" + controls, data, robust="hc2")
+        print(f"{name}，{label}：{fit.params['treat']:,.0f}（标准误 {fit.std_errors['treat']:.0f}）")
+```
+
+```text
+是否模拟数据： False
+实验，均值：1,794（标准误 671）
+实验，回归：1,676（标准误 677）
+PSID，均值：-15,205（标准误 657）
+PSID，回归：752（标准误 785）
+```
+
+**怎么读结果。** 培训使 1978 年的收入提高约 1,800 美元。直接与调查样本比较，误差达 17,000 美元，而标准误却与实验的差不多小。加入八个协变量消除了大部分误差，但估计值仍低了约 1,000 美元。
+
+**依赖什么假设。** 基准本身也是估计值，只基于 445 名男性。它的区间是 474 至 3,115 美元，宽到相差很大的答案都能落进去。
+
+**常见错误。** 把结果一致当作方法有效的证明。用这八个协变量的不同子集可以做 256 个回归，其中 65 个落在上述区间之内。应当先固定模型设定，再作比较。
+
+**如果只读两节，** 请读[加入协变量](#加入协变量)和[一致的结果是可以搜出来的](#一致可以靠搜索得到)。
+:::
 
 ```{python}
 #| label: setup

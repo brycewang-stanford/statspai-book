@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c38c12b"
+zh-source: "89fa8f6"
 ---
 
 # 第 8 章　当实验出问题时：不依从、样本流失与干扰 {#sec-zh-broken-experiments .unnumbered}
@@ -10,6 +10,43 @@ zh-source: "c38c12b"
 前三章中的实验都按计划进行：分到处理组的人都接受了处理，每个人的结果都被记录了下来，也没有谁的处理波及他人。真实的实验很少能同时做到这三点。被分配参加某个项目的人没有到场；有人在结果测量之前就退出了；接受处理的人与未接受处理的人互相交谈。
 
 每一种失败都会拿走随机分配所提供的一部分保证，而每一种都有标准的应对办法。这些办法的意义不限于实验，因为它们其实是本书最早出现的观察数据方法，只是换了一副面孔：不依从（noncompliance）通向工具变量，样本流失（attrition）通向选择偏差和边界，干扰（interference）通向溢出效应设计。
+
+::: {.callout-note collapse="false" title="本章速览"}
+**问题。** 得知自己 HIV 感染状况的人，购买的安全套会变多还是变少？可是试验能随机分配的，只有领取检测结果的现金奖励。
+
+**思路。** 有些人没有奖励也会领取，有些人有奖励也不领取。直接比较得知结果的人和不知道结果的人，就丢掉了随机化。所以先按有无奖励比较，得到**意向处理效应**；再除以因奖励而改变领取行为的人所占的比例，这些人称为**依从者**。得到的是得知结果对依从者的平均效应。
+
+```python
+import pandas as pd
+import statspai as sp
+
+url = "https://github.com/scunning1975/mixtape/raw/master/thornton_hiv.dta"
+df = pd.read_stata(url).dropna(subset=["got", "any"])
+df = df[df["site"] == 3]         # Rumphi；any = 有奖励，got = 得知结果
+found = df["numcond"].notna().groupby(df["any"]).mean()
+print(f"随访到的比例：无奖励 {found[0]:.0%}，有奖励 {found[1]:.0%}")
+seen = df.dropna(subset=["numcond"])                  # numcond = 购买的安全套数
+itt = sp.regress("numcond ~ any", seen, robust="hc1")
+iv = sp.ivreg("numcond ~ (got ~ any)", seen, robust="hc1")
+for name, fit, x in [("提供奖励", itt, "any"), ("得知结果", iv, "got")]:
+    low, high = fit.conf_int().loc[x]
+    print(f"{name}：{fit.params[x]:.2f}（{low:.2f} 至 {high:.2f}）")
+```
+
+```text
+随访到的比例：无奖励 70%，有奖励 80%
+提供奖励：-0.14（-0.43 至 0.14）
+得知结果：-0.33（-0.99 至 0.32）
+```
+
+**怎么读结果。** 两个区间都包含零。第二行与第一行是同一份证据，只是按依从者所占的 43% 作了换算。它没有说明其他人的情况。
+
+**依赖什么假设。** 奖励是随机分配的。此外，奖励只能通过让人得知结果来影响购买，而且不能让任何人反而不去领取。数据无法检验现金本身有没有直接效应。
+
+**常见错误。** 丢掉一部分人：或是没有遵从分配的人，或是悄悄丢掉从未接受随访的人。这里奖励本身就改变了谁能被随访到，所以剩下的人不再是两个随机分配的组。应当报告[界](#样本流失)。如果奖励没有让任何人变得更难找到，那么对于无论有无奖励都能被找到的人，估计出的奖励效应在 -0.58 与 -0.08 之间。
+
+**如果只读两节，** 请读[三种比较，其中一种是错的](#三种比较其中一种是错的)和[样本流失](#样本流失)。
+:::
 
 ```{python}
 #| label: setup

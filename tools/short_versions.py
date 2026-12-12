@@ -21,7 +21,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TITLE = {"chapters": "The short version", "zh": "十分钟版"}
+TITLE = {"chapters": "The short version", "zh": "本章速览"}
 MAX_WORDS = 330        # prose only, English
 
 

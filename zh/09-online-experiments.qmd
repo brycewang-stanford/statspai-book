@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "b278662"
+zh-source: "89fa8f6"
 ---
 
 # 第 9 章　在线实验：大规模 A/B 测试 {#sec-zh-online-experiments .unnumbered}
@@ -10,6 +10,43 @@ zh-source: "b278662"
 科技公司一周内做的随机实验，比大多数研究领域十年做的还多。它们把这些实验叫作 A/B 测试；@kohavi2020trustworthy 是一本实用指南。其中的统计学就是[第 5 章](05-randomized-experiments.qmd)和[第 6 章](06-regression-in-experiments.qmd)的统计学，只是场景不同，要紧的问题也随之不同。样本大而效应小，所以精度主要靠调整而不是靠样本量换来。分配由软件完成，所以它可能出了故障而无人察觉。结果源源不断地到来，于是人们忍不住每天都看一眼，并在答案令人满意时停下实验。
 
 本章介绍回应这三个问题的三种工具：利用实验前协变量缩减方差、样本比例检查，以及序贯检验。在线实验领域为这三者都起了自己的名字。前两种是本书已经做过的事，第三种则借自临床试验。
+
+::: {.callout-note collapse="false" title="本章速览"}
+**问题。** 首页换了新的排序，人们看得更多了吗？效应大约是每周一分钟，而用户之间的差别有几十分钟。
+
+**思路。** 用户之间的差别，大部分在实验之前就已存在。先从每个用户的结果中减去上周观看时间能预测的部分，再比较两组。业界称之为 **CUPED**，它其实就是回归调整。在此之前，先检查有没有用户丢失：如果两组人数之比偏离计划太多，不可能出于偶然，就是**样本比例失衡**。
+
+```python
+import numpy as np, pandas as pd, statspai as sp
+
+rng, n = np.random.default_rng(2026), 20_000       # 模拟数据，真实效应为 1.0
+habit = rng.gamma(2.0, 1.0, n)
+before = (rng.poisson(30 * habit) + rng.normal(0, 4, n).round()).clip(0)
+old = (0.85 * before + 10 + rng.normal(0, 20, n)).clip(0)
+new = (old + 1.0 + rng.normal(0, 2, n)).clip(0)
+arm = rng.binomial(1, 0.5, n)
+ab = pd.DataFrame({"arm": arm, "y": np.where(arm, new, old), "before": before})
+
+print(f"样本比例检验：p = {sp.srm_test(ab, 'arm').p_value:.2f}")
+for name, fit in [("未调整", sp.difference_in_means(ab, "y", "arm")),
+                  ("CUPED", sp.cuped(ab, "y", "arm", ["before"]))]:
+    print(f"{name}：{fit.estimate:.2f}（{fit.ci[0]:.2f} 至 {fit.ci[1]:.2f}）")
+```
+
+```text
+样本比例检验：p = 0.22
+未调整：-0.16（-1.31 至 0.98）
+CUPED：0.66（0.12 至 1.21）
+```
+
+**怎么读结果。** 两组人数之比在偶然范围之内。两个区间都包含真实效应 1.0，但只有调整后的区间排除了零。调整去掉了 77% 的方差，相当于用户数增加到四倍以上。
+
+**依赖什么假设。** 协变量是在分配之前测得的。要核对它的日期：如果取自实验的头几天，结果看上去更精确，却会去掉一部分效应。比例检验能说明有用户丢失，但说明不了丢失的是谁；丢失较少时还可能检验不出来。
+
+**常见错误。** 每天早上看一次结果，一旦显著就停止。如果看十四次，一项毫无效应的实验大约每五次就有一次被宣布成功。应当事先固定样本量，或者采用允许多次查看的[序贯设计](#序贯设计)。
+
+**如果只读两节，** 请读[丢失的是谁，决定了偏差](#丢失的是谁决定了偏差)和[为什么每看一次都有代价](#为什么每看一次都有代价)。
+:::
 
 ```{python}
 #| label: setup
