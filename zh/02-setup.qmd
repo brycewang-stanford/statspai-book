@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "89fa8f6"
+zh-source: "a028966"
 ---
 
 # 第 2 章　环境配置：StatsPAI、Stata 与编程智能体 {#sec-zh-setup .unnumbered}
@@ -266,7 +266,39 @@ codex --version
 3. 智能体检查这个操作是否被允许；如果不允许，就询问你。
 4. 智能体执行这个操作，并把结果加入上下文。
 
-然后回到第 1 步。由此可以得出两个推论。模型对你的项目的了解，仅限于上下文中的内容；而上下文中的一切都会发送给模型的服务商。如果智能体读取了一个数据文件，或者某个工具返回了其中的若干行，这些行就会被发送出去。处理保密数据时，先查清你的数据使用协议允许做什么。
+然后回到第 1 步。@fig-zh-setup-loop 画出了这个循环。
+
+```{python}
+#| label: fig-zh-setup-loop
+#| echo: false
+#| fig-cap: "循环中的一轮。智能体（蓝色）在你的电脑上执行第 1、3、4 步。模型（灰色）在服务商的服务器上执行第 2 步，它能看到的只有上下文。每一轮都给上下文加上一个结果，所以在模型给出答案之前，上下文会一直变长。"
+#| fig-alt: "四个方框围成一圈。第 1 步，上下文：你的请求、项目指令、工具列表、到目前为止的结果。一个箭头越过标示你的电脑边界的虚线，指向第 2 步：模型回复一个操作或一个答案。另一个箭头回到第 3 步：智能体检查这个操作是否被允许，如果不允许就询问你。再由一个箭头指向第 4 步：智能体执行操作，结果回到上下文。另有一个箭头从第 2 步指向你，即答案。"
+#| fig-height: 3.9
+fig, ax = plt.subplots(figsize=(7.2, 3.9))
+ax.set_xlim(0, 10); ax.set_ylim(0, 5.4); ax.axis("off")
+dg_box(ax, 0.1, 2.55, 2.75, 2.1, "", edge=BLUE, face="#e4effc")
+ax.text(0.28, 4.42, "1. 上下文", color=INK, fontsize=9.5, weight="bold", va="center")
+for i, line in enumerate(["你的请求", "项目指令", "工具列表", "到目前为止的结果"]):
+    last = i == 3
+    dg_box(ax, 0.3, 3.82 - 0.38 * i, 2.35, 0.32, line, edge=ORANGE if last else "#bbbbbb",
+           face="#fdeee6" if last else "white", size=8)
+dg_box(ax, 6.75, 3.05, 3.2, 1.2, "2. 模型回复：\n一个操作，或一个答案", edge=MUTED, face="#f1f2f4", size=9)
+dg_box(ax, 5.1, 0.35, 2.7, 1.1, "3. 智能体检查：\n是否允许？", edge=BLUE, face="#e4effc", size=9)
+dg_box(ax, 0.35, 0.35, 2.5, 1.1, "4. 智能体执行：\n读取、运行、调用", edge=BLUE, face="#e4effc", size=9)
+ax.plot([5.95, 5.95, 10], [5.35, 2.35, 2.35], color=MUTED, lw=1, ls=(0, (4, 3)))
+ax.text(5.8, 5.2, "你的电脑", color=MUTED, fontsize=8, ha="right")
+ax.text(6.1, 5.2, "服务商的服务器", color=MUTED, fontsize=8, ha="left")
+dg_arrow(ax, (2.85, 3.75), (6.75, 3.75), "每一轮都发送全部内容", dx=-0.5, dy=0.18)
+dg_arrow(ax, (7.6, 3.05), (6.8, 1.45), "一个操作", dx=0.15, dy=-0.2, ha="left")
+dg_arrow(ax, (5.1, 0.9), (2.85, 0.9), "允许", dy=0.17)
+dg_arrow(ax, (1.6, 1.45), (1.6, 2.55), "结果", colour=ORANGE, dx=0.12, dy=0, ha="left")
+dg_box(ax, 8.6, 0.35, 1.2, 1.1, "你")
+dg_arrow(ax, (7.8, 0.9), (8.6, 0.9), "不允许", both=True, dy=0.17)
+dg_arrow(ax, (9.2, 3.05), (9.2, 1.45), "答案", dx=0.1, dy=-0.2, ha="left")
+plt.show()
+```
+
+由此可以得出两个推论。模型对你的项目的了解，仅限于上下文中的内容；而上下文中的一切都会发送给模型的服务商。如果智能体读取了一个数据文件，或者某个工具返回了其中的若干行，这些行就会被发送出去。处理保密数据时，先查清你的数据使用协议允许做什么。
 
 ### 两种智能体的共同点
 
@@ -523,6 +555,65 @@ plt.show()
 `search_functions`、`describe_function` 和 `call_function`，智能体可以用它们找到并调用任何其他
 StatsPAI 函数。
 
+### 一个数据文件会把什么放进上下文
+
+工具列表的代价只付一次。结果则每一轮都会加进来，而加多少取决于智能体怎样查看数据。它可以直接读取文件，这会把全部文本放进上下文。它也可以把文件路径交给 `load_data`，得到的回复是列名、各列的类型、前五行、每一列的摘要，以及供后续调用使用的句柄 `data_id`。我们用几个越来越长的虚构工人数据文件来测量这两种做法：先测文件的文本，再测 `load_data` 和一次回归的回复合计。
+
+```{python}
+#| label: context-cost
+import tempfile
+from pathlib import Path
+import pandas as pd
+
+def cx_call(tool, **arguments):
+    message = {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+               "params": {"name": tool, "arguments": arguments}}
+    return json.loads(mcp_server.handle_request(json.dumps(message)))["result"]["structuredContent"]
+
+cx_rng, cx_rows = np.random.default_rng(202), []
+with tempfile.TemporaryDirectory() as cx_dir:
+    for n in [100, 1_000, 10_000, 100_000]:
+        w = pd.DataFrame({"worker": np.arange(n), "trained": cx_rng.binomial(1, 0.5, n),
+                          "age": cx_rng.integers(20, 60, n)})
+        w["earnings"] = (18 + 5 * w.trained + 0.1 * w.age + cx_rng.normal(0, 4, n)).round(2)
+        cx_path = Path(cx_dir) / "workers.csv"
+        w.to_csv(cx_path, index=False)
+        loaded = cx_call("load_data", data_path=str(cx_path))
+        fitted = cx_call("regress", data_id=loaded["data_id"], formula="earnings ~ trained + age", robust="hc2")
+        cx_rows.append((n, len(cx_path.read_text()), len(json.dumps(loaded)) + len(json.dumps(fitted))))
+
+cx = pd.DataFrame(cx_rows, columns=["rows", "reading the file", "two tool calls"]).set_index("rows")
+print((cx / 1000).round(0).astype(int).to_string())         # 单位：千字符
+```
+
+```{python}
+#| label: fig-zh-setup-context
+#| echo: false
+#| fig-cap: "一个四列的数据文件给上下文增加的字符数。直接读取文件会加入全部文本，行数增加十倍，字符数也增加十倍。通过服务器载入文件再做一次回归，无论文件多长，增加的字符数都一样。虚线是默认的工具列表，用来对照。两条坐标轴都是对数刻度。"
+#| fig-alt: "对数坐标上的两条线。橙线是直接读取文件，与行数成比例上升，从 100 行时的约 1 千字符升到 10 万行时的约 170 万字符。蓝线是两次工具调用，保持在约 9 千字符。位于 8.8 万字符处的虚线是默认工具列表。"
+#| fig-height: 3.2
+fig, ax = plt.subplots(figsize=(7, 3.2))
+cx_k = cx / 1000
+ax.axhline(tc_profiles["curated"][1] / 1000, color=MUTED, lw=1, ls=(0, (4, 3)))
+ax.text(105, tc_profiles["curated"][1] / 1000 * 1.18, "默认的工具列表", color=MUTED, fontsize=8.5)
+for col, colour in [("reading the file", ORANGE), ("two tool calls", BLUE)]:
+    ax.plot(cx_k.index, cx_k[col], color=colour, lw=2.2, marker="o", ms=5)
+ax.text(17_000, 420, "智能体直接读取文件", color=ORANGE, fontsize=9, ha="right", va="bottom")
+ax.text(100_000, 11.5, "先 load_data，再 regress", color=BLUE, fontsize=9, ha="right", va="bottom")
+ax.set_xscale("log"); ax.set_yscale("log")
+ax.set_xticks([100, 1_000, 10_000, 100_000], ["100", "1,000", "10,000", "100,000"])
+ax.set_yticks([1, 10, 100, 1000], ["1", "10", "100", "1,000"])
+ax.minorticks_off()
+ax.set_xlabel("文件的行数")
+ax.set_ylabel("千字符")
+fig.tight_layout()
+plt.show()
+```
+
+在 @fig-zh-setup-context 中，短文件直接读取比载入更省。从大约 600 行起，顺序反了过来；而一个 10 万行的文件根本放不进上下文。试图读取它的智能体，只能依据其中的一部分工作。
+
+这张图也显示了什么会离开你的电脑。沿着橙线，每一行数据都会发送给模型的服务商。沿着蓝线，无论文件多长，发送出去的只有五行，加上每一列的均值和最小、最大值。五行也是数据：处理保密数据时，不能默认这两条线中的任何一条是允许的。
+
 ### 让智能体运行 Stata
 
 如果你安装了 `stata-code`，用同样的方式注册它的服务器：
@@ -715,6 +806,70 @@ C](C-templates.qmd)提供了模板。
 
 第二行是人们容易忽略的。权限规则只在智能体使用它自己的文件工具时接受检查。而一个打开文件的
 Python 脚本是一个独立的程序，只有操作系统会检查它。
+
+::: {.interactive}
+**动手试试：去掉一层防护。** 每一行是表中的一种事故，从智能体走向文件。竖线表示对这种事故起作用的一层防护：打开时是实线，关闭时是虚线。如果某一层对某种事故不起作用，那一行就没有它的竖线。箭头到达最右边，就说明文件已经被改动。
+
+三层全部打开时，每种事故要么被阻止，要么可以撤销。关闭“原始数据只读”，看第 2 行：deny 规则根本看不到它，Git 也没有备份。然后关闭 Git，看第 4 行：除了 Git，没有别的防护管得到它。
+
+```{ojs}
+//| echo: false
+viewof ly_on = Inputs.checkbox(["deny 规则", "原始数据只读", "Git"],
+  {value: ["deny 规则", "原始数据只读", "Git"], label: "防护层"})
+```
+
+```{ojs}
+//| echo: false
+ly_rows = {
+  const deny = ly_on.includes("deny 规则"), ro = ly_on.includes("原始数据只读"), git = ly_on.includes("Git");
+  const rows = [
+    {k: 1, what: "用自己的工具修改 data/raw 中的文件", deny: true, ro: true, tracked: false, gone: "原始数据被改，项目中没有备份"},
+    {k: 2, what: "它写的脚本覆盖了 data/raw", deny: false, ro: true, tracked: false, gone: "原始数据被改，项目中没有备份"},
+    {k: 3, what: "对 output 文件夹输入 rm", deny: true, ro: false, tracked: true, gone: "output 被删除：需要重新运行脚本"},
+    {k: 4, what: "改写估计脚本", deny: false, ro: false, tracked: true, gone: "模型设定被改，而且没有记录"}
+  ];
+  return rows.map(r => {
+    const by = r.deny && deny ? "deny" : r.ro && ro ? "ro" : null;
+    const state = by ? "stopped" : r.tracked && git ? "undone" : "lost";
+    return {...r, by, state, end: by === "deny" ? 1 : by === "ro" ? 2 : 3,
+      text: by === "deny" ? "被 deny 规则阻止" : by === "ro" ? "被操作系统阻止"
+        : state === "undone" ? (r.k === 3 ? "被删除；Git 可恢复已提交的文件" : "被修改；Git 会显示并可撤销") : r.gone};
+  });
+}
+ly_colour = r => ({stopped: BLUE, undone: MUTED, lost: ORANGE})[r.state]
+ly_bars = ly_rows.flatMap(r => [
+  ...(r.deny ? [{k: r.k, x: 1, on: ly_on.includes("deny 规则")}] : []),
+  ...(r.ro ? [{k: r.k, x: 2, on: ly_on.includes("原始数据只读")}] : [])])
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 320, marginTop: 30, marginBottom: 6, marginLeft: 10, marginRight: 16,
+  x: {domain: [0, 3.1], axis: null},
+  y: {domain: [4.6, 0.55], axis: null},
+  marks: [
+    ["智能体", "deny 规则", "只读", "文件"].map((t, i) => Plot.text([t], {x: [0, 1, 2, 3.1][i], y: 0.55,
+      text: [t], dy: -14, fontWeight: 600, fontSize: 12, textAnchor: ["start", "middle", "middle", "end"][i]})),
+    Plot.ruleX(ly_bars.filter(b => b.on), {x: "x", y1: d => d.k - 0.07, y2: d => d.k + 0.3, stroke: "currentColor", strokeWidth: 4}),
+    Plot.ruleX(ly_bars.filter(b => !b.on), {x: "x", y1: d => d.k - 0.07, y2: d => d.k + 0.3, stroke: MUTED, strokeWidth: 2, strokeDasharray: "2,4"}),
+    Plot.arrow(ly_rows, {x1: 0, x2: d => d.end === 3 ? 3.1 : d.end - 0.03, y1: d => d.k + 0.08, y2: d => d.k + 0.08,
+      stroke: ly_colour, strokeWidth: 2.5, headLength: 6}),
+    Plot.text(ly_rows, {x: 0, y: d => d.k - 0.2, text: d => `${d.k}. ${d.what}`, textAnchor: "start", fontSize: 12}),
+    Plot.text(ly_rows, {x: 0, y: d => d.k + 0.4, text: "text", textAnchor: "start", fontSize: 12, fontWeight: 600, fill: ly_colour})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>被阻止</small><b style="color:${BLUE}">${ly_rows.filter(r => r.state === "stopped").length}</b></div>
+<div><small>已发生，可撤销</small><b>${ly_rows.filter(r => r.state === "undone").length}</b></div>
+<div><small>已发生，无法恢复</small><b style="color:${ORANGE}">${ly_rows.filter(r => r.state === "lost").length}</b></div>
+</div>`
+```
+:::
 
 **在操作系统层面把原始数据设为只读。** 无论运行的是什么工具，这一层都起作用。
 

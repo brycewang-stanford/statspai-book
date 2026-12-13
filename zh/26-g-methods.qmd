@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "89fa8f6"
+zh-source: "a028966"
 ---
 
 # 第 26 章　时变处理与 g 方法 {#sec-zh-g-methods .unnumbered}
@@ -436,7 +436,39 @@ by_hand.rename_axis(index="A0", columns="A1")
 
 四种策略都得到了各自的真值。公式中的两个条件量，各自用到序贯可交换性的一半。单元格均值代表具有该历史的所有人在 $a_1$ 下会得到的得分，因为给定 $A_0$ 和 $L_1$ 时，第 6 个月的处理如同随机分配。比例代表如果每个人都接受 $a_0$，症状会如何分布，因为第 0 个月的处理如同随机分配。虚弱从未进入计算。它对得分的作用包含在单元格均值之中，它对症状的作用包含在比例之中。
 
-与回归的区别在于权重。把 $P(L_1 = l \mid A_0 = a_0)$ 换成总体比例，即两组中都有一半人有症状，公式就会给出 $\tfrac12(64 - 57) + \tfrac12(49 - 42) = 7$，也就是回归的答案。把一个协变量当作在基线测量的变量来做标准化，正是调整所做的事。而这里的协变量发生了变化。
+与回归的区别在于权重。把 $P(L_1 = l \mid A_0 = a_0)$ 换成总体比例，即两组中都有一半人有症状，公式就会给出 $\tfrac12(64 - 57) + \tfrac12(49 - 42) = 7$，也就是回归的答案。把一个协变量当作在基线测量的变量来做标准化，正是调整所做的事。而这里的协变量发生了变化，@fig-zh-gm-standard 显示了变化有多大。
+
+```{python}
+#| label: fig-zh-gm-standard
+#| fig-cap: "平均得分随第 6 个月有症状患者的比例而变化。每条线连接树上的两个单元格均值：左端无症状，右端有症状。g 公式在各自第一次处理所造成的症状比例处读取每条线（实心点），得到 10。回归调整在总体比例二分之一处读取两条线（空心点），得到 7。"
+#| fig-alt: "两条平行下降的线。蓝线是始终用药，从 64 降到 49。橙线是从不用药，从 57 降到 42。蓝线上比例为 0.4 处的实心点高度为 58，橙线上比例为 0.6 处的实心点高度为 48。两条线在比例为二分之一处的空心点，高度分别为 56.5 和 49.5。"
+#| fig-height: 3.5
+fig, ax = plt.subplots(figsize=(7, 3.5))
+line = {a: [clinic[(clinic.A0 == a) & (clinic.A1 == a) & (clinic.L1 == l)].Y.mean() for l in (0, 1)] for a in (0, 1)}
+own = {a: clinic[clinic.A0 == a].L1.mean() for a in (0, 1)}
+height = lambda a, share: (1 - share) * line[a][0] + share * line[a][1]
+for a, colour, word in [(1, BLUE, "始终用药"), (0, ORANGE, "从不用药")]:
+    ax.plot([0, 1], line[a], color=colour, lw=2)
+    ax.scatter([0.5], [height(a, 0.5)], s=50, facecolor="white", edgecolor=colour, lw=1.6, zorder=3)
+    ax.scatter([own[a]], [height(a, own[a])], s=60, color=colour, zorder=3)
+    ax.plot([-0.02, own[a]], [height(a, own[a])] * 2, color=colour, lw=1, ls=(0, (4, 3)))
+    ax.text(0.015, line[a][0] + (1 if a else -3.4), f"{line[a][0]:.0f}", color=colour, fontsize=9)
+    ax.text(1.015, line[a][1], f"{line[a][1]:.0f}  {word}", color=colour, fontsize=9, va="center")
+ax.plot([0.5, 0.5], [height(0, 0.5) + 0.7, height(1, 0.5) - 0.7], color=MUTED, lw=1.3)
+ax.text(0.515, 53, "7", color=MUTED, fontsize=10, va="center")
+ax.annotate("", xy=(-0.02, height(1, own[1])), xytext=(-0.02, height(0, own[0])),
+            arrowprops=dict(arrowstyle="<|-|>", color=INK, lw=1.3, shrinkA=0, shrinkB=0))
+ax.text(-0.035, 53, "10", color=INK, fontsize=11, weight="bold", ha="right", va="center")
+ax.set_xlim(-0.1, 1.22)
+ax.set_ylim(40, 66)
+ax.set_xticks([0, 0.4, 0.5, 0.6, 1])
+ax.set_xlabel("第 6 个月有症状患者的比例")
+ax.set_ylabel("平均得分")
+fig.tight_layout()
+plt.show()
+```
+
+在每个比例处，两条线都相差 7 分，因为在症状的每个水平内，两种策略都相差 7 分。对症状做调整的回归，能看到的只有这段竖直距离。早期用药还会让患者沿着线移动，从比例 0.6 移到 0.4；线的总落差是 15 分，其中的 0.2 就是缺少的 3 分。这 3 分，包括经由症状产生的 2 分，以及被虚弱掩盖的 1 分。
 
 ### 权重：一个医生不理会症状的总体
 
@@ -567,7 +599,40 @@ psi0 = H1[clinic.A0 == 1].mean() - H1[clinic.A0 == 0].mean()
 print(f"psi1 = 5；此时 psi0 = {psi0:.2f}；全程处理：{5 + psi0:.2f}")
 ```
 
-在 $\psi_1 = 5$ 处，什么都不剩了；去掉第 6 个月的效应之后，第 0 个月的两组相差 5。估计值再次是 10。顺序很重要：先在给定症状的条件下处理第二次处理，然后才处理第一次处理，而且不再以症状为条件。这就是前面那个提示框中“一次一个决定”的规则，从最后一个决定倒推回第一个决定。
+在 $\psi_1 = 5$ 处，什么都不剩了；去掉第 6 个月的效应之后，第 0 个月的两组相差 5。估计值再次是 10。顺序很重要：先在给定症状的条件下处理第二次处理，然后才处理第一次处理，而且不再以症状为条件。这就是前面那个提示框中“一次一个决定”的规则，从最后一个决定倒推回第一个决定。@fig-zh-gm-gest 画出了这两步相减。
+
+```{python}
+#| label: fig-zh-gm-gest
+#| fig-cap: "g 估计的两步相减。每一列是第 0 个月用药情况相同、症状也相同的一组患者，再分为从第 6 个月起用药者（蓝点）和未用药者（橙圈）。短横线是第 0 个月两组各自的均值。左：记录下来的得分。中：为第 6 个月起的用药减去 5 分，每一列中的两组重合。右：再为第 0 个月的用药减去 5 分，两组的均值相同。"
+#| fig-alt: "三幅图，每幅四列。左图中，每一列的蓝点都比橙圈高五分。中图中两者重合，两组的均值是 48 和 53。右图中，早期用药组的两列下移五分，两组的均值都是 48，而各列之间仍有差别。"
+#| fig-height: 3.4
+steps = [("得分 Y", clinic.Y), ("H₁ = Y 减去 5\n（从第 6 个月起用药）", H1),
+         ("H₀ = H₁ 减去 5\n（第 0 个月用药）", H1 - psi0 * clinic.A0)]
+fig, axes = plt.subplots(1, 3, figsize=(7.5, 3.4), sharey=True)
+for ax, (title, score) in zip(axes, steps):
+    d = clinic.assign(score=score)
+    cells = d.groupby(["A0", "L1", "A1"]).score.mean()
+    for a0 in (0, 1):
+        for l1 in (0, 1):
+            x = 2.4 * a0 + l1
+            ax.scatter(x, cells[a0, l1, 0], s=95, facecolor="none", edgecolor=ORANGE, lw=1.8, zorder=3)
+            ax.scatter(x, cells[a0, l1, 1], s=32, color=BLUE, zorder=4)
+        if title != "得分 Y":
+            mean = d[d.A0 == a0].score.mean()
+            ax.plot([2.4 * a0 - 0.35, 2.4 * a0 + 1.35], [mean, mean], color=INK, lw=1.6)
+            ax.text(2.4 * a0 + 0.5, mean + 0.6, f"{mean:.0f}", ha="center", va="bottom", color=INK, fontsize=9)
+    ax.set_title(title, fontsize=9.5, loc="left", color=INK)
+    ax.set_xlim(-0.6, 4)
+    ax.set_xticks([0, 1, 2.4, 3.4], ["无症状", "有症状", "无症状", "有症状"], fontsize=8)
+    for a0, word in [(0, "早期未用药"), (1, "早期用药")]:
+        ax.text(2.4 * a0 + 0.5, -0.17, word, ha="center", va="top", fontsize=8.5, color=INK,
+                transform=ax.get_xaxis_transform())
+axes[0].set_ylabel("平均得分")
+fig.tight_layout()
+plt.show()
+```
+
+在中图里，第 6 个月的用药在任何一列中都没有留下痕迹，这正是 $\psi_1$ 必须通过的检验。右图比较的是两组整体。它不要求各列一致，各列也确实不一致：在无症状者中，早期用药的患者现在比早期未用药的低 3 分。这是因虚弱而产生的选择，加上被预防的症状，共同留下的痕迹；如果在这一步仍然逐列比较，回归的错误就会重新出现。
 
 ### 同一家诊所，随机抽取
 
@@ -942,6 +1007,56 @@ pd.DataFrame({"clones left": end.groupby("_strategy").size(),
 ```
 
 不加权时，遵循“始终用药”的克隆比遵循“从不用药”的克隆得分低 10.6 分。使用删失权重后，三种策略的结果分别是 51.4、28.2 和 46.4，真值则是 50.0、30.0 和 47.7。顺序和大小都是对的。误差比边际结构模型的大，因为每组只保留恰好遵循了该策略的患者，在 4,000 人中分别为 224、209 和 431 人，而用 `sp.msm` 拟合的边际结构模型是穿过全部 4,000 人画出的一条直线。`first` 列存在的理由，与[第 10 章](10-target-trial.qmd)中设置 `grace_end` 的理由相同：在第一次就诊时，没有人会偏离宽限期策略，必须把这一点告诉删失模型。要得到区间，需要使用那里用过的对患者的自助法。
+
+@fig-zh-gm-follow 显示了其余的患者去了哪里。
+
+```{python}
+#| label: fig-zh-gm-follow
+#| fig-cap: "左：文件中前十名患者的四次就诊。蓝色圆圈表示该次就诊用药，S 表示有症状；灰带从第一次就诊开始，只要患者的用药与“仅在有症状时用药”的策略一致，就一直延伸。右：4,000 名患者中，每次就诊后仍然遵循四种策略的人数。"
+#| fig-alt: "左图是十名患者乘四次就诊的网格，圆圈有实心也有空心，有些标有 S，灰带长短不一。右图是从 4,000 名患者开始下降的四条线。第四次就诊之后，仍有 976 名患者遵循“仅在有症状时用药”，431 名遵循“第二次就诊时开始”，224 名始终用药，209 名从不用药。"
+#| fig-height: 3.8
+drug, symp = cohort[treatments].to_numpy(), cohort[symptoms].to_numpy()
+rules = [("仅在有症状\n时用药", symp, INK), ("第二次就诊\n时开始", None, GREEN),
+         ("始终用药", np.ones_like(drug), BLUE), ("从不用药", np.zeros_like(drug), ORANGE)]
+followed = {}
+for name, rule, _ in rules:
+    agrees = drug == rule if rule is not None else np.column_stack([np.ones(len(drug), bool), drug[:, 1:] == 1])
+    followed[name] = agrees.cumprod(axis=1)
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(7.5, 3.8), gridspec_kw=dict(width_ratios=[1, 1.35]))
+for i in range(10):
+    stays = followed["仅在有症状\n时用药"][i].sum()
+    if stays:
+        left.plot([-0.22, stays - 1 + 0.22], [i, i], color=FAINT, lw=13, solid_capstyle="round", zorder=1)
+    for k in range(K):
+        left.scatter(k, i, s=105, facecolor=BLUE if drug[i, k] else "white",
+                     edgecolor=BLUE if drug[i, k] else MUTED, lw=1.1, zorder=2)
+        if symp[i, k]:
+            left.text(k, i, "S", ha="center", va="center_baseline", fontsize=8, zorder=3,
+                      color="white" if drug[i, k] else INK)
+left.set_ylim(9.6, -0.6)
+left.set_xlim(-0.5, 3.5)
+left.set_yticks([])
+left.set_ylabel("十名患者")
+left.spines["left"].set_visible(False)
+label_at = {"第二次就诊\n时开始": 600, "始终用药": 300, "从不用药": 110}
+for name, _, colour in rules:
+    left_after = [len(cohort), *followed[name].sum(axis=0)]
+    right.plot(range(K + 1), left_after, color=colour, lw=2, marker="o", ms=3.5)
+    right.text(K + 0.12, label_at.get(name, left_after[-1]),
+               f"{name}：{left_after[-1]:,}", color=colour, fontsize=8.5, va="center", linespacing=0.95)
+for ax in (left, right):
+    ax.set_xlabel("就诊时间（月）")
+left.set_xticks(range(K), ["0", "6", "12", "18"])
+right.set_xticks(range(K + 1), ["开始", "0", "6", "12", "18"])
+right.set_xlim(-0.1, K + 2.1)
+right.set_ylim(0, 4100)
+right.set_yticks([0, 1000, 2000, 3000, 4000], ["0", "1,000", "2,000", "3,000", "4,000"])
+fig.tight_layout()
+plt.show()
+```
+
+灰带在医生第一次采取别的做法时结束；此后患者的用药即使又与策略一致，也不再计入这种策略。静态策略每次就诊都会失去大约一半剩下的患者。依症状用药的规则每次保留 70%，因为它更接近医生的实际做法，最后留下的人数是静态策略的四倍多。有多少人能为一种策略提供信息，取决于这种策略离日常做法有多近，任何估计量都改变不了这一点。
 
 ### NHEFS：一次决定，一次失访
 
