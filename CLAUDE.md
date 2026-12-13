@@ -27,6 +27,12 @@
 - Rerun it and commit `notebooks/` with any change to a page's code or headings. `--check` reports stale notebooks (CI warns on them). It is also a post-render hook: every render writes fresh notebooks to `_book/notebooks/` and adds "Jupyter notebook" / "Open in Colab" links (Colab opens the copy on `gh-pages`) to each page's right margin.
 - Pages whose code reads the book's own `.qmd` files (33, 34, A, B, D) get a cell that moves into the page's source folder of a repository clone.
 
+## Classroom slides (`slides/`)
+
+- One reveal.js deck per week of the course plans in Appendix F: `slides/week-NN.qmd`, numbered by the 15-week plan. `slides/` is a Quarto project of its own; `tools/slides.py` (post-render hook, full renders only) renders it into `_book/slides/`. After a full render, `python tools/slides.py` redoes only the decks.
+- Decks execute no code and hold no pictures: they show the chapters' figures by their path on the site (`../chapters/<stem>_files/figure-html/<fig>-output-1.png`). The hook stops the render if a deck points at a figure, page or section that does not exist, so renaming a figure or heading can break a deck. Numbers on a slide come from the chapter; change both.
+- A deck follows "How a week works" in Appendix F: two meetings, `.task` slides for what the class does, the answer to a by-hand exercise on the next slide, speaker notes on every slide with content, dividers as `## Meeting N: … {.meeting}` (a level-1 heading would nest the slides). Look at every slide at 1280×720: nothing may touch the footer. List a new deck in Appendix F.
+
 ## Chinese edition (`zh/`)
 
 - English is the primary edition. Day-to-day work changes only the English files; do **not** update `zh/` alongside an English change unless the user asks for it. The Chinese pages are brought up to date in periodic sync passes.
