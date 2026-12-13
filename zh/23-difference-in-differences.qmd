@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "89fa8f6"
+zh-source: "6159e1e"
 ---
 
 # 第 23 章　双重差分 {#sec-zh-difference-in-differences .unnumbered}
@@ -11,7 +11,7 @@ zh-source: "89fa8f6"
 
 **双重差分**（difference-in-differences，DID）并不试图让两组变得相似。它允许两组不同，转而比较它们的*变化*：结果在扩张州变动了多少，减去同一时期结果在未扩张州变动了多少。一个州身上固定不变的东西，在它自己的变化中被消掉。这些年里所有州都经历的东西，在两个变化之差中被消掉。剩下的就是效应，但有一个条件：假如没有任何州扩张，两组的变动幅度会相同。
 
-这个条件叫作平行趋势（parallel trends），本章大部分内容都围绕它展开。我们先由四个均值手工算出估计值，说明哪个回归给出同一个数字，然后花一些篇幅讨论标准误，因为标准误出错的频率比估计值更高。接着我们考察人人都做的那项检查，即政策实施之前两组趋势是否分离的检验，并说明为什么通过这项检验所能证明的，比看上去要少。
+这个条件叫作平行趋势（parallel trends），本章大部分内容都围绕它展开。我们先由四个均值手工算出估计值，说明哪个回归给出同一个数字，然后花一些篇幅讨论标准误，因为标准误出错的频率比估计值更高。接着我们考察人人都做的那项检查，即政策实施之前两组趋势是否分离的检验，并说明为什么通过这项检验所能证明的，比看上去要少。本章最后介绍两种扩展：第三次差分，以及有剂量之分的处理。
 
 ::: {.callout-note collapse="false" title="本章速览"}
 **问题。** 2014 年 1 月，美国约一半的州扩大了 Medicaid，即面向低收入人群的公共医疗保险。劳动年龄成年人的死亡率因此下降了吗？
@@ -1227,6 +1227,428 @@ html`<div class="book-readout">
 这个模拟使用州均值，所以数字与上表略有不同。在抛硬币下，切换不同的估计量并比较离散程度：在第一个估计量与另外两个之间，横轴的刻度会改变。然后保持全部年份 DID 不变，把分配规则从第二种切换到第三种。
 :::
 
+## 第二个比较组：三重差分与 sp.ddd
+
+如果 2014 年扩张州还发生了别的事情，平行趋势就不成立：比如劳动力市场更好，或者阿片类药物流行的走势不同。一种应对办法是，在这些州内部寻找政策本不应触及的人。如果他们的结果也变动了，这份变动就不是政策造成的。把它减掉，就是**三重差分**（difference-in-difference-in-differences，或 triple differences，DDD）。经典的例子是 Gruber 对强制雇主承保生育医疗的法律的研究 [@gruber1994incidence]。它比较了通过这些法律的州与没有通过的州在前后两个时期的工资，先针对 20 至 40 岁的已婚女性，她们的保险因此变贵了，再针对法律不可能影响到的人。
+
+### 两个 DID，以及它们的差
+
+Medicaid 扩张覆盖的是收入不超过贫困线 138% 的成年人。贫困成年人多的县，受覆盖的人就多；富裕的县则少。所以按 2013 年（扩张的前一年）贫困率的中位数把各县分成两半，把二乘二的表各做一次。
+
+```{python}
+#| label: ddd-by-hand
+pov13 = med[med.year == 2013].set_index("county_code").poverty_rate
+med["poor"] = (med.county_code.map(pov13) >= pov13.median()).astype(int)      # 在处理之前就已确定
+two = med[med.year.isin([2013, 2014])].copy()
+
+cells = (two.groupby(["poor", "expand", "year"])
+         .apply(lambda g: np.average(g.rate, weights=g.set_wt), include_groups=False).unstack())
+cells["变化"] = cells[2014] - cells[2013]
+print(f"2013 年贫困率的中位数：{pov13.median():.1f}%")
+print(cells.round(2), "\n")
+
+dd = cells["变化"].unstack()                      # 行：poor；列：expand
+dd = dd[1] - dd[0]
+print(f"DID，低贫困率的县：{dd[0]:.2f}")
+print(f"DID，高贫困率的县：{dd[1]:.2f}")
+print(f"三重差分：        {dd[1] - dd[0]:.2f}")
+```
+
+如果保险挽救了生命，那么在更多人获得保险的地方，它就应当挽救更多生命，三重差分应当为负。结果却是正的。本章一直称为 $-2.56$ 的那个差距，大部分来自低贫困率的县，而那里正是政策最没有用武之地的地方。
+
+### 第三次差分依赖什么假设
+
+把每个 DID 写成它要估计的效应，加上它所犯的误差。对类型为 $g$ 的县，设 $\Delta_g$ 为：假如没有扩张，扩张州的变动与其他州的变动相差多少。于是 $\text{DID}_g = ATT_g + \Delta_g$，并且
+
+$$
+\text{DDD} \;=\; \bigl(ATT_{\text{贫}} - ATT_{\text{富}}\bigr) \;+\; \bigl(\Delta_{\text{贫}} - \Delta_{\text{富}}\bigr) .
+$$ {#eq-zh-did-ddd}
+
+用文字说：三重差分等于两个效应之差，加上两个误差之差。要把它变成对贫困县的效应，需要两个条件。
+
+- **两边的误差相同。** $\Delta_{\text{贫}} = \Delta_{\text{富}}$。两个 DID 都不必满足平行趋势。两者都可以是错的，只要错的幅度相同 [@olden2022triple]。
+- **对比较组没有效应。** $ATT_{\text{富}} = 0$。否则，三重差分就是贫困县*多*受益了多少。
+
+在这里，第二个条件从构造上就不成立：低贫困率的县里也有贫困的成年人。所以这个估计值是两个效应之差，也应当这样报告。在 Gruber 的设计中，第二个条件容易辩护得多，因为未婚男性不需要生育保险。好的三重差分，从一个政策触及不到的群体开始。
+
+::: {.interactive}
+**动手试一试：第三次差分消去了什么。** 对受影响群体的真实效应是 $-10$。给扩张州加上一个它们自己的冲击，看 DID 如何出错，而三重差分保持不动。然后让这个冲击对两个群体的影响不相等，或者让政策渗漏到比较组。
+
+```{ojs}
+//| echo: false
+viewof td_shock = Inputs.range([-15, 15], {value: 6, step: 1, label: "扩张州受到的其他冲击"})
+viewof td_share = Inputs.range([0, 1.5], {value: 1, step: 0.1, label: "其中波及比较组的比例"})
+viewof td_leak = Inputs.range([-10, 0], {value: 0, step: 1, label: "政策对比较组的效应"})
+```
+
+```{ojs}
+//| echo: false
+td_rows = {
+  const a = -10 + td_shock, c = td_leak + td_shock * td_share;
+  return [
+    {name: "DID，受影响群体", v: a, k: "a"},
+    {name: "DID，比较组", v: c, k: "c"},
+    {name: "三重差分", v: a - c, k: "d"}
+  ];
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190,
+  marginLeft: 160,
+  x: {domain: [-35, 30], label: "估计值"},
+  y: {domain: td_rows.map(d => d.name), label: null},
+  marks: [
+    Plot.barX(td_rows, {x: "v", y: "name", fill: d => ({a: ORANGE, c: MUTED, d: BLUE})[d.k], fillOpacity: 0.85}),
+    Plot.ruleX([0]),
+    Plot.ruleX([-10], {stroke: GREEN, strokeWidth: 2}),
+    Plot.text([-10], {x: d => d, frameAnchor: "top", dy: -12, fill: GREEN, text: () => "真实效应"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>DID 的误差</small><b>${td_shock}</b></div>
+  <div><small>三重差分的误差</small><b>${(td_rows[2].v + 10).toFixed(1)}</b></div>
+</div>`
+```
+
+后两个滑块分别放在 1 和 0 时，无论冲击多大，三重差分都是对的。现在把比例设为 0：冲击只落在受影响群体身上，比较组毫无动静，第三次差分什么也没有消去。只有当你所担心的冲击本会在比较组中显现时，比较组的平稳才能让人放心。
+:::
+
+### 用 StatsPAI 和 Stata 计算
+
+`sp.ddd` 拟合的回归包含三个指示变量的全部交互项。三者乘积的系数就是上面那个数字。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: sp-ddd
+ddd = sp.ddd(two, y="rate", treat="expand", time="post", subgroup="poor", weights="set_wt", cluster="state")
+print(f"三重差分 {ddd.estimate:.4f}，标准误 {ddd.se:.4f}，"
+      f"95% 区间 {ddd.ci[0]:.2f} 至 {ddd.ci[1]:.2f}")
+```
+
+## Stata
+
+`ddd23.dta` 是加入了 `poor` 的县级文件。
+
+```stata
+use ddd23, clear
+keep if inlist(year, 2013, 2014)
+regress rate i.expand##i.post##i.poor [aweight=set_wt], vce(cluster state_id)
+```
+
+```text
+Linear regression                               Number of obs     =      4,400
+                                                R-squared         =     0.1640
+
+                              (Std. err. adjusted for 39 clusters in state_id)
+------------------------------------------------------------------------------
+             |               Robust
+        rate | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+ expand#post |
+        1 1  |   -3.64594   2.248509    -1.62   0.113    -8.197808    .9059273
+             |
+   post#poor |
+        1 1  |  -1.136325   1.882889    -0.60   0.550    -4.948034    2.675384
+             |
+ expand#post#|
+        poor |
+      1 1 1  |   2.535812   2.785559     0.91   0.368    -3.103257    8.174882
+------------------------------------------------------------------------------
+```
+
+这里保留了八个系数中的三个。
+
+:::
+
+估计值和标准误都一致。区间略有不同，因为 Stata 使用自由度为 38 的 $t$ 分布，而 `sp.ddd` 使用正态分布。这个区间比 DID 的区间宽，这是必然的：八个均值的噪声比四个大。它的一端是贫困县获得的益处超过整个 DID 估计值，另一端是对贫困县有害。三重差分并没有表明扩张在贫困县效果较差。它表明的是：保险效应本应留下的那种模式，在这些数据中看不到。
+
+有更多年份时，同样的设计通常用固定效应来写：每个县一个，每个贫困组在每一年一个，以及*每个州在每一年*一个。
+
+```{python}
+#| label: ddd-fe
+med["triple"] = med.expand * med.post * med.poor
+med["state_year"] = med.state.astype(str) + " " + med.year.astype(str)
+med["poor_year"] = med.poor.astype(str) + " " + med.year.astype(str)
+for label, years in [("2013 年和 2014 年", [2013, 2014]), ("全部十一年", range(2009, 2020))]:
+    ddd_fe = sp.feols("rate ~ triple | county_code + state_year + poor_year", data=med[med.year.isin(years)],
+                      weights="set_wt", vcov={"CRV1": "state"})
+    print(f"{label}：{ddd_fe.params['triple']:.4f}（标准误 {ddd_fe.std_errors['triple']:.4f}）")
+```
+
+Stata 用 `reghdfe rate treated [aweight=set_wt], absorb(county_code state_id#year poor#year) vce(cluster state_id)` 给出同样的两个估计值，其中 `treated` 是三者的乘积。它的 `didregress` 也能拟合这个设计：用 `group(state_id poor)` 和这两年的数据，它打印出 1.2979。关键在于州—年效应。它们吸收了某个州在某一年发生的一切，不管我们说不说得出那是什么。DID 不能加入它们，因为扩张本身就是某个州在某一年发生的事情。三重差分可以，因为它只使用每个州、每一年内部贫困县与富裕县之间的对比。这也是两年的答案是 1.30 而不是 2.54 的原因：那八个均值在作对比之前，先把所有州的县合并在了一起。
+
+两行之间符号变了，下一幅图说明了原因。
+
+```{python}
+#| label: fig-zh-did-ddd
+#| fig-cap: "扩张州减去其他州，以 2013 年为基准，分别针对贫困率高于和低于中位数的县。左：逐年的两个 DID。右：固定效应回归给出的三重差分，它在每个州内部作对比，带有按州聚类的 95% 区间。2014 年之前的估计值，与之后的任何一个一样大。"
+#| fig-alt: "两幅图，横轴为 2009 至 2019 年，2013 年都为零。左图：高贫困率县的蓝线在 2009 年约为 8，到 2013 年降为零，2014 年约为负 1，此后介于 2 和 5 之间；低贫困率县的橙线从约 1 开始，2010 年降到负 5，2011 至 2013 年接近零，2015 年降到约负 5，最后约为 1。右图：带区间的点，2013 年之前依次约为 9、12、7 和 4，之后依次约为 1、6、6、6、7 和 4；只有 2010 年的区间明显高于零。"
+event = med.assign(**{f"t{y}": med.expand * med.poor * (med.year == y) for y in range(2009, 2020) if y != 2013})
+names = [c for c in event.columns if c.startswith("t2")]
+ddd_ev = sp.feols("rate ~ " + " + ".join(names) + " | county_code + state_year + poor_year", data=event,
+                  weights="set_wt", vcov={"CRV1": "state"})
+series = (med.groupby(["year", "poor", "expand"])
+          .apply(lambda g: np.average(g.rate, weights=g.set_wt), include_groups=False).unstack())
+series = (series[1] - series[0]).unstack()
+series = series - series.loc[2013]
+
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 3.1), sharey=True)
+for g, colour, label in [(1, BLUE, "高贫困率的县"), (0, ORANGE, "低贫困率的县")]:
+    axes[0].plot(series.index, series[g], color=colour, lw=2, marker="o", ms=4, label=label)
+axes[0].legend(frameon=False, fontsize=8.5, loc="upper right")
+axes[0].set_title("两个 DID", loc="left", fontsize=9.5, color=INK)
+axes[0].set_ylabel("每 10 万人死亡人数，相对 2013 年")
+b = pd.Series({int(c[1:]): ddd_ev.params[c] for c in names} | {2013: 0.0}).sort_index()
+s = pd.Series({int(c[1:]): ddd_ev.std_errors[c] for c in names} | {2013: 0.0}).sort_index()
+axes[1].errorbar(b.index, b, yerr=1.96 * s, fmt="o", ms=4.5, color=INK, ecolor="#999999", elinewidth=1.2)
+axes[1].set_title("两者之差", loc="left", fontsize=9.5, color=INK)
+for ax in axes:
+    ax.axhline(0, color="#bbbbbb", lw=0.8)
+    ax.axvline(2013.5, color=MUTED, lw=0.8, ls=":")
+    ax.set_xticks(range(2009, 2020, 2))
+fig.tight_layout()
+plt.show()
+print(pd.DataFrame({"三重差分": b, "标准误": s}).T.round(1).to_string())
+```
+
+在相信一个三重差分之前，应当先做 @fig-zh-did-ddd 这样的检查。它额外假设两个误差相等，而这个假设和平行趋势一样，也有事前时期可看；这里的情况看上去很糟。2010 至 2013 年间，贫困县与富裕县之间的对比变动了每 10 万人 11.7 例，而当时并没有任何政策在推动它。符号的变化也来自这段下滑。十一年的回归把 2013 年之后的平均值（约 5）与之前的平均值（约 6）相比，把差额称为 $-1.3$。两年的回归把 2014 年与 2013 年相比，而 2013 年正是这段下滑的最低点，于是得到 $+1.3$。两者都不是保险的效应。一个设计并不会因为多做了一次差分就更强。
+
+当智能体被要求“加一个三重差分作为稳健性检验”时，会出现三种错误。
+
+- **看到结果之后才选择群体。** 贫困、收入、种族、年龄和农村身份都可以用来定义比较组，其中总有一个会给出负的第三次差分。在运行任何东西之前，先写明是哪个群体，以及政策为什么触及不到它（[第 31 章](31-forking-paths.qmd)）。
+- **用政策改变了的东西来定义群体。** 按 2015 年的贫困率给县分组，或者按是否有保险给人分组，部分上就是在按处理分组。应当用处理之前的取值来分组。
+- **往回归里加协变量。** 在条件平行趋势之下，带控制变量的八格回归不再估计那个效应 [@ortiz2025better]，而要求 `sp.ddd` 这样做时，它会发出警告。应使用 `method="dr"`，或者 `sp.ddd_heterogeneous`，后者还能处理在不同日期开始的处理（[第 24 章](24-staggered-did.qmd)）。
+
+## 当处理有剂量之分：sp.cgs_continuous_did
+
+许多处理不是“有”或“无”。最低工资在不同的州上调的幅度不同，一项关税对某个地区的打击比对另一个地区更重，一家诊所提供一次、两次或三次治疗。通常的回归把剂量放在原来处理指示变量的位置上，把系数解读为多一单位剂量的效应，并称之为 DID。即使平行趋势成立，这个系数也不是那个效应 [@callaway2024difference]。
+
+### 手工计算三个组
+
+有三组诊所，每组数量相等。一组什么也没有，一组每周一次治疗，一组每周两次。没有治疗时，每家诊所都会改善 5。下面是治疗的作用，没有人能看到它的全貌。
+
+| 组 | 一次治疗的效应 | 两次治疗的效应 | 实际得到的剂量 | 观测到的变化 |
+|:--|--:|--:|--:|--:|
+| 无 | | | 0 | 5 |
+| 低 | 2 | 3 | 1 | 5 + 2 = 7 |
+| 高 | 4 | 6 | 2 | 5 + 6 = 11 |
+
+减去什么也没有得到的那一组的变化。对得到一次治疗的诊所，一次治疗值 2；对得到两次治疗的诊所，两次治疗值 6。两个数字都对。它们都是 DID，各自以未处理组为对照。
+
+现在问第二次治疗值多少。诱人的答案是 $6 - 2 = 4$。看看表格。对高剂量组它值 2，对低剂量组它本会值 1。多出来的 2，是因为选择两次治疗的诊所，恰好是从任何一次治疗中都受益更多的诊所。
+
+用 $ATT(d \mid d')$ 表示剂量 $d$ 对选择了剂量 $d'$ 的单位的平均效应。于是
+
+$$
+\underbrace{ATT(2 \mid 2) - ATT(1 \mid 1)}_{4} \;=\;
+\underbrace{ATT(2 \mid 2) - ATT(1 \mid 2)}_{\text{第二次治疗，高剂量组：} 2} \;+\;
+\underbrace{ATT(1 \mid 2) - ATT(1 \mid 1)}_{\text{按收益选择：} 2} .
+$$ {#eq-zh-did-dose}
+
+用文字说：比较两个剂量，既是在比较两个剂量，*也*是在比较两类单位。平行趋势帮不上忙，因为它说的是没有处理时会发生什么，而第二项说的是有处理时会发生什么。
+
+所以这里有两个问题，代价各不相同。
+
+- **剂量 $d$ 对得到它的那些单位起了多大作用？** 有平行趋势就够了。把它们与未处理的单位比较。
+- **剂量再多一些会起多大作用？** 这需要**强平行趋势**（strong parallel trends）：在每一个剂量上，得到该剂量的单位的反应，与处理单位总体对该剂量的反应相同。它排除了按收益选择。随机分配剂量的实验能保证它，[第 5 章](05-randomized-experiments.qmd)中从袋子里抽取现金激励的数额就是如此。除此之外，没有什么能白白保证它。
+
+### 回归怎样处理这些剂量
+
+在这三组上，双向固定效应的斜率是 $(11 - 5)/2 = 3$。一次治疗的真实价值，在低剂量组是 2 或 1，在高剂量组是 4 或 2，四个数平均为 2.25。斜率是各组效应的加权和，
+
+$$
+\hat\beta \;=\; \sum_{d > 0} w_d \, ATT(d \mid d), \qquad
+w_d = \frac{p_d\,(d - \bar d)}{\operatorname{Var}(D)},
+$$
+
+其中 $p_d$ 是剂量为 $d$ 的单位所占的比例，$\bar d$ 是平均剂量。任何*低于平均*的剂量都会得到负权重：这些单位虽然接受了处理，回归却把它们用作更高剂量的比较组。
+
+```{python}
+#| label: dose-weights
+doses, effect = np.array([0, 1, 2]), np.array([0, 2, 6])
+for shares in ([1/3, 1/3, 1/3], [0.2, 0.5, 0.3], [0.1, 0.6, 0.3]):
+    p = np.array(shares)
+    dbar = p @ doses
+    w = p * (doses - dbar) / (p @ (doses - dbar) ** 2)
+    print(f"比例 {p.round(2)}：平均剂量 {dbar:.2f}，低剂量的权重 {w[1]:+.2f}，高剂量的权重 {w[2]:+.2f}，"
+          f"斜率 {w @ effect:.2f}")
+```
+
+三行之间，没有任何一家诊所的反应发生改变。改变的只是每个剂量上诊所的数量，“一次治疗的效应”就随之移动了。
+
+### 两个世界
+
+在这个模拟中，3,000 个单位各有自己从处理中得到的收益，而反应逐渐变平：前几单位的剂量比后几单位作用更大。四分之一的单位未处理。在第一个世界里，处理单位的剂量随机抽取。在第二个世界里，收益更大的单位选择更高的剂量。
+
+```{python}
+#| label: dose-worlds
+def dose_world(selection, n=3000, seed=2301):
+    """两个时期。selection=0：剂量随机。selection=1：剂量跟随收益。"""
+    r = np.random.default_rng(seed)
+    gain, treated = r.uniform(size=n), r.uniform(size=n) < 0.75
+    order = pd.Series(selection * gain + (1 - selection) * r.uniform(size=n))
+    dose = np.where(treated, 0.05 + 0.95 * order.rank(pct=True), 0.0)
+    before = 50 + r.normal(0, 5, n)
+    after = before + 2 + r.normal(size=n) + 20 * gain * (dose - dose ** 2 / 2)
+    wide = pd.DataFrame({"unit": range(n), "gain": gain, "dose": dose, "y1": before, "y2": after})
+    long = wide.melt(["unit", "gain", "dose"], ["y1", "y2"], var_name="t", value_name="y")
+    long["t"] = long.t.str[1].astype(int)
+    long["first"] = np.where(long.dose > 0, 2, 0)          # 首次处理的时期，从未处理则为 0
+    return wide, long
+
+worlds, fits, rows = {}, {}, {}
+for name, selection in [("剂量随机", 0.0), ("收益越大，剂量越高", 1.0)]:
+    wide, long = dose_world(selection)
+    fit = sp.cgs_continuous_did(long, y="y", dose="dose", time="t", unit="unit", cohort="first",
+                                dose_grid=np.linspace(0.1, 0.95, 18))
+    slope = sp.feols("y ~ now | unit + t", data=long.assign(now=long.dose * (long.t == 2)),
+                     vcov={"CRV1": "unit"}).params["now"]
+    on = wide[wide.dose > 0]
+    rows[name] = {"所选剂量的真实效应": (20 * on.gain * (on.dose - on.dose ** 2 / 2)).mean(),
+                  "估计值": fit.overall_att,
+                  "多一单位剂量的真实效应": (20 * on.gain * (1 - on.dose)).mean(),
+                  "估计值 ": fit.overall_acrt, "固定效应斜率": slope}
+    worlds[name], fits[name] = wide, fit
+pd.DataFrame(rows).round(2)
+```
+
+`sp.cgs_continuous_did` 实现了 @callaway2024difference 的估计量。它需要剂量（未处理单位为零）和首次处理的时期。它在处理单位中，对结果的变化关于剂量拟合一条光滑曲线，再减去未处理单位的平均变化。`overall_att` 是这条曲线在处理单位上的平均。`acrt` 是它的导数，即**平均因果反应**（average causal response），是对多一单位剂量的作用的估计。
+
+前一对数字在两个世界里都是对的：平行趋势在两个世界里都成立。后一对数字只在剂量随机时才对。存在按收益选择时，估计出的反应是真值的三倍多，10.8 对 3.2，固定效应斜率也错得差不多一样远。这个估计量并不能修复这一点。它所做的，是把平行趋势能回答的问题与不能回答的问题分开。即使剂量随机，斜率也偏离了真值，5.7 对 4.7，原因就是上面的那些权重。
+
+```{python}
+#| label: fig-zh-did-dose
+#| fig-cap: "两个世界里的同一种反应。灰色：按剂量把处理单位分成 18 组，每组的平均变化减去未处理单位的平均变化。蓝色：sp.cgs_continuous_did 给出的曲线。绿色虚线：每个剂量对全部单位的平均作用。剂量随机时，两条曲线重合。当收益更大的单位选择更高的剂量时，每个灰点仍然是该剂量对选择它的那些单位的真实效应，而穿过这些点的曲线却不是剂量反应曲线。"
+#| fig-alt: "两幅图，横轴为 0 到 1 的剂量，纵轴为 0 到 10 的效应。左图，剂量随机：灰点、蓝色曲线和绿色虚线一起从约 0.5 升到 5，并逐渐变平。右图，收益越大剂量越高：灰点和蓝色曲线从零开始，在剂量约 0.55 之前低于绿色虚线，随后穿过它，陡峭地升到约 9.7，而绿色曲线在 5 处变平。"
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 3.2), sharey=True)
+grid = np.linspace(0.05, 1, 60)
+for ax, (name, wide) in zip(axes, worlds.items()):
+    on, off = wide[wide.dose > 0], wide[wide.dose == 0]
+    base = (off.y2 - off.y1).mean()
+    bins = (on.y2 - on.y1 - base).groupby(pd.cut(on.dose, 18)).mean()
+    ax.plot([i.mid for i in bins.index], bins, "o", ms=5, color=MUTED, alpha=0.7)
+    ax.plot(fits[name].dose, fits[name].att_d, color=BLUE, lw=2.2)
+    ax.plot(grid, 10 * (grid - grid ** 2 / 2), color=GREEN, lw=1.8, ls="--")
+    ax.set_title(name, loc="left", fontsize=9.5, color=INK)
+    ax.set_xlabel("剂量")
+axes[0].set_ylabel("相对于不处理的效应")
+axes[0].text(0.07, 8.6, "估计出的曲线", color=BLUE, fontsize=9)
+axes[0].text(0.07, 7.8, "真实的平均反应", color=GREEN, fontsize=9)
+fig.tight_layout()
+plt.show()
+```
+
+在 @fig-zh-did-dose 的右图中，估计出的曲线在前半段向上弯，仿佛每多一单位剂量都比前一单位作用更大。而模拟中每一个单位的反应，弯曲的方向都正好相反。
+
+::: {.interactive}
+**动手试一试：多大的选择就足以造成问题？** 在 0 处，处理单位的剂量随机抽取。在 1 处，剂量跟随该单位自己的收益。灰点是以未处理组为对照的 DID，每个点代表十分之一的处理单位。
+
+```{ojs}
+//| echo: false
+viewof ds_sel = Inputs.range([0, 1], {value: 0.4, step: 0.05, label: "按收益选择的程度"})
+```
+
+```{ojs}
+//| echo: false
+ds_base = {
+  const r = rng(2302);
+  return d3.range(4000).map(() => ({gain: r.uniform(), other: r.uniform(), e: r.normal()}));
+}
+ds_fit = {
+  const s = ds_base.map(u => ({...u, score: ds_sel * u.gain + (1 - ds_sel) * u.other}));
+  s.sort((a, b) => a.score - b.score);
+  s.forEach((u, i) => { u.d = 0.05 + 0.95 * (i + 0.5) / s.length; u.eff = 20 * u.gain * (u.d - u.d * u.d / 2); u.y = u.eff + u.e; });
+  const k = s.length / 10;
+  const tenths = d3.range(10).map(j => { const g = s.slice(j * k, (j + 1) * k); return {d: mean(g.map(u => u.d)), y: mean(g.map(u => u.y))}; });
+  // 双向固定效应斜率，四分之一的单位剂量为零
+  const n0 = s.length / 3, N = s.length + n0, db = d3.sum(s, u => u.d) / N;
+  const slope = d3.sum(s, u => (u.d - db) * u.y) / (d3.sum(s, u => (u.d - db) ** 2) + n0 * db * db);
+  return {tenths, slope, step: mean(s.map(u => 20 * u.gain * (1 - u.d))), att: mean(s.map(u => u.y)), truth: mean(s.map(u => u.eff))};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290,
+  marginLeft: 46,
+  x: {domain: [0, 1], label: "剂量"},
+  y: {domain: [-0.5, 10], label: "相对于不处理的效应"},
+  marks: [
+    Plot.line(d3.range(0, 1.01, 0.02).map(d => ({d, y: 10 * (d - d * d / 2)})), {x: "d", y: "y", stroke: GREEN, strokeWidth: 2, strokeDasharray: "5 4"}),
+    Plot.line(ds_fit.tenths, {x: "d", y: "y", stroke: BLUE, strokeWidth: 2}),
+    Plot.dot(ds_fit.tenths, {x: "d", y: "y", fill: MUTED, r: 5}),
+    Plot.text([[0.97, 5]], {text: () => "真实的平均反应", dy: 14, textAnchor: "end", fill: GREEN}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>所选剂量的效应：真值</small><b>${ds_fit.truth.toFixed(2)}</b></div>
+  <div><small>估计值</small><b>${ds_fit.att.toFixed(2)}</b></div>
+  <div><small>多一单位剂量的效应：真值</small><b>${ds_fit.step.toFixed(2)}</b></div>
+  <div><small>固定效应斜率</small><b>${ds_fit.slope.toFixed(2)}</b></div>
+</div>`
+```
+
+前一对数字在任何设置下都一致。滑块一离开最左端，后一对数字就分开了。灰点身上没有任何东西能告诉你滑块在哪里。
+:::
+
+### 在 Stata 中
+
+Stata 没有针对这个设计的内置命令，而在只有两个时期时，它也不需要。`sp.cgs_continuous_did` 在默认设置下拟合剂量的三次多项式，`regress` 就能做到。`dose23.dta` 保存的是第二个世界，每个单位一行，`change` 是处理之后的结果减去之前的结果。
+
+```stata
+use dose23, clear
+quietly summarize change if dose == 0
+scalar base = r(mean)
+quietly regress change c.dose##c.dose##c.dose if dose > 0, vce(robust)
+margins, expression(predict(xb) - scalar(base))
+margins, dydx(dose) vce(unconditional)
+```
+
+```text
+Expression: predict(xb) - scalar(base)
+------------------------------------------------------------------------------
+             |            Delta-method
+             |     Margin   std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       _cons |   4.159346   .0216258   192.33   0.000     4.116961    4.201732
+------------------------------------------------------------------------------
+
+Expression: Linear prediction, predict()
+dy/dx wrt:  dose
+------------------------------------------------------------------------------
+             |            Unconditional
+             |      dy/dx   std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+        dose |   10.80836   .1679557    64.35   0.000       10.479    11.13772
+------------------------------------------------------------------------------
+```
+
+```{python}
+#| label: dose-stata-check
+f = fits["收益越大，剂量越高"]
+print(f"总体 ATT {f.overall_att:.6f}，总体 ACRT {f.overall_acrt:.6f}（标准误 {f.overall_acrt_se:.6f}）")
+```
+
+两个点估计值与 Stata 的相同。反应的标准误只差一个自由度因子 $\sqrt{2263/2267}$，其中有 2,267 个处理单位和四个系数。Stata 的第一个标准误把 `base` 当作已知，所以太小，不应引用。
+
+因此，当处理有剂量之分时，应当报告所选剂量的效应，以没有得到任何剂量的单位为对照。画出曲线，并注明它是对不同群体的效应。只有在能够论证“选择更高剂量的单位并不是收益更大的单位”时，才可以把它的斜率称为增加处理的效应。当每个单位都得到了某种剂量时，就没有未处理组来锚定这条曲线，从一开始就只能在剂量之间作比较。[第 20 章](20-instrumental-variables.qmd)的进口冲击就是这样一种设计。
+
 ## 检查清单
 
 在报告一个双重差分估计值之前：
@@ -1244,6 +1666,8 @@ html`<div class="book-readout">
 - [ ] 如果有协变量，它们都是在处理之前测量的。
 - [ ] 报告说明了这个设计本来能检测到多大的效应（`sp.power_did`），以及那么大的效应是否合理。
 - [ ] 如果各单位在不同日期接受处理，分析就不是双向固定效应回归（[第 24 章](24-staggered-did.qmd)）。
+- [ ] 使用三重差分时：比较组是事先写明的；政策触及不到它，否则就把估计值报告为两个效应之差；第三次差分有它自己的事前时期图。
+- [ ] 处理有剂量之分时：每个剂量都与未处理组比较；只有给出了排除“按收益选择”的论证，才把斜率称为效应。
 
 对 2014 年的 Medicaid 扩张，结果是这样的。在扩张了的 22 个州中，20 至 64 岁成年人的死亡率在 2013 至 2014 年间的上升，比到 2019 年仍未扩张的 17 个州少每 10 万人 2.6 例，95% 区间从 $-6.6$ 到 $+1.4$。这个设计不可能检测到合理大小的效应，而事前估计值留下的余地，容得下检验无法看到的趋势差异。数据既没有显示出效应，也没有排除效应。
 
@@ -1419,6 +1843,59 @@ print(f"中位数的县：{two.set_wt.median():,.0f} 名成年人；最大的十
 不加权的估计值，是扩张对扩张州中普通的*县*的死亡率的效应。加权的估计值，是扩张对生活在扩张州的普通*成年人*的死亡率的效应。一半的县中 20 至 64 岁的成年人不到约 18,000 人，而最大的十分之一的县拥有三分之二的人口，所以这两个平均是对非常不同的两批地方取的。
 
 它不是反对加权估计值的证据。不加权的区间从 $-7.4$ 到 $+7.7$，包含了加权估计值，也包含了加权区间的几乎全部。它更宽，是因为小县的死亡率会因偶然因素逐年跳动：一个有 2,000 名成年人的县每年有六七例死亡，多一例就会使它的死亡率变动每 10 万人 50。给这样的县与洛杉矶相同的权重，就让估计值里充满了这种噪声。如果问的是这项政策避免了多少例死亡，加权的估计目标才是相关的那个。如果问的是农村地区，那就把样本限定在农村地区并明确说明，而不是去改权重。
+
+:::
+
+::: {#exr-zh-did-third-difference}
+
+## 笔算：第三次差分
+
+某地区的一座城市让 65 岁以上的人免费乘坐公交车。每人每周平均乘车次数，之前和之后：
+
+| | 65 岁以上，之前 | 65 岁以上，之后 | 50 至 64 岁，之前 | 50 至 64 岁，之后 |
+|:--|--:|--:|--:|--:|
+| 该城市 | 4.0 | 6.5 | 3.0 | 4.0 |
+| 其他城市 | 4.2 | 4.6 | 3.1 | 3.4 |
+
+\(a\) 计算两个 DID 和三重差分。(b) 这座城市当年还开通了一条新的公交线路。在什么条件下，三重差分能消去它的效应？(c) 65 岁以上的人现在常常和较年轻的配偶一起出行。这违反了哪个条件？三重差分朝哪个方向出错？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+\(a\) 65 岁以上：$(6.5 - 4.0) - (4.6 - 4.2) = 2.1$。50 至 64 岁：$(4.0 - 3.0) - (3.4 - 3.1) = 0.7$。三重差分：$2.1 - 0.7 = 1.4$，即每周 1.4 次。
+
+\(b\) 新线路必须使两个年龄组的人均乘车次数增加同样多。这样它就会同等地计入两个 DID，并相互抵消。如果这条线路通往一家医院，乘客主要是老年人，那么它的一部分效应就会留在 1.4 之中。
+
+\(c\) 比较组不再是不受影响的：政策通过配偶增加了他们的乘车次数，所以 50 至 64 岁组的 $ATT$ 为正。三重差分把这份效应当成冲击减掉了，因此偏小。它是对老年人的效应减去对中年人的效应。
+
+:::
+
+::: {#exr-zh-did-dose-shares}
+
+## 计算：同样的诊所，不同的斜率
+
+使用剂量一节中的三组诊所，低剂量的效应为 2，高剂量的效应为 6。(a) 找出使固定效应斜率尽可能大的三组比例，以及使它接近 2 的比例。(b) 对于在两项研究之间比较“每次治疗的效应”，这个范围说明了什么？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+```{python}
+#| label: ex-dose-shares
+slopes = []
+for none in np.arange(0.02, 0.97, 0.02):
+    for low in np.arange(0.02, 0.985 - none, 0.02):
+        p = np.array([none, low, 1 - none - low])
+        dbar = p @ doses
+        slopes.append((*p.round(2), p @ ((doses - dbar) * effect) / (p @ (doses - dbar) ** 2)))
+slopes = pd.DataFrame(slopes, columns=["无", "低剂量", "高剂量", "斜率"]).sort_values("斜率")
+print(slopes.iloc[[0, -1]].round(2).to_string(index=False))
+```
+
+几乎没有高剂量诊所时，回归是在把低剂量与无处理相比，斜率接近 $2 - 0 = 2$。几乎没有未处理诊所时，它是在把高剂量与低剂量相比，斜率接近 $6 - 2 = 4$。在任何一种混合比例下，它都介于两者之间。
+
+对同一种处理的两项研究，即使每个组的反应完全相同，报告的每次治疗效应也可能相差一倍，只因为选择各个剂量的诊所数量不同。应当比较每个剂量上的效应，并使用同样的未处理基线。斜率既是处理的性质，也同样是样本的性质。而且那个 4，对任何人来说都不是第二次治疗的价值：在表中，它对一组值 1，对另一组值 2。
 
 :::
 

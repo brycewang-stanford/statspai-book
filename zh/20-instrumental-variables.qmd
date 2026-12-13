@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "81fe69b"
+zh-source: "6159e1e"
 ---
 
 # 第 20 章　工具变量 {#sec-zh-instrumental-variables .unnumbered}
@@ -68,7 +68,7 @@ logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏�
 
 ```{ojs}
 //| echo: false
-import { rng, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+import { rng, mean, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
 ```
 
 ## 问题：教育的回报是多少？
@@ -1357,6 +1357,273 @@ print(f"所有人：介于 {bp.lower:.3f} 和 {bp.upper:.3f} 之间，宽度 {bp
 
 硬币消除了四行疑问中的一行。在实验中，排他性和单调性同样是假设。自然实验在此之外又加上了独立性这一行，而这正是读者容易忘记追问的一行，因为“工具变量”这个词听起来像是某种被分配的东西。
 
+## 由许多冲击构成的工具变量：份额—冲击设计与 sp.bartik
+
+1990 年到 2007 年，美国从中国的进口增长了好几倍。家具、玩具和纺织业受到重创，飞机和化工没有，于是生产家具的地方也跟着受到重创。进口竞争是否让这些地方丢掉了制造业的工作？Autor、Dorn 和 Hanson [-@autor2013china] 用 722 个通勤区（commuting zone）、两个时期的数据研究了这个问题。直接拿制造业就业的变化，对人均来自中国的进口的增长做回归是不行的：美国的需求上升时，进口也会上升，而需求又会增加就业。
+
+他们构造的工具变量，其形式在劳动、贸易和城市经济学中处处可见。没有哪个地区被分配了任何东西。是每个*行业*受到了一次冲击，而每个地区承受的，是它恰好拥有的那些行业所受的冲击。
+
+### 手工计算三个地区
+
+**份额—冲击工具变量**（shift-share instrument），也叫 Bartik 工具变量，是一个加权平均：把每个行业 $k$ 受到的全国性冲击，用该行业在时期开始*之前*占地区 $i$ 就业的份额加权，
+
+$$
+z_i \;=\; \sum_k s_{ik}\, g_k .
+$$ {#eq-zh-iv-shift-share}
+
+| 地区 | 家具 | 飞机 | 其余一切 | 工具变量 |
+|:--|--:|--:|--:|--:|
+| 冲击 $g_k$ | 10 | 1 | 0 | |
+| 希科里（Hickory） | 0.30 | 0.00 | 0.70 | $0.30 \times 10 = 3.0$ |
+| 西雅图 | 0.01 | 0.20 | 0.79 | $0.1 + 0.2 = 0.3$ |
+| 奥兰多 | 0.01 | 0.01 | 0.98 | $0.1 + 0.01 = 0.11$ |
+
+（数字是虚构的。）最后一列的全部变动来自两样东西：每个地区此前生产什么，以及各个行业随后在全国范围内遇到了什么。至于冲击，Autor、Dorn 和 Hanson 没有用美国的进口，因为它会随美国的需求变动。他们用的是中国在相同行业对另外八个富裕国家出口的增长，理由是：这些国家的进口与美国的进口之间的共同之处，就是中国供给的崛起。
+
+### 用 StatsPAI 和 Stata 得到估计值
+
+文件里已经有现成的工具变量。结果变量是劳动年龄成年人中制造业就业占比的变化，单位为百分点。`d_tradeusch_pw` 是每名工人对应的来自中国的进口的增长，单位为千美元。
+
+::: {.panel-tabset}
+
+## StatsPAI
+
+```{python}
+#| label: china-shock
+adh = sp.load_dataset("china_shock")
+print("是否模拟数据：", adh.attrs["simulated"], "|", adh.attrs["paper"][:30])
+regions = " + ".join(c for c in adh if c.startswith("reg_"))
+specs = {
+    "只控制时期": "t2",
+    "+ 制造业份额": "t2 + l_shind_manuf_cbp",
+    "+ 地区与劳动力特征": f"t2 + l_shind_manuf_cbp + {regions} + l_sh_popedu_c + l_sh_popfborn"
+                  " + l_sh_empl_f + l_sh_routine33 + l_task_outsource",
+}
+china = {}
+for name, spec in specs.items():
+    fit_ols = sp.regress(f"d_sh_empl_mfg ~ {spec} + d_tradeusch_pw", data=adh, weights="timepwt48", cluster="statefip")
+    fit_iv = sp.ivreg(f"d_sh_empl_mfg ~ {spec} + (d_tradeusch_pw ~ d_tradeotch_pw_lag)", data=adh,
+                  weights="timepwt48", cluster="statefip")
+    china[name] = {"OLS": fit_ols.params["d_tradeusch_pw"], "2SLS": fit_iv.params["d_tradeusch_pw"],
+                  "标准误": fit_iv.std_errors["d_tradeusch_pw"],
+                  "第一阶段 F": fit_iv.diagnostics["First-stage F (d_tradeusch_pw)"]}
+pd.DataFrame(china).T.round(3)
+```
+
+## Stata
+
+`adh20.dta` 包含这里用到的各列。下面对应表格的最后一行。
+
+```stata
+use adh20, clear
+ivregress 2sls d_sh_empl_mfg t2 l_shind_manuf_cbp reg_* l_sh_popedu_c ///
+    l_sh_popfborn l_sh_empl_f l_sh_routine33 l_task_outsource ///
+    (d_tradeusch_pw = d_tradeotch_pw_lag) [aweight=timepwt48], vce(cluster statefip)
+estat firststage
+```
+
+```text
+Instrumental variables 2SLS regression            Number of obs   =      1,444
+                                                  Wald chi2(16)   =     702.76
+                                                  Prob > chi2     =     0.0000
+                                                  R-squared       =     0.3429
+                                                  Root MSE        =     1.4145
+
+                              (Std. err. adjusted for 48 clusters in statefip)
+------------------------------------------------------------------------------
+             |               Robust
+d_sh_empl_~g | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+d_tradeusc~w |  -.5963601   .0987739    -6.04   0.000    -.7899533   -.4027668
+------------------------------------------------------------------------------
+
+  --------------------------------------------------------------------------
+               |            Adjusted      Partial       Robust
+      Variable |   R-sq.       R-sq.        R-sq.       F(1,47)   Prob > F
+  -------------+------------------------------------------------------------
+  d_tradeusc~w |  0.5848      0.5802       0.2721       47.6428    0.0000
+  --------------------------------------------------------------------------
+```
+
+其余 15 个系数从略。
+
+:::
+
+只加时期效应时估计值为 $-0.746$，加入全部控制变量时为 $-0.596$，它们就是论文表 3 第 1 列和第 6 列的数字。每名工人对应的中国进口每多一千美元，成年人中从事制造业的比例就下降 0.6 个百分点。OLS 给出 $-0.17$；如果有一种需求冲击同时抬高进口和就业，它对 OLS 的影响正是如此。两个程序的估计值和第一阶段 F 都一致；`sp.ivreg` 对标准误乘上了一个小样本因子，得到 0.100，而 `ivregress` 只有加选项 `small` 时才使用它，所以是 0.099。
+
+### 被随机化的是谁？
+
+份额—冲击工具变量有两种成分，所以它“近似随机”的理由也有两种说法。它们是两个不同的目标试验，分析者必须从中选一个 [@goldsmithpinkham2020bartik; @borusyak2022quasi]。
+
+| | 份额近似随机 | 冲击近似随机 |
+|:--|:--|:--|
+| 试验 | 用抛硬币决定哪些地区生产家具 | 从帽子里为每个行业抽一个冲击 |
+| 排他性的含义 | 若不是家具业受到冲击，家具业多的地区本会与别的地区表现一样 | 受冲击严重的行业并非原本就走在另一条路径上 |
+| 平衡性检查 | 份额能否预测更早的趋势，或地区的其他特征？ | 冲击能否预测各行业更早的趋势？ |
+| 精度来自哪里 | 许多地区 | 许多行业，而且没有一个占主导 |
+
+对“中国冲击”来说，第二种说法更自然。没有人会认为北卡罗来纳州的希科里生产家具是出于偶然。论证的内容是：中国最终在哪些*行业*占据优势，取决于中国，而不取决于美国那些生产同类产品的地方。
+
+这种说法有一个推论，回归不会主动告诉你。在三个地区的那张表里，只有算上“其余一切”，份额加起来才等于 1。在这个设计中，其余一切就是制造业以外的全部经济活动，它的冲击按定义为零。因此，制造业多的地区无论冲击如何，都会得到较大的工具变量，而制造业当时还因为别的原因在萎缩。如果被随机化的是冲击，回归就必须比较份额总和*相同*的地区，并且要在每个时期分别比较，因为第二个时期的平均冲击更大。
+
+```{python}
+#| label: china-total-share
+adh["manufacturing_in_t2"] = adh.t2 * adh.l_shind_manuf_cbp
+iv_total = sp.ivreg(f"d_sh_empl_mfg ~ {specs['+ 地区与劳动力特征']} + manufacturing_in_t2"
+                    " + (d_tradeusch_pw ~ d_tradeotch_pw_lag)", data=adh, weights="timepwt48", cluster="statefip")
+print(f"制造业份额只有一个效应：  {china['+ 地区与劳动力特征']['2SLS']:.3f}")
+print(f"每个时期各有一个效应：{iv_total.params['d_tradeusch_pw']:.3f}"
+      f"（标准误 {iv_total.std_errors['d_tradeusch_pw']:.3f}）")
+```
+
+多加一列，估计值就从 $-0.60$ 变到 $-0.42$。方向站得住，大小站不住。这正是 Borusyak、Hull 和 Jaravel 提出的观点，他们控制的是构成工具变量的那些确切份额的总和；这里使用的列，是文件中与它最接近的一列。原作者自己加入的第二个控制变量，即制造业份额，已经朝这个方向走了一步：表格正是因为它而从第一行变到第二行。
+
+### 共享冲击的地区，也共享误差
+
+按州聚类，考虑到了相邻地区会一起变动。在这个设计中，一起变动的地区不一定相邻。北卡罗来纳州的一个家具镇与密西西比州的一个家具镇，得到的工具变量几乎相同，而家具业遇到的*别的*任何事情，无论是技术的变化还是口味的变化，也会同时影响两者。Adão、Kolesár 和 Morales [-@ado2019shift] 用一个安慰剂试验说明了这对标准误有什么影响：随机抽取行业冲击，让它与任何东西都无关，然后数一数回归有多少次发现了效应。
+
+```{python}
+#| label: placebo-shocks
+def exposure(seed, n=400, industries=40):
+    """n 个地区的就业份额：每个地区集中在少数行业，合计占就业的 20% 到 60%。"""
+    r = np.random.default_rng(seed)
+    return r.dirichlet(np.full(industries, 0.15), size=n) * r.uniform(0.2, 0.6, (n, 1))
+
+def placebo(shares, common, draws=400, seed=2022):
+    """一个没有效应的份额—冲击变量的 t 统计量。common：其他全行业冲击的大小。"""
+    r = np.random.default_rng(seed)
+    n, k = shares.shape
+    out = []
+    for _ in range(draws):
+        frame = pd.DataFrame({"y": common * shares @ r.normal(size=k) + r.normal(0, 0.3, n),
+                              "z": shares @ r.normal(size=k), "total": shares.sum(1),
+                              "state": np.repeat(np.arange(n // 10), 10)})
+        fit = sp.ssaggregate(frame, y="y", x="z", shares=shares, controls=["total"], cluster="state")
+        out.append([fit.params["z"] / fit.diagnostics[f"SE ({kind})"] for kind in ("EHW", "Reg. cluster", "AKM")])
+    return pd.DataFrame(out, columns=["稳健", "按州聚类", "按冲击（AKM）"])
+
+shares = exposure(2021)
+t_stats = {common: placebo(shares, common) for common in (0, 1, 2)}
+pd.DataFrame({f"其他冲击：{c}": (t.abs() > 1.96).mean() for c, t in t_stats.items()}).T.round(3)
+```
+
+表中的每一次拒绝都是错误的，而我们要求的比率是每 100 次 5 次。如果地区之间除了工具变量之外没有任何共同之处，通常的标准误没有问题。如果同样的行业还承载着别的冲击，稳健标准误和按州聚类的标准误就会在四分之一甚至更多的抽样中发现“效应”。`sp.ssaggregate` 报告的标准误以冲击而不是地区为基础，见最后一列。它们离 5% 近得多，但并没有正好达到：只有 40 个行业时，数据中彼此独立的东西就只有 40 个，这就是[第 7 章](07-cluster-block-power.qmd)的少群问题。
+
+```{python}
+#| label: fig-zh-iv-placebo
+#| fig-cap: "四百次安慰剂回归：行业冲击随机抽取，没有任何效应，而同样的行业还承载着大小为 1 的其他冲击。左：使用按州聚类的标准误得到的 t 统计量；橙色条是错误的拒绝。右：使用按冲击计算的标准误。曲线是 5% 水平的检验所假定的正态分布。"
+#| fig-alt: "两幅 t 统计量的直方图，配有相同的正态曲线，峰值约为 53。左图按州聚类，拒绝了百分之二十六：直方图又宽又平，从约负 4.7 到 4.3，两侧尾部的橙色条远远超出曲线。右图按冲击计算，拒绝了百分之六：直方图与曲线十分贴合，只有少数橙色条落在正负 2 之外。"
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 2.9), sharex=True, sharey=True)
+bins, line = np.linspace(-7, 7, 43), np.linspace(-7, 7, 200)
+for ax, kind in zip(axes, ["按州聚类", "按冲击（AKM）"]):
+    t = t_stats[1][kind]
+    ax.hist(t[t.abs() <= 1.96], bins=bins, color=BLUE, alpha=0.8)
+    ax.hist(t[t.abs() > 1.96], bins=bins, color=ORANGE, alpha=0.9)
+    ax.plot(line, len(t) * (bins[1] - bins[0]) * np.exp(-line ** 2 / 2) / np.sqrt(2 * np.pi), color=INK, lw=1.2)
+    ax.set_title(f"{kind}：拒绝了 {(t.abs() > 1.96).mean():.0%}", loc="left", fontsize=9.5, color=INK)
+    ax.set_xlabel("t 统计量")
+    ax.set_xticks([-6, -3, 0, 3, 6])
+axes[0].set_ylabel("安慰剂回归次数")
+fig.tight_layout()
+plt.show()
+```
+
+::: {.interactive}
+**动手试一试：安慰剂冲击。** 两百个地区，以及一个没有效应的工具变量。选择有多少个行业，以及这些行业还有多少别的共同之处，然后读出 5% 水平的稳健 t 检验有多少次发现了效应。
+
+```{ojs}
+//| echo: false
+viewof ss_k = Inputs.range([5, 100], {value: 20, step: 5, label: "行业数"})
+viewof ss_common = Inputs.range([0, 3], {value: 1, step: 0.25, label: "其他行业冲击的大小"})
+```
+
+```{ojs}
+//| echo: false
+ss_t = {
+  const n = 200, draws = 300, r = rng(2023), out = [];
+  // 每个地区有四个行业，权重随机，另有一半就业不在这些行业中
+  const S = d3.range(n).map(() => {
+    const w = d3.range(4).map(() => -Math.log(r.uniform())), tot = d3.sum(w);
+    return w.map(v => [Math.floor(r.uniform() * ss_k), 0.5 * v / tot]);
+  });
+  for (let b = 0; b < draws; b++) {
+    const g = d3.range(ss_k).map(() => r.normal()), h = d3.range(ss_k).map(() => r.normal());
+    const z = S.map(s => d3.sum(s, ([k, v]) => v * g[k]));
+    const y = S.map(s => ss_common * d3.sum(s, ([k, v]) => v * h[k]) + r.normal(0, 0.3));
+    const mz = mean(z), my = mean(y), szz = d3.sum(z, v => (v - mz) ** 2);
+    const beta = d3.sum(z, (v, i) => (v - mz) * (y[i] - my)) / szz;
+    const meat = d3.sum(z, (v, i) => ((v - mz) * (y[i] - my - beta * (v - mz))) ** 2);
+    out.push(beta / (Math.sqrt(meat) / szz));
+  }
+  return out;
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 230,
+  marginLeft: 46,
+  x: {domain: [-10, 10], label: "t 统计量，真实效应为零"},
+  y: {label: "安慰剂回归次数"},
+  marks: [
+    Plot.rectY(ss_t.map(t => Math.max(-9.9, Math.min(9.9, t))), Plot.binX({y: "count"}, {x: d => d, thresholds: d3.range(-10, 10.1, 0.5), fill: BLUE, fillOpacity: 0.8})),
+    Plot.ruleX([-1.96, 1.96], {stroke: ORANGE, strokeWidth: 2, strokeDasharray: "5 4"}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>地区数</small><b>200</b></div>
+  <div><small>应有的拒绝率</small><b>5%</b></div>
+  <div><small>实际的拒绝率</small><b>${(100 * mean(ss_t.map(t => Math.abs(t) > 1.96 ? 1 : 0))).toFixed(0)}%</b></div>
+</div>`
+```
+
+第二个滑块放在 0 时，检验表现正常。把它调高，直方图就会伸展到虚线之外。然后增加行业数：冲击越多，任意两个地区共享的东西就越少，拒绝率又会降下来。无论怎样设置，回归报告的观测数都是 200。
+:::
+
+### 估计值由哪些行业撑起
+
+在第一种说法之下，即份额才是近似随机的东西，每个行业的份额本身就是一个工具变量，份额—冲击估计值则是各个行业各自的估计值的加权平均。这些权重叫作 Rotemberg 权重。它们说明答案依赖于哪些行业，也就说明哪些行业的外生性值得去论证。`sp.bartik` 会返回它们。下面这个世界有 40 个行业，真实效应为 $-0.6$，其中一个行业受到的冲击远大于其他行业。拥有这个行业的地区，还因为自身的另一个原因在流失工作岗位。
+
+```{python}
+#| label: rotemberg
+draw = np.random.default_rng(2024)
+industry_names = [f"行业 {k + 1}" for k in range(shares.shape[1])]
+shock = pd.Series(np.abs(draw.normal(0, 2, len(industry_names))), index=industry_names)
+shock["行业 7"] = 10.0                                                # 一个很大的冲击
+S = pd.DataFrame(shares, columns=industry_names)
+demand = draw.normal(size=len(S))
+towns = pd.DataFrame({"total": shares.sum(1)})
+towns["imports"] = S @ shock + 0.3 * demand + draw.normal(0, 0.2, len(S))
+towns["jobs"] = -0.6 * towns.imports + 0.3 * demand - 4 * S["行业 7"] + draw.normal(0, 0.1, len(S))
+
+ss = sp.bartik(towns, y="jobs", endog="imports", shares=S, shocks=shock, covariates=["total"])
+rotemberg = ss.model_info["rotemberg_weights"].sort_values("weight", ascending=False)
+print(f"份额—冲击估计值 {ss.params['imports']:.3f}；真值 -0.6")
+print(rotemberg.head(4).round(3).to_string(index=False))
+
+rest = S.drop(columns="行业 7")
+without = sp.bartik(towns.assign(seven=S["行业 7"]), y="jobs", endog="imports", shares=rest,
+                    shocks=shock.drop("行业 7"), covariates=["total", "seven"])
+print(f"去掉行业 7，并固定它的份额：{without.params['imports']:.3f}"
+      f"（标准误 {without.std_errors['imports']:.3f}）")
+```
+
+估计值比真值多负了一半，而它有四分之三来自行业 7。这张表指出了该往哪里看：拥有行业 7 的地区流失工作岗位，是否另有原因？在这个世界里确实有。把这个行业从工具变量中拿掉，并固定它的份额，估计值就回到离真值不到一个标准误的地方，代价是失去了大部分变动。在真实的研究中，权重并没有说排在首位的行业有问题。它们说的是：你欠读者一段关于这个行业的说明。最后一列中的其他数字噪声更大，因为单独一个行业是弱工具变量。
+
+### 智能体会怎么做
+
+请智能体给出“一个 Bartik 工具变量”，代码会顺利运行。有三件事必须主动要求。
+
+- **采用哪种说法。** 提示词应当说明近似随机的是份额还是冲击，因为平衡性检查、控制变量和标准误都由此决定。
+- **份额总和。** 当份额加起来不等于 1 时，它们的总和以及它与时期的交互项，应当列入控制变量。要问一句它在不在里面。
+- **按冲击计算的标准误。** “按州聚类”看上去很谨慎，回答的却是另一个问题。`sp.ssaggregate` 和 `sp.shift_share_se` 需要份额矩阵，所以一开始就要索取这个矩阵。“中国冲击”的数据文件里没有它，因此本节无法重做论文的标准误。
+
 ## 检查清单
 
 在报告工具变量估计值之前：
@@ -1373,6 +1640,7 @@ print(f"所有人：介于 {bp.lower:.3f} 和 {bp.upper:.3f} 之间，宽度 {bp
 - [ ] 指明了估计目标：工具变量改变了谁的处理，在哪个边际上。
 - [ ] 没有任何控制变量是工具变量的结果。
 - [ ] 如果对排他性或独立性确有怀疑，在点估计旁边报告边界。
+- [ ] 使用份额—冲击工具变量时：报告说明近似随机的是份额还是冲击，控制份额总和，并给出按冲击计算的标准误。
 
 | 估计量或检验 | StatsPAI | Stata |
 |---|---|---|
@@ -1383,6 +1651,8 @@ print(f"所有人：介于 {bp.lower:.3f} 和 {bp.upper:.3f} 之间，宽度 {bp
 | 不完美工具变量 | `sp.iv_bounds` | 无内置命令 |
 | 平均效应的边界 | `sp.balke_pearl` | 无内置命令 |
 | 汇总数据孟德尔随机化 | `sp.mendelian_randomization` | 无内置命令 |
+| 份额—冲击 2SLS 与 Rotemberg 权重 | `sp.bartik` | `ivregress`；`bartik_weight`（社区命令，本书未运行） |
+| 按冲击计算的份额—冲击标准误 | `sp.ssaggregate`、`sp.shift_share_se` | `reg_ss`、`ivreg_ss`（社区命令，本书未运行） |
 
 工具变量按处理之外的某种东西给人分类。下一章使用一种完全已知的分类规则：一个门槛，门槛一侧接受处理，另一侧不接受。
 
@@ -1604,6 +1874,26 @@ pd.DataFrame(overid).T.round(3)
 在世界 B 中，两个工具变量都违背了排他性。每一个的第一阶段都是 0.2，直接效应都是 0.02，所以每一个的偏差都是 $0.02 / 0.2 = 0.10$，两者在真值为 0.30 时都报告约 0.39。它们结论一致，检验通过，而合并的估计值是错的，标准误却只有 0.007。
 
 Hansen J 检验问的是各个工具变量是否给出同一个答案。在效应为常数时，只要至少有一个工具变量有效，这就是关于有效性的证据。当效应因人而异时，它根本不是关于有效性的证据；而出自同一个想法的两个工具变量，比如 Card 的两类大学，往往会一起出错。这就是本章智能体那段话里的 J 检验不值得看重的原因。当两个工具变量结论不一致时，把两个估计值都报告出来，并说明每一个推动的是谁。不要把它们合并，也不要按结果挑一个。
+
+:::
+
+::: {#exr-zh-iv-shift-share}
+
+## 笔算：谁受到的冲击？
+
+某国有两个受冲击的行业：钢铁受到的冲击为 4，制鞋为 1。其余一切都没有受到冲击。地区 A 有 20% 的就业在钢铁业，10% 在制鞋业。地区 B 有 5% 在钢铁业，60% 在制鞋业。
+
+\(a\) 计算两个地区的工具变量。(b) 两个地区的份额总和不同。假设两个行业受到的冲击都是 2，工具变量会是多少？如果近似随机的是冲击，这一点为什么重要？(c) 地区 C 的份额与 A 完全相同，位于一千英里之外的另一个州。为什么 A 和 C 不能算作两个独立的观测？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+\(a\) 地区 A：$0.20 \times 4 + 0.10 \times 1 = 0.9$。地区 B：$0.05 \times 4 + 0.60 \times 1 = 0.8$。两者几乎相同，原因却不同。
+
+\(b\) A：$0.30 \times 2 = 0.6$。B：$0.65 \times 2 = 1.3$。冲击相等时，行业之间没有任何区别，B 的工具变量却仍然是 A 的两倍多，只因为它拥有更多受冲击的行业。工具变量的这一部分不是随机的。它是地区自身的特征，而工业多的地区在别的方面也与其他地区不同。控制份额总和（0.30 和 0.65）就能去掉这一部分，留下的是由“哪个行业受到冲击”带来的部分。
+
+\(c\) A 和 C 的工具变量按构造就相同，而钢铁业或制鞋业在全国范围内遇到的别的任何事情，也会同时影响两者。如果它们的结果因此一起变动，第二个观测就只是在重复第一个。按州聚类觉察不到这一点，因为它们在不同的州。按冲击计算的标准误能够觉察。
 
 :::
 
