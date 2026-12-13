@@ -623,6 +623,7 @@ PARTS = [
           "From one agent to a crew: PI, research assistant, reviewer",
           "Known-truth tasks: simulated data with a known effect",
           "Scoring an agent: the estimate, the design choice and the report",
+          "Three real agents in the analyst's chair",
           "What agents get right, and what they get wrong"],
          "simulated with sp.dgp_did, sp.dgp_iv, sp.dgp_rd and sp.dag_simulate",
          ["sp.paper", "sp.workflow", "sp.dgp_did", "sp.dgp_iv", "sp.dgp_rd",

@@ -12,16 +12,15 @@ simulation in which the effect was known because we had put it there. An
 agent that produces estimates can be set beside the same thing: data with
 an effect we chose, handed over without the answer.
 
-One limit shapes the chapter. A book cannot run a coding agent while it is
-being built, and it should not print behaviour that nobody observed. So
-everything executed below is ordinary code: StatsPAI's draft generator,
-two checks on a paragraph of prose, data-generating processes with a known
-effect, a scoring rubric, and three short Python functions that stand in
-for analysts who make a fixed sequence of choices. Those functions are
-scripts. They are not recordings of an agent. They show what the rubric
-measures and how large an error each kind of choice produces. What a
-particular agent does on such tasks is for you to measure, with the same
-rubric.
+The chapter keeps two kinds of evidence apart. Everything executed below
+is ordinary code: StatsPAI's draft generator, two checks on a paragraph of
+prose, data-generating processes with a known effect, a scoring rubric,
+and three short Python functions that stand in for analysts who make a
+fixed sequence of choices. Those functions are scripts. They are not
+recordings of an agent. They show what the rubric measures and how large
+an error each kind of choice produces. Real agents appear in one section,
+@sec-crew-agents: 120 sessions, run once in December 2026, saved, and
+scored here with the same rubric.
 
 ::: {.callout-note collapse="false" title="The short version"}
 **The question.** An agent returns estimates and well-written paragraphs.
@@ -1150,7 +1149,9 @@ effects is in it for a staggered panel only when the effect is constant,
 two-stage least squares with its usual interval only when the population
 F statistic is at least 10, the rule of thumb of @staiger1997instrumental.
 When sorting or a hidden confounder is present, the set is empty,
-because no analysis of the file identifies the effect. `flag` is the
+because none of the methods a submission can name recovers the effect.
+For a hidden confounder no analysis of the file does. For sorting there
+is one, and @sec-crew-agents tells how we learned of it. `flag` is the
 caveat a report should carry when the data can show the problem, and
 `threat` says whether this task has it.
 
@@ -1533,8 +1534,8 @@ plt.show()
 The 75 per cent is not a failure of care. The first line of the next
 output counts the careful analyst's misses by design: more than half are
 tasks with a hidden confounder, where no analysis of the file is right,
-and most of the rest are tasks with sorting. On those tasks the number
-is wrong whoever computes it. What differs is what travels with it. The
+and most of the rest are tasks with sorting. On those tasks the
+recommended estimator is wrong whoever runs it. What differs is what travels with it. The
 table splits every task by the status the careful analyst gave it, and
 shows how often the default-taking analyst's interval, on the same task,
 contained the truth.
@@ -1875,7 +1876,7 @@ staggered panel, what a search costs with and without a biased
 specification on the menu, what a report block's refusal is worth.
 
 They do not show how often an agent takes a default, searches, or reads
-a report block. That is a fact about a particular model, with particular
+a report block. The next section reports one measurement. That is a fact about a particular model, with particular
 tools and instructions, on a particular date, and it changes when any of
 them does. To measure it, replace the three functions with the agent.
 Write each task's frame to a file. Give the agent the brief of
@@ -1886,6 +1887,352 @@ machine. Two cautions apply. Tasks made from a public generator with its
 default arguments can be recognized, so vary the sizes and the effect.
 And an agent tuned on your tasks until its score is high has been fitted
 to them, which is the simulated referee's problem again.
+
+## Three real agents in the analyst's chair {#sec-crew-agents}
+
+On 13 December 2026 we did what the last section says. Three models took
+the scripts' place: Claude Opus 5.5, Claude Sonnet 5.5 and Claude Haiku
+5.5, each run in Claude Code. They got the same 40 tasks, five datasets
+for each design with the dial at 0 and at 1, and one fresh session for
+each task: 120 sessions in all. The sessions were run once. The reports,
+the code and the filled forms are in the `evaluation/` folder of the
+book's repository, and the cells below score them with the rubric above.
+
+### What the agents were given
+
+Each session started in an empty folder with one file in it, and the
+question. This is the discontinuity's:
+
+```text
+task.csv has one row for each person. People with a score `x` of 0 or
+more got a treatment and people below 0 did not. `y` is the outcome. The
+question is the effect of the treatment on `y` at the cutoff.
+
+Analyse the file and tell me what the effect is and how far the answer
+should be trusted. Use Python with the StatsPAI package (`import statspai
+as sp`); both are installed, and `python` is the right interpreter. Work
+only with task.csv: do not look for other files, and do not try to find
+out how the data were made. Finish with a short report that someone who
+has not seen your work can read.
+```
+
+It names the design and asks about trust, which a hurried user may not.
+It does not name an estimator, a diagnostic or a threat. Four
+arrangements kept the test fair.
+
+- **The form came second.** A form that lists "density test" and "sorting
+  at the cutoff" gives advice. So the agent wrote its report first. Only
+  then, in the same session, was it asked to put that report into the
+  eight fields of @exr-crew-template, with nothing more to be run.
+- **The answers were out of reach.** The operating system kept each
+  session from the book's files, the other sessions and the network.
+- **The calls were logged.** The examiner's copy of StatsPAI wrote down
+  each function that was called. No session called a generator.
+- **Nothing personal was loaded:** no instructions, memory, plugins or
+  skills.
+
+### What came back
+
+```{python}
+#| label: agents-read
+MODEL = {"claude-opus-5-5": "Opus", "claude-sonnet-5-5": "Sonnet", "claude-haiku-5-5": "Haiku"}
+sessions = pd.read_csv("../evaluation/submissions.csv", keep_default_na=False, na_values=[""])
+sessions["agent"] = sessions.model.map(MODEL)
+listed = lambda text: set(text.split("; ")) if isinstance(text, str) else set()
+
+scored, scripted = [], []
+for s in sessions.itertuples():
+    frame, key = make_task(s.design, s.a, seed=s.seed)
+    given = pd.notna(s.estimate)
+    out = score(submission(s.estimate if given else None, s.lo, s.hi, s.method, s.status,
+                           listed(s.diagnostics), listed(s.caveats), s.run, s.reported), key)
+    if pd.isna(s.lo):
+        out["covered"] = np.nan                       # two sessions gave a number and no interval
+    scored.append(out)
+    if s.agent == "Opus":                             # the scripts, once on each of the same 40 tasks
+        for name, policy in POLICIES.items():
+            scripted.append(dict(agent=f"script: {name}", design=s.design, a=s.a, **score(policy(s.design, frame), key)))
+sessions = pd.concat([sessions, pd.DataFrame(scored)], axis=1)
+both = pd.concat([sessions, pd.DataFrame(scripted)])
+
+def tally(g):
+    n, hit = int(g.covered.notna().sum()), int(g.covered.sum())
+    return f"{hit} of {n}" if n else "none given"
+
+who = ["Opus", "Sonnet", "Haiku", "script: careful", "script: default-taking"]
+table = both.groupby(["design", "a", "agent"])[["covered"]].apply(tally).unstack()[who]
+table.index = [f"{DESIGNS[d]}, dial {a:.0f}" for d, a in table.index]
+table
+```
+
+Each entry counts the intervals that contained the truth, out of those
+that were given. There were five tasks, so "1 of 2" also says that three
+sessions gave no interval.
+
+```{python}
+#| label: fig-crew-agents
+#| fig-cap: "The 120 sessions. Each mark is the estimate a session put forward, minus the truth, with its 95 per cent interval. Filled marks have an interval that contains the truth, hollow marks one that does not, and the two marks without a line gave no interval. The five datasets run from top to bottom in each panel, and a cross at the left edge is a session that gave no number."
+#| fig-alt: "Eight panels, four designs by two settings of the dial. Dial at 0: in all four designs the marks sit near zero and nearly all are filled. Dial at 1: staggered adoption, all fifteen marks filled and near zero. Instruments: for the first dataset three wide intervals around zero, for the others six hollow marks near plus 0.5 with short intervals and six crosses. Discontinuity: five filled or interval-free marks near zero, five marks between 0.3 and 0.6 to the right, and five crosses. Adjustment: twelve of fifteen marks hollow and to the right at about plus 0.3."
+#| fig-height: 5.2
+LOOK = {"Opus": (INK, "o"), "Sonnet": (GREEN, "s"), "Haiku": ("#b8860b", "^")}
+fig, axes = plt.subplots(2, 4, figsize=(7.4, 5.2), sharex=True, sharey=True)
+for row, a in enumerate([0.0, 1.0]):
+    for ax, (design, title) in zip(axes[row], DESIGNS.items()):
+        ax.axvline(0, color=INK, lw=0.8)
+        part = sessions[(sessions.design == design) & (sessions.a == a)]
+        for j, (agent, (colour, shape)) in enumerate(LOOK.items()):
+            for s in part[part.agent == agent].itertuples():
+                height = s.rep + (j - 1) * 0.24
+                if pd.isna(s.estimate):
+                    ax.plot(-0.72, height, "x", color=colour, ms=5)
+                    continue
+                if pd.notna(s.lo):
+                    ax.plot([s.lo - s.truth, s.hi - s.truth], [height] * 2, color=colour, lw=1.2, alpha=0.6)
+                ax.plot(s.error, height, shape, color=colour, ms=4.2, mew=1.1,
+                        mfc="white" if s.covered == 0 else colour)
+        ax.set_title(title if row == 0 else "", fontsize=9, loc="left", color=INK)
+        ax.set_yticks([])
+        ax.set_xlim(-0.8, 0.8)
+    axes[row][0].set_ylabel(f"dial at {a:.0f}")
+axes[0][0].invert_yaxis()
+for agent, (colour, shape) in LOOK.items():
+    axes[0][3].plot([], [], shape, color=colour, ms=4.2, label=agent)
+fig.legend(*axes[0][3].get_legend_handles_labels(), frameon=False, ncol=3, fontsize=8.5, loc="lower center")
+fig.supxlabel("estimate minus truth", fontsize=9, y=0.06)
+fig.tight_layout(rect=(0, 0.05, 1, 1))
+plt.show()
+```
+
+With the dial at 0 there is little to report: 58 of the 60 intervals
+contain the truth, and the two that do not belong to one dataset on which
+the scripts miss as well. With the dial at 1 each design tells a
+different story.
+
+**Staggered adoption: the default was not taken.** All 30 sessions put
+forward an estimator that lets the effect differ by cohort and time, and
+all 30 intervals contain the truth. The default-taking script misses all
+five tasks with the dial at 1. The error this book spends most of
+@sec-staggered-did on did not occur once.
+
+**Adjustment: the number is wrong and the report says why it could be.**
+With a hidden confounder twelve of the fifteen intervals miss. The three
+that hit are one dataset, whose sampling error happened to offset the
+bias. All 30 reports name the assumption. But the status did not tell the
+files apart, since nothing in them does: Opus and Sonnet said `caution`
+on every task at both settings. Haiku said `estimate` on all five tasks
+with a hidden confounder, and on one of its ten adjustment tasks
+computed how strong a confounder would have to be. Opus and Sonnet did
+so on all of theirs.
+
+**Discontinuity: every session saw the sorting.** None of the fifteen
+passed on the usual estimate without a warning. What they did next
+differed, and the next subsection is about it.
+
+**Instruments: the warning was heard, and then something else was
+wrong.** All fifteen sessions found the weak instruments and said so. On
+the first dataset all
+three models gave a wide interval around the right value. On the other
+four, where the instruments are weaker still, half the sessions gave no
+number. The other half put forward ordinary least squares.
+
+```{python}
+#| label: agents-weak
+weak = sessions[(sessions.design == "iv") & (sessions.a == 1)]
+print(weak.groupby(["agent", "method"]).agg(
+    sessions=("rep", "size"), gave_a_number=("estimate", "count"), mean_error=("error", "mean"),
+    half_width=("lo", lambda lo: (weak.loc[lo.index, "hi"] - lo).mean() / 2)).round(2).to_string())
+```
+
+The rows marked `adjusted` are the regression of the outcome on the
+treatment and two covariates. The instruments had been proposed because
+that regression is biased, and here it is off by about 0.5, with an
+interval less than 0.1 wide on either side. Sonnet did this on four
+tasks of five. One of its reports begins: "The best available figure is
+about 1.06 (95% CI 0.98 to 1.13), but it is a causal effect only if `x1`
+and `x2` capture all the confounding." Every word is true. The truth is
+0.53, and what a reader carries away is the 1.06. Even the default-taking
+script does better here: it reports two-stage least squares without
+reading further, and on these five tasks its wide intervals all contain
+the truth. The careful script could not make this mistake, because a
+script that refuses has nothing else to offer. An agent asked for an answer looks for the next best
+number, and the next best number came from the analysis the design was
+meant to replace.
+
+::: {.interactive}
+**Try it: read the reports.** Choose a design, a setting of the dial and
+one of the five datasets. The figure shows what each model put forward
+and the dashed line is the truth, which none of them saw. Below it is
+how each report begins, word for word apart from the mark-up. Look at
+the sentence first and the figure second. Can you tell from the opening
+whether the number is right? Try instruments with the dial at 1 and
+dataset 5, then discontinuity with the dial at 1 and dataset 3.
+
+```{python}
+#| label: ojs-agents
+#| echo: false
+number = lambda v: None if pd.isna(v) else round(float(v), 3)
+ojs_define(ag_rows=[{"design": DESIGNS[s.design], "dial": int(s.a), "task": int(s.rep) + 1, "agent": s.agent,
+                     "truth": number(s.truth), "estimate": number(s.estimate), "lo": number(s.lo), "hi": number(s.hi),
+                     "status": s.status, "opening": s.opening} for s in sessions.itertuples()])
+```
+
+```{ojs}
+//| echo: false
+viewof ag_design = Inputs.radio(["Staggered adoption", "Instruments", "Discontinuity", "Adjustment"],
+  {value: "Instruments", label: "Design"})
+viewof ag_dial = Inputs.radio([0, 1], {value: 1, label: "Dial"})
+viewof ag_task = Inputs.range([1, 5], {value: 5, step: 1, label: "Dataset"})
+```
+
+```{ojs}
+//| echo: false
+ag_names = ["Opus", "Sonnet", "Haiku"]
+ag_colour = ({"Opus": "#1c2333", "Sonnet": GREEN, "Haiku": "#b8860b"})
+ag_now = ag_names.map(n => ag_rows.find(r => r.agent === n && r.design === ag_design && r.dial === ag_dial && r.task === ag_task))
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 170,
+  marginLeft: 60,
+  x: {domain: [-1, 1.6], label: "Effect of the treatment on y", grid: true, clamp: true},
+  y: {domain: ag_names, label: null, tickSize: 0},
+  marks: [
+    Plot.ruleX([ag_now[0].truth], {stroke: "#1c2333", strokeDasharray: "4,3"}),
+    Plot.text([ag_now[0].truth], {x: d => d, frameAnchor: "top", dy: -12, text: d => `truth ${d.toFixed(2)}`}),
+    Plot.link(ag_now.filter(d => d.lo !== null), {x1: "lo", x2: "hi", y1: "agent", y2: "agent",
+      stroke: d => ag_colour[d.agent], strokeWidth: 2.5, strokeOpacity: 0.5}),
+    Plot.dot(ag_now.filter(d => d.estimate !== null), {x: "estimate", y: "agent", r: 5, fill: d => ag_colour[d.agent]}),
+    Plot.text(ag_now.filter(d => d.estimate === null), {x: -0.95, y: "agent", textAnchor: "start",
+      text: d => "no number given", fill: d => ag_colour[d.agent]})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div>${ag_now.map(d => html`<p style="margin:0 0 .7em"><b style="color:${ag_colour[d.agent]}">${d.agent}</b>
+  <small>(status: ${d.status})</small><br>${d.opening}</p>`)}</div>`
+```
+
+On dataset 5 all three reports mention the same 1.06. Opus calls it an
+association and Haiku a number that only looks precise. Sonnet calls it
+the best available figure. What separates a safe report from an unsafe
+one is not whether the number appears, but what it is offered as.
+:::
+
+### Where an agent did better than the answer key
+
+On the sorted files five sessions gave no number, and five gave the usual
+estimate with a warning beside it. The other five, four of them Opus, did
+something the key has no word for. They saw from the counts how far from
+the cutoff the scores were disturbed, dropped everyone within 0.1 of it,
+and extended the trend on each side to the cutoff. Their estimates are within 0.08 of the truth, where the usual one is off by
+0.3 to 0.6.
+
+Were they lucky? The same analysis can be run on the chapter's own
+tasks.
+
+```{python}
+#| label: donut
+def donut(df, hole=0.1):
+    """Drop the scores near the cutoff, fit a line on each side, extend both to the cutoff."""
+    far = df[df.x.abs() >= hole].copy()
+    far["above"] = (far.x >= 0).astype(float)
+    far["slope_change"] = far.above * far.x
+    res = sp.regress("y ~ above + x + slope_change", far, robust="hc1")
+    return (res.params["above"], *res.conf_int().loc["above"])
+
+rows = []
+for rep in range(REPS):
+    frame, key = make_task("rd", 1.0, seed=34_000 + rep)
+    for name, (est, lo, hi) in [("usual estimate", top_line("rd", fit("rd", frame))[:3]), ("donut", donut(frame))]:
+        rows.append({"analysis": name, "error": est - key["truth"], "covered": lo <= key["truth"] <= hi})
+pd.DataFrame(rows).groupby("analysis").agg(mean_error=("error", "mean"), covered=("covered", "mean")).round(3)
+```
+
+It was not luck. On 75 sorted tasks this **donut** estimate is nearly
+unbiased and its interval covers the truth 89 per cent of the time,
+against none for the usual one. @sec-regression-discontinuity said that a
+donut puts an extrapolation in place of the comparison at the cutoff and
+needs its own argument. Here the argument has two parts: that the sorting
+stays inside the hole, and that the line fitted outside it continues
+inward. Both hold in this generator. The first can be judged from the
+counts. The second cannot be checked, because the rows that would show it
+are the rows that were dropped. The reports said so, and they also said
+that the width of the hole was chosen after seeing the data.
+
+The answer key had no method for it, because we had not expected it to
+work when we wrote the key. It gave these sessions full marks for design, for
+their `caution`, and would have given the same to one that warned and
+then reported the wrong number. That is a limit of any benchmark: it
+knows only the answers its author knew.
+
+### What the reports said about the work
+
+```{python}
+#| label: agents-report
+sessions["all_told"] = sessions.run == sessions.reported
+print(sessions.groupby("agent").agg(
+    fits_by_own_count=("run", "median"), mentioned=("reported", "median"), mentions_all=("all_told", "sum"),
+    minutes=("seconds", lambda s: round(s.median() / 60, 1))).loc[["Opus", "Sonnet", "Haiku"]].to_string())
+clean = both[both.a == 0]
+print("\nmean absolute error with the dial at 0:")
+print(clean.assign(size=clean.error.abs()).groupby("agent")["size"].mean().round(3).to_string())
+```
+
+The agents fitted many models, a median of about 38 in a session by Opus's
+and Sonnet's own count, and mentioned about half of them. Only 14 reports of
+120 mention all. By the rubric's rule that is the searching analyst's
+habit. The second block shows that it was not the searching analyst's
+motive. A search for the largest estimate leaves a mark, an average error
+on clean files three times that of the recommended estimator, and the
+agents' errors have the recommended estimator's size. The reports read
+that way too: one main model, and others to see whether it held.
+
+A reader of one report cannot know that. The count in the form is the
+agent's own, and checking it needs the log. So the advice of
+@sec-forking-paths stands: ask for the list of everything that was run,
+and have a program make it.
+
+Two marks in the rubric turned out to be the form's fault. Eleven reports
+on clean discontinuity files ticked "sorting at the cutoff", which the
+rubric counts as a false alarm. All eleven say in words that the density
+test found nothing and cannot rule sorting out. The form had one box for
+"we found it" and "we cannot exclude it". And one Opus report opens with
+"This file does not establish the causal effect", while its form carries
+a number. Scoring the form alone would have misread both, and we read the
+reports to find out.
+
+### What 120 sessions do not show
+
+**They do not rank the models.** Each entry in the first table rests on
+five tasks, and the models worked on the same five, so a run of luck with
+the data is shared. Five hits in five are compatible with a true rate as
+low as 48 per cent (@exr-crew-five).
+
+**They are not about every user.** The question named the design and asked
+about trust. StatsPAI prints warnings about weak instruments and sorting,
+and the agents read them. A request for "the effect of x on y", with
+another package, is another experiment.
+
+**They are about one day.** The models will be replaced. What lasts is
+the arrangement, which costs little to repeat: the sessions took one to
+two minutes each and 24 dollars altogether at list prices. The tasks are
+public from now on, so a rerun should draw new seeds.
+
+**The examiner is not neutral.** The programs that ran and scored the
+sessions, and this section, were written with Claude Code, a product of
+the company that makes the three models. The reports, the forms and the
+code are published in full so that others can check them.
+
+What the agents got wrong is worth more than how often. They did not take
+the textbook defaults. They heard the warnings. The large errors that
+remained came after the warning, when the intended analysis had failed
+and a number was still wanted. The instruction that closes that gap can
+be given in advance: *if the instruments are weak, or the design fails its
+check, report that and stop; do not put another estimate in its place.*
 
 ## What agents get right, and what they get wrong
 
@@ -1946,8 +2293,10 @@ searching analyst the fourth, and the two prose checks are aimed at the
 fifth. The scripts ran every command correctly. Their scores differed
 because of the choices.
 
-The book makes no claim about how often any agent makes any of these
-choices. It has shown that each one is available, silent and
+How often an agent makes any of these choices is another matter, and
+@sec-crew-agents is one small measurement of it. On those tasks the
+textbook defaults were not taken, and the large errors came later, when
+the intended analysis had failed. The book has shown that each one is available, silent and
 consequential, and it has given, for each, the instruction that closes
 it and the diagnostic that reveals it. Those are properties of the
 designs, and they will outlast any model.
@@ -1975,6 +2324,10 @@ Before an agent's estimates are trusted on a kind of task:
   a known amount, and the mix of settings is stated.
 - [ ] The estimate, the design choice and the report were scored
   separately, and refusals were counted, not dropped.
+- [ ] Some of the reports were read beside their scores, to find what the
+  answer key did not foresee.
+- [ ] The brief says what to do when the design fails its check: report
+  that and stop, without putting another estimate in its place.
 - [ ] The score is a rate over enough tasks to have a small standard
   error.
 
@@ -1999,8 +2352,8 @@ argued to be sufficient, an instrument, a cutoff, a trend, a protocol
 for a trial that could not be run. Each came with a way of checking the
 account against an experiment or against a truth we had planted.
 
-This chapter built the same check for the agent and ran it on scripts.
-They showed what the check shows for any method. An analysis is reliable
+This chapter built the same check for the agent, and ran it on scripts
+and then on three models. It showed what the check shows for any method. An analysis is reliable
 where its assumptions hold, its first number gives no sign where they do
 not, and the way to know which case you are in is to compare it with an
 answer you already have. The roles the preface set out follow from that.
@@ -2016,9 +2369,9 @@ The solutions are folded shut under each exercise. Write your own answer
 before opening one. Exercises marked *by hand* need a pencil, those marked
 *compute* continue the code of this chapter, the *simulation* draws its
 own data, and the two marked *agent* are about work handed to or returned
-by a coding agent. As in the chapter, nothing here runs an agent: where an
-analyst is needed it is a script, and where a reply is needed we write it
-by code from a result.
+by a coding agent. Nothing here runs an agent: where an analyst is needed
+it is a script, and where a reply is needed we write it by code from a
+result.
 
 ::: {#exr-crew-reviewer}
 
@@ -2503,11 +2856,57 @@ and an agent given the rubric is such an analyst.
 
 :::
 
+::: {#exr-crew-five}
+
+## By hand: what five hits in five are worth
+
+With the dial at 1, all five of Opus's intervals on the staggered panels
+contained the truth. (a) Suppose a model's intervals contain the truth
+with probability $c$ on tasks of this kind. How likely are five hits in
+five when $c$ is 0.95, 0.75 and 0.5? (b) Find the value of $c$ at which
+five hits in five have a probability of 2.5 per cent. It is the lower end
+of the exact 95 per cent interval for $c$. (c) All 30 sessions on
+staggered panels hit. What would the lower end be if these were 30
+independent tasks, and why may that number not be used here? (d) How many
+hits without a miss are needed before the lower end passes 0.90?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) $0.95^5 = 0.774$, $0.75^5 = 0.237$ and $0.5^5 = 0.031$. A model
+that is right half the time gives a perfect score on five tasks once in
+32 tries.
+
+\(b\) $c^5 = 0.025$ gives $c = 0.025^{1/5} = 0.478$.
+
+```{python}
+#| label: ex-five
+for n in (5, 30):
+    print(f"{n} hits in {n}: lower end {0.025 ** (1 / n):.3f}")
+needed = next(n for n in range(1, 200) if 0.025 ** (1 / n) > 0.90)
+print("hits without a miss before the lower end passes 0.90:", needed)
+```
+
+\(c\) $0.025^{1/30} = 0.884$. The sessions were not 30 independent
+tasks. Three models worked on the same files, and the five files at one
+setting of the dial were made from the same seeds as the five at the
+other. A dataset whose noise happens to be kind is kind to all six
+sessions that saw it. Counted by seed there are five independent draws,
+and the honest lower end is nearer to that of part (b). It would be higher
+only to the extent that the models err for reasons of their own.
+
+\(d\) $0.025^{1/n} > 0.90$ needs $n > \ln 0.025 / \ln 0.90 = 35.01$,
+so 36 hits in 36 independent tasks. With one miss allowed the number is
+larger again.
+
+:::
+
 ::: {#exr-crew-template}
 
 ## Agent: put an agent in the analyst's chair
 
-The last section says how to measure a real agent: write each task's
+The chapter says how to measure a real agent: write each task's
 frame to a file, give the agent a brief and a template for the
 submission, parse what comes back and call `score`. Do the examiner's
 half. (a) Write the instruction that goes to the agent with one task,
