@@ -83,3 +83,4 @@ B. **Datasets Used in This Book**. Bundled datasets; Fetched datasets; Simulated
 C. **Prompt, Brief and Project Instruction Templates**. CLAUDE.md for an empirical project; AGENTS.md for Codex; A target trial protocol; A research brief; A design card; A review prompt.
 D. **StatsPAI MCP Tool Reference**. Data tools; Estimator tools; Diagnostic and audit tools; Sensitivity tools; Citation tools.
 E. **Glossary**. Terms in English and Chinese, from A to W.
+F. **Course Plans**. Who the course is for; How a week works; Fifteen weeks; Ten weeks; Changes for other courses; Grading when every student has an agent; The project; Before the first class; A course description to copy.
