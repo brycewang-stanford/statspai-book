@@ -608,7 +608,45 @@ $P(L_1 = l \mid A_0 = a_0)$ by the overall share, one half symptomatic in
 both arms, and the formula returns
 $\tfrac12(64 - 57) + \tfrac12(49 - 42) = 7$, the regression's answer.
 Standardizing over a covariate as if it were measured at baseline is what
-adjustment does. Here the covariate moved.
+adjustment does. Here the covariate moved, and @fig-gm-standard shows by how
+much.
+
+```{python}
+#| label: fig-gm-standard
+#| fig-cap: "Mean score against the share of patients with symptoms at month 6. Each line joins two cell means of the tree: no symptoms on the left, symptoms on the right. The g-formula reads each line at the share of symptoms its own first treatment produces (filled points) and finds 10. Adjusting reads both at the overall share, one half (hollow points), and finds 7."
+#| fig-alt: "Two parallel falling lines. The blue line, drug throughout, runs from 64 to 49. The orange line, never treated, runs from 57 to 42. A filled point on the blue line at a share of 0.4 has height 58, and a filled point on the orange line at a share of 0.6 has height 48. Hollow points on both lines at a share of one half have heights 56.5 and 49.5."
+#| fig-height: 3.5
+fig, ax = plt.subplots(figsize=(7, 3.5))
+line = {a: [clinic[(clinic.A0 == a) & (clinic.A1 == a) & (clinic.L1 == l)].Y.mean() for l in (0, 1)] for a in (0, 1)}
+own = {a: clinic[clinic.A0 == a].L1.mean() for a in (0, 1)}
+height = lambda a, share: (1 - share) * line[a][0] + share * line[a][1]
+for a, colour, word in [(1, BLUE, "always treat"), (0, ORANGE, "never treat")]:
+    ax.plot([0, 1], line[a], color=colour, lw=2)
+    ax.scatter([0.5], [height(a, 0.5)], s=50, facecolor="white", edgecolor=colour, lw=1.6, zorder=3)
+    ax.scatter([own[a]], [height(a, own[a])], s=60, color=colour, zorder=3)
+    ax.plot([-0.02, own[a]], [height(a, own[a])] * 2, color=colour, lw=1, ls=(0, (4, 3)))
+    ax.text(0.015, line[a][0] + (1 if a else -3.4), f"{line[a][0]:.0f}", color=colour, fontsize=9)
+    ax.text(1.015, line[a][1], f"{line[a][1]:.0f}  {word}", color=colour, fontsize=9, va="center")
+ax.plot([0.5, 0.5], [height(0, 0.5) + 0.7, height(1, 0.5) - 0.7], color=MUTED, lw=1.3)
+ax.text(0.515, 53, "7", color=MUTED, fontsize=10, va="center")
+ax.annotate("", xy=(-0.02, height(1, own[1])), xytext=(-0.02, height(0, own[0])),
+            arrowprops=dict(arrowstyle="<|-|>", color=INK, lw=1.3, shrinkA=0, shrinkB=0))
+ax.text(-0.035, 53, "10", color=INK, fontsize=11, weight="bold", ha="right", va="center")
+ax.set_xlim(-0.1, 1.22)
+ax.set_ylim(40, 66)
+ax.set_xticks([0, 0.4, 0.5, 0.6, 1])
+ax.set_xlabel("share of patients with symptoms at month 6")
+ax.set_ylabel("mean score")
+fig.tight_layout()
+plt.show()
+```
+
+The two lines are 7 points apart at every share, because within a level of
+symptoms the two strategies differ by 7. That vertical gap is all a
+regression that adjusts for symptoms can see. The early drug also moves
+patients along the line, from a share of 0.6 to one of 0.4, and 0.2 of the
+15 points by which the line falls is the missing 3. Those 3 points are the 2
+that run through symptoms and the 1 that frailty hid.
 
 ### Weights: a population in which doctors ignore symptoms
 
@@ -794,7 +832,47 @@ At $\psi_1 = 5$ nothing is left, and with the month-6 effect removed the
 two month-0 arms differ by 5. The estimate is again 10. The order matters:
 the second treatment is dealt with given symptoms, and only then the
 first, without them. That is the one-decision-at-a-time rule of the
-callout, read from the last decision to the first.
+callout, read from the last decision to the first. @fig-gm-gest shows the
+two subtractions.
+
+```{python}
+#| label: fig-gm-gest
+#| fig-cap: "G-estimation in two subtractions. Each column is a group of patients with the same drug at month 0 and the same symptoms, split into those with (blue) and without (orange ring) the drug from month 6. Short lines are the means of the two month-0 arms. Left: the score as recorded. Centre: 5 points taken off for the drug from month 6, and the two groups in each column coincide. Right: 5 more taken off for the drug at month 0, and the two arms have the same mean."
+#| fig-alt: "Three panels with four columns each. Left, blue points lie five points above orange rings in every column. Centre, they coincide, and the arm means are 48 and 53. Right, the two columns of the treated arm have moved down by five and both arm means are 48, while the columns themselves still differ."
+#| fig-height: 3.4
+steps = [("score Y", clinic.Y), ("$H_1$ = Y less 5 for the\ndrug from month 6", H1),
+         ("$H_0$ = $H_1$ less 5 for the\ndrug at month 0", H1 - psi0 * clinic.A0)]
+fig, axes = plt.subplots(1, 3, figsize=(7.5, 3.4), sharey=True)
+for ax, (title, score) in zip(axes, steps):
+    d = clinic.assign(score=score)
+    cells = d.groupby(["A0", "L1", "A1"]).score.mean()
+    for a0 in (0, 1):
+        for l1 in (0, 1):
+            x = 2.4 * a0 + l1
+            ax.scatter(x, cells[a0, l1, 0], s=95, facecolor="none", edgecolor=ORANGE, lw=1.8, zorder=3)
+            ax.scatter(x, cells[a0, l1, 1], s=32, color=BLUE, zorder=4)
+        if title != "score Y":
+            mean = d[d.A0 == a0].score.mean()
+            ax.plot([2.4 * a0 - 0.35, 2.4 * a0 + 1.35], [mean, mean], color=INK, lw=1.6)
+            ax.text(2.4 * a0 + 0.5, mean + 0.6, f"{mean:.0f}", ha="center", va="bottom", color=INK, fontsize=9)
+    ax.set_title(title, fontsize=9.5, loc="left", color=INK)
+    ax.set_xlim(-0.6, 4)
+    ax.set_xticks([0, 1, 2.4, 3.4], ["no\nsymp.", "symp.", "no\nsymp.", "symp."], fontsize=8)
+    for a0, word in [(0, "no early drug"), (1, "early drug")]:
+        ax.text(2.4 * a0 + 0.5, -0.27, word, ha="center", va="top", fontsize=8.5, color=INK,
+                transform=ax.get_xaxis_transform())
+axes[0].set_ylabel("mean score")
+fig.tight_layout()
+plt.show()
+```
+
+In the centre panel the month-6 drug has left no trace within any column,
+which is the test that $\psi_1$ has to pass. The right panel compares the arms
+as wholes. It does not ask that the columns agree, and they do not: among the
+symptom-free, patients with the early drug now sit 3 points below those
+without it. That is the trace of the selection on frailty and of the
+symptoms prevented, and looking within columns at this step would have
+brought back the regression's error.
 
 ### The same clinic, drawn at random
 
@@ -1337,6 +1415,62 @@ The `first` column is there for the reason `grace_end` was in
 @sec-target-trial: nobody can deviate from the grace strategy at the
 first visit, and the censoring model has to be told. An interval needs
 the bootstrap of patients used there.
+
+@fig-gm-follow shows where the other patients went.
+
+```{python}
+#| label: fig-gm-follow
+#| fig-cap: "Left: the first ten patients of the file at their four visits. A blue circle is a visit on the drug, S marks symptoms, and the grey band runs for as long as the patient does what the strategy 'treat only when symptomatic' prescribes. Right: patients of the 4,000 still following each of the four strategies after each visit."
+#| fig-alt: "Left, a grid of ten patients by four visits with filled and empty circles, some marked S, and grey bands of different lengths. Right, four falling lines that start from 4,000 patients. After the fourth visit 976 patients still follow the symptomatic rule, 431 the rule to start by the second visit, 224 always treat and 209 never treat."
+#| fig-height: 3.8
+drug, symp = cohort[treatments].to_numpy(), cohort[symptoms].to_numpy()
+rules = [("treat only when\nsymptomatic", symp, INK), ("start by the\nsecond visit", None, GREEN),
+         ("always treat", np.ones_like(drug), BLUE), ("never treat", np.zeros_like(drug), ORANGE)]
+followed = {}
+for name, rule, _ in rules:
+    agrees = drug == rule if rule is not None else np.column_stack([np.ones(len(drug), bool), drug[:, 1:] == 1])
+    followed[name] = agrees.cumprod(axis=1)
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(7.5, 3.8), gridspec_kw=dict(width_ratios=[1, 1.35]))
+for i in range(10):
+    stays = followed["treat only when\nsymptomatic"][i].sum()
+    if stays:
+        left.plot([-0.22, stays - 1 + 0.22], [i, i], color=FAINT, lw=13, solid_capstyle="round", zorder=1)
+    for k in range(K):
+        left.scatter(k, i, s=105, facecolor=BLUE if drug[i, k] else "white",
+                     edgecolor=BLUE if drug[i, k] else MUTED, lw=1.1, zorder=2)
+        if symp[i, k]:
+            left.text(k, i, "S", ha="center", va="center_baseline", fontsize=8, zorder=3,
+                      color="white" if drug[i, k] else INK)
+left.set_ylim(9.6, -0.6)
+left.set_xlim(-0.5, 3.5)
+left.set_yticks([])
+left.set_ylabel("ten patients")
+left.spines["left"].set_visible(False)
+label_at = {"start by the\nsecond visit": 600, "always treat": 300, "never treat": 110}
+for name, _, colour in rules:
+    left_after = [len(cohort), *followed[name].sum(axis=0)]
+    right.plot(range(K + 1), left_after, color=colour, lw=2, marker="o", ms=3.5)
+    right.text(K + 0.12, label_at.get(name, left_after[-1]),
+               f"{name}: {left_after[-1]:,}", color=colour, fontsize=8.5, va="center", linespacing=0.95)
+for ax in (left, right):
+    ax.set_xlabel("visit, month")
+left.set_xticks(range(K), ["0", "6", "12", "18"])
+right.set_xticks(range(K + 1), ["start", "0", "6", "12", "18"])
+right.set_xlim(-0.1, K + 2.1)
+right.set_ylim(0, 4100)
+right.set_yticks([0, 1000, 2000, 3000, 4000], ["0", "1,000", "2,000", "3,000", "4,000"])
+fig.tight_layout()
+plt.show()
+```
+
+A band ends at the first visit at which the doctor did something else, and
+what the patient did later no longer counts for that strategy, even if it
+agrees. About half of the remaining patients leave a static strategy at each
+visit. The rule that follows symptoms keeps 70 per cent at each visit,
+because it is closer to what the doctors do, and it ends with more than
+four times as many. How many people speak for a strategy depends on how near the strategy
+is to ordinary practice, and no estimator changes that.
 
 ### NHEFS: one decision, and one loss to follow-up
 

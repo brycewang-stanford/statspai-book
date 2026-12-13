@@ -303,7 +303,39 @@ that turns text into actions. One round goes as follows.
    not.
 4. The agent carries out the action and adds the result to the context.
 
-Then it goes back to step 1. Two consequences follow. The model knows about
+Then it goes back to step 1, and @fig-setup-loop draws the circle.
+
+```{python}
+#| label: fig-setup-loop
+#| echo: false
+#| fig-cap: "One round of the loop. The agent (blue) runs steps 1, 3 and 4 on your machine. The model (grey) runs step 2 on the provider's servers and only ever sees the context. Each round adds one result to the context, so it grows until the model answers."
+#| fig-alt: "Four boxes in a circle. Step 1, context: your request, project instructions, list of tools, results so far. An arrow crosses a dashed line that marks the edge of your machine to step 2, the model replies with one action or an answer. An arrow comes back to step 3, the agent checks whether the action is allowed. If not, it asks you. An arrow leads to step 4, the agent carries the action out, and from there the result goes back into the context. A separate arrow from step 2 leads to the answer for you."
+#| fig-height: 3.9
+fig, ax = plt.subplots(figsize=(7.2, 3.9))
+ax.set_xlim(0, 10); ax.set_ylim(0, 5.4); ax.axis("off")
+dg_box(ax, 0.1, 2.55, 2.75, 2.1, "", edge=BLUE, face="#e4effc")
+ax.text(0.28, 4.42, "1. Context", color=INK, fontsize=9.5, weight="bold", va="center")
+for i, line in enumerate(["your request", "project instructions", "list of tools", "results so far"]):
+    last = i == 3
+    dg_box(ax, 0.3, 3.82 - 0.38 * i, 2.35, 0.32, line, edge=ORANGE if last else "#bbbbbb",
+           face="#fdeee6" if last else "white", size=8)
+dg_box(ax, 6.75, 3.05, 3.2, 1.2, "2. The model replies:\none action or an answer", edge=MUTED, face="#f1f2f4", size=9)
+dg_box(ax, 5.1, 0.35, 2.7, 1.1, "3. The agent checks:\nis this allowed?", edge=BLUE, face="#e4effc", size=9)
+dg_box(ax, 0.35, 0.35, 2.5, 1.1, "4. The agent acts:\nreads, runs, calls", edge=BLUE, face="#e4effc", size=9)
+ax.plot([5.95, 5.95, 10], [5.35, 2.35, 2.35], color=MUTED, lw=1, ls=(0, (4, 3)))
+ax.text(5.8, 5.2, "your machine", color=MUTED, fontsize=8, ha="right")
+ax.text(6.1, 5.2, "the provider's servers", color=MUTED, fontsize=8, ha="left")
+dg_arrow(ax, (2.85, 3.75), (6.75, 3.75), "everything, every round", dx=-0.5, dy=0.18)
+dg_arrow(ax, (7.6, 3.05), (6.8, 1.45), "one action", dx=0.15, dy=-0.2, ha="left")
+dg_arrow(ax, (5.1, 0.9), (2.85, 0.9), "yes", dy=0.17)
+dg_arrow(ax, (1.6, 1.45), (1.6, 2.55), "the result", colour=ORANGE, dx=0.12, dy=0, ha="left")
+dg_box(ax, 8.6, 0.35, 1.2, 1.1, "You")
+dg_arrow(ax, (7.8, 0.9), (8.6, 0.9), "if not", both=True, dy=0.17)
+dg_arrow(ax, (9.2, 3.05), (9.2, 1.45), "answer", dx=0.1, dy=-0.2, ha="left")
+plt.show()
+```
+
+Two consequences follow. The model knows about
 your project only what is in the context, and everything in the context goes
 to the model's provider. If the agent reads a data file, or a tool returns
 rows of it, those rows are sent. With confidential data, check what your
@@ -600,6 +632,79 @@ lost with the default: among its tools are `search_functions`,
 `describe_function` and `call_function`, with which the agent finds and
 calls any other StatsPAI function.
 
+### What a data file puts in the context
+
+The tool list is paid for once. Results are added at every round, and how
+much they add depends on how the agent looks at the data. It can read the
+file, which puts the whole text in the context. Or it can pass the path to
+`load_data`, which answers with the column names, their types, the first five
+rows and a summary of each column, and a handle, `data_id`, for the calls
+that follow. We measure both on files of made-up workers of increasing
+length: first the text of the file, then the replies of `load_data` and of a
+regression together.
+
+```{python}
+#| label: context-cost
+import tempfile
+from pathlib import Path
+import pandas as pd
+
+def cx_call(tool, **arguments):
+    message = {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+               "params": {"name": tool, "arguments": arguments}}
+    return json.loads(mcp_server.handle_request(json.dumps(message)))["result"]["structuredContent"]
+
+cx_rng, cx_rows = np.random.default_rng(202), []
+with tempfile.TemporaryDirectory() as cx_dir:
+    for n in [100, 1_000, 10_000, 100_000]:
+        w = pd.DataFrame({"worker": np.arange(n), "trained": cx_rng.binomial(1, 0.5, n),
+                          "age": cx_rng.integers(20, 60, n)})
+        w["earnings"] = (18 + 5 * w.trained + 0.1 * w.age + cx_rng.normal(0, 4, n)).round(2)
+        cx_path = Path(cx_dir) / "workers.csv"
+        w.to_csv(cx_path, index=False)
+        loaded = cx_call("load_data", data_path=str(cx_path))
+        fitted = cx_call("regress", data_id=loaded["data_id"], formula="earnings ~ trained + age", robust="hc2")
+        cx_rows.append((n, len(cx_path.read_text()), len(json.dumps(loaded)) + len(json.dumps(fitted))))
+
+cx = pd.DataFrame(cx_rows, columns=["rows", "reading the file", "two tool calls"]).set_index("rows")
+print((cx / 1000).round(0).astype(int).to_string())         # thousand characters
+```
+
+```{python}
+#| label: fig-setup-context
+#| echo: false
+#| fig-cap: "Characters added to the context by a file of four columns. Reading the file adds its whole text, ten times as much for ten times the rows. Loading it through the server and running a regression adds the same at every length. The dashed line is the default tool list, for scale. Both axes are logarithmic."
+#| fig-alt: "Two lines on logarithmic axes. The orange line, reading the file, rises in proportion to the number of rows, from about 1 thousand characters at 100 rows to about 1.7 million at 100,000. The blue line, two tool calls, is flat at about 9 thousand. A dashed line at 88 thousand marks the default tool list."
+#| fig-height: 3.2
+fig, ax = plt.subplots(figsize=(7, 3.2))
+cx_k = cx / 1000
+ax.axhline(tc_profiles["curated"][1] / 1000, color=MUTED, lw=1, ls=(0, (4, 3)))
+ax.text(105, tc_profiles["curated"][1] / 1000 * 1.18, "default tool list", color=MUTED, fontsize=8.5)
+for col, colour in [("reading the file", ORANGE), ("two tool calls", BLUE)]:
+    ax.plot(cx_k.index, cx_k[col], color=colour, lw=2.2, marker="o", ms=5)
+ax.text(17_000, 420, "the agent reads the file", color=ORANGE, fontsize=9, ha="right", va="bottom")
+ax.text(100_000, 11.5, "load_data, then regress", color=BLUE, fontsize=9, ha="right", va="bottom")
+ax.set_xscale("log"); ax.set_yscale("log")
+ax.set_xticks([100, 1_000, 10_000, 100_000], ["100", "1,000", "10,000", "100,000"])
+ax.set_yticks([1, 10, 100, 1000], ["1", "10", "100", "1,000"])
+ax.minorticks_off()
+ax.set_xlabel("rows in the file")
+ax.set_ylabel("thousand characters")
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-setup-context the short file is cheaper to read than to load. From
+about 600 rows the order turns, and a file of 100,000 rows does not
+fit in a context at all. An agent that tries to read it works from a part
+of it.
+
+The figure is also a picture of what leaves your machine. On the orange
+line every row goes to the model's provider. On the blue line five rows do,
+with the mean and the extremes of each column, whatever the length of the
+file. Five rows are still rows: with confidential data neither line is
+allowed by default.
+
 ### Letting the agent run Stata
 
 If you installed `stata-code`, register its server in the same way:
@@ -821,6 +926,77 @@ others. The table lists four accidents and what each layer does about them.
 The second row is the one people miss. A permission rule is checked when
 the agent uses its own file tools. A Python script that opens a file is a
 separate program, and only the operating system checks it.
+
+::: {.interactive}
+**Try it: take a layer away.** Each row is an accident of the table, on its
+way from the agent to the file. An upright bar is a layer that applies to it:
+solid if it is switched on, dotted if it is off. A layer that does not apply
+to an accident has no bar in that row. An arrow that reaches the right-hand
+side has changed the file.
+
+With all three layers on, every accident is stopped or can be undone. Switch
+off the read-only files and look at row 2: the deny rules never see it, and
+Git has no copy. Then switch off Git and look at row 4, which nothing else
+ever stops.
+
+```{ojs}
+//| echo: false
+viewof ly_on = Inputs.checkbox(["deny rules", "read-only raw data", "Git"],
+  {value: ["deny rules", "read-only raw data", "Git"], label: "Layers"})
+```
+
+```{ojs}
+//| echo: false
+ly_rows = {
+  const deny = ly_on.includes("deny rules"), ro = ly_on.includes("read-only raw data"), git = ly_on.includes("Git");
+  const rows = [
+    {k: 1, what: "Edits a file in data/raw with its own tool", deny: true, ro: true, tracked: false, gone: "raw data changed, no copy in the project"},
+    {k: 2, what: "A script it wrote overwrites data/raw", deny: false, ro: true, tracked: false, gone: "raw data changed, no copy in the project"},
+    {k: 3, what: "Types rm on the output folder", deny: true, ro: false, tracked: true, gone: "output deleted: run the scripts again"},
+    {k: 4, what: "Rewrites the estimation script", deny: false, ro: false, tracked: true, gone: "specification changed, and no record of it"}
+  ];
+  return rows.map(r => {
+    const by = r.deny && deny ? "deny" : r.ro && ro ? "ro" : null;
+    const state = by ? "stopped" : r.tracked && git ? "undone" : "lost";
+    return {...r, by, state, end: by === "deny" ? 1 : by === "ro" ? 2 : 3,
+      text: by === "deny" ? "stopped by a deny rule" : by === "ro" ? "stopped by the operating system"
+        : state === "undone" ? (r.k === 3 ? "deleted; Git brings back committed files" : "changed; Git shows it and undoes it") : r.gone};
+  });
+}
+ly_colour = r => ({stopped: BLUE, undone: MUTED, lost: ORANGE})[r.state]
+ly_bars = ly_rows.flatMap(r => [
+  ...(r.deny ? [{k: r.k, x: 1, on: ly_on.includes("deny rules")}] : []),
+  ...(r.ro ? [{k: r.k, x: 2, on: ly_on.includes("read-only raw data")}] : [])])
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 320, marginTop: 30, marginBottom: 6, marginLeft: 10, marginRight: 16,
+  x: {domain: [0, 3.1], axis: null},
+  y: {domain: [4.6, 0.55], axis: null},
+  marks: [
+    ["the agent", "deny rules", "read-only", "the file"].map((t, i) => Plot.text([t], {x: [0, 1, 2, 3.1][i], y: 0.55,
+      text: [t], dy: -14, fontWeight: 600, fontSize: 12, textAnchor: ["start", "middle", "middle", "end"][i]})),
+    Plot.ruleX(ly_bars.filter(b => b.on), {x: "x", y1: d => d.k - 0.07, y2: d => d.k + 0.3, stroke: "currentColor", strokeWidth: 4}),
+    Plot.ruleX(ly_bars.filter(b => !b.on), {x: "x", y1: d => d.k - 0.07, y2: d => d.k + 0.3, stroke: MUTED, strokeWidth: 2, strokeDasharray: "2,4"}),
+    Plot.arrow(ly_rows, {x1: 0, x2: d => d.end === 3 ? 3.1 : d.end - 0.03, y1: d => d.k + 0.08, y2: d => d.k + 0.08,
+      stroke: ly_colour, strokeWidth: 2.5, headLength: 6}),
+    Plot.text(ly_rows, {x: 0, y: d => d.k - 0.2, text: d => `${d.k}. ${d.what}`, textAnchor: "start", fontSize: 12}),
+    Plot.text(ly_rows, {x: 0, y: d => d.k + 0.4, text: "text", textAnchor: "start", fontSize: 12, fontWeight: 600, fill: ly_colour})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>stopped</small><b style="color:${BLUE}">${ly_rows.filter(r => r.state === "stopped").length}</b></div>
+<div><small>happened, can be undone</small><b>${ly_rows.filter(r => r.state === "undone").length}</b></div>
+<div><small>happened, nothing to go back to</small><b style="color:${ORANGE}">${ly_rows.filter(r => r.state === "lost").length}</b></div>
+</div>`
+```
+:::
 
 **Make the raw data read-only at the operating system.** This works whatever
 tool is running.
