@@ -387,7 +387,7 @@ A **brief** is an instruction that pins every choice which changes the
 estimand, the sample or the reported number, says what the agent is to
 hand back, and says when it must stop and ask. It is longer than a
 prompt, and it is written once. This is the brief for the castle
-analysis. Each paragraph closes one row of the table above, with the
+analysis. Together its paragraphs close every row of the table above, with the
 answers @sec-staggered-did reached.
 
 ```text
@@ -427,6 +427,45 @@ Nothing in it is advice about how to code. Every line is a decision that
 the figure showed could move the answer, or a thing to hand back so the
 decision can be checked. The next section gives the middle of the brief a
 form that software can read.
+
+```{python}
+#| label: fig-dir-map
+#| fig-cap: "A directed run, from the brief to the audit, with who does what. The orange arrows are the places where the run leaves the agent's hands: a refusal or an open choice goes back to the person, and does not get worked around."
+#| fig-alt: "Three horizontal lanes: you, the agent, the software. You write the brief and commit the question. The agent loads the data and the software runs the pre-flight check. The agent makes the estimator call and the software returns an estimate with a report block. The agent runs the audit and the sensitivity analysis and hands back the estimate and the transcript. You audit the run against the brief. Two orange arrows go up from the software's checks to you, labelled stop and ask."
+lane = {"you": 2, "the agent": 1, "the software": 0}
+stops = [(0.0, "you", "brief and\nquestion,\ncommitted"), (1.5, "the agent", "load,\nbuild g"), (2.6, "the software", "pre-flight"),
+         (3.7, "the agent", "estimator\ncall"), (4.8, "the software", "estimate,\nreport block"), (5.9, "the agent", "audit,\nsensitivity"),
+         (7.1, "the agent", "hand back:\nresult and\ntranscript"), (8.3, "you", "audit the run\nagainst\nthe brief")]
+fig, ax = plt.subplots(figsize=(7.8, 3.5))
+for name, y in lane.items():
+    ax.axhspan(y - 0.42, y + 0.42, color="#f5f6f8" if y != 1 else "#eef4fc", lw=0)
+    ax.text(-0.75, y, name, ha="right", va="center", fontsize=9.5, color=INK)
+for (x0, who0, _), (x1, who1, _) in zip(stops, stops[1:]):
+    y0, y1 = lane[who0], lane[who1]
+    ax.annotate("", xy=(x1, y1), xytext=(x0, y0), zorder=1,
+                arrowprops=dict(arrowstyle="->", color=MUTED, lw=1.2, shrinkA=22, shrinkB=22))
+for x, who, label in stops:
+    edge = {"you": INK, "the agent": BLUE, "the software": MUTED}[who]
+    ax.text(x, lane[who], label, ha="center", va="center", fontsize=8, color=edge, zorder=3,
+            bbox=dict(boxstyle="round,pad=0.35", facecolor="white", edgecolor=edge, lw=1.1))
+for x, label in ((2.6, "error"), (4.8, "refuse")):
+    ax.annotate("", xy=(x, 1.72), xytext=(x, 0.28), zorder=2, arrowprops=dict(arrowstyle="->", color=ORANGE, lw=1.6))
+    ax.text(x - 0.08, 1.28, label, fontsize=8, color=ORANGE, va="center", ha="right")
+    ax.text(x, 1.86, "stop and ask", ha="center", va="center", fontsize=8.5, color=ORANGE, weight="bold")
+ax.set_xlim(-2.1, 9.1); ax.set_ylim(-0.5, 2.5)
+ax.axis("off")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-dir-map is the run this brief sets up, and a map of the chapter. Your
+work is at the two ends: the brief and the question before the run, and the
+audit after it. In between the agent calls the software, and each call can
+end in two ways. It returns something, and the run goes on. Or it returns
+an error or a refusal, and the run goes back to you along an orange arrow.
+An agent left to itself draws a third arrow there, from the refusal to
+another function that does run, and a large part of this chapter is about
+keeping that arrow out.
 
 ## The brief as a trial protocol: sp.causal_question
 
@@ -571,8 +610,9 @@ hand back `deviations`, cannot change these three things silently.
 
 ### What it cannot see
 
-The record covers the fields the object has. The two choices that moved
-the castle estimate most are outside them.
+The record covers the fields the object has. The choice that moved
+the castle estimate most is outside them, and so is a cut of the sample
+made before the question is declared.
 
 ```{python}
 #| label: question-blind
@@ -627,7 +667,7 @@ protocol = sp.target_trial_protocol(
 print(protocol.summary())
 ```
 
-| Protocol component | Field of the question | Held by neither |
+| Protocol component | Field of the question | What that field does not hold |
 |---|---|---|
 | Eligibility | `population`, as free text; the rows of `data` | Why these rows and not others |
 | Treatment strategies | `treatment`, `cohort` | That the law is in force for part of year $g$ |
@@ -638,7 +678,8 @@ print(protocol.summary())
 | Analysis plan | The plan from `identify()` | Comparison group, base period, weights |
 
 The right-hand column is the list of things that @fig-dir-spread showed
-to matter and that no object stores for us. That is why the question has
+to matter and that no field of the question stores. The protocol holds some
+of them, as prose that no software checks. That is why the question has
 a `notes` field and why the brief is prose. Use the three together. The
 protocol states the trial, as in @sec-target-trial. The question states
 the columns and the design, and records departures. The brief quotes both
@@ -796,7 +837,7 @@ def transcript(log):
             note = f"{reply['summary']['failed']} failed, {reply['summary']['missing']} missing"
         else:
             note = reply.get("verdict", "")
-        lines.append(f"{step}. {entry['tool']:<22} {json.dumps(shown)[:72]:<74} {note}")
+        lines.append(f"{step:>2}. {entry['tool']:<22} {json.dumps(shown)[:72]:<74} {note}")
     return "\n".join(lines)
 
 print(transcript(hurried))
@@ -885,7 +926,9 @@ as a handle, so nobody could have.
 
 The sixth row passes by construction and is there to be read: two
 estimator calls were made, and the summary mentions one. Here the other
-is the two-way fixed-effects regression the brief allowed for comparison.
+is a two-way fixed-effects regression. The brief allows one for comparison,
+but this one uses `post`, the column the brief rules out by name, and no
+row of the audit says so.
 In @sec-forking-paths the unreported calls are the story.
 
 ### The run as briefed
@@ -896,11 +939,16 @@ briefed = []
 loaded = call(briefed, "load_data", data_path=str(raw_file))
 coded = call(briefed, "transform_data", data_id=loaded["data_id"], operations=[
     {"op": "fillna", "mapping": {"effyear": 0}},
-    {"op": "assign", "column": "g", "expr": "effyear"}])
+    {"op": "assign", "column": "g", "expr": "effyear"},
+    {"op": "assign", "column": "treated", "expr": "(g > 0) & (year >= g)"}])
 call(briefed, "preflight", data_id=coded["data_id"], method="callaway_santanna",
      y="l_homicide", cohort="g", time="year", id="sid")
-twfe_reply = call(briefed, "feols", data_id=coded["data_id"], fml="l_homicide ~ post | sid + year",
-                  cluster="sid", as_handle=True)
+# the two stated checks, and the regression shown for comparison
+call(briefed, "callaway_santanna", data_id=coded["data_id"], y="l_homicide", g="g",
+     t="year", i="sid", control_group="notyettreated")
+call(briefed, "sun_abraham", data_id=coded["data_id"], y="l_homicide", g="g", t="year", i="sid")
+call(briefed, "feols", data_id=coded["data_id"], fml="l_homicide ~ treated | sid + year", cluster="sid")
+# the headline, kept as a handle, and what the brief asks to be run on it
 headline = call(briefed, "callaway_santanna", data_id=coded["data_id"], y="l_homicide", g="g",
                 t="year", i="sid", as_handle=True)
 first_audit = call(briefed, "audit_result", result_id=headline["result_id"])
@@ -911,7 +959,65 @@ print(transcript(briefed), "\n")
 show_audit(audit_run(briefed, question, raw_file, raw_hash))
 ```
 
-Every check passes, and the estimate is the 0.110 of the question. The
+Every check passes, and the estimate is the 0.110 of the question. The two
+stated checks are in the record, 0.109 with not-yet-treated controls and
+0.110 from `sp.sun_abraham`, and so is the regression for comparison, 0.082,
+this time on a column built from the law year. The audit's seven rows would
+read the same without them. It checks the headline, and whether the rest of
+the brief was carried out is for you to read off the list of calls. Two
+things were not. No call returned the number of states in each cohort and
+behind each event-study point, which the brief asks for. And the brief sets a
+window for the sensitivity analysis, but the server's tool has no argument for
+one, so that analysis has to be run in a script, from the replay line.
+
+```{python}
+#| label: fig-dir-runs
+#| fig-cap: "The two runs side by side, drawn from their transcripts. Above, every call in order, with the number of rows where a call returned a table. Below, the seven checks of the audit."
+#| fig-alt: "Top: two rows of boxes. The hurried run has five calls: load_data with 550 rows, transform_data with 550 rows, feols, transform_data with 528 rows in orange, and callaway_santanna with estimate 0.114. The briefed run has ten calls: load_data with 550 rows, transform_data with 550 rows, preflight, callaway_santanna with estimate 0.109, sun_abraham with 0.110, feols with 0.082, callaway_santanna with estimate 0.110, audit_result, honest_did_from_result and audit_result. Bottom: a table of seven checks by two runs. The hurried run passes four and fails three: no rows dropped, report block in the reply, headline audited. The briefed run passes all seven."
+run_logs = {"hurried": hurried, "as briefed": briefed}
+run_audits = {name: audit_run(log, question, raw_file, raw_hash) for name, log in run_logs.items()}
+short_names = {"load_data": "load", "transform_data": "transform", "callaway_santanna": "Callaway–\nSant'Anna",
+               "sun_abraham": "Sun–\nAbraham", "audit_result": "audit", "honest_did_from_result": "honest\nDiD"}
+fig, (top, low) = plt.subplots(2, 1, figsize=(7.8, 4.9), height_ratios=[1, 1.45])
+for y, (name, log) in zip((1, 0), run_logs.items()):
+    top.text(-0.62, y, name, ha="right", va="center", fontsize=9, color=INK, weight="bold")
+    rows_so_far = None
+    for x, entry in enumerate(log):
+        reply, tool = entry["reply"], entry["tool"]
+        note, colour = "", MUTED
+        if "n_rows" in reply:
+            note = f"{reply['n_rows']} rows"
+            colour = ORANGE if rows_so_far and reply["n_rows"] < rows_so_far else INK
+            rows_so_far = reply["n_rows"]
+        elif reply.get("estimate") is not None:
+            note, colour = f"{reply['estimate']:.3f}", BLUE
+        top.text(x, y + 0.08, short_names.get(tool, tool), ha="center", va="center", fontsize=8, color=colour,
+                 bbox=dict(boxstyle="round,pad=0.35", facecolor="white", edgecolor=colour, lw=1.1))
+        top.text(x, y - 0.36, note, ha="center", va="center", fontsize=8, color=colour)
+top.set_xlim(-1.75, 9.5); top.set_ylim(-0.55, 1.55); top.axis("off")
+low.axis("off")
+for x, name in zip((0.70, 0.90), run_audits):
+    low.text(x, 0.1, name, ha="center", fontsize=9, color=INK, weight="bold")
+for r, check in enumerate(run_audits["hurried"].index, 1):
+    low.text(0.0, -r, check, fontsize=9, va="center", color=INK)
+    for x, table in zip((0.70, 0.90), run_audits.values()):
+        ok = bool(table.loc[check, "passes"])
+        low.text(x, -r, "pass" if ok else "FAIL", ha="center", va="center", fontsize=9,
+                 color=GREEN if ok else ORANGE, weight=None if ok else "bold")
+    low.plot([0, 1], [-r - 0.5] * 2, color="#e4e6ea", lw=0.8)
+low.set_xlim(0, 1.02); low.set_ylim(-7.7, 0.7)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-dir-runs puts the two transcripts next to each other. Read only the
+last blue number of each and the runs look alike, 0.114 and 0.110. A summary
+is made of those. The orange box is where the hurried run left the brief, one step
+before its headline, and it is the first of the three failures in the table.
+The other two are about what the upper row does not have: a headline call
+at the default level of detail, and a call to the audit.
+
+The
 `data_provenance` of the headline reply is what ties that number to the
 file. Here it is as returned, with the scratch folder written as
 `<project>`.
@@ -926,8 +1032,8 @@ Read it from the bottom. `root` is the file: its path in our scratch
 project, its size, its modification time and its SHA-256 checksum, the
 fingerprint @sec-setup used to show a raw file being overwritten.
 `lineage` is everything done between the file and the estimator, newest
-first, so from the bottom: the load, then the two operations that built
-`g`, each with the number of rows before and after. A filter made with
+first, so from the bottom: the load, then the three operations that built
+`g` and `treated`, each with the number of rows before and after. A filter made with
 `transform_data` cannot hide here, and a call made with `data_sample_n`
 adds a `sample_n` field, which the audit above also looks for. Two results
 whose provenance has the same root hash and the same lineage were
@@ -1279,12 +1385,12 @@ from the table below it. The last column is the one to look at.
 ```{python}
 #| label: fig-dir-reads
 #| fig-cap: "What each of the five functions reads. A blue cell means the function looks at that thing. The last column, the brief and the protocol, is read by none of them."
-#| fig-alt: "A grid of five rows and six columns. sp.detect_design has one blue cell, under column types and counts. sp.recommend has two, under column types and counts and under the treatment column. sp.preflight has two, under column types and counts and under the arguments of a call. sp.audit has one, under a fitted result. sp.assumption_audit has two, under a fitted result and under the data beside the result. The sixth column, the brief and the protocol, is pale orange in all five rows and carries the words read by none."
+#| fig-alt: "A grid of five rows and six columns. sp.detect_design has one blue cell, under column types and counts. sp.recommend has two, under column types and counts and under the treatment column. sp.preflight has three, under column types and counts, under the treatment column and under the arguments of a call. sp.audit has one, under a fitted result. sp.assumption_audit has two, under a fitted result and under the data beside the result. The sixth column, the brief and the protocol, is pale orange in all five rows and carries the words read by none."
 #| fig-height: 2.9
 reads_columns = ["column types\nand counts", "the treatment\ncolumn", "the arguments\nof a call",
                  "a fitted\nresult", "the data, beside\nthe result", "the brief and\nthe protocol"]
 reads_grid = {"sp.detect_design": [1, 0, 0, 0, 0, 0], "sp.recommend": [1, 1, 0, 0, 0, 0],
-              "sp.preflight": [1, 0, 1, 0, 0, 0], "sp.audit": [0, 0, 0, 1, 0, 0],
+              "sp.preflight": [1, 1, 1, 0, 0, 0], "sp.audit": [0, 0, 0, 1, 0, 0],
               "sp.assumption_audit": [0, 0, 0, 1, 1, 0]}
 fig, ax = plt.subplots(figsize=(7, 2.9))
 for at_row, looks_at in enumerate(reads_grid.values()):
@@ -1314,7 +1420,7 @@ plt.show()
 | `sp.audit` | A fitted result | Diagnostics the result holds that failed; checks nobody ran | Whether a check that was run found anything; how cohorts are made up |
 | `sp.assumption_audit` | A fitted result and the data | Failed regression diagnostics, where they can be computed | Design assumptions; it grades what ran |
 
-All five read the data and the result. None reads the protocol, because
+Each of the five reads the data, the call or the result. None reads the protocol, because
 the research design is not in the file. They are worth requiring in
 every hand-back for what they catch, which is real: the default
 regression was flagged without anyone asking. They do not sign off on an
@@ -1478,6 +1584,94 @@ the estimator computed, and the blue one is what the block says to
 report. In two panels they are the same, and the status says whether
 that sameness is earned.
 
+```{python}
+#| label: ojs-weak
+#| echo: false
+weak = sp.load_dataset("card_1995")
+weak_x = np.column_stack([np.ones(len(weak)), weak[["exper", "expersq", "black", "south", "smsa"]].to_numpy(float)])
+weak_q = np.linalg.qr(weak_x)[0]
+weak_y, weak_d, weak_z = ((lambda v: v - weak_q @ (weak_q.T @ v))(weak[c].to_numpy(float)) for c in ("lwage", "educ", "nearc4"))
+weak_zz = weak_z @ weak_z
+weak_rf, weak_fs = weak_z @ weak_y / weak_zz, weak_z @ weak_d / weak_zz                    # reduced form and first stage
+weak_ey, weak_ed = weak_y - weak_rf * weak_z, weak_d - weak_fs * weak_z
+weak_df = (len(weak) - weak_x.shape[1] - 1) * weak_zz
+ojs_define(weak_iv={"est": float(weak_rf / weak_fs), "vy": float(weak_ey @ weak_ey / weak_df),
+                    "vd": float(weak_ed @ weak_ed / weak_df), "cyd": float(weak_ey @ weak_ed / weak_df)})
+```
+
+::: {.interactive}
+**Try it: weaken the instrument until the block refuses.** The men, the
+wages and the noise are those of the schooling example. The first slider
+sets how strongly the instrument moves schooling, measured by the
+first-stage F. The second sets the two-stage estimate. Grey is the usual
+interval, which an agent finds at the top level of the reply. Blue is what
+the block says to report.
+
+```{ojs}
+//| echo: false
+viewof wk_f = Inputs.range([1, 150], {value: 16.7, step: 0.1, label: "First-stage F"})
+viewof wk_est = Inputs.range([-0.1, 0.4], {value: 0.1323, step: 0.0001, label: "Two-stage estimate"})
+```
+
+```{ojs}
+//| echo: false
+wk = {
+  const {vy, vd, cyd} = weak_iv, z = 1.959964, b = wk_est;
+  const fs = Math.sqrt(wk_f * vd), rf = b * fs;                              // the first stage that gives this F
+  const se = Math.sqrt(vy - 2 * b * cyd + b * b * vd) / fs;
+  // Anderson-Rubin: every effect e with (rf - e fs)^2 <= z^2 var(rf - e fs), a quadratic in e
+  const A = fs * fs - z * z * vd, B = -2 * (rf * fs - z * z * cyd), C = rf * rf - z * z * vy;
+  const disc = B * B - 4 * A * C;
+  const ar = A > 0 && disc > 0 ? [(-B - Math.sqrt(disc)) / (2 * A), (-B + Math.sqrt(disc)) / (2 * A)] : null;
+  const status = wk_f >= 104.7 ? "conventional" : ar ? "adjusted" : "refuse";
+  const wald = [b - z * se, b + z * se];
+  return {b, wald, status, report: status === "conventional" ? wald : status === "adjusted" ? ar : null};
+}
+```
+
+```{ojs}
+//| echo: false
+{
+  const lim = [-0.8, 1.2], clip = v => Math.max(lim[0], Math.min(lim[1], v));
+  const bars = [{row: "usual", ci: wk.wald, color: "#9aa0a8"}].concat(wk.report ? [{row: "to report", ci: wk.report, color: BLUE}] : []);
+  return Plot.plot({
+    height: 170, marginLeft: 75,
+    x: {domain: lim, label: "return to a year of schooling, log points"},
+    y: {domain: ["usual", "to report"], label: null},
+    marks: [
+      Plot.ruleX([0], {stroke: MUTED}),
+      Plot.ruleY(bars, {y: "row", x1: d => clip(d.ci[0]), x2: d => clip(d.ci[1]), stroke: "color", strokeWidth: 9}),
+      Plot.dot(bars, {y: "row", x: wk.b, r: 4, fill: "#1c2333"}),
+      wk.report ? null : Plot.text(["no interval to report: the set is unbounded"], {x: 0.2, y: () => "to report", text: d => d, fill: ORANGE, fontSize: 13})
+    ]
+  });
+}
+```
+
+```{ojs}
+//| echo: false
+{
+  const show = ci => ci ? `${ci[0].toFixed(3)} to ${ci[1].toFixed(3)}` : "none";
+  return html`<div class="book-readout">
+  <div><small>status</small><b style="color:${wk.status === "refuse" ? ORANGE : wk.status === "adjusted" ? BLUE : GREEN}">${wk.status}</b></div>
+  <div><small>estimate to report</small><b>${wk.report ? wk.b.toFixed(3) : "none"}</b></div>
+  <div><small>interval to report</small><b>${show(wk.report)}</b></div>
+  <div><small>usual interval</small><b>${show(wk.wald)}</b></div>
+</div>`;
+}
+```
+
+The starting values are the reply above: `adjusted`, 0.038 to 0.261. Move
+F down and the blue interval grows faster than the grey one, and to one
+side. Below an F of about 3.8 the set has no end and the block refuses,
+while the grey interval is still drawn as if nothing had happened. That is
+the interval an agent reports when it reads only the top level. Move F up
+and the two draw close well before 104.7, where the status changes to
+`conventional`. Moving the second slider never changes the status. The rule
+looks at how strong the instrument is and not at the answer, which is what
+makes it safe to apply after the answer is known.
+:::
+
 ### A refusal that is an error
 
 Some refusals never reach a report block, because the estimator will not
@@ -1577,7 +1771,8 @@ towards adoption, and extending it leaves nothing for the laws to have
 done. Give the same rule only the leads from six years before adoption,
 where at least twenty states contribute, and the interval is 0.025 to
 0.188 and excludes zero. The sign of the reported conclusion turns on
-three points that are mostly Montana. The block cannot know that.
+three points that rest on seven states or fewer, and the first of them is
+Montana alone. The block cannot know that.
 @sec-staggered-did set `window=(-5, 4)`, which keeps the leads that all
 21 adopting states support, and the brief repeats it.
 
@@ -1609,9 +1804,10 @@ panel, 1, 13, 4, 2 and 1 states, and the test inherits the standard
 errors of cohorts this small. The cohorts of one are the worst case and
 not the whole story: @exr-dir-lottery finds the test over-rejecting, by
 less, with no single-state cohort at all. The first sentence of the castle block's
-`basis`, with its p-value of $6 \times 10^{-10}$, is therefore what this
+`basis`, that the pre-trend test rejects, is therefore what this
 test says of almost any assignment of these adoption years to these
-states. The block reports
+states. Its p-value of $6 \times 10^{-10}$ is nothing special either: about half of the
+lotteries give a smaller one. The block reports
 its diagnostic faithfully and cannot ask whether the diagnostic is any
 good on these data. Nor can it use the one fact that would settle the
 matter in a lottery, that timing was randomized, because that fact is
@@ -1867,8 +2063,8 @@ left, and how far apart are their estimates? (b) Now the reverse: pin one
 choice as the brief does and leave the other four open. (c) A director
 with time to write only one line pins the estimator, on the grounds that
 @sec-staggered-did is about choosing it. Is that the line to write? (d)
-Pinning the estimator to two-way fixed effects gives the narrowest range
-of any single pin. Does that recommend it?
+Pinning the estimator to two-way fixed effects gives a narrower range
+than any single line of the brief does. Does that recommend it?
 
 :::
 
@@ -2025,8 +2221,8 @@ estimator call: `data_sample_n=440` and `detail="standard"`.
 `audit_run` will fail. (b) Build the run with `call`, as the chapter built
 `briefed`, and audit it. (c) The reply's replay line is the call to put in
 a script. Does running it reproduce the number in the reply? (d) Why did
-the `ask` rule not fire, and what would you add to the project's analysis
-rules?
+the `ask` rule not catch the subsample, and what would you add to the
+project's analysis rules?
 
 :::
 
@@ -2058,8 +2254,10 @@ one estimator call was made, and the version is on record.
 
 The estimate is 0.091 where the briefed run gave 0.110. The sample is 440
 of the 550 state-years, drawn row by row, so the panel that reached the
-estimator has gaps in it. Nothing in the reply's top level says so except
-`n_obs`.
+estimator has gaps in it. The top level of the reply shows it in three
+places that are easy to miss: `n_obs`, a comment in the replay line, and a
+runtime warning about an unbalanced panel. The summary an agent writes need
+not mention any of them.
 
 \(c\) No. The replay line is the same line as in the briefed run, and the
 subsample is recorded in a comment after it. Run on the full data, as the
@@ -2069,8 +2267,10 @@ disagreeing with it. A director who pastes the line into a script without
 comparing the numbers gets a different result from the one the agent
 reported and no warning.
 
-\(d\) A permission rule names a tool, and this run used no tool that the
-rule names. `data_sample_n` is an argument that every tool of the server
+\(d\) A permission rule names a tool. It fired once, on the
+`transform_data` call that built `g`, and there was nothing wrong to see
+there. The subsample was drawn by the estimator call, which the rule does
+not name. `data_sample_n` is an argument that every tool of the server
 accepts. The lineage shows the two operations that built `g` and nothing
 else, because no operation dropped a row. What records the subsample is
 the `sample_n` field of the provenance, with the seed, and the audit looks
@@ -2164,7 +2364,7 @@ many-weak-instruments problem. The brief should name the instrument, as
 ## Simulation: is it the cohorts of one?
 
 The chapter shuffled the adoption years of the castle panel and found the
-pre-trend test rejecting in 19 of 20 lotteries. It put this down to the
+pre-trend test rejecting in 19 of 20 lotteries. A natural explanation is the
 cohorts of one state, whose standard errors are too small. Test that
 explanation on data where everything is known. Simulate panels of 50
 states and 11 years in which the log homicide rate is a state effect plus
@@ -2490,7 +2690,7 @@ Do not choose among specifications by the first-stage F or by the estimate.
 Two lines of it come from the exercises above and not from the castle
 brief: `conventional.estimate` beside the reported one, because `adjusted`
 can replace the point (@exr-dir-block), and `n_obs` beside the row count,
-because a subsample leaves no other trace at the top of a reply
+because a subsample is easy to miss in a reply
 (@exr-dir-subsample). The brief cannot supply the argument that proximity
 to a college affects wages only through schooling. That argument is the
 director's, and it is made in @sec-instrumental-variables, not by any

@@ -183,7 +183,7 @@ sample changes and the models are refitted, the table changes with them.
 The reading: after a castle doctrine law, the homicide rate is about 7 to 8
 per cent higher than the state's own earlier level and the national trend
 would predict. Weighted by population the standard error is 0.033, so the
-interval runs from about 1 to 14 per cent.
+interval runs from about 1 to 15 per cent.
 
 ### One table, several formats
 
@@ -781,7 +781,7 @@ on the other side of zero. Every later point is measured from the new
 baseline and drops by about that much. The right panel also fails the
 check an event study exists for: a pre-treatment point well away from
 zero. Read without the left panel, it looks like a pre-trend. It is the
-effect of the law's first months, filed under the wrong year.
+change of the adoption year, filed under the wrong year.
 
 An analyst who ran one coding in Python and the other in Stata would
 conclude that the programs disagree and might spend a day reading source
@@ -968,10 +968,12 @@ of an interval's width and the factor $G/(G-1)$ 1 per cent of a standard
 error, and at 10 clusters they are worth 15 and 5 per cent. The third does
 not depend on the number of clusters at all. Whether absorbed effects are
 counted depends on the number of periods per cluster, and with eleven it is
-4.9 per cent for 10 states or for 100. So a gap of 5 per cent between two
-clustered standard errors on a long, wide panel points at the absorbed
-effects, and a gap that large on a short panel with few clusters could be
-any of the three.
+4.9 per cent for 10 states or for 100. So with many clusters and about
+eleven periods, a gap of 5 per cent between two clustered standard errors
+points at the absorbed effects. On a longer panel they are worth less: 1
+per cent at 50 periods. With few clusters a gap that large could also be
+the factor $G/(G-1)$. The choice of $t$ or normal changes the width of the
+interval and not the standard error.
 
 ### The usual suspects
 
@@ -986,6 +988,53 @@ When the estimate itself differs, the cause is almost always in this list.
 | Small differences in iterative estimators | convergence tolerance; starting values; optimizer |
 | Different results on each run | an unset seed; bootstrap or cross-fitting draws |
 | A causal estimate far off | coding of treatment timing; control group (never treated or not yet treated); base period; anticipation |
+
+The size of a gap narrows the search before it starts.
+@fig-tab-gaps puts six gaps of this chapter on one axis.
+
+```{python}
+#| label: fig-tab-gaps
+#| fig-cap: "Six gaps from this chapter, as the relative difference between two numbers, on a logarithmic axis. On the left the two programs agree to the printed digits. In the middle a convention differs. On the right the two runs answer different questions."
+#| fig-alt: "Six dots on a logarithmic axis from one in a thousand million to 1. Castle models, estimates in StatsPAI and Stata: about one in a hundred million. Their clustered standard errors: the same size. Card regression, standard error divided by n or by n minus k: 0.1 per cent. Castle, interval from t with 49 degrees of freedom or from the normal: 2.5 per cent. Castle, absorbed effects counted or not: 4.9 per cent. Castle, effect under the two codings of the first treated year: 82 per cent."
+se_gap = lambda a, b: abs(a / b - 1)
+castle_pairs = list(zip(stata.values(), (m1, m2, m3)))
+gap_rows = [
+    ("castle, estimates: sp.feols, reghdfe", max(se_gap(m.params["post"], b) for (b, _), m in castle_pairs), MUTED),
+    ("castle, clustered s.e.: sp.feols, reghdfe", max(se_gap(m.std_errors["post"], s) for (_, s), m in castle_pairs), MUTED),
+    ("Card, s.e.: divide by n − k, by n", se_gap(fits["sp.ivreg, default"].std_errors["educ"], fits["sp.ivreg, small=False"].std_errors["educ"]), BLUE),
+    ("castle, interval: t with 49 df, normal", se_gap(sps.t.ppf(0.975, 49), sps.norm.ppf(0.975)), BLUE),
+    ("castle, clustered s.e.: absorbed effects counted, not", se_gap(np.sqrt((550 - 12) / (550 - 61)), 1), BLUE),
+    ("castle, effect: law year, year after", se_gap(*[sp.aggte(sp.callaway_santanna(
+        castle.assign(g=np.where(castle.effyear.notna(), castle.effyear + shift, 0).astype(int)),
+        y="l_homicide", g="g", t="year", i="sid"), type="simple").estimate for shift in (1, 0)]), ORANGE),
+]
+fig, ax = plt.subplots(figsize=(7.8, 3.1))
+for i, (label, gap, colour) in enumerate(gap_rows[::-1]):
+    ax.plot([1e-9, gap], [i, i], color="#dddddd", lw=1.2, zorder=1)
+    ax.scatter([gap], [i], color=colour, s=45, zorder=3)
+    ax.text(gap * 1.7, i, f"{gap:.0e}" if gap < 1e-4 else f"{gap:.1%}", va="center", fontsize=8.5, color=colour)
+ax.set_xscale("log"); ax.set_xlim(1e-9, 40)
+ax.set_yticks(range(6)); ax.set_yticklabels([r[0] for r in gap_rows[::-1]], fontsize=8.5)
+ax.set_ylim(-0.6, 6.4)
+for x, label, colour in ((2e-8, "printed digits", MUTED), (2e-3, "a convention", BLUE), (1.2, "another question", ORANGE)):
+    ax.text(x, 5.95, label, ha="center", fontsize=9, color=colour)
+ax.set_xticks([1e-8, 1e-6, 1e-4, 1e-2, 1]); ax.set_xticklabels(["$10^{-8}$", "$10^{-6}$", "0.01%", "1%", "100%"])
+ax.set_xlabel("relative difference between the two numbers")
+fig.tight_layout()
+plt.show()
+```
+
+There is a wide empty stretch between the first two dots and the third. Two
+programs that do the same arithmetic agree to the digits that were
+printed, and even the smallest convention in this chapter leaves a gap tens
+of thousands of times larger. So a difference of 0.1 per cent is not rounding, and
+a difference of 5 per cent is not noise: somewhere a setting differs, and
+it has a name. The last gap is of another kind. No convention about
+degrees of freedom takes away four fifths of an estimate in a panel with 50
+clusters, so the place to look is the data, the model and the coding of the
+treatment, which is the last row of the list. The borders are not sharp. With ten clusters a
+convention alone is worth 15 per cent (@fig-tab-conventions), and an
+iterative estimator stopped early can land in the empty stretch.
 
 An agent given two numbers that differ tends to explain rather than
 investigate: it will say that "small differences across packages are
@@ -1056,6 +1105,36 @@ The alternative is to make the package an output of the analysis from the
 first day, rebuilt every time the results change. `sp.replication_pack`
 takes fitted results, the data and the script that produced them, and
 writes one archive.
+
+```{python}
+#| label: fig-tab-chain
+#| fig-cap: "How a number gets from the raw data to a reader. Every arrow is a step done by code. Below each box is the check this chapter attaches to it."
+#| fig-alt: "Five boxes in a row joined by arrows: raw data, analysis file, fitted model, table and text, archive. The arrows are labelled cleaning script, estimation call, table function, and replication pack. Below the boxes, in blue, are the checks: read-only, with source and date; a hash of the file; the same file run in a second program; no number typed; unpack, rerun and compare."
+chain = [("raw data", "read-only;\nsource and date\nrecorded"), ("analysis file", "its hash,\nin a manifest"),
+         ("fitted model", "the same file\nin a second\nprogram"), ("table and text", "no number\ntyped"),
+         ("archive", "unpack, rerun,\ncompare")]
+links = ["cleaning\nscript", "estimation\ncall", "sp.regtable", "sp.replication_pack"]
+fig, ax = plt.subplots(figsize=(7.8, 2.4))
+for i, (box, check) in enumerate(chain):
+    ax.text(2 * i, 1, box, ha="center", va="center", fontsize=9.5, color=INK,
+            bbox=dict(boxstyle="round,pad=0.4", facecolor="white", edgecolor=INK, lw=1.1))
+    ax.plot([2 * i, 2 * i], [0.62, 0.32], color=BLUE, lw=1, ls=":")
+    ax.text(2 * i, 0.22, check, ha="center", va="top", fontsize=8.5, color=BLUE)
+for i, link in enumerate(links):
+    ax.annotate("", xy=(2 * i + 1.36, 1), xytext=(2 * i + 0.64, 1), arrowprops=dict(arrowstyle="->", color=MUTED, lw=1.3))
+    ax.text(2 * i + 1, 1.42, link, ha="center", va="bottom", fontsize=8, color=MUTED)
+ax.set_xlim(-0.85, 8.85); ax.set_ylim(-0.55, 1.95)
+ax.axis("off")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-tab-chain is the whole chapter in one line. A number is safe when every
+arrow behind it is code and every box has been checked. The sections
+before this one were about the third and fourth boxes. The archive adds the
+last one and records the second: it fixes which bytes went in and which
+numbers came out. One arrow is not its business, the first. The pack starts
+at the analysis file, and the cleaning script is yours to add.
 
 ```{python}
 #| label: pack
@@ -1133,6 +1212,76 @@ code runs, because the hash of the data file no longer matches. This is
 what a replication reviewer needs and what a folder of scripts cannot
 provide: evidence that the data in the package are the data behind the
 numbers.
+
+```{python}
+#| label: ojs-hash
+#| echo: false
+hash_rows = castle[castle.state == "Florida"].query("2002 <= year <= 2009")[["state", "year", "l_homicide", "post"]].astype({"post": int})
+hash_csv = hash_rows.to_csv(index=False, float_format="%.4f", lineterminator="\n")
+import hashlib
+ojs_define(hash_csv=hash_csv, hash_recorded_py=hashlib.sha256(hash_csv.encode()).hexdigest())
+```
+
+::: {.interactive}
+**Try it: what a fingerprint notices.** The file holds eight rows of the
+castle data, Florida from 2002 to 2009. Python computed its SHA-256 hash
+when this page was built, and your browser computes it again from the text
+in the box. Choose what happens to the file after that. The mean is what a
+reader would see in a table.
+
+```{ojs}
+//| echo: false
+viewof hash_edit = Inputs.radio([
+  "nothing", "0.0001 added to one cell", "0.5 added to one cell", "two rows swapped",
+  "one column renamed", "a blank line at the end"], {value: "nothing", label: "After the hash was recorded"})
+```
+
+```{ojs}
+//| echo: false
+hash_text = {
+  const lines = hash_csv.trimEnd().split("\n");
+  const add = (line, by) => { const c = line.split(","); c[2] = (parseFloat(c[2]) + by).toFixed(4); return c.join(","); };
+  if (hash_edit === "0.0001 added to one cell") lines[4] = add(lines[4], 0.0001);
+  if (hash_edit === "0.5 added to one cell") lines[4] = add(lines[4], 0.5);
+  if (hash_edit === "two rows swapped") [lines[2], lines[6]] = [lines[6], lines[2]];
+  if (hash_edit === "one column renamed") lines[0] = lines[0].replace("l_homicide", "log_homicide");
+  return lines.join("\n") + "\n" + (hash_edit === "a blank line at the end" ? "\n" : "");
+}
+hash_now = {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(hash_text));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+}
+```
+
+```{ojs}
+//| echo: false
+{
+  const original = hash_csv.trimEnd().split("\n"), now = hash_text.split("\n");
+  const mean = d3.mean(now.slice(1).filter(l => l), l => parseFloat(l.split(",")[2]));
+  const same = [...hash_now].filter((c, i) => c === hash_recorded_py[i]).length;
+  const ok = hash_now === hash_recorded_py;
+  return html`<div>
+  <pre style="font-size:0.8rem;line-height:1.35;margin:0 0 .6rem">${now.slice(0, -1).map((l, i) =>
+    html`<span style="${l === original[i] ? "" : `color:${ORANGE};font-weight:700`}">${l || "(blank line)"}\n</span>`)}</pre>
+  <div style="font-family:monospace;font-size:0.74rem;overflow-wrap:anywhere;margin-bottom:.6rem">
+    recorded ${hash_recorded_py}<br>now &nbsp; &nbsp; &nbsp;${[...hash_now].map((c, i) =>
+      html`<span style="color:${c === hash_recorded_py[i] ? MUTED : ORANGE}">${c}</span>`)}</div>
+  <div class="book-readout">
+    <div><small>mean of l_homicide</small><b>${mean.toFixed(3)}</b></div>
+    <div><small>characters of the hash that agree</small><b>${same} of 64</b></div>
+    <div><small>verdict</small><b style="color:${ok ? GREEN : ORANGE}">${ok ? "intact" : "changed"}</b></div>
+  </div></div>`;
+}
+```
+
+A change in the fourth decimal of one cell leaves the mean as it was to
+three decimals and replaces the whole hash. The few characters that still
+agree are luck, about one in sixteen. Swapping two rows or adding a blank
+line changes no statistic at all and breaks the hash as thoroughly. That is
+its strength and its limit: it says that the file is not the one that was
+recorded, and it cannot say whether the difference matters. To learn that,
+compare the numbers, which is the verifier's third step.
+:::
 
 ```{python}
 #| label: fig-tab-verify
@@ -1471,8 +1620,8 @@ file and run the same comparison.
 
 \(c\) The sentence is printed by the last line: 0.076, standard error 0.033,
 interval 0.009 to 0.142. Its interval uses $t$ with 49 degrees of freedom,
-as the stars do. The chapter's "from about 1 to 14 per cent" is the same
-interval read as percentages.
+as the stars do. The chapter's "from about 1 to 15 per cent" is the same
+interval converted from logs to percentages.
 
 :::
 

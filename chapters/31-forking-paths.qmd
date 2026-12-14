@@ -113,7 +113,7 @@ defence is easier to believe after watching what it defends against.
 Three rules keep the exercise honest.
 
 - **The truth is known.** The main dataset was built with a treatment
-  effect of exactly zero. Every "significant" estimate in this chapter is a
+  effect of exactly zero. Every "significant" estimate on it is a
   false positive, and can be called one without argument.
 - **Everything tried is shown.** The search is never reported by its best
   result alone. The count of specifications, the full distribution of
@@ -177,6 +177,43 @@ drops the early years because a plot showed them to be noisy, or switches
 to the rate because the level was skewed. One analysis was run and many
 were possible, and the p-value is computed as if only the one had ever been
 on the table [@gelman2014statistical; @simmons2011false].
+
+```{python}
+#| label: fig-fork-timeline
+#| fig-cap: "What is fixed before anyone sees an outcome, in three ways of working. Everything to the left of the dashed line has a date on it. In the middle row the analysis is chosen on the right of the line, so it can depend on the outcomes."
+#| fig-alt: "Three horizontal lanes crossed by a vertical dashed line labelled outcomes seen. Top lane, a registered trial: a box for the dated protocol lies left of the line, and the one analysis and the report lie right of it. Middle lane, an observational study as usually done: nothing lies left of the line; right of it come choices, analysis and report, with an orange arrow from analysis back to choices. Bottom lane, an observational study with a plan: a dated plan or design card lies left of the line; right of it come the planned analysis, then all the others on the card, then the report."
+lanes = [
+    ("a registered trial", [(1.0, "protocol,\ndated", INK), (3.4, "the one\nanalysis", BLUE), (6.6, "report", BLUE)]),
+    ("an observational study,\nas usually done", [(3.4, "choices", ORANGE), (5.0, "analysis", ORANGE), (6.6, "report", ORANGE)]),
+    ("an observational study\nwith a plan", [(1.0, "plan or design\ncard, dated", INK), (3.4, "the planned\nanalysis", BLUE), (5.0, "the others,\nall shown", MUTED), (6.6, "report", BLUE)]),
+]
+fig, ax = plt.subplots(figsize=(7.8, 3.3))
+for y, (name, steps) in zip((2, 1, 0), lanes):
+    ax.text(-0.15, y, name, ha="right", va="center", fontsize=9, color=INK)
+    for (x0, _, _), (x1, _, _) in zip(steps, steps[1:]):
+        ax.annotate("", xy=(x1 - 0.62, y), xytext=(x0 + 0.62, y), arrowprops=dict(arrowstyle="->", color=MUTED, lw=1.1))
+    for x, label, colour in steps:
+        ax.text(x, y, label, ha="center", va="center", fontsize=8.5, color=colour,
+                bbox=dict(boxstyle="round,pad=0.35", facecolor="white", edgecolor=colour, lw=1.1))
+ax.annotate("", xy=(3.4, 0.76), xytext=(5.0, 0.76),
+            arrowprops=dict(arrowstyle="->", color=ORANGE, lw=1.3, connectionstyle="arc3,rad=-0.35"))
+ax.text(4.2, 0.40, "look, then choose again", ha="center", va="center", fontsize=8, color=ORANGE)
+ax.plot([2.2, 2.2], [-0.45, 2.5], color=INK, ls="--", lw=1)
+ax.text(2.2, 2.6, "outcomes seen", ha="center", fontsize=9, color=INK)
+ax.set_xlim(-2.1, 7.3); ax.set_ylim(-0.45, 2.8)
+ax.axis("off")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-fork-timeline shows where the trouble is. The dashed line is the
+moment the outcomes are seen. A trial has its one analysis on paper before
+that moment. In the middle row every choice comes after it, and the orange
+arrow may be walked many times or only in the analyst's head: either way
+the analysis depends on the outcomes. The bottom row is what the last part
+of this chapter sets up. The data of an observational study arrive without
+a protocol, and nothing stops an analyst from writing one before opening
+the outcome.
 
 ### How fast the error rate grows
 
@@ -575,6 +612,105 @@ plt.show()
 
 A reader shown only the orange leaf cannot tell it from a tree with one
 path. The count above the last column is what the paragraph left out.
+
+```{python}
+#| label: ojs-garden
+#| echo: false
+ojs_define(garden_est=[round(float(e), 4) for e in grid.estimate], garden_p=[float(f"{p:.3g}") for p in grid.p],
+           garden_controls=tree_options["controls"])
+```
+
+::: {.interactive}
+**Try it: walk the garden.** You are the analyst, and the policy still does
+nothing. The menus start at the planned specification. Change one choice at
+a time and find a result with $p < 0.05$ in as few steps as you can. The
+grey curve is all 4,608 estimates in order of size. The dots are the
+specifications you have looked at, and the last readout is the sentence
+your report would owe its reader.
+
+```{ojs}
+//| echo: false
+viewof gw_outcome = Inputs.radio(["y", "y_alt", "y_rate"], {value: "y", label: "Outcome"})
+viewof gw_controls = Inputs.checkbox(["x1", "x2", "x3", "x4"], {value: ["x1", "x2"], label: "Controls"})
+viewof gw_fe = Inputs.radio(["none", "unit", "unit + year", "region + year"], {value: "unit + year", label: "Fixed effects"})
+viewof gw_sample = Inputs.radio(["all years", "before 2010", "2010 on"], {value: "all years", label: "Sample"})
+viewof gw_outliers = Inputs.radio(["keep", "drop beyond 3 sd"], {value: "keep", label: "Outliers"})
+viewof gw_weights = Inputs.radio(["none", "population"], {value: "none", label: "Weights"})
+viewof gw_se = Inputs.radio(["robust", "cluster"], {value: "cluster", label: "Standard errors"})
+viewof gw_reset = Inputs.button("Forget what I looked at")
+```
+
+```{ojs}
+//| echo: false
+// the row of the grid, in the order in which build_frames and run_search walk it
+gw_row = [
+  [gw_outcome, ["y", "y_alt", "y_rate"]], [gw_sample, ["all years", "before 2010", "2010 on"]],
+  [gw_outliers, ["keep", "drop beyond 3 sd"]], [gw_weights, ["none", "population"]],
+  [gw_fe, ["none", "unit", "unit + year", "region + year"]],
+  [["x1", "x2", "x3", "x4"].filter(x => gw_controls.includes(x)).join(" ") || "none", garden_controls],
+  [gw_se, ["robust", "cluster"]]
+].reduce((row, [value, options]) => row * options.length + options.indexOf(value), 0)
+```
+
+```{ojs}
+//| echo: false
+// everything looked at since the last reset: the button empties the set
+gw_visited = {
+  gw_reset;
+  return new Set();
+}
+gw_log = {
+  return {seen: [...gw_visited.add(gw_row)]};
+}
+gw_rank = {
+  const rank = new Array(garden_est.length);
+  d3.range(garden_est.length).sort((a, b) => garden_est[a] - garden_est[b]).forEach((row, i) => { rank[row] = i + 1; });
+  return rank;
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 260,
+  marginLeft: 55,
+  x: {label: "Specification, sorted by its estimate", domain: [0, garden_est.length]},
+  y: {label: "Estimated effect of a policy that does nothing", domain: [-0.38, 0.28]},
+  marks: [
+    Plot.ruleY([0], {stroke: MUTED}),
+    Plot.line(d3.range(garden_est.length).filter(row => gw_rank[row] % 12 === 1).sort((a, b) => gw_rank[a] - gw_rank[b]),
+      {x: row => gw_rank[row], y: row => garden_est[row], stroke: "#c9ccd2", strokeWidth: 3}),
+    Plot.dot(gw_log.seen, {x: row => gw_rank[row], y: row => garden_est[row], r: 4.5,
+      fill: row => garden_p[row] < 0.05 ? ORANGE : BLUE}),
+    Plot.dot([gw_row], {x: row => gw_rank[row], y: row => garden_est[row], r: 9, strokeWidth: 1.8,
+      stroke: row => garden_p[row] < 0.05 ? ORANGE : BLUE})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+{
+  const best = d3.min(gw_log.seen, row => garden_p[row]), n = gw_log.seen.length;
+  const show = p => p < 0.001 ? p.toFixed(4) : p.toFixed(3);
+  return html`<div class="book-readout">
+  <div><small>estimate</small><b>${garden_est[gw_row].toFixed(3)}</b></div>
+  <div><small>its p-value</small><b>${show(garden_p[gw_row])}</b></div>
+  <div><small>looked at so far</small><b>${n}</b></div>
+  <div><small>to be reported as</small><b>p = ${show(best)}, the smallest of ${n}</b></div>
+</div>`;
+}
+```
+
+Three changes are enough: the rate as the outcome, region effects in place
+of unit effects, robust standard errors. After the first two there is still
+nothing to show ($p = 0.35$ and $0.27$), and the third gives
+$-0.145$ with $p = 0.041$. Each step has a reason a referee would accept.
+Most readers of a paper would see the fourth regression and not the first
+three. If you go on to the orange leaf of @fig-fork-tree, notice how few of
+the 4,608 you needed to look at: a search does not have to be large when
+each step is taken with the last result in view.
+:::
 
 ### Which choices did the work
 
@@ -979,6 +1115,39 @@ reshuffled datasets produces a p-value as small, so the honest p-value is
 below 1 in 200. That is far larger than the raw $5 \times 10^{-12}$, as it
 must be, and still decisive. Paying for the search costs something; here it
 does not cost the real result.
+
+```{python}
+#| label: fig-fork-effect
+#| fig-cap: "The same search against its own null distribution, without an effect and with one. Grey: the smallest p-value among 4,608 specifications in each of 200 reshuffled datasets. Orange: the smallest p-value in the data as they are. On the left the policy does nothing; on the right 0.3 was added to the outcomes wherever the policy is on."
+#| fig-alt: "Two histograms on the same logarithmic axis from ten to the minus 13 to 1. In both, most of the smallest p-values of the reshuffled datasets lie between 0.000001 and 0.05, with a thin tail to the left. Left, no effect: an orange line at 0.0008 stands in the middle of the histogram, and 98 of the 200 reshuffled datasets do as well. Right, effect of 0.3: an orange line at five in a million million stands to the left of all 200 reshuffled datasets, one of which comes close to it."
+fig, axes = plt.subplots(1, 2, figsize=(7.8, 3.0), sharex=True, sharey=True)
+for ax, title, shuffled, seen in ((axes[0], "true effect 0", null["smallest p"].to_numpy(), observed["smallest p"]),
+                                  (axes[1], "true effect 0.3", null_fx, fx.p.min())):
+    ax.hist(np.log10(shuffled), bins=np.arange(-13, 0.01, 0.5), color=MUTED, alpha=0.55)
+    ax.axvline(np.log10(seen), color=ORANGE, lw=2.2)
+    ax.set_title(title, fontsize=9.5, color=INK, loc="left")
+    ax.set_xlabel("smallest p-value found by the search")
+    ax.text(-10.8, 43, f"reshuffled datasets that\ndo as well: {(shuffled <= seen).sum()} of {len(shuffled)}", fontsize=8.5, color=INK, va="top")
+    ax.text(np.log10(seen) + 0.2, 45.5, "the data", fontsize=8.5, color=ORANGE, va="center")
+axes[0].set_ylim(0, 47)
+axes[0].set_xticks(range(-12, 1, 3)); axes[0].set_xticklabels([f"$10^{{{k}}}$" for k in range(-12, 1, 3)])
+axes[0].set_ylabel("reshuffled datasets")
+fig.tight_layout()
+plt.show()
+
+for name, shuffled, seen in (("no effect", null["smallest p"], observed["smallest p"]), ("effect 0.3", null_fx, fx.p.min())):
+    print(f"{name:>10}: the data {seen:.1e}; reshuffled, median {np.median(shuffled):.1e}, smallest {np.min(shuffled):.1e}")
+```
+
+In @fig-fork-effect the two grey histograms have their middle in almost the
+same place, a smallest p-value a little under 0.001. That is the price of
+this menu, with an effect in the data or without one. What moves is the
+orange line. Without an effect it stands in the middle of what the search
+finds anyway. With an effect of 0.3 it stands to the left of all 200
+reshuffled datasets. It is not far ahead of every one of them: the luckiest
+reached $1.6 \times 10^{-11}$. So do not read the raw p-value as a distance.
+What the figure supports is a rank, first of 201, and an honest p-value of
+about 0.005. Only more reshuffled datasets could make it smaller.
 
 ### Cheaper corrections, and what they assume
 
@@ -1573,8 +1742,8 @@ unit and year effects. (Taking the fixed effects out altogether keeps it,
 at $p = 0.02$.) Clustering by unit leaves the estimate at $-0.30$,
 raises the standard error from 0.09 to 0.13, and moves $p$ from 0.0008 to
 0.03. So the result holds along three of the seven choices and fails or
-weakens along the other four, and those four are the ones that
-@fig-fork-axes shows to separate the false positives from the rest. The
+weakens along the other four. Those four are the ones where
+@fig-fork-axes shows the largest differences. The
 clustered version still has $p < 0.05$; @exr-fork-card prices a search
 among clustered specifications.
 
@@ -1632,7 +1801,7 @@ priced.astype({"specifications": int}).round(4)
 
 The first row repeats the chapter's calculation with 100 new draws. Its
 honest p-value is 0.59 where the chapter's 200 draws gave 0.49. With 100
-draws the figure is uncertain by about 0.05 either way, and both say the
+draws the figure is uncertain by about 0.1 either way, and both say the
 same thing.
 
 \(a\) Nearly. On the full card, 12.5 per cent of all the tests run on
