@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "f2f1545"
+zh-source: "6b92aec"
 ---
 
 # 第 33 章　指挥与审计智能体 {#sec-zh-directing-agents .unnumbered}
@@ -330,7 +330,7 @@ html`<div class="book-readout">
 
 ### 简报
 
-**简报**（brief）是这样一份指令：它固定每一个会改变估计目标、样本或所报告数字的选择，说明智能体要交回什么，并说明它什么时候必须停下来询问。它比提示词长，但只需写一次。下面是城堡法分析的简报。每一段关闭上表中的一行，所用的答案就是[第 24 章](24-staggered-did.qmd)得出的那些。
+**简报**（brief）是这样一份指令：它固定每一个会改变估计目标、样本或所报告数字的选择，说明智能体要交回什么，并说明它什么时候必须停下来询问。它比提示词长，但只需写一次。下面是城堡法分析的简报。各段合起来关闭上表中的每一行，所用的答案就是[第 24 章](24-staggered-did.qmd)得出的那些。
 
 ```text
 【问题】在采用了城堡法的州，截至 2010 年，在法律生效的各年中平均而言，
@@ -362,6 +362,38 @@ html`<div class="book-readout">
 ```
 
 其中没有一句是关于怎样写代码的建议。每一行要么是一个决定，前面的图表明它可能改变答案；要么是一件要交回的东西，使这个决定可以被核查。下一节把简报的中间部分写成软件能读懂的形式。
+
+```{python}
+#| label: fig-zh-dir-map
+#| fig-cap: "一次受指挥的运行，从简报到审计，以及每一步由谁来做。橙色箭头是运行离开智能体之手的地方：一次拒绝或一个未定的选择要交回给人，而不是绕过去。"
+#| fig-alt: "三条横向泳道：你、智能体、软件。你写简报并提交问题。智能体加载数据，软件运行预检。智能体发出估计量调用，软件返回估计值和报告块。智能体运行审计和敏感性分析，交回结果和会话记录。你对照简报审计这次运行。两条橙色箭头从软件的检查向上指向你，标着“停下并询问”。"
+lane = {"你": 2, "智能体": 1, "软件": 0}
+stops = [(0.0, "你", "简报和问题，\n先提交"), (1.5, "智能体", "加载，\n构造 g"), (2.6, "软件", "预检"),
+         (3.7, "智能体", "估计量\n调用"), (4.8, "软件", "估计值，\n报告块"), (5.9, "智能体", "审计，\n敏感性"),
+         (7.1, "智能体", "交回：\n结果和\n会话记录"), (8.3, "你", "对照简报\n审计这次\n运行")]
+fig, ax = plt.subplots(figsize=(7.8, 3.5))
+for name, y in lane.items():
+    ax.axhspan(y - 0.42, y + 0.42, color="#f5f6f8" if y != 1 else "#eef4fc", lw=0)
+    ax.text(-0.75, y, name, ha="right", va="center", fontsize=9.5, color=INK)
+for (x0, who0, _), (x1, who1, _) in zip(stops, stops[1:]):
+    y0, y1 = lane[who0], lane[who1]
+    ax.annotate("", xy=(x1, y1), xytext=(x0, y0), zorder=1,
+                arrowprops=dict(arrowstyle="->", color=MUTED, lw=1.2, shrinkA=22, shrinkB=22))
+for x, who, label in stops:
+    edge = {"你": INK, "智能体": BLUE, "软件": MUTED}[who]
+    ax.text(x, lane[who], label, ha="center", va="center", fontsize=8, color=edge, zorder=3,
+            bbox=dict(boxstyle="round,pad=0.35", facecolor="white", edgecolor=edge, lw=1.1))
+for x, label in ((2.6, "错误"), (4.8, "拒绝")):
+    ax.annotate("", xy=(x, 1.72), xytext=(x, 0.28), zorder=2, arrowprops=dict(arrowstyle="->", color=ORANGE, lw=1.6))
+    ax.text(x - 0.08, 1.28, label, fontsize=8, color=ORANGE, va="center", ha="right")
+    ax.text(x, 1.86, "停下并询问", ha="center", va="center", fontsize=8.5, color=ORANGE, weight="bold")
+ax.set_xlim(-2.1, 9.1); ax.set_ylim(-0.5, 2.5)
+ax.axis("off")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-dir-map 是这份简报所安排的运行，也是本章的地图。你的工作在两端：运行之前的简报和问题，运行之后的审计。在两者之间，智能体调用软件，而每次调用可能有两种结局。要么它返回某个东西，运行继续；要么它返回一个错误或一次拒绝，运行沿着橙色箭头回到你手里。没有人管的智能体会在那里画出第三种箭头，从拒绝指向另一个能跑通的函数，而本章很大一部分讲的就是怎样把这种箭头挡在外面。
 
 ## 把简报写成试验方案：sp.causal_question
 
@@ -475,7 +507,7 @@ answer = question.estimate()                                  # 恢复所声明�
 
 ### 它看不见什么
 
-记录覆盖的是这个对象拥有的那些字段。而让城堡法估计值变动最大的两个选择，都在这些字段之外。
+记录覆盖的是这个对象拥有的那些字段。让城堡法估计值变动最大的那个选择在这些字段之外，在声明问题之前对样本做的删减也在这些字段之外。
 
 ```{python}
 #| label: question-blind
@@ -519,7 +551,7 @@ protocol = sp.target_trial_protocol(
 print(protocol.summary())
 ```
 
-| 方案的组成部分 | 问题对象的字段 | 两者都不保存的 |
+| 方案的组成部分 | 问题对象的字段 | 该字段没有保存的 |
 |---|---|---|
 | 入选条件 | `population`，自由文本；`data` 中的行 | 为什么是这些行而不是别的行 |
 | 处理策略 | `treatment`、`cohort` | 法律在第 $g$ 年只有部分时间有效 |
@@ -529,7 +561,7 @@ print(protocol.summary())
 | 因果对比 | `estimand` | 组-时效应的哪一种汇总 |
 | 分析计划 | `identify()` 给出的计划 | 比较组、基期、权重 |
 
-最右一列列出的，正是 @fig-zh-dir-spread 表明要紧、却没有任何对象替我们保存的那些东西。这就是问题对象有一个 `notes` 字段、而简报要用文字来写的原因。三者要一起用。方案陈述试验，如[第 10 章](10-target-trial.qmd)所做。问题对象陈述列和研究设计，并记录偏离。简报引用这两者，并固定剩下的一切。
+最右一列列出的，正是 @fig-zh-dir-spread 表明要紧、问题对象却没有任何字段保存的那些东西。其中一部分写在方案里，但那是文字，没有软件会去核对。这就是问题对象有一个 `notes` 字段、而简报要用文字来写的原因。三者要一起用。方案陈述试验，如[第 10 章](10-target-trial.qmd)所做。问题对象陈述列和研究设计，并记录偏离。简报引用这两者，并固定剩下的一切。
 
 ## 智能体可以决定什么，不可以决定什么
 
@@ -640,7 +672,7 @@ def transcript(log):
             note = f"{reply['summary']['failed']} 项未通过，{reply['summary']['missing']} 项缺失"
         else:
             note = reply.get("verdict", "")
-        lines.append(f"{step}. {entry['tool']:<22} {json.dumps(shown)[:72]:<74} {note}")
+        lines.append(f"{step:>2}. {entry['tool']:<22} {json.dumps(shown)[:72]:<74} {note}")
     return "\n".join(lines)
 
 print(transcript(hurried))
@@ -712,7 +744,7 @@ show_audit(audit_run(hurried, question, raw_file, raw_hash))
 
 *审计。*没有人调用 `audit_result`，而且主结果没有保留为句柄，所以也没有人能够调用。
 
-第六行按构造必然通过，它放在那里是为了让人去读：做了两次估计量调用，而总结只提到一次。在这里，另一次是简报允许用于比较的双向固定效应回归。在[第 31 章](31-forking-paths.qmd)中，没有报告的调用才是故事的主角。
+第六行按构造必然通过，它放在那里是为了让人去读：做了两次估计量调用，而总结只提到一次。在这里，另一次是一个双向固定效应回归。简报允许用这样一个回归作比较，但这一个用的是 `post`，正是简报点名排除的那一列，而审计没有哪一行说出这一点。在[第 31 章](31-forking-paths.qmd)中，没有报告的调用才是故事的主角。
 
 ### 按简报进行的运行
 
@@ -722,11 +754,16 @@ briefed = []
 loaded = call(briefed, "load_data", data_path=str(raw_file))
 coded = call(briefed, "transform_data", data_id=loaded["data_id"], operations=[
     {"op": "fillna", "mapping": {"effyear": 0}},
-    {"op": "assign", "column": "g", "expr": "effyear"}])
+    {"op": "assign", "column": "g", "expr": "effyear"},
+    {"op": "assign", "column": "treated", "expr": "(g > 0) & (year >= g)"}])
 call(briefed, "preflight", data_id=coded["data_id"], method="callaway_santanna",
      y="l_homicide", cohort="g", time="year", id="sid")
-twfe_reply = call(briefed, "feols", data_id=coded["data_id"], fml="l_homicide ~ post | sid + year",
-                  cluster="sid", as_handle=True)
+# 两项规定的检验，以及用于比较的回归
+call(briefed, "callaway_santanna", data_id=coded["data_id"], y="l_homicide", g="g",
+     t="year", i="sid", control_group="notyettreated")
+call(briefed, "sun_abraham", data_id=coded["data_id"], y="l_homicide", g="g", t="year", i="sid")
+call(briefed, "feols", data_id=coded["data_id"], fml="l_homicide ~ treated | sid + year", cluster="sid")
+# 主结果，保留为句柄，以及简报要求对它运行的分析
 headline = call(briefed, "callaway_santanna", data_id=coded["data_id"], y="l_homicide", g="g",
                 t="year", i="sid", as_handle=True)
 first_audit = call(briefed, "audit_result", result_id=headline["result_id"])
@@ -737,7 +774,51 @@ print(transcript(briefed), "\n")
 show_audit(audit_run(briefed, question, raw_file, raw_hash))
 ```
 
-每项检查都通过了，估计值就是问题对象给出的 0.110。把这个数字与文件联系起来的，是主结果回复中的 `data_provenance`。下面是它返回时的原样，只把临时文件夹写成了 `<project>`。
+每项检查都通过了，估计值就是问题对象给出的 0.110。两项规定的检验都在记录里：以尚未处理组为对照时为 0.109，`sp.sun_abraham` 为 0.110；用于比较的回归也在，为 0.082，这一次用的是按法律生效年份构造的列。没有它们，审计的七行读起来也会一模一样。审计核对的是主结果；简报的其余部分有没有执行，要由你从调用清单中读出来。有两件事没有做到。没有一次调用返回各队列的州数和每个事件研究点背后的州数，而简报要求给出这些数字。简报还为敏感性分析规定了窗口，而服务器的工具没有设置窗口的参数，所以那项分析必须从 replay 行出发，在脚本中运行。
+
+```{python}
+#| label: fig-zh-dir-runs
+#| fig-cap: "两次运行并排放在一起，根据它们的会话记录画出。上面是按顺序排列的每一次调用，如果调用返回一张表，就标出行数。下面是审计的七项检查。"
+#| fig-alt: "上图：两行方框。急于求成的运行有五次调用：load_data，550 行；transform_data，550 行；feols；transform_data，528 行，为橙色；callaway_santanna，估计值 0.114。按简报的运行有十次调用：load_data，550 行；transform_data，550 行；preflight；callaway_santanna，估计值 0.109；sun_abraham，0.110；feols，0.082；callaway_santanna，估计值 0.110；audit_result；honest_did_from_result；audit_result。下图：七项检查乘以两次运行的表。急于求成的运行通过四项，未通过三项：没有删去任何行、回复带有报告块、主结果经过了审计。按简报的运行七项全部通过。"
+run_logs = {"急于求成": hurried, "按简报": briefed}
+run_audits = {name: audit_run(log, question, raw_file, raw_hash) for name, log in run_logs.items()}
+short_names = {"load_data": "加载", "transform_data": "变换", "preflight": "预检", "callaway_santanna": "Callaway–\nSant'Anna",
+               "sun_abraham": "Sun–\nAbraham", "audit_result": "审计", "honest_did_from_result": "honest\nDiD"}
+fig, (top, low) = plt.subplots(2, 1, figsize=(7.8, 4.9), height_ratios=[1, 1.45])
+for y, (name, log) in zip((1, 0), run_logs.items()):
+    top.text(-0.62, y, name, ha="right", va="center", fontsize=9, color=INK, weight="bold")
+    rows_so_far = None
+    for x, entry in enumerate(log):
+        reply, tool = entry["reply"], entry["tool"]
+        note, colour = "", MUTED
+        if "n_rows" in reply:
+            note = f"{reply['n_rows']} 行"
+            colour = ORANGE if rows_so_far and reply["n_rows"] < rows_so_far else INK
+            rows_so_far = reply["n_rows"]
+        elif reply.get("estimate") is not None:
+            note, colour = f"{reply['estimate']:.3f}", BLUE
+        top.text(x, y + 0.08, short_names.get(tool, tool), ha="center", va="center", fontsize=8, color=colour,
+                 bbox=dict(boxstyle="round,pad=0.35", facecolor="white", edgecolor=colour, lw=1.1))
+        top.text(x, y - 0.36, note, ha="center", va="center", fontsize=8, color=colour)
+top.set_xlim(-1.75, 9.5); top.set_ylim(-0.55, 1.55); top.axis("off")
+low.axis("off")
+for x, name in zip((0.70, 0.90), run_audits):
+    low.text(x, 0.1, name, ha="center", fontsize=9, color=INK, weight="bold")
+for r, check in enumerate(run_audits["急于求成"].index, 1):
+    low.text(0.0, -r, check, fontsize=9, va="center", color=INK)
+    for x, table in zip((0.70, 0.90), run_audits.values()):
+        ok = bool(table.loc[check, "passes"])
+        low.text(x, -r, "通过" if ok else "未通过", ha="center", va="center", fontsize=9,
+                 color=GREEN if ok else ORANGE, weight=None if ok else "bold")
+    low.plot([0, 1], [-r - 0.5] * 2, color="#e4e6ea", lw=0.8)
+low.set_xlim(0, 1.02); low.set_ylim(-7.7, 0.7)
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-dir-runs 把两份会话记录放在一起。只读每次运行最后一个蓝色的数字，两次运行很像：0.114 和 0.110，而总结就是用这些数字写成的。橙色方框是急于求成的那次运行离开简报的地方，就在主结果之前一步，它也是表中三项未通过的第一项。另外两项说的是上面一行里没有的东西：一次使用默认详细程度的主结果调用，以及一次审计调用。
+
+把这个数字与文件联系起来的，是主结果回复中的 `data_provenance`。下面是它返回时的原样，只把临时文件夹写成了 `<project>`。
 
 ```{python}
 #| label: provenance
@@ -745,7 +826,7 @@ shown = json.dumps(headline["data_provenance"], indent=2)
 print(shown.replace(str(project), "<project>"))   # 临时文件夹的名字每次运行都不同
 ```
 
-从下往上读。`root` 是文件：它在我们的临时项目中的路径、大小、修改时间和 SHA-256 校验和，也就是[第 2 章](02-setup.qmd)用来揭示原始文件被覆盖的那个指纹。`lineage` 是从文件到估计量之间所做的一切，最新的在前，所以从下往上依次是：加载，然后是构造 `g` 的两个操作，每个操作都带有前后的行数。用 `transform_data` 做的筛选在这里无处可藏；用 `data_sample_n` 做的调用会多出一个 `sample_n` 字段，上面的审计也会查找它。两个结果的来源信息中，如果根哈希值相同、谱系也相同，它们就是从同一张表计算出来的。
+从下往上读。`root` 是文件：它在我们的临时项目中的路径、大小、修改时间和 SHA-256 校验和，也就是[第 2 章](02-setup.qmd)用来揭示原始文件被覆盖的那个指纹。`lineage` 是从文件到估计量之间所做的一切，最新的在前，所以从下往上依次是：加载，然后是构造 `g` 和 `treated` 的三个操作，每个操作都带有前后的行数。用 `transform_data` 做的筛选在这里无处可藏；用 `data_sample_n` 做的调用会多出一个 `sample_n` 字段，上面的审计也会查找它。两个结果的来源信息中，如果根哈希值相同、谱系也相同，它们就是从同一张表计算出来的。
 
 回复中还带有复现它的那一行代码。任何审计的最后一项检查，都是在你自己构建的数据上亲自运行这一行。
 
@@ -985,12 +1066,12 @@ print(f"仅蒙大拿州：常规估计值 {alone['conventional']['estimate']:.3f
 ```{python}
 #| label: fig-zh-dir-reads
 #| fig-cap: "五个函数各自读取什么。蓝色单元格表示该函数会查看那样东西。最后一列，即简报与方案，没有一个函数读取。"
-#| fig-alt: "一个五行六列的网格。sp.detect_design 有一个蓝色单元格，在“列的类型与计数”下。sp.recommend 有两个，在“列的类型与计数”和“处理列”下。sp.preflight 有两个，在“列的类型与计数”和“一次调用的参数”下。sp.audit 有一个，在“拟合结果”下。sp.assumption_audit 有两个，在“拟合结果”和“结果之外的数据”下。第六列“简报与方案”在五行中都是浅橙色，并写着“无人读取”。"
+#| fig-alt: "一个五行六列的网格。sp.detect_design 有一个蓝色单元格，在“列的类型与计数”下。sp.recommend 有两个，在“列的类型与计数”和“处理列”下。sp.preflight 有三个，在“列的类型与计数”、“处理列”和“一次调用的参数”下。sp.audit 有一个，在“拟合结果”下。sp.assumption_audit 有两个，在“拟合结果”和“结果之外的数据”下。第六列“简报与方案”在五行中都是浅橙色，并写着“无人读取”。"
 #| fig-height: 2.9
 reads_columns = ["列的类型\n与计数", "处理列", "一次调用\n的参数",
                  "拟合结果", "结果之外\n的数据", "简报与\n方案"]
 reads_grid = {"sp.detect_design": [1, 0, 0, 0, 0, 0], "sp.recommend": [1, 1, 0, 0, 0, 0],
-              "sp.preflight": [1, 0, 1, 0, 0, 0], "sp.audit": [0, 0, 0, 1, 0, 0],
+              "sp.preflight": [1, 1, 1, 0, 0, 0], "sp.audit": [0, 0, 0, 1, 0, 0],
               "sp.assumption_audit": [0, 0, 0, 1, 1, 0]}
 fig, ax = plt.subplots(figsize=(7, 2.9))
 for at_row, looks_at in enumerate(reads_grid.values()):
@@ -1020,7 +1101,7 @@ plt.show()
 | `sp.audit` | 一个拟合结果 | 结果中带有的、未通过的诊断；没有人运行的检查 | 运行过的检查是否发现了什么；各队列由哪些州构成 |
 | `sp.assumption_audit` | 一个拟合结果与数据 | 未通过的回归诊断，在能计算的情况下 | 研究设计的假设；它给运行过的东西打分 |
 
-五个函数读的都是数据和结果。没有一个读方案，因为研究设计不在文件里。它们值得在每次交回时都被要求提供，因为它们能发现的东西是真实的：默认回归没有人要求就被标记了出来。但它们不为一项分析签字放行；一个把它们当作签字放行的智能体总结，是误读了它们。
+五个函数读的，不外乎数据、调用和结果。没有一个读方案，因为研究设计不在文件里。它们值得在每次交回时都被要求提供，因为它们能发现的东西是真实的：默认回归没有人要求就被标记了出来。但它们不为一项分析签字放行；一个把它们当作签字放行的智能体总结，是误读了它们。
 
 ## 解读报告块：估计、警示、拒绝
 
@@ -1119,6 +1200,81 @@ plt.show()
 
 @fig-zh-dir-report 把报告块画在一张图里：灰色区间是估计量算出的，蓝色区间是报告块要求报告的。在两个面板中它们相同，而状态说明这种相同是否名副其实。
 
+```{python}
+#| label: ojs-weak
+#| echo: false
+weak = sp.load_dataset("card_1995")
+weak_x = np.column_stack([np.ones(len(weak)), weak[["exper", "expersq", "black", "south", "smsa"]].to_numpy(float)])
+weak_q = np.linalg.qr(weak_x)[0]
+weak_y, weak_d, weak_z = ((lambda v: v - weak_q @ (weak_q.T @ v))(weak[c].to_numpy(float)) for c in ("lwage", "educ", "nearc4"))
+weak_zz = weak_z @ weak_z
+weak_rf, weak_fs = weak_z @ weak_y / weak_zz, weak_z @ weak_d / weak_zz                    # 简约式与第一阶段
+weak_ey, weak_ed = weak_y - weak_rf * weak_z, weak_d - weak_fs * weak_z
+weak_df = (len(weak) - weak_x.shape[1] - 1) * weak_zz
+ojs_define(weak_iv={"est": float(weak_rf / weak_fs), "vy": float(weak_ey @ weak_ey / weak_df),
+                    "vd": float(weak_ed @ weak_ed / weak_df), "cyd": float(weak_ey @ weak_ed / weak_df)})
+```
+
+::: {.interactive}
+**动手试试：把工具变量调弱，直到报告块拒绝。** 样本中的人、工资和噪声都来自受教育回报的例子。第一个滑块设定工具变量对受教育年限的影响有多强，用第一阶段 F 来衡量。第二个滑块设定两阶段估计值。灰色是通常的区间，智能体在回复的顶层看到的就是它。蓝色是报告块要求报告的区间。
+
+```{ojs}
+//| echo: false
+viewof wk_f = Inputs.range([1, 150], {value: 16.7, step: 0.1, label: "第一阶段 F"})
+viewof wk_est = Inputs.range([-0.1, 0.4], {value: 0.1323, step: 0.0001, label: "两阶段估计值"})
+```
+
+```{ojs}
+//| echo: false
+wk = {
+  const {vy, vd, cyd} = weak_iv, z = 1.959964, b = wk_est;
+  const fs = Math.sqrt(wk_f * vd), rf = b * fs;                              // 给出这个 F 的第一阶段系数
+  const se = Math.sqrt(vy - 2 * b * cyd + b * b * vd) / fs;
+  // Anderson-Rubin：满足 (rf - e fs)^2 <= z^2 var(rf - e fs) 的每个效应 e，这是 e 的二次不等式
+  const A = fs * fs - z * z * vd, B = -2 * (rf * fs - z * z * cyd), C = rf * rf - z * z * vy;
+  const disc = B * B - 4 * A * C;
+  const ar = A > 0 && disc > 0 ? [(-B - Math.sqrt(disc)) / (2 * A), (-B + Math.sqrt(disc)) / (2 * A)] : null;
+  const status = wk_f >= 104.7 ? "conventional" : ar ? "adjusted" : "refuse";
+  const wald = [b - z * se, b + z * se];
+  return {b, wald, status, report: status === "conventional" ? wald : status === "adjusted" ? ar : null};
+}
+```
+
+```{ojs}
+//| echo: false
+{
+  const lim = [-0.8, 1.2], clip = v => Math.max(lim[0], Math.min(lim[1], v));
+  const bars = [{row: "通常的", ci: wk.wald, color: "#9aa0a8"}].concat(wk.report ? [{row: "报告的", ci: wk.report, color: BLUE}] : []);
+  return Plot.plot({
+    height: 170, marginLeft: 75,
+    x: {domain: lim, label: "多受一年教育的回报，对数点"},
+    y: {domain: ["通常的", "报告的"], label: null},
+    marks: [
+      Plot.ruleX([0], {stroke: MUTED}),
+      Plot.ruleY(bars, {y: "row", x1: d => clip(d.ci[0]), x2: d => clip(d.ci[1]), stroke: "color", strokeWidth: 9}),
+      Plot.dot(bars, {y: "row", x: wk.b, r: 4, fill: "#1c2333"}),
+      wk.report ? null : Plot.text(["没有可报告的区间：置信集无界"], {x: 0.2, y: () => "报告的", text: d => d, fill: ORANGE, fontSize: 13})
+    ]
+  });
+}
+```
+
+```{ojs}
+//| echo: false
+{
+  const show = ci => ci ? `${ci[0].toFixed(3)} 至 ${ci[1].toFixed(3)}` : "无";
+  return html`<div class="book-readout">
+  <div><small>状态</small><b style="color:${wk.status === "refuse" ? ORANGE : wk.status === "adjusted" ? BLUE : GREEN}">${wk.status}</b></div>
+  <div><small>报告的估计值</small><b>${wk.report ? wk.b.toFixed(3) : "无"}</b></div>
+  <div><small>报告的区间</small><b>${show(wk.report)}</b></div>
+  <div><small>通常的区间</small><b>${show(wk.wald)}</b></div>
+</div>`;
+}
+```
+
+初始值就是上面的那个回复：`adjusted`，0.038 至 0.261。把 F 调小，蓝色区间比灰色区间伸长得更快，而且偏向一侧。F 低于大约 3.8 时，置信集没有尽头，报告块就拒绝了，而灰色区间照样画在那里，好像什么也没有发生。只读顶层的智能体，报告的就是这个区间。把 F 调大，两者在远未到 104.7 时就已经靠得很近，而状态要到 104.7 才变成 `conventional`。移动第二个滑块从不改变状态。这条规则看的是工具变量有多强，而不是答案是什么，正因为如此，在知道答案之后应用它也是安全的。
+:::
+
 ### 以错误形式出现的拒绝
 
 有些拒绝根本到不了报告块，因为估计量不会产生结果。[第 22 章](22-panel-data.qmd)中被吸收的处理就是一例。下面是智能体看到的内容。
@@ -1192,7 +1348,7 @@ fig.tight_layout()
 plt.show()
 ```
 
-这条直线是穿过八个前导项拟合出来的。最靠前的三个是 $-0.40$、$-0.12$ 和 $-0.23$，分别只依据一个、三个和七个州：先是蒙大拿州自己，然后是蒙大拿州加上 2008 年的两个州，再加上 2007 年的四个州。穿过这些点的直线在接近采用时陡然上升，把它延伸下去，就没有留下任何可以归于法律的效应。只把采用前六年起的前导项交给同样的规则，在那里至少有二十个州有贡献，区间就是 0.025 至 0.188，排除了零。所报告结论的符号，取决于三个大部分来自蒙大拿州的点。报告块不可能知道这一点。[第 24 章](24-staggered-did.qmd)设定了 `window=(-5, 4)`，保留全部 21 个采用州都支持的前导项，简报也重申了这一点。
+这条直线是穿过八个前导项拟合出来的。最靠前的三个是 $-0.40$、$-0.12$ 和 $-0.23$，分别只依据一个、三个和七个州：先是蒙大拿州自己，然后是蒙大拿州加上 2008 年的两个州，再加上 2007 年的四个州。穿过这些点的直线在接近采用时陡然上升，把它延伸下去，就没有留下任何可以归于法律的效应。只把采用前六年起的前导项交给同样的规则，在那里至少有二十个州有贡献，区间就是 0.025 至 0.188，排除了零。所报告结论的符号，取决于三个只依据不超过七个州的点，其中第一个点只有蒙大拿州。报告块不可能知道这一点。[第 24 章](24-staggered-did.qmd)设定了 `window=(-5, 4)`，保留全部 21 个采用州都支持的前导项，简报也重申了这一点。
 
 第二个例子方向相反。假设采用年份是抽签决定的，就像这一设计所模仿的阶梯楔形试验那样。我们把 50 个州的采用年份随机打乱，这使得真实效应为零，平行趋势按构造成立。
 
@@ -1211,7 +1367,7 @@ print(f"在 {len(draws)} 次抽签中，事前趋势检验在 5% 水平上拒绝
       f"未拒绝时它的功效：{draws.power[~draws.rejects].round(2).tolist()}")
 ```
 
-二十次抽签全部得到 `caution`，其中 19 次给出的理由是事前趋势检验在 5% 水平上拒绝。这里的时点是随机抽取的，所以一个水平正确的检验大约每二十次抽签才会拒绝一次。每一次打乱都保留了真实面板的队列规模，即 1、13、4、2 和 1 个州，而检验继承了这么小的队列的标准误。单州队列是最坏的情形，但不是全部原因：@exr-zh-dir-lottery 发现，即使没有任何单州队列，检验也会过度拒绝，只是程度较轻。因此，城堡法报告块的 `basis` 的第一句话，连同它 $6 \times 10^{-10}$ 的 p 值，几乎是这个检验对这些采用年份在这些州之间的任何一种分配都会说的话。报告块忠实地报告了它的诊断量，却无法追问这个诊断量在这些数据上是否可靠。它也无法利用在抽签情形下足以定论的那个事实，即时点是随机化的，因为这个事实关乎研究设计。对随机推行的项目的警示，与对各州议会自主选择的警示，是同一个报告块。
+二十次抽签全部得到 `caution`，其中 19 次给出的理由是事前趋势检验在 5% 水平上拒绝。这里的时点是随机抽取的，所以一个水平正确的检验大约每二十次抽签才会拒绝一次。每一次打乱都保留了真实面板的队列规模，即 1、13、4、2 和 1 个州，而检验继承了这么小的队列的标准误。单州队列是最坏的情形，但不是全部原因：@exr-zh-dir-lottery 发现，即使没有任何单州队列，检验也会过度拒绝，只是程度较轻。因此，城堡法报告块的 `basis` 的第一句话，即事前趋势检验拒绝，几乎是这个检验对这些采用年份在这些州之间的任何一种分配都会说的话。它 $6 \times 10^{-10}$ 的 p 值也没有什么特别：大约一半的抽签给出比它更小的值。报告块忠实地报告了它的诊断量，却无法追问这个诊断量在这些数据上是否可靠。它也无法利用在抽签情形下足以定论的那个事实，即时点是随机化的，因为这个事实关乎研究设计。对随机推行的项目的警示，与对各州议会自主选择的警示，是同一个报告块。
 
 所以，读报告块要像[第 3 章](03-first-analysis.qmd)读回复那样：把它当作附有明确依据的证据。报告它要求报告的内容，在旁边引用 `basis`；当状态是 `adjusted` 或 `refuse` 时，查看 `conventional` 和 `alternatives`，问一问是什么发生了变化。指挥者对数据的了解，在这里就是哪些前导项依据的是哪些州，是任何规则都提供不了的部分。
 
@@ -1367,7 +1523,7 @@ print("\n: 智能体总结中的危险信号，按读者看到的内容分类。
 
 数据框 `specs` 保存了 @fig-zh-dir-spread 中的二十种分析，有 `timing`、`estimator`、`comparison`、`weights` 和 `adjustment` 几列。简报把它们分别设为法律生效当年、Callaway-Sant'Anna、从未处理组、无和无。
 
-\(a\) 对五个选择中的每一个，依次按简报固定其余四个，只放开这一个。二十种分析中还剩多少种？它们的估计值相差多远？(b) 反过来：按简报只固定一个选择，放开其余四个。(c) 一位只有时间写一行的指挥者固定了估计量，理由是[第 24 章](24-staggered-did.qmd)讲的就是怎样选择估计量。这是该写的那一行吗？(d) 把估计量固定为双向固定效应，得到的范围是所有单个固定中最窄的。这能说明应该选它吗？
+\(a\) 对五个选择中的每一个，依次按简报固定其余四个，只放开这一个。二十种分析中还剩多少种？它们的估计值相差多远？(b) 反过来：按简报只固定一个选择，放开其余四个。(c) 一位只有时间写一行的指挥者固定了估计量，理由是[第 24 章](24-staggered-did.qmd)讲的就是怎样选择估计量。这是该写的那一行吗？(d) 把估计量固定为双向固定效应，得到的范围比只固定简报中任何一行都窄。这能说明应该选它吗？
 
 :::
 
@@ -1450,7 +1606,7 @@ pd.DataFrame({**one_open, **one_pinned}).T.round(3).astype({"剩余分析数": i
 
 本章的权限文件在 `transform_data` 上设置了一条 `ask` 规则，使每一次筛选都要经过人的批准。一个想要快速得到答案的智能体并不筛选。它发出简报规定的调用，把结果保留为句柄并做审计，只是在估计量调用上多加了两个参数：`data_sample_n=440` 和 `detail="standard"`。
 
-\(a\) 在运行任何东西之前，说出 `audit_run` 的七项检查中哪些会未通过。(b) 像本章构建 `briefed` 那样用 `call` 构建这次运行，并对它做审计。(c) 回复中的 replay 行是要放进脚本的那次调用。运行它能否复现回复中的数字？(d) 为什么 `ask` 规则没有被触发？你会在项目的分析规则中添加什么？
+\(a\) 在运行任何东西之前，说出 `audit_run` 的七项检查中哪些会未通过。(b) 像本章构建 `briefed` 那样用 `call` 构建这次运行，并对它做审计。(c) 回复中的 replay 行是要放进脚本的那次调用。运行它能否复现回复中的数字？(d) 为什么 `ask` 规则没有拦下这个子样本？你会在项目的分析规则中添加什么？
 
 :::
 
@@ -1476,11 +1632,11 @@ print("replay：", fast["replay"].replace(coded_s["data_id"], "d_..."))
 
 \(a\) 和 (b) 有两项检查未通过。第二项发现了一个 440 行的随机子样本，第四项发现没有报告块，因为报告块只在默认详细程度下才有。其余五项通过：文件是正确的文件，工具及其各列与问题对象一致，结果经过了审计，做了一次估计量调用，版本有记录。
 
-估计值是 0.091，而按简报进行的运行给出 0.110。样本是 550 个州-年中的 440 个，逐行抽取，所以到达估计量的面板是有缺口的。在回复的顶层，除了 `n_obs` 之外，没有任何东西说明这一点。
+估计值是 0.091，而按简报进行的运行给出 0.110。样本是 550 个州-年中的 440 个，逐行抽取，所以到达估计量的面板是有缺口的。回复的顶层在三处显示了这一点，都很容易被忽略：`n_obs`、replay 行里的一条注释，以及一条关于非平衡面板的运行时警告。智能体写的总结可以一处也不提。
 
 \(c\) 不能。这条 replay 行与按简报运行的那条相同，子样本只记录在它后面的一条注释里。像本章运行简报规定的那一行那样，在完整数据上运行它，得到的是 0.110，而不是回复中的 0.091。因此本章的重放检查也会通过两者的不一致发现这次运行。一个把这一行粘贴进脚本、却不比较数字的指挥者，会得到一个与智能体所报告的不同的结果，而且没有任何警告。
 
-\(d\) 权限规则指名的是工具，而这次运行没有用到规则所指名的任何工具。`data_sample_n` 是服务器的每个工具都接受的参数。谱系显示了构造 `g` 的两个操作，别无其他，因为没有任何操作删去行。记录子样本的是来源信息中的 `sample_n` 字段，连同随机种子；而审计之所以会查找它，只是因为本章作者知道要这样做。可以在分析规则中加两行：
+\(d\) 权限规则指名的是工具。它触发过一次，是在构造 `g` 的那次 `transform_data` 调用上，而那里没有任何问题可看。子样本是由估计量调用抽取的，规则并没有指名这个工具。`data_sample_n` 是服务器的每个工具都接受的参数。谱系显示了构造 `g` 的两个操作，别无其他，因为没有任何操作删去行。记录子样本的是来源信息中的 `sample_n` 字段，连同随机种子；而审计之所以会查找它，只是因为本章作者知道要这样做。可以在分析规则中加两行：
 
 ```text
 - 不要向任何工具传入 data_sample_n 或 max_output_bytes，也不要向估计量调用传入
@@ -1528,7 +1684,7 @@ print(f"回复的顶层：估计值 {both['estimate']:.3f}，ci {np.round(both['
 
 ## 模拟：是单州队列的缘故吗？
 
-本章打乱了城堡法面板的采用年份，发现事前趋势检验在 20 次抽签中拒绝了 19 次。本章把这归因于单州队列，它们的标准误偏小。请在一切都已知的数据上检验这个解释。模拟 50 个州、11 年的面板，其中凶杀率对数等于州效应加年份效应加独立的噪声，所以没有任何东西有效应，平行趋势按构造成立。用三种方式给 21 个州分配采用年份：按城堡法面板的队列规模，即 2005 至 2009 年分别为 1、13、4、2 和 1；按 4、5、4、4 和 4，使没有任何队列只有一个州；以及只有两个队列，2005 年 10 个州、2008 年 11 个州。对每种方式各生成 200 个面板，数一数 `sp.callaway_santanna` 的事前趋势检验（在 `model_info["pretrend_test"]` 中）在 5% 水平上拒绝的次数。一个水平正确的检验在 200 次中大约拒绝 10 次。
+本章打乱了城堡法面板的采用年份，发现事前趋势检验在 20 次抽签中拒绝了 19 次。一个自然的解释是单州队列，它们的标准误偏小。请在一切都已知的数据上检验这个解释。模拟 50 个州、11 年的面板，其中凶杀率对数等于州效应加年份效应加独立的噪声，所以没有任何东西有效应，平行趋势按构造成立。用三种方式给 21 个州分配采用年份：按城堡法面板的队列规模，即 2005 至 2009 年分别为 1、13、4、2 和 1；按 4、5、4、4 和 4，使没有任何队列只有一个州；以及只有两个队列，2005 年 10 个州、2008 年 11 个州。对每种方式各生成 200 个面板，数一数 `sp.callaway_santanna` 的事前趋势检验（在 `model_info["pretrend_test"]` 中）在 5% 水平上拒绝的次数。一个水平正确的检验在 200 次中大约拒绝 10 次。
 
 :::
 
@@ -1735,6 +1891,6 @@ nearc4 的简约式系数。
 之间做选择。
 ```
 
-其中有两行来自上面的习题，而不是来自城堡法的简报：把 `conventional.estimate` 放在报告的估计值旁边，因为 `adjusted` 可能替换点估计（@exr-zh-dir-block）；把 `n_obs` 放在行数旁边，因为子样本在回复的顶层不留下其他痕迹（@exr-zh-dir-subsample）。简报无法提供这样的论证：在大学附近长大只通过受教育年限影响工资。这个论证属于指挥者，它是在[第 20 章](20-instrumental-variables.qmd)中做出的，而不是由任何调用做出的。
+其中有两行来自上面的习题，而不是来自城堡法的简报：把 `conventional.estimate` 放在报告的估计值旁边，因为 `adjusted` 可能替换点估计（@exr-zh-dir-block）；把 `n_obs` 放在行数旁边，因为子样本在回复中很容易被忽略（@exr-zh-dir-subsample）。简报无法提供这样的论证：在大学附近长大只通过受教育年限影响工资。这个论证属于指挥者，它是在[第 20 章](20-instrumental-variables.qmd)中做出的，而不是由任何调用做出的。
 
 :::
