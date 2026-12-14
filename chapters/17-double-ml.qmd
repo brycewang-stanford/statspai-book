@@ -121,9 +121,9 @@ In @sec-experimental-benchmark a regression of 1978 earnings on training
 and eight covariates, with survey respondents as the comparison group,
 gave one estimate when the covariates entered as straight lines and
 another, several hundred dollars away, when squares and two dummies were
-added. Nothing in the survey data said which to believe. Eight covariates
-have 8 squares and 28 pairwise products, so a "flexible" regression has
-up to 44 terms before anyone thinks of cubes, and the number of regressions that
+added. Nothing in the survey data said which to believe. Eight covariates,
+four of them 0/1, have 4 useful squares and 28 pairwise products, so a
+"flexible" regression has up to 40 terms before anyone thinks of cubes, and the number of regressions that
 use some subset of them is beyond listing. The question of this chapter is
 what the effect of training is when the covariates are allowed to enter in
 whatever form the data support, and how to get a standard error for the
@@ -923,9 +923,10 @@ as the standard error, so partialling out stays about 0.36 standard
 errors off at every sample size. Any faster learner and the bias disappears into the
 noise as data accumulate. Any slower one and it eventually dominates,
 which is why the condition is stated as a rate. The plug-in has no such
-boundary: even a learner whose error shrinks like $n^{-1/2}$, as a
-correctly specified regression's does, leaves it 2.3 standard errors off
-at every size, and anything slower makes it worse.
+boundary: even a learner whose systematic error shrinks like $n^{-1/2}$ leaves it
+2.3 standard errors off at every size, and anything slower makes it worse.
+A correctly specified regression is a different case: its error is noise
+centred on zero, and it does not bias the plug-in.
 
 ### A real learner: too smooth, too wiggly, and the fix for the second
 
@@ -1722,7 +1723,7 @@ mean. So the adjustment buys nothing: the standard errors are 685 to
 ```{python}
 #| label: fig-dml-trial-propensity
 #| fig-cap: "Out-of-fold predictions of treatment in the NSW experiment from boosted trees, one split. Every participant's true probability of assignment is the same, 0.416."
-#| fig-alt: "A histogram of 445 predicted probabilities spread from about minus 0.1 to 1.3, with most between 0.2 and 0.6. A vertical line at 0.416 marks the single true value. Dotted lines at 0 and 1 show that some predictions fall outside the range of a probability."
+#| fig-alt: "A histogram of 445 predicted probabilities spread from about minus 0.2 to 1.3, with most between 0.2 and 0.6. A vertical line at 0.416 marks the single true value. Dotted lines at 0 and 1 show that some predictions fall outside the range of a probability."
 #| fig-height: 2.8
 oof = trial["boosting for both"].get_residuals()
 m_hat = oof.m_hat[oof.rep == 0]
@@ -1807,7 +1808,7 @@ observational.round({"partially linear": 0, "se": 0, "ATT (irm)": 0, "se ": 0,
 ```{python}
 #| label: fig-dml-benchmark
 #| fig-cap: "DML estimates of the effect of NSW training on 1978 earnings with 95 per cent intervals, against the experimental benchmark (band). Intervals that leave the frame are cut at its edge."
-#| fig-alt: "A dot plot with ten rows. The top two rows, the experimental difference in means and DML within the experiment, sit in the middle of a shaded band from 474 to 3,115 dollars. Below them are eight rows for the PSID and CPS comparison groups, partially linear and ATT, with straight lines and with boosting. Their points scatter from about minus 1,100 to plus 4,600, and several intervals run off the frame."
+#| fig-alt: "A dot plot with ten rows. The top two rows, the experimental difference in means and DML within the experiment, sit in the middle of a shaded band from 474 to 3,115 dollars. Below them are eight rows for the PSID and CPS comparison groups, partially linear and ATT, with straight lines and with boosting. Their points scatter from about minus 1,100 to plus 4,600, and one interval, for the CPS ATT with boosting, runs off the frame."
 #| fig-height: 4
 med = trial["boosting for earnings,\nknown share for treatment"]
 plot_rows = [("Experiment: difference in means", exp_t.estimate, exp_t.se, BLUE),
@@ -1885,7 +1886,7 @@ Before reporting a DML estimate:
 | | Plug-in with a learner | DML |
 |---|---|---|
 | Error of the learner | Passes to the estimate one for one | Enters as a product of two errors |
-| Learner trained on the people it predicts | Bias from overfitting | Removed by cross-fitting |
+| Learner trained on the people it predicts | Does not arise here: trained on the untrained, used for the trained | Bias from overfitting, removed by cross-fitting |
 | Unmeasured confounding | Biased | Biased, equally |
 | Lack of overlap | Extrapolates silently | Small treatment residual, wide interval |
 
@@ -2237,8 +2238,8 @@ was given the name of another quantity. It is 0.24 below the ATE of this
 population, more than five of its own standard errors, and no diagnostic
 of the fit can show it, because the learners did their work well. The
 partially linear model returns the ATE only if the effect is the same for
-everyone, which is an assumption about the world that the model does not
-test. The repair is a decision taken before estimation: a question about
+everyone or is unrelated to $m(1-m)$, as in a trial with one coin for all.
+The model tests neither. The repair is a decision taken before estimation: a question about
 a policy for everyone needs `model="irm"` with `score="ATE"`, a question
 about the people the programme reached needs `score="ATTE"`, and the
 partially linear model should be reported under its own name. When the
@@ -2271,10 +2272,14 @@ from sklearn.dummy import DummyClassifier
 
 known = sp.dml(experiment, y="re78", treat="treat", covariates=nsw_x, model="irm",
                ml_g="gbm", ml_m=DummyClassifier(strategy="prior"), n_rep=15, random_state=0)
-splits = known.model_info["theta_all_reps"]
-print(f"boosting for the propensity:  {aipw.estimate:,.0f} (SE {aipw.se:,.0f})")
-print(f"known share, median of 15:    {known.estimate:,.0f} (SE {known.se:,.0f}); "
-      f"splits from {min(splits):,.0f} to {max(splits):,.0f}")
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    boosted = sp.dml(experiment, y="re78", treat="treat", covariates=nsw_x, model="irm",
+                     ml_g="gbm", ml_m="gbm", n_rep=15, random_state=0)
+print(f"boosting, one split:          {aipw.estimate:,.0f} (SE {aipw.se:,.0f})")
+for name, fit in (("boosting, median of 15:   ", boosted), ("known share, median of 15:", known)):
+    splits = fit.model_info["theta_all_reps"]
+    print(f"{name}    {fit.estimate:,.0f} (SE {fit.se:,.0f}); splits from {min(splits):,.0f} to {max(splits):,.0f}")
 print(f"difference in means:          {exp_t.estimate:,.0f} (SE {exp_t.se:,.0f})")
 print(f"fitted propensities from {known.model_info['diagnostics']['pscore_min']:.3f} "
       f"to {known.model_info['diagnostics']['pscore_max']:.3f}")
@@ -2287,10 +2292,13 @@ the difference in means, well inside either interval. The fitted
 propensity is 0.416 for everyone, so nothing is clipped and nobody's
 outcome is divided by a number near zero.
 
-Only the treatment learner changed. The data, the outcome learner and
-the score are the same, and the first attempt's distance of 1,550
-dollars from the benchmark, with a standard error nearly three times as
-large, came from asking boosted trees to explain a coin. The fifteen
+Two things changed, and the second line of the output keeps them apart.
+The number of splits went from 1 to 15. With boosted trees still guessing
+the propensity, 15 splits give a median of 1,571 dollars, so the 243 was
+largely one unlucky split. The treatment learner went from boosted trees to
+a constant, and that cut the standard error from 1,383 to 741 and the range
+of the splits from 5,000 dollars to 750. This noise came from asking boosted
+trees to explain a coin. The fifteen
 splits still run from 1,116 to 1,867, which is the outcome learner's
 noise: with 445 people it predicts earnings no better than the mean does,
 so the adjustment adds a little variance and removes none. In a trial of
