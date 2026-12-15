@@ -13,6 +13,7 @@
 - Python environment: `requirements.txt`, pinned to the versions that produced `_freeze/`. Jupyter kernel name: `statspai-book`.
 - Manual deploy (only if CI is down): `quarto publish gh-pages --no-render --no-prompt` after `quarto render`.
 - Pages load no script from a CDN. `theme/vendor/` holds MathJax and the libraries of Quarto's Observable runtime; `tools/vendor.py` (post-render hook) copies them to `site_libs/vendor/`, rewrites the pages and stops the render if a page would load a script from elsewhere. A chapter that needs another library (`require`, `import "npm:..."`) has to add it there.
+- Interactive figures on a phone: `tools/vendor.py` wraps Plot's `plot` in the served copy with `theme/phone-plots.js`, which redraws a figure at the page's width with 11 px text, widens margins where text would be cut off, and breaks long axis and panel titles onto two lines. A figure whose labels inside the plot would still meet can ask for more room with `phoneWidth: <px>`. The wrapper does nothing where the panel is 500 px or wider. Check figures at 390 px.
 - No page may scroll sideways on a phone: wide tables, formulas and code names are handled in `theme/book.scss` and `theme/local-refs.html`.
 - Old-outline URLs are redirected by `tools/redirects.py` (post-render hook); add an entry there when a published page is renamed or removed.
 
