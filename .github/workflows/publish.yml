@@ -7,7 +7,16 @@ name: Publish book
 on:
   push:
     branches: [main]
+  # The PDF and EPUB downloads are made anew once a month and when asked;
+  # other deploys keep the published ones (tools/downloads.py).
+  schedule:
+    - cron: "0 6 1 * *"
   workflow_dispatch:
+    inputs:
+      downloads:
+        description: "Make the PDF and EPUB downloads anew"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -42,6 +51,24 @@ jobs:
       # only warns when the committed copies have fallen behind.
       - name: Check the committed notebooks
         run: python tools/notebooks.py --check || echo "::warning::notebooks/ is out of date; run python tools/notebooks.py and commit it"
+
+      # The published downloads, kept unless this run makes them anew. A deploy
+      # that copies them unchanged adds nothing to the history of gh-pages.
+      - name: The published PDF and EPUB files
+        run: |
+          mkdir -p "$RUNNER_TEMP/published"
+          git archive origin/gh-pages downloads | tar -x -C "$RUNNER_TEMP/published" || true
+          echo "DOWNLOADS_CACHE=$RUNNER_TEMP/published/downloads" >> "$GITHUB_ENV"
+          if [ "${{ github.event_name }}" = schedule ] || [ "${{ inputs.downloads }}" = true ] \
+             || [ ! -f "$RUNNER_TEMP/published/downloads/causal-inference-with-ai-agents-zh.epub" ]; then
+            echo "BOOK_DOWNLOADS=1" >> "$GITHUB_ENV"
+          fi
+
+      # tools/downloads.py prints the book to PDF with Chrome, which the runner
+      # has; these are the book's fonts and the Chinese edition's.
+      - name: Fonts for the PDF downloads
+        if: env.BOOK_DOWNLOADS == '1'
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends fonts-inter fonts-jetbrains-mono fonts-noto-cjk
 
       - uses: quarto-dev/quarto-actions/setup@v2
         with:

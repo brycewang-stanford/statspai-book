@@ -15,6 +15,8 @@
   从 `.qmd` 源文件生成。
 - 课堂幻灯片：[`slides/zh/`](slides/zh/) 按附录 F 的课程安排每周一套，
   英文原版在 [`slides/`](slides/)。
+- PDF 与 EPUB：中英文各一份，由 `tools/downloads.py` 从网站生成，
+  至少每月更新一次，链接在序言中。
 - 目录：[`OUTLINE.md`](OUTLINE.md)，由 `tools/outline.py` 生成
   （请在该脚本中修改大纲，然后运行 `python tools/outline.py`；已写入正文的
   章节文件不会被覆盖）。

@@ -52,6 +52,10 @@ def check(site: Path) -> tuple[int, list[str]]:
                 target = target / "index.html"
             where = page.relative_to(site).as_posix()
             if not target.is_file():
+                # downloads/ holds the PDF and EPUB, which tools/downloads.py makes
+                # only on request: a render without them has no such folder.
+                if target.is_relative_to(site / "downloads") and not (site / "downloads").is_dir():
+                    continue
                 broken.append(f"{where}: {link}")
             elif anchor and target.suffix == ".html" and anchor not in anchors(target):
                 broken.append(f"{where}: {link}")
