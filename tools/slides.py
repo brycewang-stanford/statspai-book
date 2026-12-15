@@ -1,7 +1,8 @@
 """Post-render hook: render the classroom decks in slides/ into the site.
 
 slides/ is a Quarto project of its own, because a book project cannot render
-slides. Each week-NN.qmd becomes <site>/slides/week-NN.html. The decks hold no
+slides. Each week-NN.qmd becomes <site>/slides/week-NN.html, and each
+zh/week-NN.qmd, its Chinese translation, <site>/slides/zh/week-NN.html. The decks hold no
 pictures: they show the chapters' figures from where the site keeps them
 (../chapters/<stem>_files/...), so a figure that changes in the book changes in
 the lecture too. The hook stops the render if a deck points at a figure, page
@@ -46,7 +47,8 @@ def main() -> None:
     quarto = shutil.which("quarto") or str(Path(os.environ["QUARTO_BIN_PATH"]) / "quarto")
     subprocess.run([quarto, "render", str(SLIDES), "--quiet"], env=env, check=True)
     shutil.copytree(SLIDES / "_out", site / "slides", dirs_exist_ok=True)
-    missing = [m for deck in sorted((site / "slides").glob("*.html")) for m in check(deck)]
+    decks = sorted((site / "slides").glob("*.html")) + sorted((site / "slides" / "zh").glob("*.html"))
+    missing = [m for deck in decks for m in check(deck)]
     if missing:
         raise SystemExit("slides.py: not on the site:\n  " + "\n  ".join(missing))
 

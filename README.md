@@ -15,7 +15,8 @@ The Chinese edition (`zh/`) covers the whole book.
   and appendix as a notebook, in English and in Chinese (`notebooks/zh/`),
   generated from the `.qmd` sources by `python tools/notebooks.py`.
 - Classroom slides: [`slides/`](slides/) has one Quarto reveal.js deck per
-  week of the course plans in Appendix F.
+  week of the course plans in Appendix F, and [`slides/zh/`](slides/zh/) the
+  same decks in Chinese.
 - Table of contents: [`OUTLINE.md`](OUTLINE.md), generated from `tools/outline.py`
   (edit the outline there, then run `python tools/outline.py`; stubs with
   real text are never overwritten).

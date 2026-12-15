@@ -32,6 +32,7 @@
 ## Classroom slides (`slides/`)
 
 - One reveal.js deck per week of the course plans in Appendix F: `slides/week-NN.qmd`, numbered by the 15-week plan. `slides/` is a Quarto project of its own; `tools/slides.py` (post-render hook, full renders only) renders it into `_book/slides/`. After a full render, `python tools/slides.py` redoes only the decks.
+- Chinese decks: `slides/zh/week-NN.qmd` (rendered to `slides/zh/`), translations of the English decks that show the Chinese pages' figures (`../../zh/<stem>_files/figure-html/fig-zh-…`) and link to the Chinese pages. `python tools/slides_zh_check.py [NN ...]` compares each with its English deck (slides, pauses, notes, figures, links, tables, formulas) and flags English left in it. Like `zh/`, they follow the English decks in sync passes; Appendix F (zh) links them.
 - Decks execute no code and hold no pictures: they show the chapters' figures by their path on the site (`../chapters/<stem>_files/figure-html/<fig>-output-1.png`). The hook stops the render if a deck points at a figure, page or section that does not exist, so renaming a figure or heading can break a deck. Numbers on a slide come from the chapter; change both.
 - A deck follows "How a week works" in Appendix F: two meetings, `.task` slides for what the class does, the answer to a by-hand exercise on the next slide, speaker notes on every slide with content, dividers as `## Meeting N: … {.meeting}` (a level-1 heading would nest the slides). Look at every slide at 1280×720: nothing may touch the footer. List a new deck in Appendix F.
 

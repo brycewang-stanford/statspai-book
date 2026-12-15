@@ -13,6 +13,8 @@
 - Jupyter 笔记本：[`notebooks/`](notebooks/) 收录每一章和每个附录的代码，
   英文版和中文版（`notebooks/zh/`）各一份，由 `python tools/notebooks.py`
   从 `.qmd` 源文件生成。
+- 课堂幻灯片：[`slides/zh/`](slides/zh/) 按附录 F 的课程安排每周一套，
+  英文原版在 [`slides/`](slides/)。
 - 目录：[`OUTLINE.md`](OUTLINE.md)，由 `tools/outline.py` 生成
   （请在该脚本中修改大纲，然后运行 `python tools/outline.py`；已写入正文的
   章节文件不会被覆盖）。
