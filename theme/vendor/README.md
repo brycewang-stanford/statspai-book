@@ -4,7 +4,8 @@ Copies of the JavaScript libraries the pages load, so that formulas and
 interactive figures work for readers who cannot reach the public CDNs. The
 folders are named as on npm, `<package>@<version>/<path>`, and the files are
 unchanged. `tools/vendor.py` copies them into the site after a render and
-points the pages at them.
+points the pages at them; in the copy it also wraps Plot's `plot` function with
+`theme/phone-plots.js`, for readable figures on a phone.
 
 | Library | Licence | Used for |
 |:--|:--|:--|

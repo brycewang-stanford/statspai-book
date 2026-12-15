@@ -7,6 +7,8 @@ formula and no interactive figure appears. This hook copies theme/vendor/
 
 - MathJax comes from site_libs/vendor/;
 - the Observable runtime resolves libraries in site_libs/vendor/;
+- Plot is wrapped by theme/phone-plots.js, so that interactive figures keep
+  readable text on a phone;
 - jQuery, RequireJS and an ES6 polyfill, which Quarto adds to every page with
   executed code and which nothing in the book uses, are dropped. RequireJS
   also defined a global `define` that could clash with the runtime's own.
@@ -22,6 +24,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 VENDOR = ROOT / "theme" / "vendor"
+PLOT = "@observablehq/plot@0.6.11/dist/plot.umd.min.js"
+PLOT_EXPORT = re.compile(r"\bt\.plot=(\w+),")
 MATHJAX = "mathjax@3.2.2/es5/tex-chtml-full.js"
 
 CDN_ORIGIN = '"https://cdn.jsdelivr.net/npm/"'
@@ -57,6 +61,15 @@ def patch_runtime(site: Path) -> None:
             raise SystemExit(f"vendor.py: {path.relative_to(ROOT)} is missing; add it from npm")
 
 
+def patch_plot(site: Path) -> None:
+    library = site / "site_libs" / "vendor" / PLOT
+    wrapper = re.sub(r"^//.*\n", "", (ROOT / "theme" / "phone-plots.js").read_text(), flags=re.M).strip()
+    text, count = PLOT_EXPORT.subn(lambda m: f"t.plot=({wrapper})({m[1]}),", library.read_text())
+    if count != 1:
+        raise SystemExit("vendor.py: Plot has changed; its plot function was not found once")
+    library.write_text(text)
+
+
 def main() -> None:
     site = Path(os.environ.get("QUARTO_PROJECT_OUTPUT_DIR", "_book"))
     if not site.is_absolute():
@@ -64,6 +77,7 @@ def main() -> None:
     shutil.copytree(VENDOR, site / "site_libs" / "vendor", dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("README.md", ".DS_Store"))
     patch_runtime(site)
+    patch_plot(site)
     for page in site.rglob("*.html"):
         if "site_libs" in page.relative_to(site).parts:
             continue
