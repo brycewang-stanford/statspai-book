@@ -3,7 +3,7 @@
 `python cover/make_cover.py` also draws the Chinese cover, cover-zh.svg and
 cover-zh.png, from the same layout with the strings in ZH.
 
-Top half: the StatsPAI mark and wordmark, then the title, on cream. Bottom
+Top half: the StatsPAI logo (mark and wordmark), then the title, on cream. Bottom
 half, on dark: the Claude Code and Codex marks above an event-study plot with
 flat, noisy estimates before treatment and a clear jump after it. The numbers are illustrative, not from any dataset.
 """
@@ -38,16 +38,13 @@ ZH = dict(
 # (logo file in cover/logos, fill colour or None to keep the file's own, name)
 AGENTS = [("claude.svg", None, "Claude Code"), ("openai.svg", CREAM, "Codex")]
 LOGO = 150          # logo height on the cover, px
-# The StatsPAI mark, redrawn as vectors from StatsPAI Inc.'s 1080px avatar (the
-# coordinates are that file's pixels), in its own blue and black:
-# seven nodes on a three-row grid, bars between them, a clear ring round each node.
-MARK_DOTS = {"tl": (382.7, 315.5), "tr": (696.3, 315.5), "ml": (293.1, 539.5),
-             "mc": (539.5, 539.5), "mr": (785.9, 539.5), "bl": (382.7, 763.5),
-             "br": (696.3, 763.5)}
-MARK_BARS = [("tl", "tr"), ("tl", "ml"), ("ml", "mc"), ("mc", "mr"), ("mr", "br"), ("bl", "br")]
-MARK_R, MARK_GAP, MARK_BAR = 40.7, 57.3, 52      # node radius, clear ring, bar width
-MARK_H = 112                                     # height on the cover, px
-MARK_NODE, MARK_LINK = "#2340f5", "#15161a"     # brand blue nodes, near-black bars
+# The StatsPAI logo: the horizontal lockup (mark + serif wordmark) from the
+# 2026-12 logo kit, used as drawn. In the file's 1131x319 frame the mark spans
+# x 65.3-253.9 and y 65.3-253.6 (its seven nodes, r = 11, at scale 1.32581).
+LOCKUP = "statspai-lockup.svg"
+LOCKUP_W, LOCKUP_H = 1131, 319
+LOCKUP_MARK_X0, LOCKUP_MARK_Y0, LOCKUP_MARK_H = 65.3, 65.3, 188.3
+MARK_H = 120                                     # height of the mark on the cover, px
 
 PANEL_TOP = 1010
 
@@ -69,32 +66,14 @@ def py(v: float) -> float:
     return Y1 - (v - VMIN) / (VMAX - VMIN) * (Y1 - Y0)
 
 
-def mark(x: float, y: float, h: float) -> tuple[str, float]:
-    """The StatsPAI mark with its top-left corner at (x, y), h tall; returns (svg, width)."""
-    xs = [cx for cx, _ in MARK_DOTS.values()]
-    ys = [cy for _, cy in MARK_DOTS.values()]
-    x0, y0 = min(xs) - MARK_R, min(ys) - MARK_R
-    vw, vh = max(xs) + MARK_R - x0, max(ys) + MARK_R - y0
-    w = h * vw / vh
-    holes = "".join(f'<circle cx="{cx}" cy="{cy}" r="{MARK_GAP}"/>' for cx, cy in MARK_DOTS.values())
-    bars = "".join(f'<line x1="{MARK_DOTS[a][0]}" y1="{MARK_DOTS[a][1]}" '
-                   f'x2="{MARK_DOTS[b][0]}" y2="{MARK_DOTS[b][1]}"/>' for a, b in MARK_BARS)
-    nodes = "".join(f'<circle cx="{cx}" cy="{cy}" r="{MARK_R}"/>' for cx, cy in MARK_DOTS.values())
-    return (f'<svg x="{x}" y="{y}" width="{w:.1f}" height="{h}" viewBox="{x0} {y0} {vw} {vh}">'
-            f'<mask id="mark-rings" maskUnits="userSpaceOnUse" x="0" y="0" width="1080" height="1080">'
-            f'<rect width="1080" height="1080" fill="#fff"/><g fill="#000">{holes}</g></mask>'
-            f'<g mask="url(#mark-rings)" stroke="{MARK_LINK}" stroke-width="{MARK_BAR}">{bars}</g>'
-            f'<g fill="{MARK_NODE}">{nodes}</g></svg>'), w
-
-
 def header(s: list[str]) -> None:
-    # lockup: the mark, then the wordmark, its capitals centred on the mark
-    top = 96
-    svg, w = mark(132, top, MARK_H)
-    s.append(svg)
-    s.append(f'<text x="{132 + w + 32:.0f}" y="{top + MARK_H / 2 + 22:.0f}" font-family="{SANS}" '
-             f'font-size="62" font-weight="700" letter-spacing="-1" fill="{INK}">'
-             f'StatsPAI</text>')
+    # the logo kit's lockup, scaled so the mark is MARK_H tall with its top-left at (132, 96)
+    k = MARK_H / LOCKUP_MARK_H
+    src = (HERE / "logos" / LOCKUP).read_text(encoding="utf-8")
+    body = src[src.index(">", src.index("<svg")) + 1: src.rindex("</svg>")]
+    s.append(f'<svg x="{132 - LOCKUP_MARK_X0 * k:.1f}" y="{96 - LOCKUP_MARK_Y0 * k:.1f}" '
+             f'width="{LOCKUP_W * k:.1f}" height="{LOCKUP_H * k:.1f}" '
+             f'viewBox="0 0 {LOCKUP_W} {LOCKUP_H}">{body}</svg>')
     for i, runs in enumerate(TITLE):
         body = "".join(f'<tspan fill="{col}">{txt}</tspan>' for txt, col in runs)
         s.append(f'<text x="128" y="{440 + i * TITLE_LEAD}" font-family="{SANS}" '
