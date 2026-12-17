@@ -24,6 +24,12 @@
 - Every chapter opens with a callout titled "The short version", placed after the opening paragraphs: at most 330 words of prose and one self-contained ` ```python ` block with its ` ```text ` output. The blocks are static; `python tools/short_versions.py [NN ...]` runs them in a fresh interpreter and compares. Run it after editing a box, after changing a number the box quotes, and after any change of StatsPAI version. The Chinese pages carry the same callout under the title "本章速览", with printed labels and comments in Chinese; the script checks those too.
 - Appendix E is generated: edit `tools/glossary.tsv`, then run `python tools/glossary.py` (writes `chapters/E-glossary.qmd` and `zh/E-glossary.qmd`). Its Chinese column is the book's one translation of each term; Chinese pages use it.
 
+## Classic papers (`figures/papers/`)
+
+- Chapters show the classic papers they rest on as crops of the typeset pages: a `::: {.classic-paper}` block with the label `[Classic paper]{.classic-paper-label}` (经典论文 on zh pages), a title strip (`<key>-title.png`: title, authors, abstract), the exhibit the paper is remembered for (`<key>-fig2.png`, `-tab5.png`, `-p231.png` for a passage) with a caption naming the authors in plain text (a `@key` in a caption shows raw in the lightbox), `fig-alt` on both, and a paragraph that cites `@key`. Unnumbered, so figure numbers do not move. Each paper appears in one chapter.
+- `tools/paper_figures.tsv` lists every picture with its source URL, page and crop box in PDF points; `python tools/paper_figures.py crop [file]` cuts them again from sources cached in `~/.cache/statspai-book/papers/<key>.pdf`, `page <key> <n>` draws a page with a grid for choosing a box, and `check` fails on a picture that is unlisted, unused, undescribed or uncited.
+- Adding a block is a prose-only edit: `python tools/freeze_prose.py <page.qmd>` carries it into the page's `_freeze` results and hash, so the page is not executed again; then a full `quarto render`.
+
 ## Jupyter notebooks (`notebooks/`)
 
 - `python tools/notebooks.py` writes one code-only notebook per chapter and appendix: `notebooks/<stem>.ipynb` from `chapters/`, `notebooks/zh/<stem>.ipynb` from `zh/`, and the index `notebooks/README.md`. A notebook holds the page's Python cells (Quarto `#|` options dropped, `ojs_define` calls removed), its Stata/shell/config blocks as Markdown, the section headings and the exercise statements; the prose stays in the online book. Notebooks are generated: edit the `.qmd`, never the `.ipynb`.
