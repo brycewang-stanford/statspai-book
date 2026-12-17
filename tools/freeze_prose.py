@@ -87,6 +87,12 @@ def patch(page: Path, base: str, check: bool) -> bool:
             print(f"{rel}: the edit touches a code cell; render the page instead")
             return False
         added = "\n\n".join(b[j1:j2])
+        if tag == "replace" and i1 == 0 and i2 == 1 and j2 - j1 == 1 \
+                and a[0].startswith("---\n") and b[j1].startswith("---\n") and md.startswith("---\n"):
+            # The front matter: the freeze may hold an older copy of it
+            # (an earlier sync changed only the .qmd), so replace it whole.
+            edits.append((0, md.index("\n---", 3) + 4, b[j1]))
+            continue
         if tag in ("replace", "delete"):
             start = locate(a[i1])
             span = "\n\n".join(a[i1:i2])
