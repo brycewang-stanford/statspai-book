@@ -8,7 +8,9 @@ book, listed in tools/paper_figures.tsv with the source it was cut from:
     url       where the source can be had (a PDF, or a scan as PNG/JPG)
     page      page of the PDF, counted from 1 (empty for a scan)
     box       x0,y0,x1,y1 of the crop: PDF points from the page's top left,
-              or pixels of a scan
+              or pixels of a scan; an optional fifth number turns the crop
+              by that many degrees anticlockwise (-90 for a figure printed
+              sideways with its text running upwards)
     shows     what the picture shows, e.g. "Figure 2, p. 498"
 
 The sources themselves are not in the repository. They are kept in
@@ -128,9 +130,11 @@ def crop_one(r: dict[str, str]) -> Path:
     src = source(r["key"], r["url"])
     pdf = src.suffix.lower() == ".pdf"
     img = render(src, int(r["page"] or 1), DPI)
-    x0, y0, x1, y1 = (float(v) for v in r["box"].split(","))
+    x0, y0, x1, y1, *turn = (float(v) for v in r["box"].split(","))
     s = DPI / 72 if pdf else 1.0
     img = img.crop((round(x0 * s), round(y0 * s), round(x1 * s), round(y1 * s)))
+    if turn and turn[0]:
+        img = img.rotate(turn[0], expand=True, fillcolor="white")
     # Trim the white margin, then give back an even one.
     grey = img.convert("L")
     bbox = ImageChops.invert(grey.point(lambda v: 255 if v > 235 else 0)).getbbox()
