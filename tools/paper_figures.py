@@ -30,8 +30,11 @@ A page shows a picture inside a block
     What the reader should see in it, and why the paper matters here.
     :::
 
+A deck in slides/ may show a picture as well, with fig-alt; a crop made only
+for a slide (a panel of a tall figure) is listed like any other.
+
 `check` fails if a picture is missing from the manifest or from the disk, is
-used by no page, is shown without fig-alt, or is not cited (with its @key) in
+used by no page or deck, is shown without fig-alt, or is not cited (with its @key) in
 the block that shows it, or if a key is not in references.bib.
 """
 
@@ -49,7 +52,9 @@ ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "tools" / "paper_figures.tsv"
 FIGS = ROOT / "figures" / "papers"
 CACHE = Path.home() / ".cache" / "statspai-book" / "papers"
-PAGES = [*sorted((ROOT / "chapters").glob("*.qmd")), *sorted((ROOT / "zh").glob("*.qmd"))]
+PAGES = [*sorted((ROOT / "chapters").glob("*.qmd")), *sorted((ROOT / "zh").glob("*.qmd")),
+         # The classroom decks show some pictures too, among them crops made for a slide.
+         *sorted((ROOT / "slides").glob("week-*.qmd")), *sorted((ROOT / "slides" / "zh").glob("week-*.qmd"))]
 DPI = 200            # crops are rendered at this resolution
 WIDTH = 1600         # and never kept wider than this
 COLUMNS = ["file", "key", "url", "page", "box", "shows"]

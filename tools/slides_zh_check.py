@@ -60,7 +60,9 @@ def main(weeks: list[str]) -> int:
             bad += 1
             continue
         a, b = skeleton(en.read_text()), skeleton(zh.read_text())
-        a["figures"] = [f.replace("../chapters/", "../../zh/").replace("/fig-", "/fig-zh-") for f in a["figures"]]
+        # A chapter figure has a Chinese twin; a page of a classic paper is the same picture.
+        a["figures"] = ["../" + f if f.startswith("../figures/papers/") else
+                        f.replace("../chapters/", "../../zh/").replace("/fig-", "/fig-zh-") for f in a["figures"]]
         diffs = [k for k in a if a[k] != b[k]]
         left = english_left(zh.read_text())
         for k in diffs:
