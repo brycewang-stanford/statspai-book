@@ -96,8 +96,9 @@ def render(src: Path, page: int, dpi: int) -> "Image.Image":
         return Image.open(src).convert("RGB")
     with tempfile.TemporaryDirectory() as tmp:
         stem = Path(tmp) / "p"
+        # Link boxes and other annotations are not part of the printed page.
         subprocess.run(["pdftoppm", "-r", str(dpi), "-f", str(page), "-l", str(page),
-                        "-singlefile", "-png", str(src), str(stem)], check=True)
+                        "-hide-annotations", "-singlefile", "-png", str(src), str(stem)], check=True)
         return Image.open(f"{stem}.png").convert("RGB")
 
 
