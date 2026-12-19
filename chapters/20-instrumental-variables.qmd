@@ -1777,7 +1777,45 @@ most often:
   residence, added to the controls, are post-instrument variables, the bad
   controls of @sec-bias.
 
-The remedy is to ask for the pieces in order and to stop before the ratio.
+### An agent that proposes the instrument
+
+Agents are also asked for the instrument itself. It is a reasonable thing to
+ask. Finding one is a matter of thinking of stories, and a language model
+produces stories quickly. @han2024mining builds a procedure for it. Instead of asking
+for an instrument, the prompts put the model in the place of the person
+deciding, a school leaver or a trader, and ask for forty factors that bear on
+the decision and on nothing else. Asked directly, the model mostly returned the instruments of the
+literature. Asked this way it also returned new ones, and nine experts rated
+some of those at least as valid as the old.
+
+Look at the list for college attendance, though. Distance to a college is
+on it, with a good reason. So is the education of the parents, and the reason
+given is that it comes before the student's own choices. That is true, and it
+is also the first confounder this chapter named. A model writes a
+fluent rationale for either kind. Forty candidates are forty stories
+about exclusion, and the data can check none of them. Three rules keep such a
+list useful:
+
+- **Choose before looking.** Rank the candidates by their stories and by what is
+  known about the assignment, and fix the choice before any second stage is
+  run. Trying forty and keeping the one that works is the first error on
+  the list above, forty times over.
+- **Ask for the case against.** For each candidate, have a fresh session
+  list the other ways it could reach the outcome. Weather is the warning:
+  @mellon2025rain found 194 variables that studies had linked to it, and
+  each of them is a possible path around the treatment of every other study.
+- **Ask who assigned it.** The instruments that survive scrutiny come mostly from
+  a lottery, a rota or a rule, which someone can look up. A candidate that
+  rests only on the sentence "this should not affect the outcome directly"
+  goes to the bottom of the list.
+
+### Asking for the pieces in order
+
+The remedy for the errors above is to ask for the pieces in order and to stop
+before the ratio. Ask for pictures as well as numbers. Three are enough: the
+instrument itself (over time, on a map, by the office that assigned it), the
+first stage, and the reduced form. An exercise at the end of the chapter draws them for the
+price of fish, and the first of the three turns up something the table hides.
 
 ```text
 We will estimate the return to schooling with nearc4 as the only
@@ -1786,7 +1824,8 @@ instrument. Do not use nearc2 and do not try other instrument sets.
 First, without running any regression of lwage on educ: (1) show how
 nearc4 relates to every pre-determined covariate in the file; (2) report
 the first stage with its robust F and partial R-squared; (3) report the
-reduced form. Stop and show me these.
+reduced form. Draw the instrument, the first stage and the reduced form as
+three pictures. Stop and show me these.
 
 Then write, in words, the best case against exclusion and against
 independence for this instrument, and say what direct effect of nearc4 on
@@ -2268,6 +2307,568 @@ need asking for.
   does not contain it, and for that reason this section could not redo the
   paper's standard errors.
 
+## An instrument made of people: the magistrate on duty {#sec-iv-magistrates}
+
+A person arrested in Philadelphia sees a bail magistrate within a day, by
+video link, for a few minutes. If bail is set and the family cannot pay it,
+the defendant waits for trial in jail. Does waiting in jail make a conviction
+more likely? It might. A defendant who can go home by pleading guilty has a
+reason to plead guilty that has nothing to do with guilt. But the detained
+and the released are different people facing different charges, and no
+comparison of the two settles it.
+
+Nobody would run the experiment. The court runs something close to it every
+day, because magistrates differ. Faced with the same defendant, one sets a
+bail the family cannot meet and another does not, and which of them is at
+the desk depends on a rota. The instrument is the name of the magistrate.
+The design has been used on prison sentences
+[@kling2006incarceration; @bhuller2020incarceration], and on disability
+claims, patents, foster care and bankruptcy, wherever officials with
+discretion are handed cases they did not choose. @chyn2025examiner is a
+practical guide to it.
+
+### Two magistrates by hand
+
+Two magistrates each get 100 defendants, dealt out like cards. (The numbers
+are made up.)
+
+| | Strict | Lenient | Difference |
+|:--|--:|--:|--:|
+| Defendants | 100 | 100 | |
+| Detained | 50 | 40 | 10 |
+| Convicted | 51 | 49 | 2 |
+
+This is the two-by-two table of the Wald ratio again. Ten more defendants in
+a hundred are detained by the strict magistrate, two more are convicted, and
+$2/10 = 0.2$ is the effect of detention on the chance of conviction. The
+effect belongs to the ten: the defendants about whom the two magistrates
+disagree. Someone accused of murder is held by both, and someone who took a
+sandwich is released by both. The table says nothing about either.
+
+With many magistrates the instrument is a set of dummies, one for each, and
+the first-stage fitted value of a defendant is the detention rate of the
+magistrate they met. Two-stage least squares fits a line through one point
+per magistrate.
+
+### What the rota randomized
+
+The data are 331,971 bail hearings in Philadelphia from September 2006 to
+February 2013, from the work of @stevenson2018distortion. Cunningham's
+*Causal Inference: The Mixtape* [-@cunningham2021causal] distributes the file
+and uses it to teach this design.
+
+```{python}
+#| label: bail-data
+BAIL = Path("judge_fe.dta")
+if not BAIL.exists():                          # 58 MB, downloaded once
+    urlretrieve("https://github.com/scunning1975/mixtape/raw/master/judge_fe.dta", BAIL)
+traits = ["black", "male", "age", "fel", "priorCases", "prior_guilt"]
+dummies = [f"judge_pre_{k}" for k in range(1, 9)]
+bail = pd.read_stata(BAIL, columns=["guilt", "jail3", "bailDate", "morning", "evening"] + traits + dummies)
+bail["magistrate"] = bail[dummies].to_numpy().argmax(1) + 1
+bail["turn"] = np.select([bail.morning == 1, bail.evening == 1], ["morning", "evening"], "night")
+bail["month"] = bail.bailDate.dt.strftime("%Y-%m")
+bail["cell"] = bail.month + " " + bail.turn
+bail = bail.astype({c: float for c in ["jail3", "guilt"] + traits})
+
+# a tour of duty: the same magistrate, the same time of day, day after day
+day = (bail.groupby(["turn", "bailDate"]).magistrate.agg(lambda v: v.mode()[0]).reset_index())
+last = day.groupby("turn")[["bailDate", "magistrate"]].shift()
+day["tour"] = ((day.bailDate - last.bailDate).dt.days.ne(1) | day.magistrate.ne(last.magistrate)).cumsum()
+length = day.groupby("tour").size()
+print(f"{len(bail):,} hearings, {bail.magistrate.nunique()} magistrates, {len(day):,} shifts, {len(length):,} tours")
+print(f"tours of exactly five days: {(length == 5).sum():,}")
+bail.groupby("magistrate").agg(hearings=("guilt", "size"), detained=("jail3", "mean"),
+                               convicted=("guilt", "mean")).round(3).T
+```
+
+`jail3` is 1 for a defendant still in jail three days after the hearing, and
+`guilt` is 1 for a conviction on any charge. Eight people were
+scheduled to make these decisions. Their detention rates run from 39.5 to 43.2 per cent, which is not
+much of a difference, and it comes from three hundred thousand cases.
+
+The first two lines of the output matter more. A day has three shifts, and
+the magistrates work them in tours: five nights in a row, five days off, five
+mornings, five days off, five evenings [@stevenson2018distortion]. The tours
+stand out in the file, 1,407 of 1,411 exactly five days long. No defendant was dealt to a magistrate. A *tour* was.
+Two things follow, and both are easy to miss in a file with one row per
+defendant.
+
+**The comparison has to be made within time.** Magistrates joined, left and
+were replaced over six years, while arrests and conviction rates moved as
+well. A magistrate who served mostly in 2012 met other cases than one who
+served mostly in 2007. The rota is as good as random only among the tours of
+the same months and the same time of day, so the controls are a dummy for
+each of the 234 combinations.
+
+**The sample size is the number of tours.** Everyone arrested on the night
+of a large brawl meets the same magistrate, and so does everyone arrested on
+the four nights after it. A magistrate assigned to a tour
+is a treatment assigned to a cluster, and @sec-cluster-block-power showed
+what becomes of a standard error that ignores it. Most of the remedy can be
+taken literally. Replace the defendants by the means of their shifts, weight
+each shift by its number of cases, and the estimate does not change at all,
+because the instrument and the controls are the same for everyone in a shift.
+Then cluster the shifts by tour.
+
+```{python}
+#| label: bail-shifts
+shifts = (bail.groupby(["bailDate", "turn", "cell", "magistrate"], as_index=False)
+          .agg(cases=("guilt", "size"), **{c: (c, "mean") for c in ["jail3", "guilt"] + traits})
+          .merge(day[["bailDate", "turn", "tour"]], on=["bailDate", "turn"]))
+m = [f"m{k}" for k in range(1, 8)]             # one dummy per magistrate, the eighth left out
+for k, name in enumerate(m, start=1):
+    shifts[name], bail[name] = (shifts.magistrate == k).astype(float), (bail.magistrate == k).astype(float)
+z = " + ".join(m)
+
+naive_ols = sp.feols("guilt ~ jail3 | cell", bail, vcov="hetero")
+naive_iv = sp.feols(f"guilt ~ 1 | cell | jail3 ~ {z}", bail, vcov="hetero")
+no_time = sp.ivreg(f"guilt ~ (jail3 ~ {z})", shifts, weights="cases", cluster="tour")
+by_tour = sp.ivreg(f"guilt ~ (jail3 ~ {z}) + C(cell)", shifts, weights="cases", cluster="tour")
+
+bail_rows = {"OLS, defendants": naive_ols, "2SLS, defendants": naive_iv,
+             "2SLS, clustered by tour": by_tour, "the same, no time controls": no_time}
+pd.DataFrame({name: {"units": len(bail) if "defend" in name else len(length),
+                     "estimate": r.params["jail3"], "standard error": r.std_errors["jail3"],
+                     "first-stage F": r.diagnostics.get("First-stage F (jail3)", np.nan) if "defend" not in name else np.nan,
+                     "Hansen J, p": r.diagnostics.get("Hansen J p-value", np.nan) if "defend" not in name else np.nan}
+              for name, r in bail_rows.items()}).T.round(4)
+```
+
+Read the rows from the top. Within a month and time of day, detained
+defendants are convicted exactly as often as released ones: the OLS
+coefficient is 0.0008. The instrument says something else. Detention raises
+the chance of conviction by 16 percentage points, on a base of 49 per cent.
+If that is right, the two groups differ in a way that hides the effect, and
+the defendants who are held would have been convicted *less* often than the
+others had both gone home.
+
+The second and third rows are the same estimate, counted as 331,971
+defendants and as 1,411 tours. The standard error is 0.066 in one and 0.084
+in the other. The tour is the honest unit, and with it the usual 95 per cent
+interval includes zero. (Column 1 of Table 5 in Stevenson's working paper of 2016, with the
+same eight dummies, smoother time controls and errors by defendant, has
+0.166 with a standard error of 0.073.)
+
+The last row leaves out the time controls. The estimate drops to 0.10,
+and the overidentification test rejects with a p-value that is zero to four
+decimals. Each magistrate implies an effect of their own, and without the
+controls the eight disagree wildly, because part of what separates them is
+the year they worked in. The test earned its keep here. Its p-value with
+controls, 0.45, is less informative than it looks: the eight estimates are so
+noisy that they could hardly disagree.
+
+### The estimate in one picture
+
+With eight magistrates the whole analysis fits in a scatter plot. Take each
+magistrate's detention rate and conviction rate relative to the colleagues
+who worked the same months and hours, and draw a point.
+
+```{python}
+#| label: fig-iv-magistrates
+#| fig-cap: "One point per magistrate: how much more often than colleagues in the same month and shift their defendants are detained (across) and convicted (up). The area of a point is the number of cases and the bars are 95 per cent intervals computed over tours of duty. The line is 2SLS with magistrate dummies; its slope is the estimate, 0.16."
+#| fig-alt: "Scatter plot with eight blue points on axes in percentage points. Detention relative to colleagues runs from minus 1.5 to plus 2.5, conviction from minus 0.3 to plus 0.6. Magistrates 2 and 6, at plus 2.5 and plus 2.1 for detention, have the highest conviction, about 0.6 and 0.5. Magistrates 4 and 8, at about minus 1.5 and minus 1.3, are at minus 0.3 and plus 0.1. The other four lie near zero detention and between minus 0.2 and 0.3. Vertical bars are long, about plus or minus 0.5 to 1 points. An orange line through the origin rises with slope 0.16."
+#| fig-height: 3.4
+def relative(column, data=shifts, weight="cases"):
+    """Mean of a column by magistrate relative to the same months and time of day, standard error over tours."""
+    w, v = data[weight], data[column]
+    gap = v - (v * w).groupby(data.cell).transform("sum") / w.groupby(data.cell).transform("sum")
+    total = w.groupby(data.magistrate).sum()
+    mean = (gap * w).groupby(data.magistrate).sum() / total
+    left = ((gap - data.magistrate.map(mean)) * w).groupby([data.magistrate, data.tour]).sum()
+    return pd.DataFrame({"mean": mean, "se": np.sqrt((left ** 2).groupby("magistrate").sum()) / total}) * 100
+
+held, guilty = relative("jail3"), relative("guilt")
+size = bail.groupby("magistrate").size()
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.axhline(0, color="#dddddd", lw=1)
+ax.axvline(0, color="#dddddd", lw=1)
+line = np.array([-2.4, 3.6])
+ax.plot(line, by_tour.params["jail3"] * line, color=ORANGE, lw=2)
+ax.errorbar(held["mean"], guilty["mean"], xerr=1.96 * held.se, yerr=1.96 * guilty.se, fmt="none",
+            ecolor="#a9c9f2", elinewidth=1.2, zorder=1)
+ax.scatter(held["mean"], guilty["mean"], s=size / 350, color=BLUE, zorder=2, edgecolor="white")
+for k in held.index:
+    ax.annotate(str(k), (held["mean"][k], guilty["mean"][k]), xytext=(7, 7), textcoords="offset points",
+                color=INK, fontsize=9)
+ax.text(3.55, 0.30, "slope 0.16", color=ORANGE, ha="right", fontsize=9)
+ax.set_xlabel("detained, percentage points above colleagues")
+ax.set_ylabel("convicted, percentage\npoints above colleagues")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-iv-magistrates shows what the estimate is made of. Magistrates 2 and 6
+detain two points more than their colleagues and see half a point more
+convictions. Two lenient magistrates lie on the other side. The rest is a
+cloud at the origin. The whole first stage is four points wide, and every
+vertical bar is longer than the distance the line climbs. An F of 15 with
+seven instruments is also not a strong first stage, so the checklist of
+this chapter asks for an interval that does not divide:
+
+```{python}
+#| label: bail-ar
+root = np.sqrt(shifts.cases)
+def partial(column):                           # the shift's value net of its month-by-shift cell, weighted
+    w = shifts.cases
+    return (shifts[column] - (shifts[column] * w).groupby(shifts.cell).transform("sum")
+            / w.groupby(shifts.cell).transform("sum")) * root
+
+clean = pd.DataFrame({c: partial(c) for c in ["guilt", "jail3"] + m}).assign(tour=shifts.tour)
+ar_bail = sp.anderson_rubin_test(clean, y="guilt", endog="jail3", instruments=m, cluster="tour")
+low, high = by_tour.conf_int().loc["jail3"]
+print(f"usual interval          {low:.2f} to {high:.2f}")
+print(f"Anderson-Rubin interval {ar_bail['ar_ci'][0]:.2f} to {ar_bail['ar_ci'][1]:.2f}")
+```
+
+Detention may do nothing to the chance of conviction, or it may add more than
+forty points. That is the honest reading of eight magistrates and six years.
+
+Stata gives the same figures. The code above can write the file with
+`shifts.to_stata("bail_shifts.dta")`.
+
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+```python
+sp.ivreg("guilt ~ (jail3 ~ C(magistrate)) + C(cell)", shifts,
+         weights="cases", cluster="tour")
+```
+
+## Stata
+
+```stata
+use bail_shifts, clear
+encode cell, generate(when)
+ivregress 2sls guilt i.when (jail3 = i.magistrate) ///
+    [aweight=cases], vce(cluster tour) small
+estat firststage
+```
+
+```text
+Instrumental variables 2SLS regression            Number of obs   =      7,071
+                                                  F(234,  1410)   =      14.57
+                                                  Prob > F        =     0.0000
+                                                  R-squared       =     0.1880
+                                                  Adj R-squared   =     0.1602
+                                                  Root MSE        =     .09539
+
+                               (Std. err. adjusted for 1,411 clusters in tour)
+------------------------------------------------------------------------------
+             |               Robust
+       guilt | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       jail3 |   .1572328   .0834888     1.88   0.060    -.0065428    .3210083
+------------------------------------------------------------------------------
+
+  --------------------------------------------------------------------------
+               |            Adjusted      Partial       Robust
+      Variable |   R-sq.       R-sq.        R-sq.     F(7,1410)   Prob > F
+  -------------+------------------------------------------------------------
+         jail3 |  0.1259      0.0952       0.0154       15.1894    0.0000
+  --------------------------------------------------------------------------
+  (F statistic adjusted for 1411 clusters in tour)
+```
+
+The coefficients of the 234 cells are left out.
+
+:::
+
+::: {.classic-paper}
+[Classic paper]{.classic-paper-label}
+
+![](../figures/papers/dobbie2018effects-title.png){.paper-title .lightbox fig-alt="The opening of NBER Working Paper 22511, August 2016: the title 'The Effects of Pre-Trial Detention on Conviction, Future Crime, and Employment: Evidence from Randomly Assigned Judges', the authors Will Dobbie, Jacob Goldin and Crystal Yang, and the abstract, which says that the paper uses the detention tendencies of quasi-randomly assigned bail judges, that being detained before trial significantly increases the probability of a conviction, primarily through an increase in guilty pleas, and that detention has no detectable effect on future crime but decreases pre-trial crime and failures to appear in court."}
+
+![Figure 1 of Dobbie, Goldin and Yang, in the working paper of 2016: the distribution of judge leniency (bars) and the share of defendants released before trial (line).](../figures/papers/dobbie2018effects-fig1.png){.lightbox fig-alt="The paper's Figure 1, 'Distribution of Judge Leniency Measure and First Stage'. Grey bars show the fraction of the sample at each value of judge leniency, from about minus 0.12 to 0.12, with most of the mass between minus 0.05 and 0.05. A black line with dashed confidence bands, read on the right axis, shows the residualized rate of pre-trial release rising from about 0.53 for the strictest judges to about 0.65 for the most lenient, nearly straight in the middle and flat at the strict end."}
+
+@dobbie2018effects added Miami-Dade County, and with it 170 more judges who
+sit on weekends. The bars show how lenient the judges are and the line is the
+first stage: from the strictest to the most lenient, release rises by more
+than ten points, where our eight magistrates differ by four. It is the figure to
+ask for first in any study of this kind. If the line were flat there would be
+nothing to divide by, and if the bars stood in one place there would be
+nobody to compare. The working paper finds that release before trial lowers the
+probability of being found guilty by about 16 points, and that most of it
+runs through guilty pleas.
+:::
+
+### The defendant's own case
+
+The magistrate's detention rate is an average over cases, and one of them is
+the defendant's own. In Philadelphia that hardly matters, since each
+magistrate heard tens of thousands. Most studies of this kind have hundreds
+of judges with a few dozen or a few hundred cases each, and there it
+matters a great deal.
+
+Go to the extreme. If every judge had a single case, the judge's detention
+rate would *be* the defendant's own detention. The instrument would equal
+the treatment, the first stage would be perfect, and 2SLS would be OLS. With
+$n$ cases the defendant's own decision is one $n$-th of the average, and 2SLS
+is a mixture. Let judges' true detention rates have variance $\tau^2$, and let
+$\sigma^2$ be the variance of a single decision, at most a quarter. Then the
+judges' *observed* rates have variance $\tau^2 + \sigma^2/n$, and only the
+first part is good:
+
+$$
+\text{2SLS} \;\approx\; \frac{\tau^2}{\tau^2 + \sigma^2/n}\,\text{effect}
+\;+\; \frac{\sigma^2/n}{\tau^2 + \sigma^2/n}\,\text{OLS} .
+$$ {#eq-iv-own-case}
+
+The first-stage F is about $1 + n\tau^2/\sigma^2$, so the weight on OLS is
+about one over F. It is the quarter of birth once more: many instruments,
+each weak. And it explains the old rule. An F of ten leaves a tenth of the
+bias of OLS.
+
+The repair is to leave the defendant out. Use the detention rate of the
+judge in all *other* cases. That is the jackknife instrumental variables
+estimator of @angrist1999jackknife, `sp.jive` in StatsPAI, and it is
+what papers mean by a "leave-one-out leniency" instrument. The simulation has 150
+judges whose true rates have a standard deviation of five points, a true
+effect of detention on conviction of 0.10, and an unrecorded trait that makes
+detention likelier and conviction less likely.
+
+```{python}
+#| label: own-case
+def court(n_cases, rng_, judges=150, spread=0.05, effect=0.10):
+    judge = np.repeat(np.arange(judges), n_cases)
+    trait = np.clip(rng_.normal(size=len(judge)), -2, 2)            # seen by the judge, not by us
+    strict = rng_.normal(0, spread, judges)[judge]
+    held_ = (rng_.random(len(judge)) < 0.42 + strict + 0.15 * trait).astype(float)
+    convicted = (rng_.random(len(judge)) < 0.45 + effect * held_ - 0.12 * trait).astype(float)
+    return pd.DataFrame({"judge": judge, "held": held_, "convicted": convicted})
+
+def three_ways(d):
+    by_judge = d.groupby("judge").held
+    total, n = by_judge.transform("sum"), by_judge.transform("size")
+    ratio = lambda inst: np.cov(inst, d.convicted)[0, 1] / np.cov(inst, d.held)[0, 1]
+    return {"OLS": ratio(d.held), "own case in": ratio(total / n), "own case out": ratio((total - d.held) / (n - 1))}
+
+rng_j = np.random.default_rng(1999)
+own = {}
+for n_cases in (25, 100, 400, 1000):
+    runs = pd.DataFrame([three_ways(court(n_cases, rng_j)) for _ in range(200)])
+    own[n_cases] = {"first-stage F, about": 1 + n_cases * 0.05 ** 2 / 0.244,
+                    **{f"{k}: median": runs[k].median() for k in runs},
+                    "own case out: sd": runs["own case out"].std()}
+one = court(100, rng_j)
+cols = pd.get_dummies(one.judge, prefix="j", drop_first=True, dtype=float)
+jive = sp.jive(pd.concat([one, cols], axis=1), y="convicted", x_endog=["held"], z=list(cols))
+print(f"one court of 100 cases a judge: by hand {three_ways(one)['own case out']:.4f}, "
+      f"sp.jive {jive.params['held']:.4f}")
+pd.DataFrame(own).T.rename_axis("cases per judge").round(3)
+```
+
+With 25 cases a judge, 2SLS gives an answer close to OLS, whatever the
+truth. With 400 it has covered most of the distance. Leaving the
+own case out puts the median near the truth in every row. It does not create
+information, though: at 25 cases a judge the estimates are scattered so
+widely that a single one of them is worthless. An unbiased estimate from a
+weak instrument is still from a weak instrument.
+
+::: {.interactive}
+**Try it: how many cases does a judge need?** The orange curve is
+@eq-iv-own-case for the simulated court, where OLS gives 0.03 and the true
+effect is 0.10. The dot marks the number of cases per judge that you choose.
+Dots in orange are the medians of the simulation above, and blue dots the
+medians with the own case left out.
+
+Start with 25 cases: four fifths of the estimate is OLS. Move the first
+slider until the dot is within 0.01 of the truth and read the F. Then halve
+the spread between judges, and see that you need four times as many cases to
+get back.
+
+```{python}
+#| label: ojs-own-case
+#| echo: false
+ojs_define(jc={"ols": float(np.mean([v["OLS: median"] for v in own.values()])),
+               "points": [{"n": int(n), "own": float(v["own case in: median"]), "loo": float(v["own case out: median"])}
+                          for n, v in own.items()]})
+```
+
+```{ojs}
+//| echo: false
+viewof jc_n = Inputs.range([2, 2000], {value: 25, step: 1, transform: Math.log, label: "Cases per judge"})
+viewof jc_t = Inputs.range([1, 10], {value: 5, step: 0.5, label: "Spread between judges (points)"})
+```
+
+```{ojs}
+//| echo: false
+jc_at = n => {
+  const tau2 = (jc_t / 100) ** 2, noise = 0.244 / n, w = noise / (tau2 + noise);
+  return {n, w, est: (1 - w) * 0.1 + w * jc.ols, f: 1 + n * tau2 / 0.244};
+}
+jc_now = jc_at(jc_n)
+Plot.plot({
+  height: 300, marginLeft: 55,
+  x: {type: "log", domain: [2, 2000], label: "cases per judge →", ticks: [2, 5, 10, 25, 100, 400, 1000], tickFormat: "d"},
+  y: {domain: [0, 0.13], label: "↑ estimated effect of detention", grid: true},
+  marks: [
+    Plot.ruleY([0]),
+    Plot.ruleY([0.1], {stroke: GREEN, strokeWidth: 2, strokeDasharray: "5,4"}),
+    Plot.text([{n: 2.2, y: 0.1}], {x: "n", y: "y", text: () => "true effect", textAnchor: "start", dy: -9, fill: GREEN}),
+    Plot.ruleY([jc.ols], {stroke: MUTED}),
+    Plot.text([{n: 1900, y: jc.ols}], {x: "n", y: "y", text: () => "OLS", textAnchor: "end", dy: 11, fill: MUTED}),
+    Plot.line(d3.range(0, 1.0001, 0.01).map(s => jc_at(2 * 1000 ** s)), {x: "n", y: "est", stroke: ORANGE, strokeWidth: 2.4}),
+    Plot.dot(jc_t === 5 ? jc.points : [], {x: "n", y: "own", r: 4, fill: ORANGE}),
+    Plot.dot(jc_t === 5 ? jc.points : [], {x: "n", y: "loo", r: 4, fill: BLUE}),
+    Plot.dot([jc_now], {x: "n", y: "est", r: 7, fill: ORANGE, stroke: "white", strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+<div><small>first-stage F, about</small><b>${jc_now.f.toFixed(1)}</b></div>
+<div><small>weight on OLS</small><b>${(100 * jc_now.w).toFixed(0)}%</b></div>
+<div><small>2SLS with the own case in</small><b style="color:${ORANGE}">${jc_now.est.toFixed(3)}</b></div>
+<div><small>true effect</small><b style="color:${GREEN}">0.100</b></div>
+</div>`
+```
+:::
+
+### Does every magistrate rank defendants the same way?
+
+Monotonicity has a concrete meaning here. If magistrate A is stricter than
+magistrate B, then everyone B would detain, A would detain as well. The
+strict magistrate is strict with everybody. That is a strong thing to say
+about people. One may be hard on drug charges and easy on theft, and a
+colleague the reverse. A defendant who is held by the lenient magistrate and
+released by the strict one is a defier, and defiers enter the estimate with
+the wrong sign.
+
+We cannot see one defendant before two magistrates. We can see whether the
+magistrates keep their order across *kinds* of defendant, and if they do not
+keep it across kinds, they do not keep it across persons.
+
+```{python}
+#| label: fig-iv-magistrate-order
+#| fig-cap: "How much more often than colleagues each magistrate detains, for defendants charged with a misdemeanour (left) and with a felony (right), with 95 per cent intervals. Under monotonicity the lines should not cross by more than noise. Magistrates 2, 4 and 8, in orange, change places."
+#| fig-alt: "Slope chart with eight lines between two vertical axes in percentage points. Magistrate 2 falls from plus 5.0 for misdemeanours to plus 0.2 for felonies. Magistrate 8 falls from plus 0.9 to minus 3.0. Magistrate 4 rises from minus 3.2 to minus 0.1. These three lines are orange. Magistrate 6 is high on both sides, at plus 1.5 and plus 2.4. The other four stay within about one point of zero on both sides."
+#| fig-height: 3.6
+def detained_by(group):
+    part = (bail[group].groupby(["bailDate", "turn", "cell", "magistrate"], as_index=False)
+            .agg(jail3=("jail3", "mean"), cases=("jail3", "size"))
+            .merge(day[["bailDate", "turn", "tour"]], on=["bailDate", "turn"]))
+    return relative("jail3", part)
+
+minor, felony = detained_by(bail.fel == 0), detained_by(bail.fel == 1)
+fig, ax = plt.subplots(figsize=(6, 3.6))
+ax.axhline(0, color="#dddddd", lw=1)
+for k in minor.index:
+    moved = k in (2, 4, 8)
+    color, shift_x = (ORANGE if moved else "#9aa5b5"), (k - 4.5) * 0.008
+    ax.errorbar([shift_x, 1 + shift_x], [minor["mean"][k], felony["mean"][k]],
+                yerr=[1.96 * minor.se[k], 1.96 * felony.se[k]], color=color, lw=2 if moved else 1.3,
+                marker="o", ms=5, elinewidth=0.9, zorder=3 if moved else 2)
+    if moved or k == 6:
+        ax.text(-0.07, minor["mean"][k], f"magistrate {k}", color=color if moved else MUTED,
+                ha="right", va="center", fontsize=8.5)
+ax.set_xticks([0, 1])
+ax.set_xticklabels(["misdemeanours", "felonies"])
+ax.set_xlim(-0.5, 1.12)
+ax.set_ylabel("detained, percentage\npoints above colleagues")
+fig.tight_layout()
+plt.show()
+both_kinds = pd.DataFrame({"misdemeanours": minor["mean"], "se ": minor.se, "felonies": felony["mean"], "se": felony.se})
+print(both_kinds.round(1).T.to_string())
+```
+
+They do not keep it. Magistrate 8 is the most lenient of the eight with
+felonies, three points under the colleagues, and a little stricter than they
+are with misdemeanours. Magistrate 2 is the strictest by far with
+misdemeanours and ordinary with felonies. These gaps are many standard errors
+wide. Averaging over both kinds of case makes each of them one number, and
+the number describes neither.
+
+Stevenson saw the same thing and said so: instrumenting with a magistrate's
+overall detention rate would violate monotonicity. The way out is to keep the order within kinds of
+case, with the magistrates interacted with the charge, the criminal
+history and the period. That makes 203 instruments instead of eight, and so
+it needs the jackknife of the last section. The working paper's estimate then falls from 0.166 to
+0.067, an increase of 13 per cent on the base, with a standard error of 0.029.
+A good part of the 16 points we found may be the price of
+treating eight people as eight numbers.
+
+Two other remedies are in use. @frandsen2023judging give a joint test of
+exclusion and monotonicity, and show that the estimate is still a proper
+average of effects under something weaker: a defendant
+may meet a strict magistrate who lets them go, so long as they are held more
+often by the strict magistrates than by the lenient ones *on average*. And
+Dobbie, Goldin and Yang check that a judge's leniency with one kind of
+defendant predicts the same judge's leniency with every other kind. That is
+the check that fails here.
+
+### Were the magistrates dealt the same cases, and do they do only one thing?
+
+Two conditions are left. Independence can be checked the way one checks an
+experiment, with the same unit and the same controls: do defendants'
+characteristics differ between magistrates?
+
+```{python}
+#| label: bail-balance
+within_cell = lambda v: v - v.groupby(bail.cell).transform("mean")
+clean_people = pd.DataFrame({c: within_cell(bail[c]) for c in traits + ["jail3"] + m})
+balance = {}
+for c in traits + ["jail3"]:
+    row = {"mean": bail[c].mean()}
+    for unit, data, option in [("tours", shifts, {"cluster": "tour", "weights": "cases"}),
+                               ("defendants", clean_people, {"robust": "hc1"})]:
+        fit = sp.regress(f"{c} ~ {z}" + (" + C(cell)" if unit == "tours" else ""), data, **option)
+        joint = fit.test(" = ".join(m) + " = 0")
+        if unit == "tours":
+            gaps = np.r_[fit.params[m].to_numpy(), 0.0]
+            row["highest minus lowest"] = gaps.max() - gaps.min()
+        row |= {f"F, {unit}": joint["statistic"], f"p, {unit}": joint["pvalue"]}
+    balance[c] = row
+pd.DataFrame(balance).T.round(3)
+```
+
+Counted by tours, the shares of Black, male and felony defendants differ by one or two points
+between magistrates, with p-values between 0.03 and 0.06. That is not a clean bill of
+health. It is also not alarming beside the last line, where detention differs
+by four points with a p-value of zero, and adding these variables as controls
+would be the next step. (Stevenson takes the rota itself as the benchmark: she
+draws up sixty false schedules that keep its five-day tours, and finds the real
+one no less balanced than the false ones.)
+
+Counted by defendants, the same differences have p-values below 0.001,
+and the table seems to say that the rota was rigged. It is the mistake of the
+small standard error, made in a place where it accuses the innocent.
+
+Exclusion is argued, as always. The magistrate must affect the verdict
+only through detention. In Philadelphia one thing speaks for it: the
+magistrate sets bail and is done, and another judge hears the trial. In
+studies of prison sentences the same judge chooses the sentence, the fine and
+the probation, and the name on the door moves all of them at once. One thing
+speaks against it here too. A magistrate who detains more also asks for more money from
+those who do pay, and a family that has spent its savings on bail has less left
+for a lawyer. Then the ratio charges to detention what money did. The reduced
+form, the effect of meeting a stricter magistrate, needs no exclusion, and
+should be reported beside the ratio.
+
+### What agents do with it
+
+Asked for "a judge design" on this file, an agent has everything it needs
+to produce an estimate in one line. What to ask for:
+
+- **The unit that was assigned.** Ask for it to be found in the data: the
+  tour, the day, the courtroom, and how many of them there are. An agent that
+  clusters at all clusters by defendant, because the rows are defendants.
+- **The official on the rota,** where that differs from the one who turned up.
+  Swaps are choices, and a substitute may be chosen for the day's cases.
+- **The controls that make it random.** Court by time. Leaving them out is
+  the commonest error, and no warning is printed for it.
+- **The own case left out,** whenever judges have fewer than several hundred
+  cases, with the first-stage F for the number of judges and not for one
+  leniency variable. A constructed leniency score enters as *one* instrument,
+  and its F of 500 hides the 200 judges it was made from.
+- **The order of the judges within groups,** as in
+  @fig-iv-magistrate-order, before the word "compliers" is used.
+- **The eight points.** If the number of judges is small, the scatter of
+  @fig-iv-magistrates shows a reader more than the table does.
+
 ## Checklist
 
 Before reporting an instrumental-variable estimate:
@@ -2286,6 +2887,8 @@ Before reporting an instrumental-variable estimate:
   R-squared.
 - [ ] The reduced form is reported, and the estimate is recognisably its
   ratio to the first stage.
+- [ ] Three pictures come before the table: the instrument, the first stage
+  and the reduced form.
 - [ ] The interval is robust to weak instruments (Anderson-Rubin or tF)
   unless the first-stage F is in the hundreds.
 - [ ] Instruments are few. With many, the first-stage F is compared with 1
@@ -2300,6 +2903,10 @@ Before reporting an instrumental-variable estimate:
 - [ ] With a shift-share instrument: the report says whether the shares or
   the shocks are as good as random, controls for the total share, and gives
   standard errors by shock.
+- [ ] With judges, examiners or other officials as the instrument: the controls
+  are those within which the assignment was random, errors are clustered by the
+  unit that was assigned, the own case is left out, and the officials keep their
+  order across kinds of case.
 
 | Estimator or check | StatsPAI | Stata |
 |---|---|---|
@@ -2307,6 +2914,7 @@ Before reporting an instrumental-variable estimate:
 | LIML and others | `sp.iv(method=...)` | `ivregress liml`, `ivreg2, liml` |
 | First-stage strength | `result.diagnostics` | `estat firststage` |
 | Weak-instrument-robust interval | `sp.anderson_rubin_test`, `result.report()` | `weakiv` |
+| Judge dummies, own case left out | `sp.jive` | `jive` (community, not run here) |
 | Imperfect instrument | `sp.iv_bounds` | none built in |
 | Bounds on the average effect | `sp.balke_pearl` | none built in |
 | Summary-data Mendelian randomization | `sp.mendelian_randomization` | none built in |
@@ -2744,6 +3352,127 @@ happens to steel or shoes nationally also reaches both. If their outcomes
 move together for that reason, the second observation repeats the first.
 Clustering by state does not notice, because they are in different states.
 Standard errors by shock do.
+
+:::
+
+::: {#exr-iv-fish}
+
+## Compute: the price of fish after a storm
+
+By how much do buyers cut back when fish gets dearer? Regressing quantity
+on price does not say, because prices are high on the days when demand is
+high. @graddy2006fulton recorded the whiting sold by one dealer at the Fulton
+Fish Market in New York on 111 days between December 1991 and May 1992. Storms
+at sea keep the boats in, and buyers on shore should not care why fish is scarce.
+@angrist2000interpretation use the storm as an instrument for the price. In the file, `Stormy` is 1
+after high waves and wind offshore, `p` and `q` are the logs of price and
+quantity, and `Rainy` and `Cold` describe the weather on shore.
+
+\(a\) Before computing any ratio, draw three pictures: the instrument over
+time, the price by instrument (the first stage), the quantity by instrument
+(the reduced form). What does each one tell you that a table of 2SLS
+estimates does not? (b) Estimate the demand elasticity by OLS and by 2SLS, with
+dummies for the day of the week, and give the Anderson-Rubin interval. (c) Name
+two ways in which the storm could reach the quantity sold other than through
+the price, and do what the file allows about them. (d) How many storms are
+there?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-fish
+FISH = Path("Fulton.dta")
+if not FISH.exists():                          # download once, then work offline
+    urlretrieve("https://github.com/scunning1975/mixtape/raw/master/Fulton.dta", FISH)
+fish = pd.read_stata(FISH).astype(float).rename(columns={"p": "price", "q": "quantity"})
+fish["week"] = (fish.Mon.diff() > 0).cumsum()
+fish["spring"] = (fish.Date >= 920401).astype(float)          # dates are written yymmdd
+weekday = "Mon + Tue + Wed + Thu"
+storms = (fish.Stormy.diff() == 1).sum() + fish.Stormy[0]
+print(f"{len(fish)} market days in {fish.week.nunique()} weeks, {fish.Stormy.sum():.0f} stormy, in {storms:.0f} spells; "
+      f"last stormy day {fish.Date[fish.Stormy == 1].max():.0f}")
+fish.groupby("Stormy")[["price", "quantity", "Cold", "Rainy"]].mean().round(3)
+```
+
+```{python}
+#| label: fig-iv-three-pictures
+#| fig-cap: "Three pictures before the ratio, for 111 days at the Fulton Fish Market. Left: the instrument over time; orange days are stormy. Middle: the first stage. Right: the reduced form. Black crosses are means with 95 per cent intervals."
+#| fig-alt: "Three panels. Left: a grey line of log price over 111 market days that swings between about minus 1.1 and 0.7, with orange dots on stormy days, which come in clusters and stop after day 83. Middle: log price on calm and stormy days as clouds of dots, with means of minus 0.29 and 0.04 and intervals that do not overlap. Right: log quantity on calm and stormy days, with means of 8.63 and 8.27 and intervals that touch."
+#| fig-height: 2.7
+rng_f = np.random.default_rng(1992)
+fig, axes = plt.subplots(1, 3, figsize=(7.4, 2.7), gridspec_kw={"width_ratios": [1.35, 1, 1]})
+days = np.arange(len(fish))
+axes[0].plot(days, fish.price, color=MUTED, lw=1)
+axes[0].scatter(days[fish.Stormy == 1], fish.price[fish.Stormy == 1], color=ORANGE, s=13, zorder=3)
+axes[0].set_title("the instrument: storms", fontsize=9.5, loc="left")
+axes[0].set_xlabel("market day")
+axes[0].set_ylabel("log price")
+for ax, col, name in ((axes[1], "price", "first stage"), (axes[2], "quantity", "reduced form")):
+    for stormy, color in ((0, BLUE), (1, ORANGE)):
+        v = fish.loc[fish.Stormy == stormy, col]
+        ax.scatter(stormy + rng_f.uniform(-0.16, 0.16, len(v)), v, s=9, color=color, alpha=0.45, linewidth=0)
+        ax.errorbar(stormy, v.mean(), yerr=1.96 * v.std() / np.sqrt(len(v)), color=INK, marker="_", ms=26, lw=1.5)
+    ax.set_xticks([0, 1])
+    ax.set_xticklabels(["calm", "stormy"])
+    ax.set_xlim(-0.45, 1.45)
+    ax.set_title(name, fontsize=9.5, loc="left")
+    ax.set_ylabel(f"log {col}")
+fig.tight_layout()
+plt.show()
+```
+
+\(a\) The first stage and the reduced form (@fig-iv-three-pictures) show where
+the estimate comes from: on stormy days fish is a third dearer and a third less
+is sold, and $-0.36/0.34$ is about minus one. If the right panel showed nothing,
+no table should convince you otherwise. The left panel is the one people
+leave out, and here it is the one that tells you something new. Storms come
+in runs, and after the end of March there are none. The instrument is partly a
+name for winter.
+
+```{python}
+#| label: ex-fish-estimates
+def demand(controls_, **se):
+    fit = sp.ivreg(f"quantity ~ (price ~ Stormy) + {controls_}", fish, **se)
+    first = sp.regress(f"price ~ Stormy + {controls_}", fish, **se)
+    reduced = sp.regress(f"quantity ~ Stormy + {controls_}", fish, **se)
+    robust = {"cluster": "week"} if "cluster" in se else {"ar_vcov": "HC1"}
+    ar = sp.anderson_rubin_test(fish, y="quantity", endog="price", instruments=["Stormy"],
+                                exog=controls_.split(" + "), **robust)["ar_ci"]
+    return {"first stage": first.params["Stormy"], "reduced form": reduced.params["Stormy"],
+            "elasticity": fit.params["price"], "se": fit.std_errors["price"],
+            "F": fit.diagnostics["First-stage F (price)"], "AR low": ar[0], "AR high": ar[1]}
+
+ols_fish = sp.regress(f"quantity ~ price + {weekday}", fish, robust="hc1")
+print(f"OLS elasticity {ols_fish.params['price']:.2f} (se {ols_fish.std_errors['price']:.2f})")
+pd.DataFrame({"weekdays": demand(weekday, robust="hc1"),
+              "+ weather on shore": demand(f"{weekday} + Rainy + Cold", robust="hc1"),
+              "+ April and May": demand(f"{weekday} + spring", robust="hc1"),
+              "weekdays, clustered by week": demand(weekday, cluster="week")}).T.round(2)
+```
+
+\(b\) OLS gives $-0.56$ and 2SLS $-1.12$: a price one per cent higher lowers the
+quantity by a little over one per cent. OLS is too close to zero for the reason
+in the question. A day of strong demand has a high price *and* a large
+quantity, and that pushes the slope up. The Anderson-Rubin interval, $-2.27$ to $-0.31$,
+says that demand falls with the price and little about whether it is
+elastic.
+
+\(c\) Bad weather at sea is often bad weather on shore, when fewer people go
+out to eat fish: stormy days are cold 81 per cent of the time and calm
+ones 38 per cent. Controlling for rain and cold moves the estimate to $-1.22$.
+The other path is the season. Winter brings storms, and it may bring
+different customers. A dummy for April and May, when no storm occurred,
+moves it to $-1.40$. Neither check overturns the answer, and both widen
+the interval. A third path cannot be checked: a dealer who sees a storm coming
+may hold fish back or buy ahead, and then the quantity moves before the price.
+
+\(d\) Thirty-two stormy days, but in 13 spells. What counts is how often
+the weather changed, and the errors of neighbouring days are
+alike. Clustering by week raises the standard error from 0.44 to 0.57, halves
+the F, and takes the upper end of the interval to $-0.13$. With 21 weeks even
+that is a rough correction (@sec-cluster-block-power).
 
 :::
 
