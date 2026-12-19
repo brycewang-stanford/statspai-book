@@ -762,15 +762,15 @@ html`<div class="book-readout">
 
 当 $\alpha = 0$ 时，目标就是日志策略本身。每个权重都是 1，IPS 就是日志的平均奖励，四个估计量的离散程度都同样小，为 0.03 美元。把滑块向右移。最大权重从 1 增长到 10，有效样本量从全部行数降到不足五分之一，IPS 的离散程度增长到大约五倍。SNIPS 和双重稳健估计量也变宽了，大约变为两倍。直接方法的刻线始终紧紧聚成一簇，但这一簇逐渐滑离零点，因为它的偏差随着依赖模型错误部分的决策所占份额而增长。评估一个与旧策略接近的策略代价很低。每离开一步，都要用数据行来付账。
 
-## 在 StatsPAI 和 Stata 中：sp.ope；Stata 没有对应命令
+## 在 StatsPAI、Stata 和 R 中：sp.ope；Stata 和 R 中的加权均值 {#在-statspai-和-stata-中sp.opestata-没有对应命令}
 
 ### 四个估计量
 
 `sp.ope` 是一个模块。它的函数有 `sp.ope.direct_method`、`sp.ope.ips`、`sp.ope.snips`、`sp.ope.doubly_robust` 和 `sp.ope.switch_dr`，`sp.ope.evaluate` 可以按名称调用其中任何一个。它们接受数组而不是数据框：编码为 0 到 $K - 1$ 的记录行动、奖励，以及写成 $n \times K$ 概率矩阵的两个策略，其中 `pi_b` 是日志（行为）策略，`pi_e` 是要评估的策略。直接方法和双重稳健方法还需要上下文 `X` 和一个 `reward_model`，即一个关于 `(X, a)` 的函数，对单个行动或一个行动数组返回预测奖励。上面的函数 `fit_reward_model` 返回的正是这种形式。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-ope
@@ -819,6 +819,33 @@ Mean estimation                          Number of obs = 5,040
       reward |   9.014936   .0706153        8.8765    9.153373
 --------------------------------------------------------------
 ```
+
+## R
+
+R 有用于老虎机问题的软件包，但没有哪个常用的包专做这项计算，而它不过是两个加权均值。
+
+```r
+library(haven)
+
+logs <- as.data.frame(read_dta("logs30.dta"))
+rule_a <- with(logs, ifelse(new == 1, ifelse(score < 0.7, 1, 0),
+                            ifelse(score < 0.45, 1, ifelse(score < 0.85, 2, 0))))
+w <- (logs$action == rule_a) / logs$prob
+n <- nrow(logs)
+
+ips <- mean(w * logs$reward)
+snips <- weighted.mean(logs$reward, w)
+rbind(IPS = c(value = ips, se = sd(w * logs$reward) / sqrt(n)),
+      SNIPS = c(snips, sqrt(sum(w^2 * (logs$reward - snips)^2)) / sum(w)))
+```
+
+```text
+         value         se
+IPS   9.114443 0.15910202
+SNIPS 9.014936 0.07060832
+```
+
+策略价值与另外两个程序相同。SNIPS 的标准误 0.07061 就是 `sp.ope` 的那一个，按全部 20,000 行计算。
 
 :::
 

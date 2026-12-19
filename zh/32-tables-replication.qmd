@@ -192,7 +192,7 @@ print("模板：", ", ".join(sp.PAPER_TABLE_TEMPLATES))
 print(bundle.to_text()[:900])
 ```
 
-### Stata 中的对应做法
+### Stata 和 R 中的对应做法 {#stata-中的对应做法}
 
 Stata 需要同样的几行。数据以文件形式交给 Stata，这些文件由拟合模型的那个会话写出，因此两个程序读取的是同一个分析文件：
 
@@ -200,16 +200,16 @@ Stata 需要同样的几行。数据以文件形式交给 Stata，这些文件�
 castle.to_stata("castle.dta", write_index=False)
 ```
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: regtable-short
 print(sp.regtable(m1, m2, m3, keep=["post"], coef_labels={"post": "城堡法"}, stats=["N", "r2"]))
 ```
 
-## Stata: esttab
+## Stata
 
 社区程序包 `estout` 中的 `esttab` 是由来已久的标准。用 `eststo` 存储模型，再把它们一起制成表格。
 
@@ -240,8 +240,6 @@ Standard errors in parentheses
 
 `esttab using table1.tex, replace booktabs` 输出 LaTeX。
 
-## Stata: etable
-
 从第 17 版起，Stata 有了自己的制表命令：回归表用 `etable`，其他表格用 `collect`。
 
 ```stata
@@ -263,6 +261,43 @@ N           550     550        550
 ```
 
 `collect export table1.docx` 输出 Word，`.tex`、`.xlsx` 和 `.html` 的用法相同。
+
+## R
+
+`fixest` 的 `etable()` 在控制台打印多个拟合结果的表格。加上 `tex = TRUE`，它会写出 LaTeX。`modelsummary` 还能接收其他包的模型，可以写出 Word、LaTeX 和 HTML。
+
+```r
+library(haven)
+library(fixest)
+
+castle <- as.data.frame(read_dta("castle.dta"))
+ctrl <- c("l_police", "unemployrt", "poverty", "l_income", "l_prisoner", "l_lagprisoner",
+          "blackm_15_24", "whitem_15_24", "blackm_25_44", "whitem_25_44",
+          "l_exp_subsidy", "l_exp_pubwelfare")
+m1 <- feols(l_homicide ~ post | sid + year, data = castle, cluster = ~sid)
+m2 <- feols(l_homicide ~ post | sid + year, data = castle, weights = ~popwt, cluster = ~sid)
+m3 <- feols(l_homicide ~ post + .[ctrl] | sid + year, data = castle, weights = ~popwt, cluster = ~sid)
+
+etable(m1, m2, m3, keep = "Castle", dict = c(post = "Castle doctrine law"),
+       digits = "r3", digits.stats = "r3", fitstat = ~ n + r2,
+       signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.10))
+```
+
+```text
+                               m1              m2              m3
+Dependent Var.:        l_homicide      l_homicide      l_homicide
+
+Castle doctrine law 0.069 (0.056) 0.076** (0.033) 0.080** (0.031)
+Fixed-Effects:      ------------- --------------- ---------------
+sid                           Yes             Yes             Yes
+year                          Yes             Yes             Yes
+___________________ _____________ _______________ _______________
+S.E.: Clustered           by: sid         by: sid         by: sid
+Observations                  550             550             550
+R2                          0.910           0.934           0.939
+---
+Signif. codes: 0 '***' 0.01 '**' 0.05 '*' 0.1 ' ' 1
+```
 
 :::
 
@@ -379,6 +414,23 @@ es.round(4)
 
 下面是三个城堡法模型在 Stata 中的运行（Stata/MP 18.0，`reghdfe` 6.13.1；本章别处还用到了 `csdid` 1.81 和 `esttab` 2.1.4），打印到九位小数。在书页上说明问题，九位小数就够了；智能体则应当从结构化结果中读取 `e(b)` 和 `e(V)`。
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+```python
+for m in (m1, m2, m3):
+    print(f"{m.params['post']:.9f}  {m.std_errors['post']:.9f}")
+```
+
+```text
+0.069398434  0.055859636
+0.075533245  0.033193607
+0.079634890  0.030875582
+```
+
+## Stata
+
 ```stata
 use castle.dta, clear
 local ctrl l_police unemployrt poverty l_income l_prisoner l_lagprisoner ///
@@ -401,6 +453,22 @@ estimates table m1 m2 m3, keep(post) b(%12.9f) se(%12.9f)
 -----------------------------------------------------------
                                                Legend: b/se
 ```
+
+## R
+
+这些拟合就是本章前面那张 R 表格背后的模型。
+
+```r
+for (m in list(m1, m2, m3)) cat(sprintf("%.9f  %.9f\n", coef(m)["post"], se(m)["post"]))
+```
+
+```text
+0.069398434  0.055859636
+0.075533245  0.033193607
+0.079634890  0.030875582
+```
+
+:::
 
 比较则用代码完成：
 
@@ -512,6 +580,10 @@ for output, info in scope["outputs"].items():
 
 交错处理需要为它构建的估计量，而 Callaway–Sant'Anna 估计量需要知道每个州的首个处理时期。数据中有 `effyear`，即法律生效的年份。首个处理年是 `effyear`，还是它的下一年？
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
 ```{python}
 #| label: coding
 rows = []
@@ -521,6 +593,8 @@ for label, shift in [("首个处理年 = effyear", 0), ("首个处理年 = effye
     rows.append({"编码": label, "ATT": att.estimate, "标准误": att.se})
 pd.DataFrame(rows).set_index("编码").style.format("{:.7f}")
 ```
+
+## Stata
 
 ```stata
 use castle.dta, clear
@@ -547,6 +621,35 @@ Average Treatment Effect on Treated
          ATT |   .0194028   .0383886     0.51   0.613    -.0558375    .0946432
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+`did` 包是这个估计量的参考实现。
+
+```r
+library(did)
+
+for (shift in 0:1) {
+  castle$g <- ifelse(is.na(castle$effyear), 0, castle$effyear + shift)
+  gt <- att_gt(yname = "l_homicide", tname = "year", idname = "sid", gname = "g",
+               data = castle, est_method = "dr", bstrap = FALSE, cband = FALSE)
+  att <- aggte(gt, type = "simple")
+  cat(sprintf("effyear + %d:  ATT %.7f  se %.7f\n", shift, att$overall.att, att$overall.se))
+}
+```
+
+```text
+Warning: Some groups in your dataset have very few observations, which may cause estimation problems.
+  Check groups: 2005,2007,2009,2008.
+Warning: Not returning pre-test Wald statistic due to singular covariance matrix
+effyear + 0:  ATT 0.1103830  se 0.0387242
+Warning: Some groups in your dataset have very few observations, which may cause estimation problems.
+  Check groups: 2006,2008,2010,2009.
+Warning: Not returning pre-test Wald statistic due to singular covariance matrix
+effyear + 1:  ATT 0.0194028  se 0.0383886
+```
+
+:::
 
 效应是 12%、$p = 0.004$，还是 2%、$p = 0.61$。在任一种编码下，两个程序彼此都一致到六位数字。不一致存在于两种编码之间。
 
@@ -592,6 +695,10 @@ plt.show()
 
 第二个数据集是 @card1995using 中的年轻男性样本，在这个样本中，成长于一所四年制大学附近被用作受教育年限的工具变量（[第 20 章](20-instrumental-variables.qmd)）。
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
 ```{python}
 #| label: card
 card = sp.load_dataset("card_1995")
@@ -605,6 +712,8 @@ fits = {
 ours = pd.DataFrame({k: {"教育回报": v.params["educ"], "标准误": v.std_errors["educ"]} for k, v in fits.items()}).T
 ours.style.format("{:.7f}")
 ```
+
+## Stata
 
 ```stata
 * written from Python with card.to_stata("card.dta", write_index=False)
@@ -634,6 +743,29 @@ ivregress 2sls lwage exper expersq black south smsa (educ = nearc4), vce(robust)
 -------------+----------------------------------------------------------------
         educ |   .1322888   .0485213     2.73   0.006     .0371888    .2273889
 ```
+
+## R
+
+`ivreg()` 来自同名的软件包，稳健方差由 `sandwich` 计算。各种惯例都可以选用，默认值只是其中之一。
+
+```r
+library(ivreg)
+library(sandwich)
+
+card <- as.data.frame(read_dta("card.dta"))
+iv <- ivreg(lwage ~ exper + expersq + black + south + smsa | educ | nearc4, data = card)
+n <- nobs(iv); k <- length(coef(iv))
+se <- function(V) sqrt(V["educ", "educ"])
+c("vcov(iv)" = se(vcov(iv)), "times (n - k) / n" = se(vcov(iv) * (n - k) / n),
+  HC0 = se(vcovHC(iv, type = "HC0")), HC1 = se(vcovHC(iv, type = "HC1")))
+```
+
+```text
+         vcov(iv) times (n - k) / n               HC0               HC1
+       0.04923324        0.04917595        0.04852134        0.04857786
+```
+
+:::
 
 每一次运行给出的教育回报都是 0.1322888。标准误有四个不同的值，我们的每一个都与 Stata 的某一个相同（Stata 的第四次运行 `vce(robust) small` 给出 .0485779，上面没有列出）：
 

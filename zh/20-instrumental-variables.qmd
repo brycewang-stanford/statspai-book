@@ -982,13 +982,13 @@ plt.show()
 
 更多的工具变量换来了更小的标准误，代价是把估计量推向它本来要取代的那个回归。LIML 是 2SLS 的近亲，在工具变量很多时接近中位数无偏；用 30 个工具变量时它给出 0.093，朝三个工具变量的 0.105 回退了一部分。无论用哪个估计量，排他性问题都依然存在。Bound、Jaeger 和 Baker 还指出，出生季节与健康和家庭状况有关；@buckles2013season 发现，在冬季生育的母亲在教育程度和婚姻状况上不同于在其他时间生育的母亲。在第一阶段只有十分之一年的情况下，上一节的公式会把任何这样的直接关联放大十倍。
 
-## 在 StatsPAI 和 Stata 中：sp.ivreg；ivregress 2sls 与 ivreg2
+## 在 StatsPAI、Stata 和 R 中：sp.ivreg；ivregress 2sls 与 ivreg2；feols {#在-statspai-和-stata-中sp.ivregivregress-2sls-与-ivreg2}
 
 `sp.ivreg` 接受把第一阶段写在括号里的公式：先写结果，然后是 `(treatment ~ instruments)`，再是控制变量。`sp.iv` 是同一个函数，多了一个 `method=` 参数，用于 LIML 等估计量，上文已经用过。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-ivreg
@@ -1037,9 +1037,33 @@ estat firststage
   --------------------------------------------------------------------------
 ```
 
+## R
+
+在 `feols()` 中，第一阶段写在一条竖线之后。
+
+```r
+library(haven)
+library(fixest)
+
+card <- as.data.frame(read_dta("card20.dta"))
+iv <- feols(lwage ~ exper + expersq + black + south + smsa | educ ~ nearc4,
+            data = card, vcov = "HC1")
+coeftable(iv)["fit_educ", ]
+confint(iv)["fit_educ", ]
+fitstat(iv, ~ ivwald1)
+```
+
+```text
+   Estimate  Std. Error     t value    Pr(>|t|)
+0.132288840 0.048577860 2.723233160 0.006502029
+              2.5 %    97.5 %
+fit_educ 0.03703959 0.2275381
+Wald (1st stage), educ: stat = 17.513, p = 2.935e-5, on 1 and 3,003 DoF, VCOV: Heteroskedasticity-robust.
+```
+
 :::
 
-两个程序在系数 0.1322888、标准误、区间以及 17.51 的第一阶段 F 上都一致。与[第 8 章](08-broken-experiments.qmd)一样，`sp.ivreg` 采用 Stata `small` 选项的惯例；不加这个选项时，`ivregress` 报告 z 统计量和略小的标准误。估计值四舍五入后等于数据集的 `attrs` 中记录的 Card 已发表表格中的值 0.132，OLS 则为 0.075。
+StatsPAI 和 Stata 在系数 0.1322888、标准误、区间以及 17.51 的第一阶段 F 上都一致。与[第 8 章](08-broken-experiments.qmd)一样，`sp.ivreg` 采用 Stata `small` 选项的惯例；不加这个选项时，`ivregress` 报告 z 统计量和略小的标准误。估计值四舍五入后等于数据集的 `attrs` 中记录的 Card 已发表表格中的值 0.132，OLS 则为 0.075。
 
 偏 R 方（partial R-squared）说明工具变量推动的教育变异有多小：在控制变量之后，只占其变异的千分之五。整个估计都建立在这一小片之上。
 
@@ -1059,6 +1083,25 @@ print("tF      ：", np.round(verdict["alternatives"]["tF"]["ci"], 4),
 由于第一阶段 F 只有 17.5，StatsPAI 用 Anderson–Rubin 区间取代了常用区间，即 0.042 到 0.260，与我们手工算出的相同。@lee2022valid 的 tF 区间保留 2SLS 的标准误，把临界值从 1.96 放宽到 2.72；它向下延伸到零。两者都是合理的报告。只报告常用区间则不是。
 
 在 Stata 中，社区命令 `ivreg2`（Baum、Schaffer 和 Stillman）和 `weakiv`（Finlay、Magnusson 和 Schaffer）做同样的工作。这里两者都已安装，下面是它们在同样数据行上的输出，其中省略了 `ivreg2` 的系数表，因为它与上面的重复。
+
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+上面的 `verdict` 已经包含这两项：第一阶段 F，以及 StatsPAI 在这里优先采用的 Anderson–Rubin 区间。
+
+```python
+verdict = iv.report()
+print(f"第一阶段 F：{iv.diagnostics['First-stage F (educ)']:.3f}")
+print(verdict["ci_method"], [round(end, 4) for end in verdict["ci"]])
+```
+
+```text
+第一阶段 F：17.513
+anderson_rubin [0.0415, 0.2603]
+```
+
+## Stata
 
 ```stata
 ivreg2 lwage (educ = nearc4) exper expersq black south smsa, robust small
@@ -1092,6 +1135,32 @@ Number of obs N = 3010.
 Method = lagrange multiplier (LM).
 Tests robust to heteroskedasticity.  Small sample adjustments were used.
 ```
+
+## R
+
+上面的 `fitstat(iv, ~ ivwald1)` 已经打印出稳健的第一阶段 F，即 17.513。Anderson–Rubin 区间只需几行代码，因为这个检验就是一个回归。
+
+```r
+# 带稳健误差的 Anderson-Rubin：把 y - b * educ 对工具变量和
+# 控制变量回归，保留工具变量的 t 检验不拒绝的每一个 b
+ar_p <- function(b) {
+  card$left <- card$lwage - b * card$educ
+  m <- feols(left ~ nearc4 + exper + expersq + black + south + smsa, data = card, vcov = "HC1")
+  pvalue(m)[["nearc4"]]
+}
+ar_p(0)  # H0：教育没有回报
+edge <- function(lo, hi) uniroot(function(b) ar_p(b) - 0.05, c(lo, hi), tol = 1e-9)$root
+c(edge(-0.1, coef(iv)["fit_educ"]), edge(coef(iv)["fit_educ"], 0.5))
+```
+
+```text
+[1] 0.00648089
+[1] 0.04151302 0.26034256
+```
+
+p 值就是 Stata 的 0.0065，区间为 0.042 至 0.260，与手工求得的相同。`weakiv` 在 100 个点的网格上搜索，停在区间内的最后一个点 0.257。
+
+:::
 
 Kleibergen-Paap F 就是稳健的第一阶段 F，在三个程序中都是 17.513。`weakiv` 给出的 Anderson–Rubin 集合为 0.042 到 0.257，`sp.anderson_rubin_test` 给出的是 0.042 到 0.260。上端在小数点后第三位不同，原因是 `weakiv` 在间隔 0.0038 的 100 个网格点上计算检验，并报告最外侧被接受的点；精确的边界 0.260 落在其中两个网格点之间。以 `nearc2` 为工具变量时，`weakiv` 把集合打印为 `[ .117519,   ...  ]`，右端开放，这与我们手工找到的右侧那一段一致。
 
@@ -1457,13 +1526,13 @@ $$ {#eq-zh-iv-shift-share}
 
 （数字是虚构的。）最后一列的全部变动来自两样东西：每个地区此前生产什么，以及各个行业随后在全国范围内遇到了什么。至于冲击，Autor、Dorn 和 Hanson 没有用美国的进口，因为它会随美国的需求变动。他们用的是中国在相同行业对另外八个富裕国家出口的增长，理由是：这些国家的进口与美国的进口之间的共同之处，就是中国供给的崛起。
 
-### 用 StatsPAI 和 Stata 得到估计值
+### 用 StatsPAI、Stata 和 R 得到估计值 {#用-statspai-和-stata-得到估计值}
 
 文件里已经有现成的工具变量。结果变量是劳动年龄成年人中制造业就业占比的变化，单位为百分点。`d_tradeusch_pw` 是每名工人对应的来自中国的进口的增长，单位为千美元。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: china-shock
@@ -1523,6 +1592,26 @@ d_tradeusc~w |  -.5963601   .0987739    -6.04   0.000    -.7899533   -.4027668
 ```
 
 其余 15 个系数从略。
+
+## R
+
+```r
+adh <- as.data.frame(read_dta("adh20.dta"))
+china <- feols(d_sh_empl_mfg ~ t2 + l_shind_manuf_cbp + .[grep("^reg_", names(adh), value = TRUE)] +
+                 l_sh_popedu_c + l_sh_popfborn + l_sh_empl_f + l_sh_routine33 + l_task_outsource |
+                 d_tradeusch_pw ~ d_tradeotch_pw_lag,
+               data = adh, weights = ~timepwt48, cluster = ~statefip)
+coeftable(china)["fit_d_tradeusch_pw", ]
+fitstat(china, ~ ivwald1)
+```
+
+```text
+     Estimate    Std. Error       t value      Pr(>|t|)
+-5.963601e-01  1.003772e-01 -5.941192e+00  3.303430e-07
+Wald (1st stage), d_tradeusch_pw: stat = 47.643, p = 7.67e-12, on 1 and 1,427 DoF, VCOV: Clustered (statefip).
+```
+
+估计值和第一阶段 F 一致。标准误 0.1004 与 `sp.ivreg` 相同，而不是 Stata 的 0.0988：`fixest` 使用了小样本因子，而 `ivregress` 在没有 `small` 时不用它。
 
 :::
 

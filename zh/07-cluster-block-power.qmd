@@ -794,13 +794,13 @@ html`<div class="book-readout">
 ```
 :::
 
-## 在 StatsPAI 和 Stata 中：sp.power_rct 与 sp.wild_cluster_bootstrap；power 与 boottest
+## 在 StatsPAI、Stata 和 R 中：sp.power_rct 与 sp.wild_cluster_bootstrap；power 与 boottest；feols 与 boottest {#在-statspai-和-stata-中sp.power_rct-与-sp.wild_cluster_bootstrappower-与-boottest}
 
 ### 统计功效
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-power
@@ -836,6 +836,34 @@ Estimated numbers of clusters:            K1 =        35
                                           K2 =        35
 ```
 
+## R
+
+R 自带的 `power.t.test()` 适用于独立观测，没有针对聚类的功能。把设计效应放进标准误之后，公式只有一行。
+
+```r
+# R 的 power.t.test 没有聚类选项，所以自己把公式写一遍
+J <- 40; m <- 25; rho <- 0.10
+se <- function(J) sqrt(4 * (1 + (m - 1) * rho) / (J * m))  # 结果变量的标准差为 1
+z <- qnorm(0.975)
+
+power <- function(J, d) pnorm(d / se(J) - z) + pnorm(-d / se(J) - z)
+power(40, 0.25)  # 20 + 20 个村庄，每村 25 人
+(z + qnorm(0.80)) * se(40)  # 最小可检测效应
+villages <- 10:200
+min(villages[power(villages, 0.25) >= 0.80])  # 所需的村庄数
+
+power.t.test(n = 500, delta = 0.25)$power  # 1,000 人，没有聚类
+```
+
+```text
+[1] 0.5729227
+[1] 0.3267182
+[1] 69
+[1] 0.9766536
+```
+
+前三个数字与 `sp.power_cluster_rct`、`sp.mde` 和 `sp.power` 给出的相同；个体随机的那一个是 Stata 的 0.9767，因为 `power.t.test()` 和 Stata 一样使用 t 分布。
+
 :::
 
 统计功效和最小可检测效应在两个程序之间、以及与手工计算之间，都一致到小数点后第四位。对于村庄数，StatsPAI 报告 69，即达到 80% 统计功效的最小总数；Stata 报告每组 35 个，即最小的均等划分。取 70 个。
@@ -848,9 +876,9 @@ Estimated numbers of clusters:            K1 =        35
 
 整群统计功效计算中的每一个数字都取决于 $\rho$，而它必须有个来源：预试验、基线调查，或针对相似人群中同一结果的已发表研究。下面是我们这项设计的一次模拟试验，以及据此得到的 $\rho$ 估计值。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-icc
@@ -875,6 +903,22 @@ loneway y cluster_id
             0.10712     0.02946       0.04937     0.16486
 ```
 
+## R
+
+一次方差分析给出两个均方，下文推导的公式再把它们变成 $\rho$。文件 `trial07.dta` 存放的是 `trial`。
+
+```r
+library(haven)
+
+trial <- read_dta("trial07.dta")
+ms <- summary(aov(y ~ factor(cluster_id), data = trial))[[1]][["Mean Sq"]]
+(ms[1] - ms[2]) / (ms[1] + (25 - 1) * ms[2])
+```
+
+```text
+[1] 0.1071172
+```
+
 :::
 
 区间从 0.05 到 0.16，而这还是来自一项有 1,000 名儿童的完整试验。在八个村庄做的预试验能告诉我们的就少得多了。应在 $\rho$ 的一系列合理取值上计算统计功效，而不是只在某一个值上计算。还要注意一点：上面用到的结果来自一项存在效应的试验，而且把两组合在了一起，效应本身会使村庄间方差略微增大。做规划时，应当用基线数据或预试验数据来估计 $\rho$，或者在各组内部估计。
@@ -896,9 +940,9 @@ print(f"组内相关系数：       {icc_hand:.5f}")
 
 ### 分析试验数据
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-analysis
@@ -943,6 +987,47 @@ regress y treatment, vce(cluster cluster_id)
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+前两种标准误 `fixest` 就有。CR2 方差，也就是 `sp.difference_in_means` 在有聚类时使用的那一种，在 `estimatr` 中。
+
+```r
+library(estimatr)
+library(fixest)
+
+feols(y ~ treatment, data = trial, vcov = "HC2")
+feols(y ~ treatment, data = trial, cluster = ~cluster_id)
+
+# Python 表格最后一行的 CR2 方差
+cr2 <- lm_robust(y ~ treatment, data = trial, clusters = cluster_id, se_type = "CR2")
+unlist(tidy(cr2)[2, c("estimate", "std.error", "df", "p.value")])
+```
+
+```text
+OLS estimation, Dep. Var.: y
+Observations: 1,000
+Standard-errors: HC2
+             Estimate Std. Error   t value   Pr(>|t|)
+(Intercept) -0.023600   0.046328 -0.509403 6.1058e-01
+treatment    0.270855   0.064303  4.212163 2.7581e-05 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 1.01891   Adj. R2: 0.016332
+OLS estimation, Dep. Var.: y
+Observations: 1,000
+Standard-errors: Clustered (cluster_id)
+             Estimate Std. Error   t value Pr(>|t|)
+(Intercept) -0.023600   0.099088 -0.238171 0.812996
+treatment    0.270855   0.111981  2.418754 0.020341 *
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 1.01891   Adj. R2: 0.016332
+   estimate   std.error          df     p.value
+ 0.27085513  0.11331152 37.60282021  0.02194946
+```
+
+CR2 自带自由度，这里是 37.6；聚类数少或大小不均时，这个自由度会变小。
+
 :::
 
 各行的估计值都是 0.271。忽略村庄的稳健标准误是 0.064，聚类标准误是 0.112，两个程序在这两个数上都一致。两者方差之比为 3.0，接近我们规划时的设计效应 3.4。
@@ -982,9 +1067,9 @@ print(f"由 40 个村庄均值手工计算：估计值 {est_hand[0]:.4f}，"
 
 有 40 个村庄时，聚类标准误是可靠的。只有 10 个时则不然：它本身是由十个数估计出来的，而且往往偏小 [@cameron2015practitioner]。有两种工具做得更好。野聚类自助法（wild cluster bootstrap）[@cameron2008bootstrap] 在村庄层面重抽样；Stata 的 `boottest` 见 @roodman2019fast。[第 5 章](05-randomized-experiments.qmd)的随机化检验则重新分配整个村庄。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-few
@@ -1044,6 +1129,46 @@ T            |     T(obs)       c       n   p=c/n   SE(p) [95% Conf. Interval]
        _pm_1 |   .4042117    1112   10000  0.1112  0.0031  .1051021   .1175253
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+`boottest()` 在 `fwildclusterboot` 包中，它仿照同名的 Stata 命令写成。声明设计之后，`ri2` 以整个村庄为单位重新分配。文件 `small07.dta` 存放的是 `small`。
+
+```r
+library(fwildclusterboot)
+library(ri2)
+
+small <- as.data.frame(read_dta("small07.dta"))
+feols(y ~ treatment, data = small, cluster = ~cluster_id)
+
+set.seed(2026)
+# boottest() 提醒说十个村庄只有 1,024 种符号组合；它会全部用上
+boot <- suppressWarnings(suppressMessages(
+  boottest(lm(y ~ treatment, data = small), clustid = "cluster_id", param = "treatment", B = 9999)))
+c(p_wild_bootstrap = boot$p_val)
+
+villages <- declare_ra(clusters = small$cluster_id, m = 6)
+summary(conduct_ri(y ~ treatment, assignment = "treatment", declaration = villages,
+                   sharp_hypothesis = 0, data = small))
+```
+
+```text
+OLS estimation, Dep. Var.: y
+Observations: 250
+Standard-errors: Clustered (cluster_id)
+             Estimate Std. Error  t value Pr(>|t|)
+(Intercept) -0.220223   0.171809 -1.28179 0.231952
+treatment    0.404212   0.219048  1.84531 0.098079 .
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 0.912813   Adj. R2: 0.041095
+p_wild_bootstrap
+       0.1308594
+       term  estimate two_tailed_p_value
+1 treatment 0.4042117          0.1095238
+```
+
+三个 p 值分别为 0.098、0.131 和 0.110。`ri2` 发现总共只有 210 种分配，便把它们全部列出，所以它的 p 值是精确值。
 
 :::
 
@@ -1305,6 +1430,10 @@ plt.show()
 
 `sp.cluster_matched_pair` 用于分析把村庄配对、并在每对中分配一个村庄的试验。它在每对内部计算村庄均值之差，再对这 20 个差值做配对 t 检验。
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
 ```{python}
 #| label: sp-pairs
 rows = []
@@ -1323,6 +1452,8 @@ ignoring = sp.difference_in_means(paired_trial, "y", "treatment", cluster="villa
 print(f"按配对分析：  {mp.estimate:.3f}  标准误 {mp.se:.3f}")
 print(f"忽略配对分析：{ignoring.estimate:.3f}  标准误 {ignoring.se:.3f}")
 ```
+
+## Stata
 
 ```stata
 * Stata：每个配对一行，然后做配对 t 检验
@@ -1345,6 +1476,32 @@ Variable |     Obs        Mean    Std. err.   Std. dev.   [95% conf. interval]
      mean(diff) = mean(y1 - y0)                                   t =   3.5466
  H0: mean(diff) = 0                              Degrees of freedom =       19
 ```
+
+## R
+
+`aggregate()` 计算村庄均值，检验就是带 `paired = TRUE` 的 `t.test()`。文件 `paired07.dta` 存放的是 `paired_trial`。
+
+```r
+paired <- read_dta("paired07.dta")
+means <- aggregate(y ~ pair + treatment, data = paired, FUN = mean)
+wide <- reshape(means, idvar = "pair", timevar = "treatment", direction = "wide")
+t.test(wide$y.1, wide$y.0, paired = TRUE)
+```
+
+```text
+	Paired t-test
+
+data:  wide$y.1 and wide$y.0
+t = 3.5466, df = 19, p-value = 0.002155
+alternative hypothesis: true mean difference is not equal to 0
+95 percent confidence interval:
+ 0.1412209 0.5479143
+sample estimates:
+mean difference
+      0.3445676
+```
+
+:::
 
 Stata 中的配对 t 检验给出与 `sp.cluster_matched_pair` 相同的估计值和标准误：0.345 和 0.097。
 

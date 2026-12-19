@@ -731,7 +731,7 @@ plt.show()
 
 表格的最后一列包含一个值得了解的事实。在 1,000 家诊所中的任何一家，g 公式与逆概率加权之间的差异都不超过浮点舍入误差。它们是同一个估计量。当每个量都是单元格比例或单元格均值时，始终用药者的加权均值在代数上就等于标准化均值：权重 $1/P(A_1 \mid A_0, L_1)$ 把每个单元格在始终用药者中所占的比例，变成该单元格在整个组中所占的比例。g 估计是另一个估计量。它的两个回归假设药物在症状的每个水平上增加的量都相同，这在这里成立；作为回报，它的估计值变异略小，标准差为 0.83，而另外两种为 0.89。在单家诊所中，它与另外两种方法的差别可能超过 1 分。当单元格多到无法逐一计数、必须由模型取而代之时，这些方法会进一步分道扬镳：g 公式依赖于结果和协变量的模型，加权依赖于处理的模型，而每个模型都有其自身的错误方式。这正是下一节的情形。
 
-## 用 StatsPAI 和 Stata：sp.gformula、sp.msm 与 sp.ltmle；gformula 与加权回归
+## 用 StatsPAI、Stata 和 R：sp.gformula、sp.msm 与 sp.ltmle；gformula 与加权回归 {#用-statspai-和-statasp.gformulasp.msm-与-sp.ltmlegformula-与加权回归}
 
 StatsPAI 为每种 g 方法都提供了一个函数。参数 g 公式有两个版本：`sp.gformula` 命名空间中的 `sp.gformula.ice`，以及顶层的 `sp.gformula_mc`。`sp.msm` 用稳定化权重拟合边际结构模型，`sp.ltmle` 是建立在两者之上的双重稳健估计量，`sp.g_estimation` 拟合结构嵌套均值模型。在把它们用于数据并信任其结果之前，我们先把那张已经手工算出答案的表格交给它们。
 
@@ -811,9 +811,9 @@ print(f"蒙特卡洛   ：始终用药 {mc4.value:.2f}，差值 {mc4.contrast_va
 `sp.msm` 接受长格式的数据，每名患者每次就诊一行，每一行的协变量都在该行的处理之前测量。它为每次就诊的处理拟合两个合并（pooled）logistic 模型：一个以过去的处理和当前症状为条件（分母），一个只以过去的处理为条件（分子）；把这些比值在患者的各次就诊上连乘；然后对结果关于处理历史的一个汇总量做加权回归。使用 `exposure="cumulative"` 时，这个汇总量是用药的就诊次数，于是模型为 $E[Y(\bar a)] = \beta_0 + \beta_1
 \sum_k a_k$：某个序列下的平均得分，等于一个基线值加上每次用药就诊带来的 $\beta_1$。得分只测量一次，因此 `outcome_rows="last"` 在每名患者的最后一行上拟合这个回归。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: msm
@@ -875,9 +875,47 @@ Linear regression                               Number of obs     =      4,000
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+```r
+library(haven)
+library(fixest)
+
+long <- as.data.frame(read_dta("gm_long.dta"))
+long <- long[order(long$id, long$visit), ]
+long$A_lag <- ave(long$A, long$id, FUN = function(v) c(0, head(v, -1)))
+
+p_den <- fitted(glm(A ~ A_lag + L, data = long, family = binomial))
+p_num <- fitted(glm(A ~ A_lag, data = long, family = binomial))
+ratio <- ifelse(long$A == 1, p_num / p_den, (1 - p_num) / (1 - p_den))
+long$sw <- ave(ratio, long$id, FUN = cumprod)
+long$cumA <- ave(long$A, long$id, FUN = cumsum)
+
+round(t(sapply(split(long$sw, long$visit), function(w) c(mean = mean(w), min = min(w), max = max(w)))), 3)
+feols(Y ~ cumA, data = subset(long, visit == 3), weights = ~sw, cluster = ~id)
+```
+
+```text
+   mean   min   max
+0 0.997 0.672 1.778
+1 1.002 0.451 3.073
+2 1.005 0.303 5.463
+3 1.014 0.204 9.442
+OLS estimation, Dep. Var.: Y
+Observations: 4,000
+Weights: sw
+Standard-errors: Clustered (id)
+            Estimate Std. Error t value  Pr(>|t|)
+(Intercept) 29.28502   1.029360 28.4497 < 2.2e-16 ***
+cumA         5.31786   0.473121 11.2400 < 2.2e-16 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 18.6   Adj. R2: 0.068197
+```
+
 :::
 
-两个程序在表中的每一个权重统计量上都一致，在估计值及其标准误上也一致到 StatsPAI 打印的位数：估计值 5.318，标准误 0.473。这个标准误是以患者为聚类的聚类稳健三明治标准误，它把权重当作已知的。估计值是每次用药就诊 5.3 分，区间 4.4 至 6.2 覆盖了真值 5。
+StatsPAI 和 Stata 在表中的每一个权重统计量上都一致，在估计值及其标准误上也一致到 StatsPAI 打印的位数：估计值 5.318，标准误 0.473。这个标准误是以患者为聚类的聚类稳健三明治标准误，它把权重当作已知的。估计值是每次用药就诊 5.3 分，区间 4.4 至 6.2 覆盖了真值 5。
 
 权重表是在看估计值之前应当阅读的诊断。稳定化权重的均值在每次就诊时都应当为 1，因为分子模型和分母模型描述的是同一个处理。均值远离 1，说明处理模型有误或正值性正在失效。这里它在每次就诊时与 1 的差距都在 0.015 以内。最大值随就诊次数增加而变大，因为权重是一个累积乘积。处于最大值的那名患者，在每次就诊时的处理都与其症状不相称，因而一个人的分量超过九名患者。
 
@@ -1131,7 +1169,7 @@ print(f"sp.g_estimation，含删失权重 ：{gest_nh.estimate:.3f} 千克（标
 
 只用处理权重时，估计值为 3.52 千克。它与[第 10 章](10-target-trial.qmd)的 3.44 略有不同，因为戒烟模型现在是在全部 1,629 名吸烟者上拟合的，而不是只在有体重记录的 1,566 人上拟合。加上删失权重后得到 3.50 千克，这正是 *What If* 在其第 12 章中为这一分析报告的数字。那 63 个缺失的体重几乎无关紧要：给定是否戒烟和协变量，失访的人与留下的人相似。以留在研究中作为删失节点的 `sp.ltmle`，以及以留在研究中的逆概率作为权重的 `sp.g_estimation`，都给出 3.45 千克。四组不同的建模假设给出四个介于 3.45 和 3.52 之间的估计值，这让人对模型感到放心。但它对可交换性什么也没有说明，因为四种方法都假定了可交换性。
 
-### Stata 中的 gformula
+### Stata 中的 gformula {#stata-中的-gformula}
 
 Stata 没有针对时变处理的内置 g 公式命令。社区命令 `gformula` [@daniel2011gformula] 实现了蒙特卡洛版本：用户为每个时变协变量和结果各给出一个模型，并给出要比较的干预，它就像 `sp.gformula_mc` 那样进行模拟和自助法。构建本书的机器上没有安装它（`which gformula` 找不到它），所以我们不展示它的代码或输出。上面的加权路线只需要 `logit`、`predict` 和 `regress`。
 

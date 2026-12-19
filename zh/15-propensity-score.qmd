@@ -698,13 +698,13 @@ by_hand.round(0)
 
 六个估计值的范围跨越好几千美元。其中一个与实验结果相差不到 40 美元。一个只有调查数据的分析者，无从知道是哪一个。
 
-## 用 StatsPAI 和 Stata：sp.match、sp.ipw 与 sp.ebalance；teffects psmatch 与 teffects ipw
+## 用 StatsPAI、Stata 和 R：sp.match、sp.ipw 与 sp.ebalance；teffects psmatch 与 teffects ipw；MatchIt 与 WeightIt {#用-statspai-和-statasp.matchsp.ipw-与-sp.ebalanceteffects-psmatch-与-teffects-ipw}
 
 ### 匹配
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-match
@@ -765,9 +765,46 @@ Control obs   =        2,490          185
 -----------------------------------------------------------------
 ```
 
+## R
+
+`MatchIt` 构造匹配样本，把效应留给第二步。它的 `distance = "glm"` 就是 logit 倾向得分。
+
+```r
+library(haven)
+library(MatchIt)
+
+obs <- as.data.frame(read_dta("nsw15.dta"))
+f <- treat ~ age + educ + black + hisp + married + nodegree + re74k + re75k
+m <- matchit(f, data = obs, method = "nearest", distance = "glm", replace = TRUE)
+round(summary(m)$sum.matched[, c("Means Treated", "Means Control", "Std. Mean Diff.")], 3)
+
+library(marginaleffects)
+matched <- match_data(m)
+fit <- lm(re78 ~ treat, data = matched, weights = weights)
+coef(fit)["treat"]
+```
+
+```text
+Warning: glm.fit: fitted probabilities numerically 0 or 1 occurred
+         Means Treated Means Control Std. Mean Diff.
+distance         0.636         0.634           0.007
+age             25.816        23.459           0.329
+educ            10.346        10.357          -0.005
+black            0.843         0.822           0.059
+hisp             0.059         0.070          -0.046
+married          0.189         0.097           0.235
+nodegree         0.708         0.686           0.048
+re74k            2.096         3.256          -0.237
+re75k            1.532         2.262          -0.227
+   treat
+2125.713
+```
+
+估计值仍是 2,125.713。`matchit()` 也会警告有些得分在数值上等于 0 或 1。它的平衡表以受训者的标准差为单位，而不是合并标准差，所以标准化差与 Stata 的不完全相同。它不打印标准误：上面那个把倾向得分的估计也考虑在内的标准误，不在这个包中。
+
 :::
 
-两个程序都给出 2,125.713，标准误为 966.125，这个估计值与手工计算的结果相同。文件 `nsw15.dta` 存放的是 `obs` 的 2,675 行，用 `obs.to_stata("nsw15.dta")` 写出。要让两者一致，需要注意三个细节。
+StatsPAI 和 Stata 都给出 2,125.713，标准误为 966.125，这个估计值与手工计算的结果相同。文件 `nsw15.dta` 存放的是 `obs` 的 2,675 行，用 `obs.to_stata("nsw15.dta")` 写出。要让两者一致，需要注意三个细节。
 
 - **估计目标。** 除非指定 `atet`，`teffects` 估计的是 ATE。除非指定 `estimand="ATE"`，`sp.match` 估计的是 ATT。
 - **结（ties）。** Stata 报告说，一名受训者最多用到了四名比较组成员：当几个人的得分相同时，两个程序都会用上所有这些人并取平均。手工代码取的是第一个。使用八个协变量时，这没有造成任何差别，因为每一个得分相同的比较组成员 1978 年的收入都是零；使用更丰富的模型时，这就是手工结果 107 与软件包结果 98 之间的差别。
@@ -789,9 +826,9 @@ Control obs   =        2,490          185
 
 ### 加权
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-ipw
@@ -838,6 +875,42 @@ Linear regression                               Number of obs     =      2,675
        _cons |   4590.293    711.869     6.45   0.000     3194.423    5986.162
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+`WeightIt` 构造权重，它的 `lm_weightit()` 把倾向得分的不确定性带入标准误，正如 `se_method="sandwich"` 所做的那样。
+
+```r
+library(WeightIt)
+
+w <- weightit(f, data = obs, method = "glm", estimand = "ATT")
+fit_w <- lm_weightit(re78 ~ treat, data = obs, weightit = w)
+summary(fit_w)
+summary(w)$effective.sample.size
+```
+
+```text
+Warning: Propensity scores numerically equal to 0 or 1 were estimated, indicating
+perfect separation and infinite parameter estimates. These may yield problems
+with inference. Consider trying a different `link`. See `?method_glm`
+(`?WeightIt::method_glm()`) for details.
+Warning: Some extreme weights were generated. Examine them with `summary()` and maybe
+trim them with `trim()`.
+
+Call:
+lm_weightit(formula = re78 ~ treat, data = obs, weightit = w)
+
+Coefficients:
+            Estimate Std. Error z value Pr(>|z|)
+(Intercept)   4590.3      761.6   6.027   <1e-06 ***
+treat         1758.9      917.8   1.916   0.0553 .
+Standard error: HC0 robust (adjusted for estimation of weights)
+              Control Treated
+Unweighted 2490.00000     185
+Weighted     42.63063     185
+```
+
+R 既没有拒绝计算，也没有一声不响。它在两条警告之后给出 1,758.9，标准误 917.8，与 `sp.ipw` 的数字相同。最后一张表给出有效样本量：2,490 人中，权重实际只用到相当于 43 人。
 
 :::
 

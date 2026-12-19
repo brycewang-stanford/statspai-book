@@ -297,9 +297,9 @@ print(f"模拟数据：{sasp.attrs['simulated']}；{len(sasp):,} 个场次，"
 
 在做任何回归之前，先把每个变量的标准差拆成两部分。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sasp-xtsum
@@ -335,9 +335,32 @@ school~g overall |  14.63035   1.398125         11         16 |     N =    1028
          within  |                    0   14.63035   14.63035 |     T =       4
 ```
 
+## R
+
+R 没有自带 `xtsum`，这三个数字就是三次调用 `sd()`。
+
+```r
+library(haven)
+
+sasp <- as.data.frame(read_dta("sasp22.dta"))
+spread <- function(v) {
+  between <- ave(sasp[[v]], sasp$id)
+  c(overall = sd(sasp[[v]]), between = sd(between[!duplicated(sasp$id)]),
+    within = sd(sasp[[v]] - between))
+}
+round(t(sapply(c("lnw", "unsafe", "schooling"), spread)), 7)
+```
+
+```text
+            overall   between    within
+lnw       0.5047209 0.4085677 0.2971585
+unsafe    0.4964716 0.4412663 0.2287726
+schooling 1.3981254 1.4001720 0.0000000
+```
+
 :::
 
-两个程序的结果一致。工资在服务提供者之间的变异大于其内部的变异。`unsafe` 的变异主要来自服务提供者之间：它的组内标准差只有组间标准差的一半，大多数服务提供者在四个场次中的做法都一样。`schooling` 则完全没有组内变异。现在把城镇例子中的四个估计量用到这个真实面板上。`sp.panel` 用一个公式就能运行其中每一个，输出的第一行统计 `unsafe` 曾经发生过变化的服务提供者人数。
+StatsPAI 和 Stata 的结果一致。工资在服务提供者之间的变异大于其内部的变异。`unsafe` 的变异主要来自服务提供者之间：它的组内标准差只有组间标准差的一半，大多数服务提供者在四个场次中的做法都一样。`schooling` 则完全没有组内变异。现在把城镇例子中的四个估计量用到这个真实面板上。`sp.panel` 用一个公式就能运行其中每一个，输出的第一行统计 `unsafe` 曾经发生过变化的服务提供者人数。
 
 ```{python}
 #| label: sasp-four
@@ -944,9 +967,9 @@ plt.show()
 
 @fig-zh-fe-sweeps 说明了为什么在这里一轮是不够的：一轮之后，系数离最终值还很远。我们的循环需要几百轮，才能使任何数值的变动都不超过 $10^{-8}$。`sp.feols` 和 Stata 的 `reghdfe` [@correia2017linear] 用同一思路的加速版本完成同样的工作。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: feols-jobs
@@ -1008,6 +1031,45 @@ Number of clusters (worker)  =      2,031         Root MSE        =     0.0998
          reg |  -.0436851   .0191586    -2.28   0.023    -.0814137   -.0059566
        _cons |   7.386697   .1035475    71.34   0.000     7.182783     7.59061
 -------------+----------------------------------------------------------------
+```
+
+## R
+
+`feols()` 把固定效应写在一条竖线之后。除非另行指定，它会保留单例，所以要与 `reghdfe` 一致，需要 `fixef.rm = "singleton"`。
+
+```r
+library(fixest)
+
+jobs <- as.data.frame(read_dta("jobs22.dta"))
+feols(lwage ~ training | worker + firm + year, data = jobs, cluster = ~worker,
+      fixef.rm = "singleton")
+feols(lnw ~ unsafe + llength + reg | id, data = sasp, cluster = ~id)
+```
+
+```text
+NOTE: 969/0/0 fixed-effect singletons were removed (969 observations).
+OLS estimation, Dep. Var.: lwage
+Observations: 6,541
+Fixed-effects: worker: 2,031,  firm: 150,  year: 6
+Standard-errors: Clustered (worker)
+         Estimate Std. Error t value  Pr(>|t|)
+training 0.009994    0.00051 19.5847 < 2.2e-16 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 0.081424     Adj. R2: 0.962148
+                 Within R2: 0.077615
+OLS estimation, Dep. Var.: lnw
+Observations: 1,028
+Fixed-effects: id: 257
+Standard-errors: Clustered (id)
+         Estimate Std. Error   t value  Pr(>|t|)
+unsafe   0.048488   0.029929   1.62009   0.10644
+llength -0.429527   0.023961 -17.92620 < 2.2e-16 ***
+reg     -0.043685   0.019159  -2.28018   0.02342 *
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 0.209545     Adj. R2: 0.769281
+                 Within R2: 0.502262
 ```
 
 :::
@@ -1235,9 +1297,9 @@ $$
 
 将它与自由度等于系数个数的卡方分布比较。用文字说：两个估计值相距多远，以固定效应额外承担的那部分抽样噪声为单位来衡量。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: hausman
@@ -1289,6 +1351,36 @@ Test of H0: Difference in coefficients not systematic
 Prob > chi2 = 0.0000
 ```
 
+## R
+
+随机效应和 Hausman 检验在 `plm` 包中。
+
+```r
+library(plm)
+
+panel <- pdata.frame(sasp, index = c("id", "session"))
+fe <- plm(lnw ~ unsafe + llength + reg, data = panel, model = "within")
+re <- plm(lnw ~ unsafe + llength + reg, data = panel, model = "random")
+re$ercomp$theta
+round(cbind(fe = coef(fe), re = coef(re)[-1]), 7)
+phtest(fe, re)
+```
+
+```text
+       id
+0.6976481
+                fe         re
+unsafe   0.0484885  0.0400451
+llength -0.4295266 -0.4026332
+reg     -0.0436851 -0.0409758
+
+	Hausman Test
+
+data:  lnw ~ unsafe + llength + reg
+chisq = 42.048, df = 3, p-value = 3.919e-09
+alternative hypothesis: one model is inconsistent
+```
+
 :::
 
 手工计算、`sp.hausman_test` 和 Stata 的 `hausman` 给出相同的统计量，即自由度为 3 时的 42.05；`sp.panel` 的 $\theta$ 与 Stata 相同，系数与 `(B)` 列相同。检验拒绝了原假设。统计量的大部分来自场次时长。
@@ -1322,9 +1414,9 @@ print(sp.regtable(fits["pooled"], re, fe_sasp, stats=["N"], digits=3,
 
 **在单位内部从不变化的处理。** 智能体把处理编码为“通过了该法律的州”，并加入州虚拟变量。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: absorbed
@@ -1372,6 +1464,32 @@ note: 51.sid omitted because of collinearity.
 
 ever = 1.0948633,  se = .08259773,  t = 13.255368
 ```
+
+## R
+
+`lm()` 会去掉一个多余的列，把它的系数报告为 `NA`，不给任何警告。`feols()` 则会停下来。
+
+```r
+castle <- as.data.frame(read_dta("castle22.dta"))
+castle$ever <- as.integer(!is.na(castle$effyear))
+lsdv <- lm(l_homicide ~ ever + factor(sid), data = castle)
+summary(lsdv)$coefficients["ever", ]
+names(which(is.na(coef(lsdv))))
+
+tryCatch(feols(l_homicide ~ ever | sid + year, data = castle),
+         error = function(e) cat(conditionMessage(e), "\n"))
+```
+
+```text
+    Estimate   Std. Error      t value     Pr(>|t|)
+1.094863e+00 8.259773e-02 1.325537e+01 1.398131e-34
+[1] "factor(sid)51"
+in feols(l_homicide ~ ever | sid + year, data = cast...:
+The only variable, 'ever', is collinear with the fixed effects. Without
+doubt, your model is misspecified.
+```
+
+`lm()` 去掉的是最后一个州（51）的虚拟变量，与另外两个程序相同。
 
 :::
 

@@ -570,15 +570,15 @@ sim.loc[[30]].round(2)
 
 合成控制剩下的偏差略大于一包，值得再看一眼。处理前 RMSPE 为 2.6，略低于噪声水平 3，所以即便在这里，也有一部分拟合的是噪声。下文关于智能体的一节会逐步减少处理前年份，观察这一偏差如何增大。
 
-## 在 StatsPAI 和 Stata 中：sp.synth 与 sp.sdid；synth 与 sdid
+## 在 StatsPAI、Stata 和 R 中：sp.synth 与 sp.sdid；synth 与 sdid；Synth 与 synthdid {#在-statspai-和-stata-中sp.synth-与-sp.sdidsynth-与-sdid}
 
 ### 合成控制
 
 不带预测变量调用时，`sp.synth` 求解的就是我们手工求解的问题。带预测变量时，它求解的是 2010 年那篇论文中的问题，这也是 Stata 社区命令 `synth` 所做的。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-synth
@@ -631,9 +631,52 @@ pre-period RMSPE 2.03785
          gap |         12   -17.96439    5.800408   -24.8777  -7.094898
 ```
 
+## R
+
+`Synth` 出自该方法的作者之手。`dataprep()` 存放设定，也就是同样的七个预测变量，`synth()` 求出权重。要先把面板按州排序：`synth.tab()` 按数据行的顺序读取供体的名称，如果文件没有排序，它会把正确的权重印在错误的州旁边。
+
+```r
+library(haven)
+library(Synth)
+
+prop <- as.data.frame(read_dta("prop99.dta"))
+prop <- prop[order(prop$state, prop$year), ]  # dataprep() 需要各行按州排序
+prop$id <- as.integer(factor(prop$state))  # 按字母顺序，California 是 3
+donors <- setdiff(unique(prop$id), 3)
+
+prep <- function(unit, pool) dataprep(
+  foo = prop, dependent = "cigsale", unit.variable = "id", unit.names.variable = "state",
+  time.variable = "year", treatment.identifier = unit, controls.identifier = pool,
+  predictors = c("lnincome", "retprice", "age15to24"), predictors.op = "mean",
+  time.predictors.prior = 1980:1988,
+  special.predictors = list(list("beer", 1984:1988, "mean"), list("cigsale", 1988, "mean"),
+                            list("cigsale", 1980, "mean"), list("cigsale", 1975, "mean")),
+  time.optimize.ssr = 1970:1988, time.plot = 1970:2000)
+
+dp <- prep(3, donors)
+invisible(capture.output(out <- synth(dp)))
+weights <- synth.tab(out, dp)$tab.w
+weights[weights$w.weights > 0.001, c("unit.names", "w.weights")]
+gap <- drop(dp$Y1plot - dp$Y0plot %*% out$solution.w)
+c(pre_rmspe = sqrt(mean(gap[1:19]^2)), average_gap = mean(gap[20:31]))
+```
+
+```text
+    unit.names w.weights
+4     Colorado     0.175
+5  Connecticut     0.062
+19     Montana     0.182
+21      Nevada     0.236
+34        Utah     0.343
+  pre_rmspe average_gap
+    1.79139   -18.71948
+```
+
+这不是 Stata 的答案，但两者都没有错。R 的 `synth()` 会搜索使处理前拟合最好的预测变量权重 $V$，而 Stata 默认从一个回归中得到它们。这里的拟合更好，RMSPE 为 1.79，Stata 为 2.04；平均差距为 −18.7，Stata 为 −18.0；供体就是原论文中的那五个州。
+
 :::
 
-StatsPAI 标签页的第一行重现了手工计算，权重一致到小数点后七位。第二个设定则性质不同。它不匹配 19 个处理前结果，而是匹配七个**预测变量**（predictor）：20 世纪 80 年代啤酒消费、收入、价格和年轻人口比例的平均值，以及三个选定年份的香烟销量。这些预测变量的单位各不相同，所以它们需要各自的权重，即一个对角矩阵 $V$，它说明在每个预测变量上偏离一点要付出多大代价。Stata 的 `synth` 默认从处理前结果对预测变量的回归中得到 $V$，`v_method="regression"` 的做法与此相同。在这一选择下，两个程序结果一致：RMSPE 都是 2.03785，四个州相同，权重在 Stata 保存的三位小数上也相同；平均差距分别为 −17.969 和 −17.964，之所以有差异，只是因为 Stata 保存的是四舍五入后的权重。
+StatsPAI 标签页的第一行重现了手工计算，权重一致到小数点后七位。第二个设定则性质不同。它不匹配 19 个处理前结果，而是匹配七个**预测变量**（predictor）：20 世纪 80 年代啤酒消费、收入、价格和年轻人口比例的平均值，以及三个选定年份的香烟销量。这些预测变量的单位各不相同，所以它们需要各自的权重，即一个对角矩阵 $V$，它说明在每个预测变量上偏离一点要付出多大代价。Stata 的 `synth` 默认从处理前结果对预测变量的回归中得到 $V$，`v_method="regression"` 的做法与此相同。在这一选择下，StatsPAI 和 Stata 结果一致：RMSPE 都是 2.03785，四个州相同，权重在 Stata 保存的三位小数上也相同；平均差距分别为 −17.969 和 −17.964，之所以有差异，只是因为 Stata 保存的是四舍五入后的权重。
 
 两个设定分别给出 −19.5 和 −18.0，而且它们点出的州并不相同：蒙大拿州在一个设定中占 23%，在另一个中为零；科罗拉多州则从 1% 变为 36%。两者都是合理的合成控制。已发表的分析之间有三处不同，每一处都应当说明。
 
@@ -769,9 +812,9 @@ print(f"常数：{shift:.1f} 包；1971 至 1988 年处理前差距围绕它的�
       f"{(weighted - Y['California'])[pre][1:].std():.1f}")
 ```
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-sdid
@@ -801,9 +844,32 @@ sc     -19.61966   placebo se 10.14377
 sdid   -15.60383   placebo se  9.36147
 ```
 
+## R
+
+`synthdid` 出自论文作者之手。三个估计量使用同样的三个参数。
+
+```r
+library(synthdid)
+
+prop$treated <- as.integer(prop$state == "California" & prop$year >= 1989)
+setup <- panel.matrices(prop[, c("state", "year", "cigsale", "treated")])
+set.seed(1)
+for (m in c("did", "sc", "synthdid")) {
+  fit <- get(paste0(m, "_estimate"))(setup$Y, setup$N0, setup$T0)
+  cat(sprintf("%-9s %9.5f   placebo se %8.5f\n", m, fit,
+              sqrt(vcov(fit, method = "placebo", replications = 200))))
+}
+```
+
+```text
+did       -27.34911   placebo se 18.49981
+sc        -19.61966   placebo se 10.99286
+synthdid  -15.60383   placebo se 10.59958
+```
+
 :::
 
-点估计值在 Stata 打印的五位小数上一致，而且它们正是 Arkhangelsky 等人对这套数据报告的三个数字。标准误并不一致，也不应指望它们一致。只有一个处理单位时，唯一可用的方法是安慰剂方法：假装一个随机选中的供体受到了处理，重新估计，然后取 200 次重复的离散程度。两个程序抽到的供体不同。两者说的是同一件事：按这把尺子衡量，标准误为 9 到 11 的 −15.6 的效应与零无法区分。（这个命令的合成控制给出 −19.62，与 `sp.synth` 的 −19.51 不完全相同：和它所仿照的 R 包一样，它用一个迭代求解器寻找权重，而求解器在离精确最小值还差一点的地方就停下了。）
+点估计值在 Stata 打印的五位小数上一致，而且它们正是 Arkhangelsky 等人对这套数据报告的三个数字。标准误并不一致，也不应指望它们一致。只有一个处理单位时，唯一可用的方法是安慰剂方法：假装一个随机选中的供体受到了处理，重新估计，然后取 200 次重复的离散程度。没有哪两个程序抽到同样的供体。它们说的是同一件事：按这把尺子衡量，标准误为 9 到 11 的 −15.6 的效应与零无法区分。（这个命令的合成控制给出 −19.62，与 `sp.synth` 的 −19.51 不完全相同：和它所仿照的 R 包一样，它用一个迭代求解器寻找权重，而求解器在离精确最小值还差一点的地方就停下了。）
 
 对同一批数据行上的同一个问题，三个估计量给出 −27.3、−19.6 和 −15.6。它们的不同在于假定什么会延续下去。双重差分假定，与平均供体之间的差距会保持在其 19 年的均值上。合成控制假定，一个匹配了加州水平的混合会继续匹配它。SDID 假定，一个与加州平行变动的混合会继续平行变动，而平行是从 1986 至 1988 年衡量的。前移日期的那幅图，是在这里认真对待第三种估计的理由：恰恰在那几年里，加州正在偏离与其水平匹配的混合，而 SDID 短短的基期吸收了其中一部分。
 
@@ -1200,13 +1266,13 @@ print(f"加州：比值 {ranks.ratio['California']:.2f}，在 {len(ranks)} 个�
 
 这个 p 值能取到的最小值是 $1/(J+1)$，这里是 $1/39 = 0.026$，在处理单位的比值是所有单位中最大时取到。无论效应多大，都不可能比这更小，因为随机化检验返回的 p 值不可能小于实际发生的那次分配的概率。在巴斯克和德国研究中只有 16 个供体，下限为 $1/17 = 0.059$，任何结果都不可能“在 5% 的水平上显著”。这是关于研究设计的事实，是只有一个处理单位、可比较单位又很少所付出的代价。
 
-### 在 StatsPAI 和 Stata 中
+### 在 StatsPAI、Stata 和 R 中 {#在-statspai-和-stata-中}
 
 `sp.synth` 默认运行这个循环，并保存结果表。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-placebo
@@ -1257,6 +1323,38 @@ share with a post-period RMSPE at least California's:    0.1053
   |     Tennessee   2.657546   13.27261   4.994312 |
   +------------------------------------------------+
 ```
+
+## R
+
+这里没有需要另学的封装命令：循环对每个州调用一次上面的 `prep()` 和 `synth()`。
+
+```r
+# 安慰剂循环：每个州轮流充当处理单位
+rmspe <- function(unit) {
+  dp <- prep(unit, setdiff(donors, unit))
+  invisible(capture.output(out <- synth(dp)))
+  gap <- drop(dp$Y1plot - dp$Y0plot %*% out$solution.w)
+  c(pre = sqrt(mean(gap[1:19]^2)), post = sqrt(mean(gap[20:31]^2)))
+}
+placebo <- as.data.frame(t(sapply(sort(unique(prop$id)), rmspe)))
+placebo$state <- levels(factor(prop$state))
+placebo$ratio <- placebo$post / placebo$pre
+placebo <- placebo[order(-placebo$ratio), ]
+head(placebo[, c("state", "pre", "post", "ratio")], 5)
+which(placebo$state == "California") / nrow(placebo)
+```
+
+```text
+        state      pre      post     ratio
+3  California 1.791390 19.663936 10.976915
+36   Virginia 1.316654 14.298034 10.859375
+7     Georgia 1.323645 10.909766  8.242217
+14  Louisiana 1.596496  9.343998  5.852817
+10    Indiana 3.864832 21.331761  5.519454
+[1] 0.02564103
+```
+
+在这里，California 的比值同样最大，所以 p 值仍是 1/39。其他州的名次有变化，因为每个安慰剂都有自己搜索得到的预测变量权重。Virginia 与 California 很接近。
 
 :::
 

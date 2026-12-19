@@ -733,7 +733,7 @@ html`<div class="book-readout">
 
 Thornton 的第一阶段离这种危险很远。它的问题出在另一个因素上，即结果的噪声很大，下一节会说明这一点。
 
-## 在 StatsPAI 和 Stata 中：sp.ivreg 与 sp.lee_bounds；ivregress 与 leebounds
+## 在 StatsPAI、Stata 和 R 中：sp.ivreg 与 sp.lee_bounds；ivregress 与 leebounds；feols {#在-statspai-和-stata-中sp.ivreg-与-sp.lee_boundsivregress-与-leebounds}
 
 ### 依从者平均效应
 
@@ -755,9 +755,9 @@ print(f"Wald 比率：   {itt_y / itt_d:.7f}")
 
 斜率就是 Wald 比率。两组的拟合值相差第一阶段，平均结果相差 ITT，而穿过两点的直线，斜率就是纵向变化除以横向变化。用这种方式运行第二阶段所打印的标准误是错的，因为它把拟合值当成了数据。`sp.ivreg` 和 `ivregress` 会计算正确的标准误。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-iv
@@ -794,6 +794,45 @@ estat firststage
   -------------+------------------------------------------------------------
            got |  0.1838      0.1827       0.1838       146.751    0.0000
 ```
+
+## R
+
+`feols()` 把工具变量写在第二条竖线之后：先是结果变量和控制变量（这里只有常数项 `1`），然后是 `处理 ~ 工具变量`。
+
+```r
+library(haven)
+library(fixest)
+
+th <- read_dta("thornton_hiv.dta")
+ru <- subset(th, site == 3 & !is.na(got) & !is.na(any))
+iv <- feols(numcond ~ 1 | got ~ any, data = ru, vcov = "HC1")
+summary(iv)
+fitstat(iv, ~ ivwald1)
+```
+
+```text
+NOTE: 233 observations removed because of NA values (LHS: 233).
+TSLS estimation
+|- D.V.   : numcond
+|- Endo.  : got
+|- Instr. : any
+|
+|=> Second Stage
+|   Dep. Var.: numcond
+Observations: 753
+Standard-errors: Heteroskedasticity-robust
+             Estimate Std. Error  t value  Pr(>|t|)
+(Intercept)  0.709756   0.246601  2.87815 0.0041137 **
+fit_got     -0.334884   0.333869 -1.00304 0.3161651
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 1.68096   Adj. R2: 2.805e-4
+F-test (1st stage), got: stat = 169.11448, p < 2.2e-16 , on 1 and 751 DoF.
+             Wu-Hausman: stat =   0.07358, p = 0.786262, on 1 and 750 DoF.
+Wald (1st stage), got: stat = 146.75, p < 2.2e-16, on 1 and 751 DoF, VCOV: Heteroskedasticity-robust.
+```
+
+`fit_got` 是处理的拟合值，所以它那一行就是得知检测结果的效应。稳健的第一阶段 F 就是另外两个程序的 146.75；与估计值一起打印的 169.11 假定方差相等。
 
 :::
 
@@ -833,9 +872,9 @@ Stata 的 `ivregress 2sls numcond (got = any) rumphi, vce(robust) small`（在 `
 
 Rumphi 的 986 人中，有 753 人在随访时接受了访谈。上面的分析用的就是这 753 人。如果激励没有改变流失的是哪些人，这样做就是安全的。第一项检查是两组的流失率是否相同。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-attrition
@@ -862,6 +901,29 @@ tabulate any followed, row chi2
            |     20.06      79.94 |    100.00
 -----------+----------------------+----------
           Pearson chi2(1) =  12.1954   Pr = 0.000
+```
+
+## R
+
+R 对二乘二表默认使用连续性校正，`correct = FALSE` 把它关掉。
+
+```r
+ru$followed <- as.integer(!is.na(ru$numcond))
+tab <- table(any = ru$any, followed = ru$followed)
+round(prop.table(tab, margin = 1), 4)
+chisq.test(tab, correct = FALSE)
+```
+
+```text
+   followed
+any      0      1
+  0 0.2989 0.7011
+  1 0.2006 0.7994
+
+	Pearson's Chi-squared test
+
+data:  tab
+X-squared = 12.195, df = 1, p-value = 0.0004791
 ```
 
 :::
@@ -944,9 +1006,9 @@ plt.show()
 
 @lee2009training 给出了一种在一个假设下为这种损害划定边界的方法。这个假设是：激励绝不会让任何人*更不*可能被随访到。于是激励组中多出来的人占一个已知的比例。从其结果分布的顶部修剪（trim）掉这一比例，再从底部修剪掉这一比例，两次修剪后的比较就把效应夹在中间，这个效应针对的是无论如何都会被随访到的人。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-lee
@@ -980,6 +1042,31 @@ any          |
        upper |  -.0820159   .1494946    -0.55   0.583    -.3750199    .2109881
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+这两个界只需要一次排序和两个均值，所以我们直接写出来，不去找软件包。
+
+```r
+# 按超出的比例，对随访率较高的一组截尾
+rate <- tapply(ru$followed, ru$any, mean)
+p <- (rate["1"] - rate["0"]) / rate["1"]
+
+y1 <- sort(ru$numcond[ru$any == 1 & ru$followed == 1])
+y0 <- ru$numcond[ru$any == 0 & ru$followed == 1]
+k <- round(p * length(y1))  # 需要去掉的人数
+c(trimmed = k, share = unname(p))
+c(lower = mean(head(y1, -k)) - mean(y0), upper = mean(tail(y1, -k)) - mean(y0))
+```
+
+```text
+trimmed.1     share
+62.000000  0.122905
+      lower       upper
+-0.58167331 -0.08167331
+```
+
+下界与 Stata 的每一位都相同。上界在小数点后第四位不同，为 −0.0817，Stata 为 −0.0820：超出的人数是 61.7，我们四舍五入为 62，而 `leebounds` 不取整。
 
 :::
 

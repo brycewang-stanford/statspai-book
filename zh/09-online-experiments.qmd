@@ -755,13 +755,13 @@ plt.show()
 
 新排序使头两天的观看分钟数增加了 0.29。CUPED 把两组协变量均值之间的任何差距乘以 $\theta$（这里是 2.96），再减掉。用实验前的协变量时，这个差距纯属偶然。在这里，它是效应的一部分，于是 0.85 分钟的效应也随之被减掉了。这就是[第 6 章](06-regression-in-experiments.qmd)中的处理后控制变量。方差缩减比平常更好，正是去核对时间窗口日期的理由。
 
-## 用 StatsPAI 和 Stata：sp.cuped、sp.srm_test 与 sp.group_sequential；regress 与 gsbounds
+## 用 StatsPAI、Stata 和 R：sp.cuped、sp.srm_test 与 sp.group_sequential；regress 与 gsbounds；t.test 与 gsDesign {#用-statspai-和-statasp.cupedsp.srm_test-与-sp.group_sequentialregress-与-gsbounds}
 
 ### 方差缩减
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-cuped
@@ -809,15 +809,58 @@ minutes_be~e |   .8427276   .0032878   256.32   0.000     .8362831     .849172
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+```r
+library(haven)
+library(fixest)
+
+ab <- read_dta("ab09.dta")
+
+# 分两步计算 CUPED
+theta <- coef(lm(minutes ~ minutes_before, data = ab))["minutes_before"]
+ab$minutes_cuped <- ab$minutes - theta * (ab$minutes_before - mean(ab$minutes_before))
+t.test(minutes_cuped ~ new_ranking, data = ab)
+
+# 同样的调整，一步完成
+feols(minutes ~ new_ranking + minutes_before, data = ab, vcov = "HC2")
+```
+
+```text
+	Welch Two Sample t-test
+
+data:  minutes_cuped by new_ranking
+t = -2.3933, df = 19994, p-value = 0.01671
+alternative hypothesis: true difference in means between group 0 and group 1 is not equal to 0
+95 percent confidence interval:
+ -1.2051454 -0.1199259
+sample estimates:
+mean in group 0 mean in group 1
+       61.65005        62.31258
+
+OLS estimation, Dep. Var.: minutes
+Observations: 20,000
+Standard-errors: HC2
+                Estimate Std. Error   t value  Pr(>|t|)
+(Intercept)    11.196116   0.272762  41.04718 < 2.2e-16 ***
+new_ranking     0.662622   0.276874   2.39323   0.01671 *
+minutes_before  0.842728   0.003288 256.31765 < 2.2e-16 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 19.6   Adj. R2: 0.773784
+```
+
+`t.test()` 和 Stata 一样，用第 0 组减去第 1 组，所以它的区间符号相反。
+
 :::
 
 `sp.cuped` 与 Stata 的两步计算给出相同的估计值 0.6625 和相同的标准误 0.2768。Stata 的 `ttest` 报告的是对照组减处理组，所以符号相反。一步回归给出 0.6626 和 0.2769：这是同样的调整，只是斜率在组内估计。`sp.cuped` 还报告方差缩减 77%，这是实验团队会持续跟踪的数字。
 
 ### 样本比例检查
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-srm
@@ -847,6 +890,22 @@ chi2(1) = 16.5731   p =  4.68e-05
   Pr(k <= 9,517 or k >= 10,087) = 0.000048  (two-sided test)
 ```
 
+## R
+
+```r
+chisq.test(c(10087, 9517))  # 默认各组比例相等
+binom.test(9517, 19604, p = 0.5)$p.value
+```
+
+```text
+	Chi-squared test for given probabilities
+
+data:  c(10087, 9517)
+X-squared = 16.573, df = 1, p-value = 4.681e-05
+
+[1] 4.821006e-05
+```
+
 :::
 
 `sp.srm_test` 既接受逐行数据，也接受计数。Stata 没有专为这项检查命名的命令。卡方统计量只需两行算术，而 `bitesti` 给出精确二项检验的版本，其 p 值在第一位有效数字上一致。
@@ -855,9 +914,9 @@ chi2(1) = 16.5731   p =  4.68e-05
 
 固定设计只在计划的样本量上分析一次数据。**成组序贯**（group sequential）设计事先计划几次期中分析，并为每一次设定一条边界；边界的选取使得在没有效应时，越过其中任何一条的总概率为 5%。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-gs
@@ -887,6 +946,31 @@ Fixed-study crit. values = ±1.9600
     5 |  1.00    -2.0401    2.0401    0.0413
 --------------------------------------------
 ```
+
+## R
+
+`gsDesign` 包涵盖的边界不止这一种。它的 `alpha` 是单侧的，所以 0.025 对应双侧的 5%。
+
+```r
+library(gsDesign)
+
+gs <- gsDesign(k = 5, test.type = 2, alpha = 0.025, beta = 0.2, sfu = "OF")
+data.frame(look = 1:5, share = gs$timing, upper = round(gs$upper$bound, 4),
+           p = round(2 * pnorm(-gs$upper$bound), 4))
+max(gs$n.I)  # 最大样本量，固定设计 = 1
+```
+
+```text
+  look share  upper      p
+1    1   0.2 4.5617 0.0000
+2    2   0.4 3.2256 0.0013
+3    3   0.6 2.6337 0.0084
+4    4   0.8 2.2809 0.0226
+5    5   1.0 2.0401 0.0413
+[1] 1.028411
+```
+
+最后一个数字是最大样本量相对于固定设计的倍数，即 Stata 输出中的 `Info. ratio` 一行。
 
 :::
 

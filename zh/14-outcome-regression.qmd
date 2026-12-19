@@ -810,15 +810,15 @@ plt.show()
 print(estimates.round(3).to_string())
 ```
 
-## 用 StatsPAI 和 Stata：sp.g_computation 与 sp.margins；teffects ra 与 margins
+## 用 StatsPAI、Stata 和 R：sp.g_computation 与 sp.margins；teffects ra 与 margins；avg_comparisons {#用-statspai-和-statasp.g_computation-与-sp.marginsteffects-ra-与-margins}
 
 ### 连续结果
 
 `sp.g_computation` 完成这三步和自助法。协变量列表接受与上面相同的公式项；写成 `qsmk:smokeintensity` 的项会被识别为与处理的乘积，在处理被设为 1 和 0 时随之变化。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-gcomp
@@ -867,6 +867,32 @@ dy/dx wrt:  1.qsmk
 Note: dy/dx for factor levels is the discrete change from the base level.
 ```
 
+## R
+
+`marginaleffects` 包做的就是 Stata 中 `margins` 做的事。`avg_comparisons()` 把所有人的处理分别设为 1 和 0，做预测，再对差值取平均。
+
+```r
+library(haven)
+library(marginaleffects)
+
+nh <- as.data.frame(read_dta("nhefs14.dta"))
+for (v in c("sex", "race", "education", "exercise", "active")) nh[[v]] <- factor(nh[[v]])
+
+fit <- lm(wt82_71 ~ qsmk * smokeintensity + I(smokeintensity^2) + sex + race +
+            age + I(age^2) + education + smokeyrs + I(smokeyrs^2) +
+            exercise + active + wt71 + I(wt71^2), data = nh)
+print(avg_comparisons(fit, variables = "qsmk", vcov = "HC1"), digits = 6)
+```
+
+```text
+ Estimate Std. Error       z Pr(>|z|)    S   2.5 %  97.5 %
+  3.51737    0.48075 7.31643  < 0.001 41.8 2.57512 4.45963
+
+Term: qsmk
+Type: response
+Comparison: 1 - 0
+```
+
 :::
 
 三者都给出 3.517。delta 方法标准误在两个程序中都是 0.4808，自助法给出 0.489。回归使用了异方差稳健标准误，即 `robust="hc1"` 和 `vce(robust)`，两者是同一个估计量。若使用默认的同方差误差，delta 方法给出的数字将是 0.44，比自助法小十分之一：体重变化在戒烟者中波动更大，而戒烟者是较小的那一组，自助法并不假定两组的离散程度相等。
@@ -875,9 +901,9 @@ Note: dy/dx for factor levels is the discrete change from the base level.
 
 Stata 的专用命令 `teffects ra` 拟合的模型略有不同：在每个处理组中分别做回归，因此每个系数，而不只是吸烟量的系数，都可以在戒烟者和其他人之间不同。`sp.g_computation` 通过 `by_arm=True` 做到这一点。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-ra
@@ -935,9 +961,38 @@ POmean       |
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+`qsmk * (.)` 让处理与模型中的每一项交互，等同于两个分开的回归。
+
+```r
+# 每个处理组一个回归：每一项都与处理交互
+x <- wt82_71 ~ sex + race + age + I(age^2) + education + smokeintensity +
+  I(smokeintensity^2) + smokeyrs + I(smokeyrs^2) + exercise + active + wt71 + I(wt71^2)
+by_arm <- lm(update(x, . ~ qsmk * (.)), data = nh)
+ate <- avg_comparisons(by_arm, variables = "qsmk", vcov = "HC0")
+att <- avg_comparisons(by_arm, variables = "qsmk", vcov = "HC0", newdata = subset(nh, qsmk == 1))
+rbind(ATE = c(estimate = ate$estimate, se = ate$std.error), ATT = c(att$estimate, att$std.error))
+
+# 加上因为只对一个人群样本取平均而产生的方差
+each <- comparisons(by_arm, variables = "qsmk", vcov = FALSE)$estimate
+c(ATE = sqrt(ate$std.error^2 + var(each) / nrow(nh)),
+  ATT = sqrt(att$std.error^2 + var(each[nh$qsmk == 1]) / sum(nh$qsmk)))
+```
+
+```text
+    estimate        se
+ATE 3.435799 0.4762087
+ATT 3.393098 0.4610434
+      ATE       ATT
+0.4807852 0.4800059
+```
+
+估计值与 `teffects ra` 相同。第一对标准误较小，为 0.476 和 0.461，而 Stata 为 0.481 和 0.480，因为 `avg_comparisons()` 把这些人的协变量视为固定。第二对加上了个体效应围绕其均值的方差，与 Stata 的差距在 0.0004 以内。
+
 :::
 
-两个程序在显示的每一位上都一致，无论是估计值还是标准误。`se_method="analytic"` 就是 `teffects` 报告的标准误：它把回归系数与在人群上的平均视为共同估计的量，不需要自助法。Stata 把 ATT 称为 ATET。第一张表的 `POmean` 行是没有人戒烟时的标准化均值 1.77 千克，也就是我们用单一回归模型手工算出的 1.76。在第二张表中，它是戒烟者如果没有戒烟本会有的均值，1.13 千克。
+StatsPAI 和 Stata 在显示的每一位上都一致，无论是估计值还是标准误。`se_method="analytic"` 就是 `teffects` 报告的标准误：它把回归系数与在人群上的平均视为共同估计的量，不需要自助法。Stata 把 ATT 称为 ATET。第一张表的 `POmean` 行是没有人戒烟时的标准化均值 1.77 千克，也就是我们用单一回归模型手工算出的 1.76。在第二张表中，它是戒烟者如果没有戒烟本会有的均值，1.13 千克。
 
 在每组分别做回归时，ATE 为 3.44，而含一个乘积项的模型给出 3.52。两者之差是两个结果模型之间的差异，而我们并不知道其中哪一个是对的。这正是 @fig-zh-extrapolate 所描绘的模型依赖性，只是在这里，它的规模小到无关紧要。
 
@@ -961,9 +1016,9 @@ print(f"比值比，含协变量：{np.exp(logit.params['qsmk']):.3f}   "
 
 戒烟者中有 22.6% 死亡，其他人中为 17.2%。如果把这当作效应来读，就是戒烟使死亡率上升了五个百分点。把协变量放进模型后，比值比从 1.40 降到 1.03：戒烟者死得更多，是因为他们更年长。三步法把拟合出的模型转换为风险。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-death
@@ -1025,6 +1080,35 @@ dy/dx wrt:  1.qsmk
       1.qsmk |   .0032123   .0190973     0.17   0.866    -.0342177    .0406423
 ------------------------------------------------------------------------------
 Note: dy/dx for factor levels is the discrete change from the base level.
+```
+
+## R
+
+```r
+death_fit <- glm(death ~ qsmk + sex + race + age + I(age^2) + education + smokeintensity +
+                   smokeyrs + exercise + active + wt71, data = nh, family = binomial)
+summary(death_fit)$coefficients["qsmk", ]
+print(avg_predictions(death_fit, variables = "qsmk"), digits = 6)
+print(avg_comparisons(death_fit, variables = "qsmk"), digits = 6)
+```
+
+```text
+  Estimate Std. Error    z value   Pr(>|z|)
+0.02916134 0.17285513 0.16870392 0.86602953
+
+ qsmk Estimate Std. Error       z Pr(>|z|)     S    2.5 %   97.5 %
+    0 0.184902  0.0099860 18.5161  < 0.001 251.9 0.165330 0.204474
+    1 0.188114  0.0160287 11.7361  < 0.001 103.2 0.156699 0.219530
+
+Type: response
+
+
+   Estimate Std. Error        z Pr(>|z|)   S      2.5 %    97.5 %
+ 0.00321227  0.0190973 0.168205 0.866422 0.2 -0.0342177 0.0406423
+
+Term: qsmk
+Type: response
+Comparison: 1 - 0
 ```
 
 :::
@@ -1288,9 +1372,9 @@ plt.show()
 
 四个答案从 690 到 1,536 不等，而在它们之间做选择，靠的只是在两项调查中挑一项，以及加入或去掉四个平方项。没有实验的分析者不知道该相信哪一个；而正如[第 13 章](13-experimental-benchmark.qmd)所警告的，有实验的分析者可以通过搜索找到一致的结果。原因就是 @fig-zh-extrapolate 中的那一个。模型拟合在调查住户上，却被要求为几乎没有收入的失业男性做预测，那是协变量空间中比较组很稀疏的一个角落。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-nsw
@@ -1325,6 +1409,24 @@ POmean       |
        treat |
           0  |   5558.598   574.3679     9.68   0.000     4432.858    6684.339
 ------------------------------------------------------------------------------
+```
+
+## R
+
+模型在未受训者上拟合，再用来预测受训者。
+
+```r
+nsw <- as.data.frame(read_dta("nsw14.dta"))
+covs <- c("age", "educ", "black", "hisp", "married", "nodegree", "re74", "re75")
+untreated <- lm(reformulate(covs, "re78"), data = subset(nsw, treat == 0))
+men <- subset(nsw, treat == 1)
+c(without_training = mean(predict(untreated, men)), earned = mean(men$re78),
+  ATT = mean(men$re78 - predict(untreated, men)))
+```
+
+```text
+without_training           earned              ATT
+       5558.5982        6349.1435         790.5453
 ```
 
 :::

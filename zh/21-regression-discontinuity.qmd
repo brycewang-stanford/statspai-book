@@ -694,13 +694,13 @@ summary.round(3)
 
 一阶到三阶多项式发现了一个并不存在的跳跃，平均分别为 12.2、6.0 和 1.7 分，并在 100%、100% 和 22% 的届次中判定它显著。在这个世界里，四阶到六阶多项式平均而言接近正确，但阶数每高一级就更嘈杂一些：六阶估计值的离散程度为 2.7，而偏差纠正后的局部拟合为 2.2，尽管多项式用了全部 1,000 名学生，局部拟合只用了其中约三分之一。四阶恰好适合这条曲线。三阶拟合的输出中没有任何信息表明三阶太少，而多少阶才够，取决于一条没有人知道的曲线。@gelman2019why 给出了避免这种做法的更多理由，其中之一是：全局拟合会给远离断点的观测赋予很大且不稳定的权重。用事先说明的规则选定带宽的局部直线，没有上述任何一种自由度。
 
-## 用 StatsPAI 和 Stata：sp.rdrobust；rdrobust
+## 用 StatsPAI、Stata 和 R：sp.rdrobust；rdrobust {#用-statspai-和-statasp.rdrobustrdrobust}
 
 `sp.rdrobust` 在一次调用中完成上一节的三个步骤：选择带宽，拟合两条局部直线，计算稳健偏差纠正区间。Stata 的 `rdrobust` 是这一方法的作者（Calonico、Cattaneo、Farrell 和 Titiunik）编写的社区命令，`sp.rdrobust` 就是为复现它而编写的。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-rdrobust
@@ -741,9 +741,52 @@ Outcome: y. Running variable: x.
 --------------------------------------------------------------------------------
 ```
 
+## R
+
+`rdrobust` 是同一批作者写的同一个软件包，他们在 R、Stata 和 Python 中都维护它。
+
+```r
+library(haven)
+library(rdrobust)
+
+sen <- as.data.frame(read_dta("senate21.dta"))
+rd <- rdrobust(y = sen$y, x = sen$x, c = 0)
+summary(rd)
+```
+
+```text
+Call: rdrobust
+
+Sharp RD estimates using local polynomial regression.
+
+Number of Obs.                 1297
+BW type                       mserd
+Kernel                   Triangular
+VCE method                       NN
+
+                               Left        Right
+Number of Obs.                  595          702
+Eff. Number of Obs.             360          323
+Order est. (p)                    1            1
+Order bias (q)                    2            2
+BW est. (h)                  17.754       17.754
+BW bias (b)                  28.028       28.028
+rho (h/b)                     0.633        0.633
+Unique Obs.                     595          665
+
+=====================================================================
+                   Point    Robust Inference
+                Estimate         z     P>|z|      [ 95% C.I. ]
+---------------------------------------------------------------------
+     RD Effect     7.414     4.311     0.000     [4.094 , 10.919]
+=====================================================================
+```
+
+`summary()` 把常规估计值 7.414 与稳健的 z 统计量和区间印在一起。`rd$coef`、`rd$se` 和 `rd$ci` 保存着全部三行。
+
 :::
 
-两个程序在显示出来的每一位数字上都一致：带宽、带宽内的 360 次和 323 次选举，以及两行估计值。下面解读这张表：
+StatsPAI 和 Stata 在显示出来的每一位数字上都一致：带宽、带宽内的 360 次和 323 次选举，以及两行估计值。下面解读这张表：
 
 - **Conventional**（常规）是两条局部直线之间的差距，也就是我们手工算出的 7.41。这里它的标准误是默认的最近邻标准误 1.4587，而我们算的是 HC1。
 - **Bias-corrected**（偏差纠正，Stata 加 `all` 选项时显示的中间一行）减去估计的偏差，使估计值移到 7.51，但沿用旧的标准误。列出它只是为了完整，不应使用。
@@ -757,9 +800,9 @@ Outcome: y. Running variable: x.
 
 断点回归分析应当把数据展示出来。惯例是画分箱散点图：按驱动变量分箱，画出每个分箱内结果的均值，并在每一侧画一条平滑曲线。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: fig-zh-rd-rdplot
@@ -809,6 +852,40 @@ Outcome: y. Running variable: x.
 ----------------------+----------------------
     IMSE-optimal bins |         8           9
   Mimicking Var. bins |        15          35
+```
+
+## R
+
+```r
+plot_data <- rdplot(y = sen$y, x = sen$x, c = 0, hide = TRUE)
+summary(plot_data)
+```
+
+```text
+Call: rdplot
+
+Number of Obs.                 1297
+Kernel                      Uniform
+Bin Method               mimicking variance evenly-spaced method using spacings estimators
+
+                               Left        Right
+Number of Obs.                  595          702
+Eff. Number of Obs.             595          702
+Order poly. fit (p)               4            4
+BW poly. fit (h)            100.000      100.000
+Number of bins scale          1.000        1.000
+
+Bins Selected                    15           35
+Average Bin Length            6.667        2.857
+Median Bin Length             6.667        2.857
+
+IMSE-optimal bins                 8            9
+Mimicking Variance bins          15           35
+
+Relative to IMSE-optimal:
+Implied scale                 1.875        3.889
+WIMSE variance weight         0.132        0.017
+WIMSE bias weight             0.868        0.983
 ```
 
 :::
@@ -1015,9 +1092,9 @@ plt.show()
 
 窗口内有 37 次选举：15 次民主党人险败，22 次民主党人险胜。险胜者的政党下一次得到 52.5% 的选票，险败者的政党得到 42.8%，相差 9.69 个百分点。从 37 次选举中选出哪 22 次为获胜，大约有九十亿种方式，多到无法像[第 5 章](05-randomized-experiments.qmd)中列出一个村子的 495 种发牌那样逐一列出，所以我们抽取 10,000 次。在 @fig-zh-rd-randinf 中，只有 2 次达到了观测到的差值。p 值约为 0.0002。这是对两次发牌的计数，再抽 10,000 次不会精确重现它；它不依赖于任何带宽、任何直线或任何大样本近似，只依赖于一个主张：在这个窗口内，选举结果就是一次抛硬币。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-rdrandinf
@@ -1054,6 +1131,45 @@ Outcome: y. Running variable: x.
 ------------------+-------------------------------------------------------------
     Diff. in means|      9.689       0.001          0.000                  0.300
 --------------------------------------------------------------------------------
+```
+
+## R
+
+```r
+library(rdlocrand)
+
+ri <- rdrandinf(sen$y, sen$x, cutoff = 0, wl = -0.75, wr = 0.75, reps = 10000, seed = 21)
+```
+
+```text
+Selected window = [-0.75;0.75]
+
+Running randomization-based test...
+Randomization-based test complete.
+
+
+Number of obs     =          1297
+Order of poly     =             0
+Kernel type       =       uniform
+Reps              =         10000
+Window            =   set by user
+H0:          tau  =         0.000
+Randomization     = fixed margins
+
+Cutoff c =    0.000   Left of c  Right of c
+      Number of obs         595         702
+ Eff. number of obs          15          22
+    Mean of outcome      42.808      52.497
+    S.d. of outcome       7.042       7.742
+             Window      -0.750       0.750
+
+================================================================================
+                                  Finite sample            Large sample
+                               ------------------  -----------------------------
+          Statistic          T        P>|T|        P>|T|    Power vs d =   3.521
+================================================================================
+     Diff. in means      9.689        0.001        0.000                   0.300
+================================================================================
 ```
 
 :::
@@ -1139,9 +1255,9 @@ html`<div class="book-readout">
 
 对 37 次抛硬币而言，15 比 22 的分布并不稀奇。正如 @fig-zh-rd-sorting 所示，让它变得稀奇的是分选：单位跨过断点移动，会在一侧留下过少的单位，在另一侧留下过多的单位。**密度检验**（density test）把同样的思路用于不预先固定窗口的情形。它由 @mccrary2008manipulation 提出；`sp.rddensity` 中采用的是 @cattaneo2020simple 的版本，它用局部多项式分别估计驱动变量在断点下方和上方的密度，并检验两者是否相等。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-rddensity
@@ -1178,9 +1294,56 @@ Running variable: x.
 ------------------------------------------
 ```
 
+## R
+
+```r
+library(rddensity)
+
+dens <- rddensity(X = sen$x, c = 0)
+summary(dens)
+```
+
+```text
+Manipulation testing using local polynomial density estimation.
+
+Number of obs =       1297
+Model =               unrestricted
+Kernel =              triangular
+BW method =           estimated
+VCE method =          jackknife
+
+c = 0                 Left of c           Right of c
+Number of obs         595                 702
+Eff. Number of obs    375                 376
+Order est. (p)        2                   2
+Order bias (q)        3                   3
+BW est. (h)           18.439              22.774
+
+Method                T                   P > |T|
+Robust                -0.76               0.4473
+
+Warning: There are repeated observations. Point estimates and standard errors have been adjusted. Use option massPoints=FALSE to suppress this feature.
+
+P-values of binomial tests (H0: p=0.5).
+
+Window Length / 2          <c     >=c    P>|T|
+1.080                      20      28    0.3123
+2.160                      49      50    1.0000
+3.240                      85      73    0.3816
+4.320                     113     100    0.4110
+5.400                     136     123    0.4559
+6.480                     154     140    0.4484
+7.560                     188     159    0.1327
+8.640                     220     178    0.0397
+9.720                     240     201    0.0702
+10.800                    257     224    0.1445
+```
+
+R 也打印出十个二项检验。它们就是第一个标签页中的那些。
+
 :::
 
-两个程序给出相同的统计量 −0.76、p 值 0.447，以及相同的带宽。Stata 还打印了十个二项检验，人数和 p 值都与上面相同，我们这里略去。密度检验没有显示参议院选举的胜负差距在零的某一侧堆积的迹象。十个二项检验中有一个低于 0.05，在 8.64 个百分点处；在十个相互重叠的检验中，这并不奇怪。没有堆积，这与制度所提示的一致：投下的选票数以百万计，没有哪位候选人能把总票数控制在一个百分点的零头之内。
+StatsPAI 和 Stata 给出相同的统计量 −0.76、p 值 0.447，以及相同的带宽。Stata 还打印了十个二项检验，人数和 p 值都与上面相同，我们这里略去。密度检验没有显示参议院选举的胜负差距在零的某一侧堆积的迹象。十个二项检验中有一个低于 0.05，在 8.64 个百分点处；在十个相互重叠的检验中，这并不奇怪。没有堆积，这与制度所提示的一致：投下的选票数以百万计，没有哪位候选人能把总票数控制在一个百分点的零头之内。
 
 ### 协变量与安慰剂断点就是平衡表
 

@@ -861,7 +861,7 @@ $$
 
 用文字说：得分的离散程度，除以控制变量解释完它们所能解释的部分之后处理还剩下多少变化。这个公式把森林的预测当作已知函数来对待。允许这样做的正是正交性。学习器的误差在一阶意义上不会影响估计值，所以不必把它们的不确定性带进标准误，也不需要对森林做自助法（bootstrap）。分母是重叠发挥作用的地方：一个被控制变量预测得很好的处理，留下的残差小，标准误就大。
 
-## 在 StatsPAI 和 Stata 中：sp.dml；ddml 与 xporegress
+## 在 StatsPAI、Stata 和 R 中：sp.dml；ddml 与 xporegress；hdm {#在-statspai-和-stata-中sp.dmlddml-与-xporegress}
 
 ### sp.dml 与手工计算的对照
 
@@ -997,9 +997,9 @@ print("为培训选中的项：", [t for t, keep in zip(terms, kept_d.index) if 
 @belloni2014inference 的图 1 用 10,000 个模拟数据集展示了第二个 lasso 换来了什么。每幅图都是估计值减去真值、再除以其标准误的直方图，红色曲线是通常的区间所依赖的标准正态分布。左图中，控制变量只从结果方程中选择。直方图的峰值在零的右侧，并在约 3 到 8 之间有第二个驼峰：在这些数据集中，区间远离真值。右图中，控制变量从两个方程中选择，直方图与曲线吻合。论文的主张是：要让区间正确，选择不必完美，但必须做两次。
 :::
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: rlasso-effect
@@ -1068,9 +1068,57 @@ D-E[D|X]  = D-D1_rlasso_1
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+`hdm` 包出自该方法的作者之手：`rlassoEffect()` 提供两种全样本估计量。
+
+```r
+library(haven)
+library(hdm)
+
+big <- as.data.frame(read_dta("sim17.dta"))
+X <- as.matrix(big[, setdiff(names(big), c("y", "train", "fold"))])
+
+# 全样本，对应 dsregress 和 Python 表格的前两行
+ds <- rlassoEffect(X, big$y, big$train, method = "double selection")
+po <- rlassoEffect(X, big$y, big$train, method = "partialling out")
+rbind("double selection" = c(estimate = ds$alpha, se = ds$se),
+      "partialling out" = c(po$alpha, po$se))
+```
+
+```text
+                 estimate.d1      se.d1
+double selection   0.9313027 0.05077401
+partialling out    0.9176655 0.04993823
+```
+
+双重选择估计值在三个程序中都是 0.9313027。
+
+要做交叉拟合，`DoubleML` 和 `ddml` 两个包可以搭配任何学习器。沿用文件中的分折，再配上严格 lasso，它只是一个很短的循环：
+
+```r
+# 按文件中的 fold 列交叉拟合，使用 hdm 的严格 lasso
+rx <- ry <- numeric(nrow(big))
+for (k in unique(big$fold)) {
+  out <- big$fold == k
+  ry[out] <- big$y[out] - predict(rlasso(X[!out, ], big$y[!out]), X[out, ])
+  rx[out] <- big$train[out] - predict(rlasso(X[!out, ], big$train[!out]), X[out, ])
+}
+alpha <- sum(rx * ry) / sum(rx^2)
+se <- sqrt(sum(rx^2 * (ry - alpha * rx)^2)) / sum(rx^2)
+c(estimate = alpha, se = se)
+```
+
+```text
+  estimate         se
+0.88243337 0.05301544
+```
+
+估计值就是 Stata 的 0.8824，用的是同样的五折。
+
 :::
 
-全样本估计值与 Stata 一致。`dsregress` 报告 0.9313027，与 `sp.rlasso_effect` 的双重选择估计值七位数字全部相同，标准误为 0.05079，对比 0.05077。两个程序用不同的公式设定 lasso 惩罚，在这里选出了同样的四个控制变量。在别的数据中未必如此。
+全样本估计值与 Stata 一致。`dsregress` 报告 0.9313027，与 `sp.rlasso_effect` 的双重选择估计值七位数字全部相同，标准误为 0.05079，对比 0.05077。StatsPAI 和 Stata 用不同的公式设定 lasso 惩罚，在这里选出了同样的四个控制变量。在别的数据中未必如此。
 
 交叉拟合估计值在折相同的地方一致。使用折列的 `ddml` 给出 0.882435，`sp.dml` 在同样的折上给出 0.882433。小数点后第六位的差别以及标准误的差别（0.05305 对比 0.05302）来自最后一步：`ddml` 做残差对残差回归时带常数项和一个小样本校正因子，`sp.dml` 两者都不带。`xporegress` 自己抽取折，给出 0.868。0.868 与 0.882 之间的距离，来自不同的拆分和不同的 lasso 惩罚。
 

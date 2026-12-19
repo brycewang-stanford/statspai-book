@@ -4,6 +4,7 @@
     python tools/r_blocks.py [NN ...]           run the blocks, compare with the page
     python tools/r_blocks.py --write [NN ...]   run the blocks, write their output into the page
     python tools/r_blocks.py --packages         the R packages the pages use, with versions
+    python tools/r_blocks.py --zh [NN ...]      compare the Chinese pages' blocks with the English ones
 
 R is shown in the book and not run when the book is built, like Stata: a page
 has ```r blocks, and the ```text block that directly follows one is what that
@@ -16,6 +17,10 @@ use what an earlier one made. Output is what the console shows without the
 echoed code: printed values, warnings and messages, but no package start-up
 messages. A block that prints something must have a ```text block. A block that
 starts with an install command is not run.
+
+The Chinese pages carry the same blocks with the comments translated. `--zh`
+needs no R: it checks that code and output are those of the English page. Use it
+in a sync pass.
 
 The .dta files are the ones the Stata blocks open. tools/r_data.tsv lists each
 with its chapter and the Python expression that gives its rows in the
@@ -139,6 +144,23 @@ def packages() -> None:
         print(f"{line.strip():<32} chapters {', '.join(sorted(used[line.split()[0]]))}")
 
 
+def code_only(code: str) -> str:
+    """R code without its comments, which the Chinese pages translate."""
+    lines = [re.sub(r"(^|\s)#(?=\s).*$", "", line).rstrip() for line in code.split("\n")]
+    return "\n".join(line for line in lines if line)
+
+
+def compare_zh(page: Path) -> list[str]:
+    """Where the R blocks of the Chinese page differ from those of the English one."""
+    chinese = ROOT / "zh" / page.name
+    english, other = (list(BLOCK.finditer(p.read_text(encoding="utf-8"))) for p in (page, chinese))
+    if len(english) != len(other):
+        return [f"{len(english)} block(s) in English, {len(other)} in Chinese"]
+    return [f"block {i}: the {what} differs" for i, (a, b) in enumerate(zip(english, other), 1)
+            for what, x, y in (("code", code_only(a["code"]), code_only(b["code"])),
+                               ("output", tidy(a["text"] or ""), tidy(b["text"] or ""))) if x != y]
+
+
 def to_dta(frame, path: Path) -> None:
     """Write a frame, with the column types Stata does not have turned into ones it has."""
     import pandas as pd
@@ -218,6 +240,12 @@ def main(argv: list[str]) -> int:
         return 0
     if "--data" in argv:
         return make_data(numbers)
+    if "--zh" in argv:
+        found = {p.stem: compare_zh(p) for p in pages(numbers)}
+        for stem, problems in found.items():
+            print("\n".join(f"zh/{stem}: {x}" for x in problems), end="\n" if problems else "")
+        print(f"{len(found)} Chinese page(s) compared, {sum(map(bool, found.values()))} with differences")
+        return int(any(found.values()))
     bad = 0
     for page in pages(numbers):
         problems = check(page, "--write" in argv)

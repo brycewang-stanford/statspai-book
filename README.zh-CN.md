@@ -10,6 +10,9 @@
 全书 34 章和七个附录都已写完，仍在修订之中。在线阅读：<https://brycewang-stanford.github.io/statspai-book/>。
 中文版（`zh/`）已覆盖全书。
 
+- 三种语言的代码：每种方法都用 Python 和 StatsPAI 实际运行（默认标签页），
+  另外两个标签页给出 Stata 和 R 代码。`tools/r_blocks.py` 运行其中的 R 代码
+  并核对印出的输出。
 - Jupyter 笔记本：[`notebooks/`](notebooks/) 收录每一章和每个附录的代码，
   英文版和中文版（`notebooks/zh/`）各一份，由 `python tools/notebooks.py`
   从 `.qmd` 源文件生成。

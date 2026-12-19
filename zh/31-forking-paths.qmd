@@ -711,9 +711,9 @@ print(f"估计值中位数 {curve.estimate.median():.3f}；{(curve.estimate < 0)
 
 `sp.spec_curve` 直接从一个数据框运行设定曲线。它改变控制变量、固定效应、样本、结果变量的变换和标准误，并画出两个面板的图。这里给它一个结果变量和本章的两种标准误：16 个控制变量集、4 组固定效应、3 个样本和 2 种标准误，共得到 384 个模型设定。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-curve
@@ -818,6 +818,54 @@ speccurve, param(treat) panel(clustered unit_fe late)
 这条命令不打印任何东西，它按大小顺序画出 36 个估计值及其 90% 和 95% 区间，下方的点阵标出哪些模型设定是聚类的、哪些有单位效应、哪些使用后期样本：与 @fig-zh-fork-curve 相同的两部分图形。
 
 第一张表是事先计划的模型设定，与 Python 中的数字完全相同。三十六个模型设定，就足以让 Stata 为一项毫无作用的政策找到四个“效应”，而其中最好的那个，正是完整搜索所找到的那个花园角落。
+
+## R
+
+各种选择组成的网格是一个数据框，`lapply()` 为它的每一行拟合一个回归。`specr` 包封装了同样的思路，并能画出图形。
+
+```r
+library(haven)
+library(fixest)
+
+panel <- as.data.frame(read_dta("null_panel.dta"))
+feols(y ~ treat + x1 + x2 | unit + year, data = panel, cluster = ~unit)
+
+specs <- expand.grid(outcome = c("y", "y_alt", "y_rate"),
+                     fe = c("unit + year", "region + year", "unit"),
+                     vcov = c("hetero", "cluster"), sample = c("all", "late"),
+                     stringsAsFactors = FALSE)
+fits <- lapply(seq_len(nrow(specs)), function(i) with(specs[i, ], feols(
+  as.formula(paste(outcome, "~ treat + x1 + x2 |", fe)),
+  data = if (sample == "late") subset(panel, year >= 2010) else panel,
+  vcov = if (vcov == "cluster") ~unit else "hetero")))
+specs$b <- sapply(fits, function(m) coef(m)[["treat"]])
+specs$p <- sapply(fits, function(m) pvalue(m)[["treat"]])
+sum(specs$p < 0.05)
+head(specs[order(specs$p), ], 6)
+```
+
+```text
+OLS estimation, Dep. Var.: y
+Observations: 1,200
+Fixed-effects: unit: 60,  year: 20
+Standard-errors: Clustered (unit)
+       Estimate Std. Error   t value   Pr(>|t|)
+treat -0.024323   0.074402  -0.32692 7.4489e-01
+x1     0.382537   0.029908  12.79026  < 2.2e-16 ***
+x2    -0.303591   0.027275 -11.13092 3.9896e-16 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 0.94286     Adj. R2: 0.550756
+                Within R2: 0.196216
+[1] 4
+   outcome            fe    vcov sample          b          p
+24  y_rate region + year  hetero   late -0.3395590 0.00174157
+8    y_alt          unit  hetero    all -0.1571372 0.03669353
+5    y_alt region + year  hetero    all -0.1572434 0.03787434
+6   y_rate region + year  hetero    all -0.1450968 0.04125422
+17   y_alt          unit cluster    all -0.1571372 0.06081495
+22       y region + year  hetero   late -0.1891023 0.07676358
+```
 
 :::
 
@@ -1008,6 +1056,25 @@ romano_wolf(panel, ["y", "y_alt", "y_rate"]).round(3)
 
 在 Stata 中，社区命令 `rwolf` [@clarke2020romano] 做同样的事。它的 `cluster()` 选项设定重抽样方式，`vce()` 设定标准误，两者都需要。
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+这就是上面写出的那个函数。
+
+```python
+print(romano_wolf(panel, ["y", "y_alt", "y_rate"]).round(3).to_string())
+```
+
+```text
+        estimate   s.e.      p  Bonferroni  Romano–Wolf
+y         -0.130  0.140  0.355       1.000        0.410
+y_alt     -0.177  0.106  0.101       0.304        0.213
+y_rate    -0.162  0.141  0.256       0.769        0.410
+```
+
+## Stata
+
 ```stata
 use null_panel.dta, clear
 rwolf y y_alt y_rate, indepvar(treat) controls(x1 x2) vce(cluster unit) cluster(unit) reps(1000) seed(31)
@@ -1030,6 +1097,54 @@ Number of resamples: 1000
              y_rate |    0.2564             0.2777              0.4026
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+步骤与上面的 `romano_wolf()` 相同，标准误来自 `feols()`。
+
+```r
+outcomes <- c("y", "y_alt", "y_rate")
+fit <- function(d, id) lapply(outcomes, function(o)
+  feols(as.formula(paste(o, "~ treat + x1 + x2")), data = d, cluster = id))
+b <- function(fits) sapply(fits, function(m) coef(m)[["treat"]])
+s <- function(fits) sapply(fits, function(m) se(m)[["treat"]])
+
+panel$id <- panel$unit
+real <- fit(panel, ~id)
+t_real <- abs(b(real) / s(real))
+
+# 以整个单位为单元重抽样 1,000 次；被抽到两次的单位算作两个聚类
+rows <- split(seq_len(nrow(panel)), panel$unit)
+set.seed(31)
+t_boot <- replicate(1000, {
+  draw <- rows[sample(length(rows), replace = TRUE)]
+  d <- panel[unlist(draw), ]
+  d$id <- rep(seq_along(draw), lengths(draw))
+  boot <- fit(d, ~id)
+  abs((b(boot) - b(real)) / s(boot))
+})
+
+# 从最大的统计量开始逐步向下
+adjusted <- numeric(3); running <- 0; left <- order(-t_real)
+while (length(left)) {
+  j <- left[1]
+  top <- apply(t_boot[left, , drop = FALSE], 2, max)
+  running <- max(running, (1 + sum(top >= t_real[j])) / 1001)
+  adjusted[j] <- running
+  left <- left[-1]
+}
+data.frame(outcome = outcomes, p = sapply(real, function(m) pvalue(m)[["treat"]]),
+           romano_wolf = adjusted)
+```
+
+```text
+  outcome         p romano_wolf
+1       y 0.3551593   0.4095904
+2   y_alt 0.1013505   0.2267732
+3  y_rate 0.2563732   0.4095904
+```
+
+:::
 
 模型 p 值就是上表中的那些，校正后的值 0.40、0.20 和 0.40，与我们的 0.41、0.21 和 0.41 之间的吻合程度，正如两组各 1,000 次自助抽样所能达到的那样。
 

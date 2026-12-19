@@ -770,13 +770,13 @@ print(f"加权差值的 95% 自助法区间：{np.percentile(b, 2.5):+.1f} 至 {
 
 未调整时，戒烟者在 120 个月中少活了 5 个月。加权后，差值约为 1 个月，区间包含零。限制性平均生存时间回答的是“平均早了或晚了多少”，这正是本章开头提出的问题；而且它用到了整条曲线，十年生存率则只用到曲线的最后一个点。
 
-## 用 StatsPAI 和 Stata：sp.kaplan_meier、sp.cox 与 sp.ipcw；sts、stcox 与 stcrreg
+## 用 StatsPAI、Stata 和 R：sp.kaplan_meier、sp.cox 与 sp.ipcw；sts、stcox 与 stcrreg；survfit、coxph 与 crr {#用-statspai-和-statasp.kaplan_meiersp.cox-与-sp.ipcwstsstcox-与-stcrreg}
 
 ### 曲线与对数秩检验
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-km
@@ -834,15 +834,54 @@ Total |       318         318.00
 
 `stset` 一次性声明时间和事件，此后的每个 `st` 命令都使用这一声明。`sts graph, by(qsmk)` 画出 @fig-zh-surv-km。
 
+## R
+
+`survival` 包随 R 一同安装。`conf.type = "log-log"` 给出 Stata 打印的区间；默认值是 `"log"`。文件 `nhefs27.dta` 存放的是 `nh`。
+
+```r
+library(haven)
+library(survival)
+
+nh <- as.data.frame(read_dta("nhefs27.dta"))
+km <- survfit(Surv(survtime, death) ~ qsmk, data = nh, conf.type = "log-log")
+summary(km, times = c(60, 120))
+survdiff(Surv(survtime, death) ~ qsmk, data = nh)
+```
+
+```text
+Call: survfit(formula = Surv(survtime, death) ~ qsmk, data = nh, conf.type = "log-log")
+
+                qsmk=0
+ time n.risk n.event survival std.err lower 95% CI upper 95% CI
+   60   1098     103    0.914 0.00808        0.897        0.929
+  120    986     113    0.820 0.01108        0.797        0.841
+
+                qsmk=1
+ time n.risk n.event survival std.err lower 95% CI upper 95% CI
+   60    374      54    0.874  0.0160        0.839        0.902
+  120    326      48    0.762  0.0206        0.718        0.799
+
+Call:
+survdiff(formula = Surv(survtime, death) ~ qsmk, data = nh)
+
+          N Observed Expected (O-E)^2/E (O-E)^2/V
+qsmk=0 1201      216    237.5      1.95      7.73
+qsmk=1  428      102     80.5      5.76      7.73
+
+ Chisq= 7.7  on 1 degrees of freedom, p= 0.005
+```
+
+有一行的计数不同：第 60 个月处于风险中的人数是 1,098，Stata 打印的是 1,099。R 数的是第 60 个月仍在随访的人，Stata 数的是此前最后一次死亡发生时仍在随访的人。生存概率和检验都一致。
+
 :::
 
 ### 调整后的生存曲线
 
 `sp.gformula_survival` 执行上一节的合并 logistic 计算。给它权重和一个不含协变量的风险率公式，它返回加权曲线；在公式中给它协变量，它就做标准化。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-gformula
@@ -945,13 +984,45 @@ Warning: Convergence not achieved.
 
 对于 1983 年时大约 55 岁的人，659 个月（55 年）的平均生存时间以及 397 个月的效应，都来自一条延伸到最后一次观察之后五十年的 Weibull 曲线。这个命令做的正是它被要求做的事。教训是：要求一个随访能够支撑的量，这就是限制性平均生存时间止于第 120 个月的原因。
 
+## R
+
+步骤相同：每人每月一行，一个加权 logit 模型，再把各月的生存概率连乘。
+
+```r
+pm <- nh[rep(seq_len(nrow(nh)), nh$survtime), c("seqn", "qsmk", "survtime", "death", "sw")]
+pm$time <- ave(pm$seqn, pm$seqn, FUN = seq_along) - 1
+pm$event <- as.integer(pm$time == pm$survtime - 1 & pm$death == 1)
+
+# quasibinomial：估计值与 binomial 相同，但不会就权重发出警告
+haz <- glm(event ~ qsmk * (time + I(time^2)), data = pm, weights = sw, family = quasibinomial)
+round(coef(haz), 7)
+
+curve <- function(arm) {
+  grid <- data.frame(qsmk = arm, time = 0:119)
+  cumprod(1 - predict(haz, grid, type = "response"))[c(60, 120)]
+}
+rbind("others" = curve(0), "quitters" = curve(1))
+```
+
+```text
+   (Intercept)           qsmk           time      I(time^2)      qsmk:time
+    -6.8969958     -0.1793840      0.0188875     -0.0001181      0.0189455
+qsmk:I(time^2)
+    -0.0002103
+                60       120
+others   0.9101905 0.8046516
+quitters 0.8951844 0.8066673
+```
+
+月份从 0 开始计数，所以乘积的第 120 个元素是 120 个月之后的生存概率。
+
 :::
 
 ### 限制性平均生存时间
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-rmst
@@ -982,6 +1053,38 @@ qsmk         |  subjects        mean      Std. err.    [95% conf. interval]
 
 这条脚注是 Stata 在提醒：这是截至第 120 个月的均值，而不是平均寿命。
 
+## R
+
+`survRM2` 包的 `rmst2()` 会打印两组之差及其区间，而 Stata 的 `stci` 把这一步留给读者。
+
+```r
+library(survRM2)
+
+rmst2(nh$survtime, nh$death, nh$qsmk, tau = 120)
+```
+
+```text
+The truncation time: tau = 120  was specified.
+
+Restricted Mean Survival Time (RMST) by arm
+                Est.    se lower .95 upper .95
+RMST (arm=1) 104.741 1.496   101.809   107.673
+RMST (arm=0) 109.854 0.741   108.402   111.306
+
+
+Restricted Mean Time Lost (RMTL) by arm
+               Est.    se lower .95 upper .95
+RMTL (arm=1) 15.259 1.496    12.327    18.191
+RMTL (arm=0) 10.146 0.741     8.694    11.598
+
+
+Between-group contrast
+                       Est. lower .95 upper .95     p
+RMST (arm=1)-(arm=0) -5.114    -8.386    -1.842 0.002
+RMST (arm=1)/(arm=0)  0.953     0.924     0.983 0.003
+RMTL (arm=1)/(arm=0)  1.504     1.184     1.911 0.001
+```
+
 :::
 
 ### Cox 模型
@@ -998,9 +1101,9 @@ qsmk         |  subjects        mean      Std. err.    [95% conf. interval]
 @cox1972regression 于 1972 年 3 月在皇家统计学会宣读。它的方程 (9) 就是整个模型：协变量为 $z$ 的人的风险率，等于 $\exp(z\beta)$ 乘以一个不作任何假设的基线风险率 $\lambda_0(t)$。在例 1 中只有一个处理指示变量，两组的风险率分别为 $\lambda_0(t)$ 和 $\psi\lambda_0(t)$，而 $\psi = e^{\beta}$ 就是下面报告的风险率比。提要中的“条件似然”估计 $\beta$，却完全不需要估计 $\lambda_0(t)$。就在摘录之后，例 2 已经允许这个比值随时间变化，作为对“一个简单的比例风险模型”的检验；@fig-zh-surv-hrtime 在吸烟数据中考察的是同一件事。
 :::
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-cox
@@ -1068,6 +1171,28 @@ Cox regression with Breslow method for ties
 
 权重要放在 `stset` 中，而不是 `stcox` 中；有权重时，Stata 会自动报告稳健标准误。
 
+## R
+
+`coxph()` 默认用 Efron 方法处理结。加权拟合指定 Breslow，以便与 Stata 一致。
+
+```r
+raw <- coxph(Surv(survtime, death) ~ qsmk, data = nh, ties = "efron")
+adj <- coxph(Surv(survtime, death) ~ qsmk + sex + race + age + smokeintensity + smokeyrs + wt71,
+             data = nh, ties = "efron")
+ipw <- coxph(Surv(survtime, death) ~ qsmk, data = nh, weights = sw, robust = TRUE, ties = "breslow")
+t(sapply(list(unadjusted = raw, covariates = adj, weighted = ipw),
+         function(m) summary(m)$conf.int["qsmk", c(1, 3, 4)]))
+```
+
+```text
+           exp(coef) lower .95 upper .95
+unadjusted  1.394503 1.1019154  1.764781
+covariates  1.064524 0.8361625  1.355252
+weighted    1.001346 0.7701832  1.301889
+```
+
+加权估计的区间与 Stata 在小数点后第四位不同，差别来自稳健方差的小样本因子。
+
 :::
 
 这三个风险率比各用一个数字讲述了生存曲线的故事：未调整时为 1.39，纳入协变量后为 1.06，加权后为 1.00。在这里，这个汇总并没有造成多大危害，因为调整后的曲线几乎相同。接下来两节要说明的是，为什么它仍然不应该作为首要结果。
@@ -1075,6 +1200,25 @@ Cox regression with Breslow method for ties
 ### 竞争事件
 
 对于上一节的癌症例子，`sp.cuminc` 给出了每组的累积发生率。对应的回归方法有两种：把其他原因删失掉的 Cox 模型，对应特定原因风险率；Fine–Gray 模型 [@fine1999proportional]，对应累积发生率。
+
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+两者都已在讨论竞争事件的那一节算出。
+
+```python
+cancer = cr.assign(cancer=(cr.cause == 1).astype(int))
+cox = sp.cox("month ~ drug", data=cancer, event="cancer")
+print(f"特定原因风险率比：{np.exp(cox.params['drug']):.4f}")
+sp.cuminc(cr, duration="month", event="cause", group="drug")    # 上文画出的两条曲线
+```
+
+```text
+特定原因风险率比：0.9677
+```
+
+## Stata
 
 ```stata
 stset month, failure(cause == 1)
@@ -1102,6 +1246,29 @@ Competing event: cause == 2                       No. competing   =      1,979
         drug |   1.410396   .0691349     7.02   0.000       1.2812    1.552621
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+`cmprsk` 包的 `crr()` 拟合 Fine–Gray 模型。文件 `cr27.dta` 存放的是 `cr`。
+
+```r
+cr <- as.data.frame(read_dta("cr27.dta"))
+cause_specific <- coxph(Surv(month, cause == 1) ~ drug, data = cr, ties = "efron")
+summary(cause_specific)$conf.int
+
+library(cmprsk)
+fine_gray <- crr(cr$month, cr$cause, cov1 = cbind(drug = cr$drug), failcode = 1, cencode = 0)
+summary(fine_gray)$conf.int
+```
+
+```text
+     exp(coef) exp(-coef) lower .95 upper .95
+drug 0.9676808   1.033399 0.8785415  1.065864
+     exp(coef) exp(-coef)     2.5%    97.5%
+drug  1.410396  0.7090207 1.281215 1.552602
+```
+
+:::
 
 `stcox` 报告 0.97，即上面 `sp.cox` 给出的特定原因风险率比。`stcrreg` 报告的子分布风险率比（subdistribution hazard ratio）为 1.41。两者都是正确的，它们回答的是那两个不同的问题：药物没有改变活着的人中癌症死亡的发生率，却提高了最终死于癌症的人的比例。只看到其中一个数字的读者，会对另一个问题得出错误的结论。
 

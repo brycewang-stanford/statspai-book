@@ -642,9 +642,9 @@ print(crude.summary())
 
 真实的权重做的是同一件事，只是概率取决于九个协变量。稳定化权重把戒烟者的权重乘以总体中戒烟者的比例，把继续吸烟者的权重乘以未戒烟者的比例，这样权重的均值保持在 1 附近，而比较结果不变。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: emulate-weighted
@@ -691,9 +691,41 @@ Linear regression                               Number of obs     =      1,566
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+```r
+library(haven)
+library(fixest)
+
+nh <- read_dta("nhefs10.dta")
+covs <- grep("^(sex|race|age|age_sq|wt71|wt71_sq|smoke.*|education_.*|exercise_.*|active_.*)$",
+             names(nh), value = TRUE)
+ps <- fitted(glm(reformulate(covs, "qsmk"), data = nh, family = binomial))
+nh$sw <- ifelse(nh$qsmk == 1, mean(nh$qsmk) / ps, (1 - mean(nh$qsmk)) / (1 - ps))
+summary(nh$sw)
+feols(wt82_71 ~ qsmk, data = nh, weights = ~sw, vcov = "HC1")
+```
+
+```text
+   Min. 1st Qu.  Median    Mean 3rd Qu.    Max.
+ 0.3312  0.8665  0.9503  0.9988  1.0793  4.2977
+OLS estimation, Dep. Var.: wt82_71
+Observations: 1,566
+Weights: sw
+Standard-errors: Heteroskedasticity-robust
+            Estimate Std. Error t value   Pr(>|t|)
+(Intercept)  1.77998   0.224874 7.91544 4.6294e-15 ***
+qsmk         3.44054   0.525829 6.54306 8.1447e-11 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 7.7922   Adj. R2: 0.035256
+```
+
+权重、估计值和标准误都与 Stata 相同：`vcov = "HC1"` 用的是同样的因子 $n/(n-2)$。
+
 :::
 
-加权估计值为 3.44 千克，区间为 2.4 至 4.5。这正是 *What If*（第 12 章）中的数字，两个程序给出的点估计和权重在显示的每一位上都一致。标准误在小数点后第四位上不同，分别为 0.5255 和 0.5258，因为 `sp.target_trial_emulate` 使用 HC0 三明治估计量，而 Stata 的 `vce(robust)` 把它乘以 $n/(n-2)$。两者都把权重当作已知的。权重其实是估计出来的，[第 15 章](15-propensity-score.qmd)说明考虑这一点会带来什么变化。
+加权估计值为 3.44 千克，区间为 2.4 至 4.5。这正是 *What If*（第 12 章）中的数字，StatsPAI 和 Stata 给出的点估计和权重在显示的每一位上都一致。标准误在小数点后第四位上不同，分别为 0.5255 和 0.5258，因为 `sp.target_trial_emulate` 使用 HC0 三明治估计量，而 Stata 的 `vce(robust)` 把它乘以 $n/(n-2)$。两者都把权重当作已知的。权重其实是估计出来的，[第 15 章](15-propensity-score.qmd)说明考虑这一点会带来什么变化。
 
 调整使估计值上升，从 2.5 千克升到 3.4 千克。粗略比较低估了体重增加，因为戒烟者更年长、更重，而更年长、更重的人在这十年中体重增加得较少。
 
@@ -765,9 +797,9 @@ print("\n".join(l[:110] for l in lines[3:9] + lines[15:23]))
 
 `sp.clone_censor_weight` 在人月文件上完成前文“零时点”一节中描述的三个步骤。它以函数的形式接收策略，也就是那里写好的两个函数，并接收删失模型所用的协变量。我们给它两个协变量。`frail` 是混杂因素。`grace_end` 标记第 5 个月，这是“六个月内开始”的克隆唯一可能被删失的月份，这样模型就不会把这种删失分摊到其他月份。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: ccw
@@ -834,6 +866,47 @@ list arm risk_plain risk_w if month == 23, noobs
   | start within 6 months   .34335256   .40138976 |
   +-----------------------------------------------+
 ```
+
+## R
+
+下面的函数处理一个组：去掉克隆偏离策略之后的月份，在克隆有可能离开的月份上拟合删失模型，把权重逐月连乘，再把风险率变成风险。两个组的代码只差两行。
+
+```r
+long <- as.data.frame(read_dta("long.dta"))
+long <- long[order(long$id, long$month), ]
+
+arm_risk <- function(deviates, can_leave) {
+  d <- long
+  d$deviates <- deviates(d)
+  # 克隆保留到它偏离的那个月为止（含当月）
+  d <- d[ave(d$deviates, d$id, FUN = cumsum) - d$deviates == 0, ]
+  # 在克隆有可能离开的月份，按体弱程度计算继续遵循的概率
+  at_risk <- can_leave(d)
+  d$p_stay <- 1
+  stay <- glm(1 - deviates ~ factor(frail), data = d[at_risk, ], family = binomial)
+  d$p_stay[at_risk] <- fitted(stay)
+  d$w <- ave(1 / d$p_stay, d$id, FUN = cumprod)
+  d <- d[d$deviates == 0, ]
+  # 先算每月的风险率，再算 24 个月的风险
+  plain <- tapply(d$event, d$month, mean)
+  weighted <- tapply(d$w * d$event, d$month, sum) / tapply(d$w, d$month, sum)
+  c(plain = 1 - prod(1 - plain), weighted = 1 - prod(1 - weighted))
+}
+
+rbind(
+  "never start" = arm_risk(function(d) as.integer(d$on == 1),
+                           function(d) rep(TRUE, nrow(d))),
+  "start within 6 months" = arm_risk(function(d) as.integer(d$month >= 5 & d$on == 0),
+                                     function(d) d$month == 5))
+```
+
+```text
+                          plain  weighted
+never start           0.5279538 0.4054972
+start within 6 months 0.3433526 0.4013898
+```
+
+两列都与 Stata 一致到第七位数字。
 
 :::
 
@@ -1055,9 +1128,31 @@ for a in plan.assumptions:
 
 它列出了可交换性和正值性（与上文相同），以及无干扰。它没有列出一致性，也不过问零时点。对于这些问题，七个部分的方案才是合适的工具。
 
-## 在 Stata 中：用 stset 和 stsplit 手工计算
+## 在 Stata 和 R 中：拆分随访时间 {#在-stata-中用-stset-和-stsplit-手工计算}
 
 对于人时分析，Stata 的生存分析命令可以完成工作。`stset` 声明随访时间和事件。`stsplit` 在每位患者开始服药的那个月切分其记录，正是这一步把不朽的那几个月移到了未处理一侧。文件 `cohort.dta` 就是上面构建的模拟队列，用 `cohort.to_stata()` 保存。
+
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+用 pandas 做这个拆分不需要任何生存分析命令：开始服药之前的月份归到未处理一侧。
+
+```python
+before = cohort.start.fillna(cohort.fu)              # 未服药的月数
+on = cohort.start.notna()
+deaths = [cohort.died[~on].sum(), cohort.died[on].sum()]
+months = [before.sum(), (cohort.fu - before).sum()]
+for drug, d, m in zip(("未服药", "服药中"), deaths, months):
+    print(f"{drug}：{m:,.0f} 个月中死亡 {d:,} 人，每 100 个月 {100 * d / m:.4f}")
+```
+
+```text
+未服药：44,656 个月中死亡 1,308 人，每 100 个月 2.9291
+服药中：66,640 个月中死亡 1,170 人，每 100 个月 1.7557
+```
+
+## Stata
 
 ```stata
 use cohort, clear
@@ -1094,6 +1189,37 @@ Number of records = 9731
    Notes: Rate = D/Y = failures/person-time (per 100).
           Lower and Upper are bounds of 95% confidence intervals.
 ```
+
+## R
+
+在 `survival` 包中，`tmerge()` 完成 `stset` 和 `stsplit` 的工作：`event()` 在随访结束处标记死亡，`tdc()` 在开始用药的那个月把 `post` 打开。
+
+```r
+library(survival)
+
+cohort <- as.data.frame(read_dta("cohort.dta"))
+aggregate(cbind(risk = died) ~ ever, data = cohort, FUN = mean)
+
+# tmerge 在开始用药的那个月把每条记录切开
+split <- tmerge(cohort, cohort, id = id, death = event(fu, died), post = tdc(start))
+nrow(split) - nrow(cohort)  # 新生成的记录数
+by_drug <- aggregate(cbind(death, months = tstop - tstart) ~ post, data = split, FUN = sum)
+transform(by_drug, rate_per_100 = 100 * death / months)
+```
+
+```text
+  ever      risk
+1    0 0.7813620
+2    1 0.2704577
+[1] 3731
+  post death months rate_per_100
+1    0  1308  44656     2.929058
+2    1  1170  66640     1.755702
+```
+
+新生成的 3,731 条记录、死亡数和死亡率都与 Stata 相同。
+
+:::
 
 第一张表是“曾经服药对从未服药”的比较，最后一张表是人时拆分，其中的死亡数、月数和死亡率都与 pandas 版本相同。`stsplit` 新建了 3,731 条记录，每位在第 0 个月之后开始服药的患者一条。这个数字就是存在不朽时间的人数，也就是 `sp.immortal_time_check` 没有报告的那个数字。
 

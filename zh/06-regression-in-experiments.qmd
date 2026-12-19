@@ -1021,13 +1021,13 @@ html`<div class="book-readout">
 
 有一个限制适用于所有调整。每个协变量都要耗费自由度，而上述保证针对的是相对于协变量个数而言足够大的样本。如果只有 40 个单位，就只对一两个事先选定的强预测变量做调整。
 
-## 在 StatsPAI 和 Stata 中：sp.regress 与 sp.ancova；带 vce(robust) 的 regress
+## 在 StatsPAI、Stata 和 R 中：sp.regress 与 sp.ancova；带 vce(robust) 的 regress；feols 与 lm_lin {#在-statspai-和-stata-中sp.regress-与-sp.ancova带-vcerobust-的-regress}
 
 我们回到[第 5 章](05-randomized-experiments.qmd)中 Rumphi 的实验，对激励不可能影响的四个协变量做调整：年龄、性别、到检测结果领取中心的距离，以及 HIV 感染状况。Stata 用的是同一份完整个案数据，包含全部三个地区，由 `df.to_stata()` 保存为 `thornton.dta`。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: thornton
@@ -1081,6 +1081,45 @@ regress got i.any##c.(age_c male_c distvct_c hiv2004_c), vce(hc2)
 
 (interacted regression, first row)
        1.any |   .4445508    .029959    14.84   0.000     .3857592    .5033423
+```
+
+## R
+
+`fixest` 的 `feols()` 运行加法回归。`estimatr` 的 `lm_lin()` 专为交互回归而写，会自行把协变量中心化。
+
+```r
+library(haven)
+library(estimatr)
+library(fixest)
+
+df <- read_dta("thornton.dta")
+ru <- subset(df, district == "Rumphi")
+
+# 加法调整
+feols(got ~ any + age + male + distvct + hiv2004, data = ru, vcov = "HC2")
+
+# 交互调整（Lin）：lm_lin 先把协变量中心化，再做交互
+lin <- lm_lin(got ~ any, covariates = ~ age + male + distvct + hiv2004,
+              data = ru, se_type = "HC2")
+unlist(tidy(lin)[2, c("estimate", "std.error", "conf.low", "conf.high")])
+```
+
+```text
+OLS estimation, Dep. Var.: got
+Observations: 986
+Standard-errors: HC2
+             Estimate Std. Error   t value   Pr(>|t|)
+(Intercept)  0.218063   0.049046  4.446127 9.7420e-06 ***
+any          0.444187   0.029878 14.866566  < 2.2e-16 ***
+age          0.003659   0.001059  3.454648 5.7462e-04 ***
+male        -0.014617   0.028326 -0.516034 6.0595e-01
+distvct     -0.015552   0.013450 -1.156287 2.4785e-01
+hiv2004     -0.027768   0.071148 -0.390293 6.9640e-01
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 0.440424   Adj. R2: 0.197399
+  estimate  std.error   conf.low  conf.high
+0.44455079 0.02995905 0.38575923 0.50334235
 ```
 
 :::

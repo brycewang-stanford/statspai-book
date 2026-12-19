@@ -737,9 +737,9 @@ trial(N, seed=28, taste=0.0, interact=0.5)[0].to_stata("med28i.dta", write_index
 cohort.to_stata("med28u.dta", write_index=False)
 ```
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-mediate
@@ -803,6 +803,43 @@ medeff (regress appetite quit age) (regress gain quit appetite age), ///
         Total Effect           |   3.03364      2.961183      3.108717
         % of Tot Eff mediated  |  .3396921      .3315811      .3481013
 ```
+
+## R
+
+`mediation` 包由该方法的作者编写。它接收两个拟合好的回归，并像 `medeff` 那样用模拟得到各个效应。
+
+```r
+library(haven)
+library(mediation)
+
+clean <- as.data.frame(read_dta("med28.dta"))
+med_fit <- lm(appetite ~ quit + age, data = clean)
+out_fit <- lm(gain ~ quit + appetite + age, data = clean)
+set.seed(28)
+summary(mediate(med_fit, out_fit, treat = "quit", mediator = "appetite",
+                robustSE = TRUE, sims = 1000))
+```
+
+```text
+Causal Mediation Analysis
+
+Quasi-Bayesian Confidence Intervals
+
+               Estimate 95% CI Lower 95% CI Upper   p-value
+ACME            1.03134      0.97425      1.09386 < 2.2e-16 ***
+ADE             2.00311      1.93936      2.06507 < 2.2e-16 ***
+Total Effect    3.03446      2.95516      3.11133 < 2.2e-16 ***
+Prop. Mediated  0.33929      0.32438      0.35600 < 2.2e-16 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+
+Sample Size Used: 5000
+
+
+Simulations: 1000
+```
+
+`ACME` 是间接效应，`ADE` 是直接效应。它们与乘积法和差值法的结果只差模拟误差，在小数点后第三位。
 
 :::
 
@@ -1008,6 +1045,24 @@ plt.show()
 
 在这里，模拟让我们能够做[第 19 章](19-sensitivity.qmd)借助实验基准所做的事。贪吃和模型自身的噪声各自为两个误差贡献方差一，所以真实的 $\rho$ 是 0.5，而曲线在 0.5 处给出 1.0 kg，正是真实值。这种方法并不能找出 $\rho$。它给知道 $\rho$ 的人正确的答案，给其他所有人数据所允许的答案范围。在 Stata 中，与 `medeff` 配套的是 `medsens`，这里在 `med28u.dta` 上运行：
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+曲线在穿过零的地方很陡，所以交点要从比图中更细的网格上读取。
+
+```python
+near = sp.mediate_sensitivity(cohort, y="gain", treat="quit", mediator="appetite",
+                              covariates=["age"], rho_range=(0.8, 0.9), n_grid=51)
+print(f"{np.interp(0, -near.acme_at_rho, near.rho_grid):.4f}")
+```
+
+```text
+0.8667
+```
+
+## Stata
+
 ```stata
 use med28u, clear
 medsens (regress appetite quit age) (regress gain quit appetite age), ///
@@ -1024,7 +1079,29 @@ Sensitivity results
 ----------------------------------------------------------------
 ```
 
-两个程序都把零点放在 $\rho = 0.867$。第二行是以[第 19 章](19-sensitivity.qmd)的单位表示的同一个阈值：一个缺失的共同原因必须解释食欲和增重中未被解释方差的一定份额，而这两个份额之积为 0.75，比如各占 87%。
+## R
+
+`medsens()` 属于同一个 R 包，而且比 Stata 的版本出现得更早。
+
+```r
+cohort <- as.data.frame(read_dta("med28u.dta"))
+med_u <- mediate(lm(appetite ~ quit + age, data = cohort),
+                 lm(gain ~ quit + appetite + age, data = cohort),
+                 treat = "quit", mediator = "appetite", sims = 200)
+sens <- medsens(med_u, rho.by = 0.01, effect.type = "indirect")
+c("rho at which the indirect effect is 0" = sens$err.cr.d)
+```
+
+```text
+rho at which the indirect effect is 0
+                                 0.87
+```
+
+`medsens()` 报告的是网格上离交点最近的一点，所以精度由 0.01 的步长决定。
+
+:::
+
+StatsPAI 和 Stata 都把零点放在 $\rho = 0.867$。Stata 的第二行是以[第 19 章](19-sensitivity.qmd)的单位表示的同一个阈值：一个缺失的共同原因必须解释食欲和增重中未被解释方差的一定份额，而这两个份额之积为 0.75，比如各占 87%。
 
 ## 前门准则
 

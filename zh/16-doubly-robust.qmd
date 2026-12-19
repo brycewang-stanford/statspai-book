@@ -820,15 +820,15 @@ plt.show()
 
 @fig-zh-dr-bounds 中的深色条形，是 1,000 个样本中 AIPW 报告负风险的 32 个，最低达 $-0.08$。TMLE 从不如此，而且它的估计值更集中，标准差为 0.040，而 AIPW 为 0.054。它并非没有代价：它的平均值为 0.070，而真值为 0.065，这是在约有三十个事件的 300 人样本中出现的小幅向上偏差。处理组的风险也偏移了同样的幅度，为 0.133，而真值为 0.128，所以这是目标化步骤在小样本中的代价，而不只是下限造成的。对于连续结果、良好的重叠和拟合良好的模型，两个估计量给出的数字几乎相同，下一节将在 NHEFS 上展示这一点。在权重很大的地方，两者才会分开，而在那里 TMLE 是更稳定的那一个。
 
-## 用 StatsPAI 和 Stata：sp.aipw 与 sp.tmle；teffects aipw 与 eltmle
+## 用 StatsPAI、Stata 和 R：sp.aipw 与 sp.tmle；teffects aipw 与 eltmle；WeightIt 与 tmle {#用-statspai-和-statasp.aipw-与-sp.tmleteffects-aipw-与-eltmle}
 
 ### sp.aipw 与 teffects aipw
 
 `sp.aipw` 接受一个协变量列表，并把它同时用于两个模型：对处理做 logistic 回归，对结果在每个处理组中各做一个回归。它的默认设置并不是经典的估计量。它在五折上对两个模型做交叉拟合（cross-fitting），并把估计概率截断到 0.01 至 0.99 的范围内。三个参数可以把它变成我们手工做的计算，也就是 Stata 的 `teffects aipw`。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-aipw
@@ -880,6 +880,33 @@ POmean       |
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+直接写出来，这个估计量就是一个 logit、两个回归和一行计算得分的代码。`AIPW` 包提供交叉拟合的版本。
+
+```r
+library(haven)
+
+nh <- as.data.frame(read_dta("nhefs16.dta"))
+for (v in c("sex", "race", "education", "exercise", "active")) nh[[v]] <- factor(nh[[v]])
+x <- ~ sex + race + age + I(age^2) + education + smokeintensity + I(smokeintensity^2) +
+  smokeyrs + I(smokeyrs^2) + exercise + active + wt71 + I(wt71^2)
+
+e <- fitted(glm(update(x, qsmk ~ .), data = nh, family = binomial))
+m1 <- predict(lm(update(x, wt82_71 ~ .), data = nh, subset = qsmk == 1), nh)
+m0 <- predict(lm(update(x, wt82_71 ~ .), data = nh, subset = qsmk == 0), nh)
+a <- nh$qsmk; y <- nh$wt82_71
+score <- m1 - m0 + a * (y - m1) / e - (1 - a) * (y - m0) / (1 - e)
+c(AIPW = mean(score), se = sd(score) / sqrt(length(score)))
+```
+
+```text
+     AIPW        se
+3.3732646 0.4728444
+```
+
+估计值为 3.373265，标准误是基于影响函数的那一个，0.4728。
+
 :::
 
 手工计算、`sp.aipw` 和 Stata 给出的点估计值都是 3.373265。标准误则各需要一句说明。
@@ -893,9 +920,9 @@ POmean       |
 
 Stata 还有第二个双重稳健命令。**逆概率加权回归调整**（inverse probability weighted regression adjustment，IPWRA）[@wooldridge2007inverse] 用逆概率权重做加权最小二乘来拟合结果回归，然后照常做标准化。它没有修正项。权重在拟合内部。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 StatsPAI 1.49 没有以此命名的函数，而这个估计量手工计算只需三行。
 
@@ -941,6 +968,30 @@ POmean       |
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+`lm_weightit()` 用逆概率权重拟合结果回归，`avg_comparisons()` 再做标准化。
+
+```r
+library(WeightIt)
+library(marginaleffects)
+
+w <- weightit(update(x, qsmk ~ .), data = nh, method = "glm", estimand = "ATE")
+ipwra <- lm_weightit(update(x, wt82_71 ~ qsmk * (.)), data = nh, weightit = w)
+print(avg_comparisons(ipwra, variables = "qsmk"), digits = 7)
+```
+
+```text
+ Estimate Std. Error        z Pr(>|z|)    S    2.5 %   97.5 %
+ 3.357834  0.4678518 7.177132  < 0.001 40.4 2.440861 4.274807
+
+Term: qsmk
+Type: probs
+Comparison: 1 - 0
+```
+
+估计值就是 Stata 的 3.357834。标准误为 0.468，Stata 为 0.474：它考虑了权重是估计出来的，但把协变量视为固定。
+
 :::
 
 手工计算和 Stata 都给出 3.357834。它与 AIPW 的 3.373265 是不同的数字，因为它是另一个估计量，只是有相同的保证。它之所以成立，原因与 TMLE 相同：含截距的最小二乘拟合使每个处理组中的加权残差之和为零，而在使用逆概率权重时，这些和正是 AIPW 修正项。用这些权重拟合的回归，已经没有修正项可加。作为预测值的平均，它在权重很大时也和 TMLE 一样更稳定。
@@ -951,9 +1002,9 @@ POmean       |
 
 对于连续结果，波动仍然是 logistic 形式的。先利用观测到的最小和最大结果，把结果和预测值重新缩放到 0 与 1 之间，五个步骤照旧进行，再把结果缩放回去。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-tmle
@@ -1007,6 +1058,24 @@ eltmle wt82_71 qsmk sex race age age2 education smokeintensity si2 ///
 TMLE:    | 3.397069   .4890708    0.0000     (  2.43849, 4.355648)
 -----------------------------------------------------------------------
 ```
+
+## R
+
+`tmle` 包出自该方法的作者之手。它默认运行超级学习器；`Q` 和 `g1W` 则改为把两个拟合好的模型交给它。
+
+```r
+library(tmle)
+
+fit <- tmle(Y = y, A = a, W = model.matrix(x, nh)[, -1], Q = cbind(m0, m1), g1W = e)
+with(fit$estimates$ATE, c(estimate = psi, se = sqrt(var.psi), lower = CI[1], upper = CI[2]))
+```
+
+```text
+ estimate        se     lower     upper
+3.3725689 0.4724369 2.4466096 4.2985282
+```
+
+使用同样的两个模型，结果就是 `sp.tmle` 和手工计算给出的 3.3726。
 
 :::
 
@@ -1263,6 +1332,31 @@ plt.show()
 
 Stata 拒绝做 PSID 比较。`nsw16.dta` 包含 185 名受训男性和 2,490 名 PSID 受访者。
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+同样的比较已包含在上面的 `four_estimators()` 中。如果打印警告而不屏蔽，`sp.ipw` 会提示拟完全分离。
+
+```python
+risky = sp.ipw(pd.concat([trained, psid]), y="re78", treat="treat", covariates=x_nsw, estimand="ATT")
+print(f"{risky.estimate:.1f}")
+```
+
+```text
+ConvergenceWarning: ipw: quasi-complete separation suspected: 139
+fitted propensity scores are numerically 0 or 1 (clipped to 1e-08 /
+1 - 1e-08). Those units have no counterpart in the other arm and
+their weights are set by the clipping bound, not by the data.
+AssumptionWarning: ipw: the weights leave the control arm an
+effective sample of 43 out of 2490 (2%); propensity scores run from
+0.000 to 0.935. The estimate rests on a few heavily weighted units
+and can move far from estimators that model the outcome.
+1758.9
+```
+
+## Stata
+
 ```stata
 use nsw16, clear
 teffects ipwra (re78 age educ black hisp married nodegree re74 re75) ///
@@ -1273,6 +1367,26 @@ teffects ipwra (re78 age educ black hisp married nodegree re74 re75) ///
 treatment model has 153 observations completely determined; the model, as
 specified, is not identified
 ```
+
+## R
+
+`glm()` 发出警告后继续运行。最后一行计算有多少个拟合概率在八位小数上等于零。
+
+```r
+nsw <- as.data.frame(read_dta("nsw16.dta"))
+score_fit <- glm(treat ~ age + educ + black + hisp + married + nodegree + re74 + re75,
+                 data = nsw, family = binomial)
+sum(fitted(score_fit) < 1e-8)
+```
+
+```text
+Warning: glm.fit: fitted probabilities numerically 0 or 1 occurred
+[1] 139
+```
+
+警告只有一行，而一个把警告屏蔽掉的智能体不会把它转告给你。
+
+:::
 
 `teffects aipw` 没有 `atet` 选项，估计的是 ATE，它给出同样的信息后停止，`teffects ipw` 也是如此。对 153 名受访者，logit 预测的概率与零无法区分，Stata 把这视为违反重叠并停止运行。StatsPAI 计算出估计值并发出警告，上面的代码把这些警告屏蔽了；如果打印出来，来自 `sp.ipw` 的那条警告报告了拟完全分离（quasi-complete separation），以及 2,490 人中有效比较样本只有 43 人。Stata 的拒绝是更诚实的输出。两者说的都是：对比较组中的大多数人，没有受训者可与之比较；而对受训者，可比的受访者寥寥无几。
 

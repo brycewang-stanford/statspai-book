@@ -554,7 +554,7 @@ plt.show()
 
 这两种分解描述的都是回归本身，它们都不是对任何东西的估计。它们告诉我们，在一个给定的面板上，这个回归是否可信；当它不可信时，补救办法是不再要求一个系数包办一切。
 
-## 用 StatsPAI 和 Stata：sp.callaway_santanna 与 sp.sun_abraham；csdid 与 eventstudyinteract
+## 用 StatsPAI、Stata 和 R：sp.callaway_santanna 与 sp.sun_abraham；csdid 与 eventstudyinteract；did 与 sunab {#用-statspai-和-statasp.callaway_santanna-与-sp.sun_abrahamcsdid-与-eventstudyinteract}
 
 @callaway2021difference 分别估计每一个 $ATT(g,t)$，每个都来自一个干净的比较，然后才用分析者明确给出的权重对它们取平均。@sun2021estimating 通过一个回归得到同样的效应。两者最终都归结为 @eq-zh-stag-attgt。
 
@@ -864,9 +864,9 @@ html`<div class="book-readout">
 ```
 :::
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-main
@@ -981,6 +981,96 @@ r1   .09258658   .11194189
   Av_tot_eff |  .1093274   .0406454    .029664   .1889909        299
 ```
 
+## R
+
+`did` 包出自 Callaway 和 Sant'Anna 之手。`base_period = "universal"` 要求使用固定的基准年，`bacon()` 来自 `bacondecomp`。
+
+```r
+library(haven)
+library(did)
+library(bacondecomp)
+
+castle <- as.data.frame(read_dta("castle24.dta"))
+parts <- bacon(l_homicide ~ treated, data = castle, id_var = "sid", time_var = "year")
+
+cs <- att_gt(yname = "l_homicide", tname = "year", idname = "sid", gname = "g",
+             data = castle, base_period = "universal", bstrap = FALSE, cband = FALSE)
+simple <- aggte(cs, type = "simple")
+c(ATT = simple$overall.att, se = simple$overall.se)
+event <- aggte(cs, type = "dynamic", min_e = 0, max_e = 5)
+data.frame(e = event$egt, att = event$att.egt, se = event$se.egt)
+```
+
+```text
+                      type  weight  avg_est
+1 Earlier vs Later Treated 0.05976 -0.00554
+2 Later vs Earlier Treated 0.03190  0.07032
+3     Treated vs Untreated 0.90834  0.08796
+Warning: Some groups in your dataset have very few observations, which may cause estimation problems.
+  Check groups: 2005,2007,2009,2008.
+Warning: Not returning pre-test Wald statistic due to singular covariance matrix
+       ATT         se
+0.11038303 0.03872424
+  e        att         se
+1 0 0.09721535 0.03964314
+2 1 0.11154911 0.04932118
+3 2 0.11156615 0.05931208
+4 3 0.13682539 0.05724294
+5 4 0.09258658 0.05370542
+6 5 0.11194189 0.05085404
+```
+
+总体效应、各事件时间的效应及其标准误都与 `csdid` 相同，三个权重也与上文的分解相同。
+
+`fixest` 的 `sunab()` 构造 Sun 和 Abraham 的“队列 × 事件时间”虚拟变量，并对它们取平均：
+
+```r
+library(fixest)
+
+castle$cohort <- ifelse(castle$g == 0, 10000, castle$g)  # 数据之外的年份：从未处理
+sa <- feols(l_homicide ~ sunab(cohort, year) | sid + year, data = castle, cluster = ~sid)
+round(coeftable(sa)[, 1:2], 4)
+```
+
+```text
+         Estimate Std. Error
+year::-9  -0.4040     0.0612
+year::-8  -0.1238     0.0670
+year::-7  -0.2331     0.1116
+year::-6   0.0453     0.0734
+year::-5   0.0316     0.0641
+year::-4  -0.0077     0.0465
+year::-3   0.0568     0.0487
+year::-2   0.0579     0.0401
+year::0    0.0972     0.0404
+year::1    0.1115     0.0464
+year::2    0.1116     0.0603
+year::3    0.1368     0.0612
+year::4    0.0926     0.0574
+year::5    0.1119     0.0544
+```
+
+`DIDmultiplegtDYN` 包由 `did_multiplegt_dyn` 的作者编写，同时有 R 和 Stata 版本：
+
+```r
+library(polars)  # DIDmultiplegtDYN 需要先加载它
+library(DIDmultiplegtDYN)
+
+dcdh <- did_multiplegt_dyn(castle, outcome = "l_homicide", group = "sid", time = "year",
+                           treatment = "treated", effects = 5, placebo = 4, cluster = "sid",
+                           graph_off = TRUE)
+round(dcdh$results$Effects[, 1:4], 4)
+```
+
+```text
+             Estimate     SE   LB CI  UB CI
+Effect_1       0.1026 0.0439  0.0165 0.1886
+Effect_2       0.1133 0.0475  0.0202 0.2063
+Effect_3       0.0993 0.0599 -0.0182 0.2168
+Effect_4       0.1367 0.0603  0.0186 0.2549
+Effect_5       0.0926 0.0560 -0.0171 0.2023
+```
+
 :::
 
 `csdid` 给出 0.110383，标准误为 0.0387242，`sp.callaway_santanna` 在显示的每一位上都与之一致，每个事件时间上的效应也是如此。`bacondecomp` 返回上表中的权重：0.908 落在与从未处理组的比较上。`eventstudyinteract` 的交互加权估计值就是 `sp.sun_abraham` 的估计值。`did_multiplegt_dyn` 的效应从 1 开始编号，所以它的 `Effect_1` 是采用当年；它的平均值 0.109 是通向同一答案的第三条路径。三个建立在干净比较之上的估计量彼此一致，而与回归不同。
@@ -1017,9 +1107,9 @@ r1   .09258658   .11194189
 @rambachan2023more 的图 5 把这一约束用在论文的两个应用之一上，画法与下面的 @fig-zh-stag-honest 相同。2009 年 7 月，法国把堂食餐馆的增值税从 19.6% 降到 5.5%，Benzarti 和 Carloni 把餐馆的对数利润与其他市场服务业企业的对数利润作了比较。他们的前导项没有通过联合检验（$p < 0.01$）。在 $\bar M = 1$ 时，2009 年效应的区间为 0.07 至 0.31：比通常的区间宽，但仍在零之上。它在 $\bar M = 2$ 附近触及零，这相当于处理后的违背达到此前所见最大违背的两倍。右图是处理后四年的平均效应，它在 $\bar M = 1$ 时就包含零，因为这一约束允许两组逐年分得更开。城堡法的发现在 0.23 处就已失守，要脆弱得多。
 :::
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: honest
@@ -1074,6 +1164,45 @@ post-treatment period, even if pre-treatment parallel trends is violated
 |  0.0400 | -0.009 |  0.257 |
 (method = FLCI, Delta = DeltaSD, alpha = 0.050)
 ```
+
+## R
+
+`HonestDiD` 是最初的那个软件包。它需要不含参照年的事件研究系数及其协方差矩阵，而 `did` 以影响函数的形式保存后者。
+
+```r
+library(HonestDiD)
+
+es <- aggte(cs, type = "dynamic", min_e = -5, max_e = 4)
+keep <- es$egt != -1  # 参照年
+n <- length(unique(castle$sid))
+V <- crossprod(es$inf.function$dynamic.inf.func.e[, keep]) / n^2
+arg <- list(betahat = es$att.egt[keep], sigma = V, numPrePeriods = 4, numPostPeriods = 5)
+
+# 软件包所用的求解器会就精度发出警告；下面得到的界可以作为核对
+suppressWarnings({
+  relative <- do.call(createSensitivityResults_relativeMagnitudes, c(arg, list(Mbarvec = seq(0, 1, 0.25))))
+  smooth <- do.call(createSensitivityResults, c(arg, list(Mvec = seq(0, 0.04, 0.01))))
+})
+as.data.frame(relative[, c("Mbar", "lb", "ub")])
+as.data.frame(smooth[, c("M", "lb", "ub")])
+```
+
+```text
+  Mbar           lb        ub
+1 0.00  0.019841409 0.1738107
+2 0.25 -0.002380969 0.1928585
+3 0.50 -0.026190660 0.2150809
+4 0.75 -0.051587664 0.2404779
+5 1.00 -0.081746607 0.2674622
+     M           lb        ub
+1 0.00  0.044906490 0.1481252
+2 0.01  0.024099153 0.1769143
+3 0.02  0.006668132 0.2090162
+4 0.03  0.003403107 0.2384603
+5 0.04 -0.009219646 0.2568922
+```
+
+这些界与 Stata 的差距在 0.003 以内。
 
 :::
 

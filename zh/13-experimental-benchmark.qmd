@@ -1362,7 +1362,7 @@ pd.DataFrame({"replica": [replica_naive.params["treat"], replica_adj.params["tre
 
 在复制品上，朴素差距约为真实数据的一半，回归返回的值高于内置的 1,794；而在真实数据上，回归返回的值低于实验估计值。这两个文件回答的是不同的问题。复制品说明的是，在一个方程写在函数源代码里的世界中，一个估计量如何应对严重的不平衡和很差的重叠。真实文件说明的是，它如何应对实际发生的选择。只有后者才是关于就业培训的证据。
 
-## 用 StatsPAI 和 Stata
+## 用 StatsPAI、Stata 和 R {#用-statspai-和-stata}
 
 本章需要两个命令，都已在第二部分见过。这里把它们用在基准数据行上，并与 Stata 并列。Stata 使用的数据文件把四个组堆叠在一起，`grp` 为 0 表示随机对照组，1 表示受训者，2 表示 PSID，3 表示 CPS。这个文件在渲染本章之外一次性写出。
 
@@ -1379,9 +1379,9 @@ stacked.to_stata("nsw13.dta", write_index=False)
 
 ### 实验估计值
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-ttest
@@ -1414,15 +1414,40 @@ H0: diff = 0                     Satterthwaite's degrees of freedom =  307.132
  Pr(T < t) = 0.0039         Pr(|T| > |t|) = 0.0079          Pr(T > t) = 0.9961
 ```
 
+## R
+
+`grp` 说明一个人来自哪里：0 是随机对照组，1 是受训者，2 是 PSID，3 是 CPS。
+
+```r
+library(haven)
+
+nsw <- as.data.frame(read_dta("nsw13.dta"))
+trained <- subset(nsw, grp == 1)
+t.test(trained$re78, subset(nsw, grp == 0)$re78)
+```
+
+```text
+	Welch Two Sample t-test
+
+data:  trained$re78 and subset(nsw, grp == 0)$re78
+t = 2.6741, df = 307.13, p-value = 0.007893
+alternative hypothesis: true difference in means is not equal to 0
+95 percent confidence interval:
+  474.0105 3114.6743
+sample estimates:
+mean of x mean of y
+ 6349.144  4554.801
+```
+
 :::
 
 两者每一位数字都一致：1,794.342，标准误 670.9965，Satterthwaite 自由度 307.132。Stata 报告的是对照组减受训者，所以它的差异和置信区间符号相反；`sp.ttest` 中的 `reverse=True` 给出的是受训者减对照组。在这里，`unequal` 选项比在 Thornton 的数据中更重要。受训者收入的标准差为 7,867，对照组为 5,484，而且两组规模不同，所以合并方差的标准误会是另一个数字。
 
 ### 朴素比较
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-ttest-psid
@@ -1455,15 +1480,34 @@ H0: diff = 0                     Satterthwaite's degrees of freedom =  304.508
  Pr(T < t) = 1.0000         Pr(|T| > |t|) = 0.0000          Pr(T > t) = 0.0000
 ```
 
+## R
+
+```r
+t.test(trained$re78, subset(nsw, grp == 2)$re78)
+```
+
+```text
+	Welch Two Sample t-test
+
+data:  trained$re78 and subset(nsw, grp == 2)$re78
+t = -23.14, df = 304.51, p-value < 2.2e-16
+alternative hypothesis: true difference in means is not equal to 0
+95 percent confidence interval:
+ -16497.76 -13911.79
+sample estimates:
+mean of x mean of y
+ 6349.144 21553.921
+```
+
 :::
 
 同一个命令用在错误的对照组上，得到的 t 统计量是 23。两张 Stata 表中第 1 组那一行完全相同，这是理所当然的；正确答案与荒谬答案之间的全部差别，都在第 0 组那一行。两个程序都没有任何办法分辨哪张表是哪张。
 
 ### 回归
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-regress
@@ -1540,9 +1584,30 @@ lincom treat
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+```r
+library(fixest)
+
+f <- re78 ~ treat + age + educ + black + hisp + married + nodegree + re74 + re75
+fits <- lapply(c(experiment = 0, PSID = 2, CPS = 3), function(g)
+  feols(f, data = subset(nsw, grp %in% c(1, g)), vcov = "HC2"))
+t(sapply(fits, function(m)
+  c(estimate = coef(m)[["treat"]], se = se(m)[["treat"]], n = nobs(m))))
+```
+
+```text
+            estimate       se     n
+experiment 1676.3426 677.0491   445
+PSID        751.9465 785.3307  2675
+CPS         699.1317 618.1657 16177
+```
+
+`coef(m)[["treat"]]` 按名称从拟合结果中取出一个系数。
+
 :::
 
-在全部三个样本上，两个程序给出的系数和 HC2 标准误在 Stata 打印出的位数上都一致。PSID 和 CPS 回归给出的培训系数分别为 752 美元和 699 美元，置信区间都包含零：只有这两张表的分析者会报告说，一个经实验证明使收入提高了约 1,800 美元的项目，没有可检测到的效应。
+在全部三个样本上，StatsPAI 和 Stata 给出的系数和 HC2 标准误在 Stata 打印出的位数上都一致。PSID 和 CPS 回归给出的培训系数分别为 752 美元和 699 美元，置信区间都包含零：只有这两张表的分析者会报告说，一个经实验证明使收入提高了约 1,800 美元的项目，没有可检测到的效应。
 
 对于后面各章的方法，Stata 的命令是 `teffects`：`teffects ra` 用于回归调整，`teffects psmatch` 和 `teffects ipw` 用于倾向得分，`teffects aipw` 用于双重稳健估计量。我们在这里不运行它们：每一个都属于解释它作用的那一章，而 `nsw13.dta` 就是供它们使用的文件。
 

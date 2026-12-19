@@ -818,15 +818,15 @@ for effect in (-2.5, -5.0, -10.0):
 
 这个计算给每个州相同的权重，所以它比按人口加权的估计值略微悲观一些，后者中大州的分量更重，噪声也更小。结论是一样的。在 39 个州的情况下，一个与点估计值同样大小的效应，大约每七次才能检测到一次；要达到通常的 80% 统计功效，效应需要大约三倍那么大（7.7，而按加权标准误算是 5.6）。
 
-## 用 StatsPAI 和 Stata：sp.did 与 sp.event_study；didregress
+## 用 StatsPAI、Stata 和 R：sp.did 与 sp.event_study；didregress；feols {#用-statspai-和-statasp.did-与-sp.event_studydidregress}
 
 ### 2×2
 
 `sp.did_2x2` 运行交互项回归。`sp.did` 是 DID 设计的通用入口，下文引入协变量时会用到它。Stata 从第 17 版起就有 `didregress` 和 `xtdidregress`。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-did
@@ -876,9 +876,44 @@ ATET         |
 Note: ATET estimate adjusted for group effects and time effects.
 ```
 
+## R
+
+`feols()` 拟合两组固定效应和处理指示变量。
+
+```r
+library(haven)
+library(fixest)
+
+med <- as.data.frame(read_dta("medicaid23.dta"))
+two <- subset(med, year %in% c(2013, 2014))
+did <- feols(rate ~ treated | state_id + year, data = two, weights = ~set_wt, cluster = ~state_id)
+did
+
+# Stata 的 didregress 还把 39 个州效应计算在内
+se(did, ssc = ssc(K.fixef = "full"))["treated"]
+```
+
+```text
+OLS estimation, Dep. Var.: rate
+Observations: 4,400
+Weights: set_wt
+Fixed-effects: state_id: 39,  year: 2
+Standard-errors: Clustered (state_id)
+        Estimate Std. Error  t value Pr(>|t|)
+treated -2.56287    1.98067 -1.29394  0.20349
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 92.4     Adj. R2: 0.360289
+             Within R2: 4.727e-5
+ treated
+1.989285
+```
+
+第一个标准误就是 StatsPAI 的 1.981。像 `didregress` 那样把州效应也算作估计出来的系数，就得到 Stata 的 1.989285。
+
 :::
 
-两者都给出 $-2.5629$，也就是均值表中的那个数字。标准误分别为 1.981 和 1.989。估计值完全相同，聚类方差也是同一个求和；两个程序用不同的小样本因子对它做缩放。`didregress` 为 39 个州各拟合一个效应，并在做自由度校正时把它们计算在内：连同年份效应和处理项，共 41 个系数。`sp.feols` 加上州和年份效应拟合的是同一个模型，它与 `reghdfe` 一样，不计算嵌套在群中的效应，于是只剩 3 个。把这个因子补回去，就得到 Stata 的数字。
+两者都给出 $-2.5629$，也就是均值表中的那个数字。标准误分别为 1.981 和 1.989。估计值完全相同，聚类方差也是同一个求和；StatsPAI 和 Stata 用不同的小样本因子对它做缩放。`didregress` 为 39 个州各拟合一个效应，并在做自由度校正时把它们计算在内：连同年份效应和处理项，共 41 个系数。`sp.feols` 加上州和年份效应拟合的是同一个模型，它与 `reghdfe` 一样，不计算嵌套在群中的效应，于是只剩 3 个。把这个因子补回去，就得到 Stata 的数字。
 
 ```{python}
 #| label: sp-feols-2x2
@@ -897,9 +932,9 @@ print(f"乘以 sqrt((N - 3) / (N - {k_stata}))：{se_fe * np.sqrt((n_obs - 3) / 
 
 ### 全部十一年
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-twfe
@@ -932,9 +967,29 @@ ATET         |
 Note: ATET estimate adjusted for panel effects and time effects.
 ```
 
+## R
+
+```r
+feols(rate ~ treated | county_code + year, data = med, weights = ~set_wt, cluster = ~state_id)
+```
+
+```text
+OLS estimation, Dep. Var.: rate
+Observations: 24,200
+Weights: set_wt
+Fixed-effects: county_code: 2,200,  year: 11
+Standard-errors: Clustered (state_id)
+        Estimate Std. Error   t value Pr(>|t|)
+treated -2.53578    6.75717 -0.375272  0.70954
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 29.1     Adj. R2: 0.934803
+             Within R2: 4.626e-4
+```
+
 :::
 
-两个程序在显示出的最后一位上都一致：$-2.5358$，标准误为 6.757。使用全部十一年，几乎没有改变点估计值，却让标准误增大到三倍多。更多的数据给出了更不精确的答案。原因就在 @fig-zh-did-event 中。现在的估计值是 2014 至 2019 年的平均值相对于 2009 至 2013 年平均值的变化，而越往后的年份，各州相互偏离得越远。把跨越长间隔的比较平均进来，带入的噪声比平均掉的还多。DID 在靠近处理日期的地方最为精确。
+StatsPAI 和 Stata 在显示出的最后一位上都一致：$-2.5358$，标准误为 6.757。使用全部十一年，几乎没有改变点估计值，却让标准误增大到三倍多。更多的数据给出了更不精确的答案。原因就在 @fig-zh-did-event 中。现在的估计值是 2014 至 2019 年的平均值相对于 2009 至 2013 年平均值的变化，而越往后的年份，各州相互偏离得越远。把跨越长间隔的比较平均进来，带入的噪声比平均掉的还多。DID 在靠近处理日期的地方最为精确。
 
 ### 事件研究
 
@@ -980,6 +1035,23 @@ pd.DataFrame(rows).T.round(2)
 
 Stata 在 `xtdidregress` 之后提供两个检验。
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+`sp.pretrends_test` 把事件研究的四个处理前系数放在一起检验，也就是两个检验中的第二个。下文会运行它。
+
+```python
+test = sp.pretrends_test(ev)
+print(f"{test['stat_label']} = {test['statistic']:.2f}, p = {test['pvalue']:.4f}")
+```
+
+```text
+F(4, 38) = 3.79, p = 0.0108
+```
+
+## Stata
+
 ```stata
 estat ptrends
 estat granger
@@ -998,6 +1070,35 @@ H0: No effect in anticipation of treatment
 F(4, 38) =   3.79
 Prob > F = 0.0108
 ```
+
+## R
+
+两个检验都是回归之后的 Wald 检验。第一个回归在 2014 年以前的年份上，为扩张州加入一条线性趋势。第二个就是事件研究。
+
+```r
+pre <- subset(med, year <= 2013)
+
+# 线性趋势：处理之前，两组的斜率是否不同？
+trend <- feols(rate ~ expand:year | county_code + year, data = pre,
+               weights = ~set_wt, cluster = ~state_id)
+unlist(wald(trend, "expand", print = FALSE)[c("stat", "p", "df1", "df2")])
+
+# 处理前的四个事件研究系数，以 2013 年为参照
+event <- feols(rate ~ i(year, expand, ref = 2013) | county_code + year, data = med,
+               weights = ~set_wt, cluster = ~state_id)
+unlist(wald(event, "year::(2009|2010|2011|2012)", print = FALSE)[c("stat", "p", "df1", "df2")])
+```
+
+```text
+      stat          p        df1        df2
+ 0.1734232  0.6794302  1.0000000 38.0000000
+       stat           p         df1         df2
+ 3.79388995  0.01084056  4.00000000 38.00000000
+```
+
+0.17 和 3.79，正是 Stata 报告的两个 F 统计量。
+
+:::
 
 第一个轻松通过。第二个在 5% 水平上拒绝了原假设。它们是在同一份文件的同样十一年数据上运行的。对事件研究运行 `sp.pretrends_test`，得到的是第二个。
 
@@ -1551,13 +1652,13 @@ html`<div class="book-readout">
 后两个滑块分别放在 1 和 0 时，无论冲击多大，三重差分都是对的。现在把比例设为 0：冲击只落在受影响群体身上，比较组毫无动静，第三次差分什么也没有消去。只有当你所担心的冲击本会在比较组中显现时，比较组的平稳才能让人放心。
 :::
 
-### 用 StatsPAI 和 Stata 计算
+### 用 StatsPAI、Stata 和 R 计算 {#用-statspai-和-stata-计算}
 
 `sp.ddd` 拟合的回归包含三个指示变量的全部交互项。三者乘积的系数就是上面那个数字。
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-ddd
@@ -1598,6 +1699,23 @@ Linear regression                               Number of obs     =      4,400
 ```
 
 这里保留了八个系数中的三个。
+
+## R
+
+```r
+ddd <- as.data.frame(read_dta("ddd23.dta"))
+two <- subset(ddd, year %in% c(2013, 2014))
+triple <- feols(rate ~ expand * post * poor, data = two, weights = ~set_wt, cluster = ~state_id)
+keep <- c("expand:post", "post:poor", "expand:post:poor")
+cbind(coeftable(triple)[keep, 1:2], confint(triple)[keep, ])
+```
+
+```text
+                  Estimate Std. Error     2.5 %    97.5 %
+expand:post      -3.645940   2.248509 -8.197808 0.9059273
+post:poor        -1.136325   1.882889 -4.948034 2.6753840
+expand:post:poor  2.535812   2.785559 -3.103257 8.1748821
+```
 
 :::
 
@@ -1838,9 +1956,26 @@ html`<div class="book-readout">
 前一对数字在任何设置下都一致。滑块一离开最左端，后一对数字就分开了。灰点身上没有任何东西能告诉你滑块在哪里。
 :::
 
-### 在 Stata 中
+### 在 Stata 和 R 中 {#在-stata-中}
 
 Stata 没有针对这个设计的内置命令，而在只有两个时期时，它也不需要。`sp.cgs_continuous_did` 在默认设置下拟合剂量的三次多项式，`regress` 就能做到。`dose23.dta` 保存的是第二个世界，每个单位一行，`change` 是处理之后的结果减去之前的结果。
+
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+上面已经对两个世界都做了拟合。
+
+```python
+fit = sp.cgs_continuous_did(long, y="y", dose="dose", time="t", unit="unit", cohort="first")
+print(f"在实际选择的剂量上：{fit.overall_att:.6f}；每单位剂量：{fit.overall_acrt:.6f}")
+```
+
+```text
+在实际选择的剂量上：4.159346；每单位剂量：10.808361
+```
+
+## Stata
 
 ```stata
 use dose23, clear
@@ -1869,6 +2004,28 @@ dy/dx wrt:  dose
         dose |   10.80836   .1679557    64.35   0.000       10.479    11.13772
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+`lm()` 拟合三次多项式，它的导数直接写出。`contdid` 包用样条来估计同样的设计。
+
+```r
+dose <- as.data.frame(read_dta("dose23.dta"))
+base <- mean(dose$change[dose$dose == 0])
+treated <- subset(dose, dose > 0)
+cubic <- lm(change ~ dose + I(dose^2) + I(dose^3), data = treated)
+
+b <- coef(cubic)
+slope <- b[2] + 2 * b[3] * treated$dose + 3 * b[4] * treated$dose^2
+c(att = mean(fitted(cubic)) - base, acrt = mean(slope))
+```
+
+```text
+      att      acrt
+ 4.159346 10.808361
+```
+
+:::
 
 ```{python}
 #| label: dose-stata-check
