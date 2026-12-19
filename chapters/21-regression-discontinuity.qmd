@@ -2001,6 +2001,9 @@ Before reporting a regression discontinuity estimate:
   running variable, and how precisely.
 - [ ] The density of the running variable was plotted and tested
   (`sp.rddensity`) before the outcome was analysed.
+- [ ] The running variable was also counted at its finest unit. A heap at the
+  cutoff, or at round numbers near it, is explained, and the estimate without
+  it is shown.
 - [ ] The jump in every pre-treatment covariate was estimated and all are
   reported. If there are no covariates, the report says so.
 - [ ] The binned scatter (`sp.rdplot`) is shown, and the jump is visible in
@@ -2026,8 +2029,8 @@ comparison is of each unit with itself.
 
 The solutions are folded shut under each exercise. Write your own answer
 before opening one. Exercises marked *by hand* need a pencil, those marked
-*compute* continue the code of this chapter, the one marked *simulation*
-runs the chapter's scholarship world many times, and the one marked *agent*
+*compute* continue the code of this chapter, those marked *simulation*
+draw their data many times, and the one marked *agent*
 is about a session with a coding agent.
 
 ::: {#exr-rd-three-estimates}
@@ -2406,7 +2409,8 @@ response is to report the jump in the covariate, find out how units came
 to be on each side, and if sorting is confirmed say that the design does
 not identify the effect. A donut that drops the units nearest the cutoff
 is sometimes offered as a fix; it replaces the comparison at the cutoff
-with an extrapolation across the hole and needs its own argument. Adding
+with an extrapolation across the hole and needs its own argument
+(@exr-rd-heaps has a case where there is one). Adding
 the covariate and moving on is one of the errors in the chapter's list
 for agents: controls added to rescue the estimate.
 
@@ -2484,6 +2488,133 @@ detected (a simulation like this one, sized to the data, does it), and
 carry the argument that matters in words: who could have known the cutoff
 and moved the running variable, and how precisely.
 
+:::
+
+::: {#exr-rd-heaps}
+
+## Simulation: babies of exactly 1,500 grams
+
+A newborn under 1,500 grams is classed as *very low birth weight* and tends
+to get more care. @almond2010estimating compared babies on the two sides of that
+line to ask what the extra care is worth. Weights, though, do not arrive evenly.
+Some are read off a precise scale and some are rounded, and the rounded ones pile up on
+round numbers. Such a pile is called a **heap**, and here one sits on the cutoff itself.
+
+Simulate it. Three births in ten are in hospitals that round to the
+nearest 100 grams, and the babies there are worse off for reasons unrelated
+to their weight. `health` is a score at age one. The true effect of the
+care is +3 for everybody, and babies of 1,500 grams and more do not get it, so the
+jump at the cutoff, above minus below, should be $-3$.
+
+```{python}
+#| label: ex-heap-data
+def births(n=24_000, seed=1500):
+    """Birth weights around 1,500 grams, rounded to 100 g in three births out of ten."""
+    r = np.random.default_rng(seed)
+    true = r.uniform(1000, 2000, n)
+    rounds = r.random(n) < 0.3
+    grams = np.where(rounds, 100 * np.round(true / 100), np.floor(true)).astype(int)   # the weight on record
+    care = (grams < 1500).astype(int)
+    health = 50 + 0.02 * (true - 1500) - 6 * rounds + 3 * care + r.normal(0, 8, n)
+    return pd.DataFrame({"grams": grams, "rounds": rounds.astype(int), "care": care, "health": health})
+
+babies = births()
+```
+
+\(a\) Estimate the jump with a bandwidth of 150 grams. Is the care over- or
+underrated, and why? (b) Run `sp.rddensity`. Then count the births within
+10 grams on each side and test the split with a binomial test. Why do the two disagree? (c)
+Drop the births recorded at exactly 1,500 grams and estimate again: a *donut*. Repeat all of it on 100
+samples. (d) The solution to @exr-rd-covariate-repair says a donut needs its own argument. What
+is the argument here, and which babies is the new estimate about?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-heap
+def heap_report(g):
+    x, y = g.grams.to_numpy() - 1500, g.health.to_numpy()
+    off = x != 0
+    below, above = int(((x < 0) & (x >= -10)).sum()), int(((x >= 0) & (x < 10)).sum())
+    return {"jump, all births": rd_by_hand(x, y, 150)[0],
+            "jump, 1,500 g dropped": rd_by_hand(x[off], y[off], 150)[0],
+            "density test p": sp.rddensity(g, x="grams", c=1500).pvalue,
+            "10 g below": below, "10 g above": above,
+            "binomial p": stats.binomtest(below, below + above, 0.5).pvalue}
+
+one = heap_report(babies)
+many = pd.DataFrame([heap_report(births(seed=s)) for s in range(1501, 1601)])
+print(pd.Series(one).round(3).to_string())
+print(f"\n100 samples: mean jump {many['jump, all births'].mean():.2f} with all births, "
+      f"{many['jump, 1,500 g dropped'].mean():.2f} without those at 1,500 g")
+print(f"rejects at 5 per cent: density test {(many['density test p'] < 0.05).mean():.0%}, "
+      f"binomial test {(many['binomial p'] < 0.05).mean():.0%} of samples")
+```
+
+```{python}
+#| label: fig-rd-heaps
+#| fig-cap: "Heaps in a running variable. Left: births per gram, with one tall line at each multiple of 100. Right: mean health by recorded weight. The small points are averages over 10 grams without the multiples of 100; the large orange points are the births recorded at those multiples. The one at 1,500 grams stands exactly where the right-hand line starts."
+#| fig-alt: "Two panels over recorded weights from 1,300 to 1,700 grams, with a vertical line at 1,500. Left: counts per gram near 17 everywhere except for spikes of about 700 to 770 at 1,300, 1,400, 1,500, 1,600 and 1,700. Right: small blue points rise from about 48 to 53 below the cutoff, drop to about 51 just above it and rise again to about 53. Five large orange points lie about six points under the blue ones, between 43 and 48; the one at 1,500 is at 44."
+#| fig-height: 3.2
+near15 = babies[babies.grams.between(1300, 1700)]
+heap = near15.grams % 100 == 0
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2))
+per_gram = near15.grams.value_counts().sort_index()
+axes[0].vlines(per_gram.index, 0, per_gram, color=np.where(per_gram.index % 100 == 0, ORANGE, BLUE), lw=1.4)
+axes[0].set_ylabel("births per gram")
+bins = near15[~heap].groupby(near15.grams[~heap] // 10 * 10 + 5).health.mean()
+axes[1].scatter(bins.index, bins, s=13, color=BLUE)
+heaps = near15[heap].groupby("grams").health.mean()
+axes[1].scatter(heaps.index, heaps, s=60, color=ORANGE, zorder=3)
+axes[1].text(1512, heaps[1500] - 0.2, "recorded at\nexactly 1,500 g", fontsize=8.5, color=ORANGE, va="center")
+axes[1].set_ylabel("mean health at age one")
+for ax in axes:
+    ax.axvline(1500, color=INK, lw=0.8, ls=":")
+    ax.set_xlabel("recorded weight, grams")
+fig.tight_layout()
+plt.show()
+```
+
+\(a\) The estimate is $-6.9$ where the truth is $-3$: the care looks more than
+twice as good as it is. The births recorded at 1,500 grams are the first
+on the side without care, and nearly all of them (746 of 768) come from the hospitals that
+round, where babies do worse. @fig-rd-heaps shows them at 44, against 51 or so for their
+neighbours on the same side. A local line gives its largest weight to the
+points nearest the cutoff, and here one point holds 768 births.
+
+\(b\) The density test sees nothing ($p = 0.68$), and over 100 samples it rejects in 5 per cent,
+exactly as often as it would with no problem at all. The raw count is 162
+births in the ten grams below and 916 in the ten grams from 1,500 up, and the binomial test rejects every
+time. The density test looks at something else. It fits a smooth curve to
+the cumulative count on each side, over some 70 grams here, and
+compares the slopes at the cutoff. A step exactly at the cutoff goes into the
+level of the right-hand curve, not its slope. Stata's `rddensity` gives the
+same $p$ on the same file, and prints the binomial tests underneath it. So run the
+test, and look at the histogram at the finest unit the data have.
+
+\(c\) Without those births the estimate is $-2.3$ with a standard error of
+0.5, and over 100 samples it averages $-2.96$, against $-7.20$ with them. The
+heaps at 1,400 and 1,600 are still in the data. They do little harm here:
+they are 100 grams out, where the weights are small, and pull the two lines
+down about equally.
+
+\(d\) That the births left out were set apart by how they were *measured*, which is
+visible in the data, and that the ones that stay run right up to the
+cutoff. Only one gram is missing, so no line is stretched over a gap. After
+sorting, neither holds: the movers are mixed in with everybody else over several points,
+and cutting them out takes the near-misses along. The new estimate is about babies
+weighed on a precise scale. If the care does more in the hospitals that round, this
+sample cannot say so.
+
+The story is a real one. @almond2010estimating found lower mortality just
+below 1,500 grams. @barreca2011saving showed that their estimates are highly
+sensitive to leaving out the births right at the threshold. In simulations like this one,
+@barreca2016heaping show that the bias arises whenever
+whatever makes a record round is also related to the outcome, and that the usual
+diagnostics may not find it. Income reported in surveys, ages, and hours worked all
+pile up on round numbers.
 :::
 
 ::: {#exr-rd-maimonides}
