@@ -69,7 +69,7 @@ def pages(numbers: list[str]) -> list[Path]:
 
 def blocks_of(text: str) -> list[re.Match]:
     """The R blocks of a page, without the ones that install packages."""
-    return [m for m in BLOCK.finditer(text) if not re.match(r"(\w+::)?install[._]", m["code"])]
+    return [m for m in BLOCK.finditer(text) if not re.match(r"(#.*\n)*(\w+::)?install[._]", m["code"])]
 
 
 def tidy(text: str) -> str:
