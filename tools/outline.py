@@ -399,7 +399,8 @@ PARTS = [
                "What If ch. 16, Ding ch. 21-25, Mostly Harmless Econometrics "
                "ch. 4, notebook 05",
                extra=["An instrument made of many shocks: shift-share "
-                      "designs with sp.bartik"]),
+                      "designs with sp.bartik",
+                      "An instrument made of people: the magistrate on duty"]),
         design("regression-discontinuity", "Regression Discontinuity",
                "does incumbency help win the next election?",
                "randomize treatment among units at the cutoff",
@@ -443,7 +444,8 @@ PARTS = [
                "didregress, xtdidregress, reghdfe (community)",
                "Mostly Harmless Econometrics ch. 5, de Chaisemartin and "
                "D'Haultfoeuille ch. 3, docs/dev/modules/did.md",
-               extra=["A second comparison group: triple differences with "
+               extra=["Where there should be no effect: falsification tests",
+                      "A second comparison group: triple differences with "
                       "sp.ddd",
                       "When treatment comes in doses: "
                       "sp.cgs_continuous_did"]),
@@ -607,6 +609,7 @@ PARTS = [
          ["A prompt is not a brief",
           "The brief as a trial protocol: sp.causal_question",
           "What the agent may decide, and what it may not",
+          "Design before outcome: a run in three files",
           "The transcript as a lab notebook",
           "Pre-flight checks and audits: sp.preflight and sp.audit",
           "Reading the report block: estimate, caution, refuse",
@@ -758,6 +761,7 @@ def main() -> None:
 
     # Every work cited in the book; each chapter also lists its own at its end.
     yml_lines.append("    - references.qmd")
+    yml_lines.append("    - corrections.qmd")
     yml_lines.append("  appendices:")
     outline += ["## Appendices", ""]
     for a_i, (stem, title, sections, data, funcs, stata, source) in enumerate(
