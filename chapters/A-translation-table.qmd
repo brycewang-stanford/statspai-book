@@ -1,4 +1,4 @@
-# Stata to StatsPAI Translation Table {#sec-translation-table}
+# Stata, R and StatsPAI Translation Table {#sec-translation-table}
 
 This appendix lists the Stata commands that the chapters of this book
 set beside a StatsPAI call, with what the chapter found when it compared
@@ -7,7 +7,9 @@ done: StatsPAI has many functions the book never calls and Stata has many
 commands it never runs, and neither appears here. It is also not a list
 of every line of Stata in the book. Commands that only prepare data or
 print a table for another command, such as `stset`, `predict` or
-`strate`, have no row of their own.
+`strate`, have no row of their own. The R code of the chapters has a table
+of its own, [R equivalents](#r-equivalents), with the three languages side by
+side.
 
 ```{python}
 #| label: setup
@@ -25,7 +27,7 @@ print("StatsPAI", sp.__version__)
 ```
 
 The rows are kept in a small data structure in the source of this page,
-one entry per pairing, written from the "In StatsPAI and in Stata" section
+one entry per pairing, written from the "In StatsPAI, Stata and R" section
 of each chapter. The code below turns them into tables, and checks each
 row against the chapter it cites before printing it.
 
@@ -964,33 +966,164 @@ for chapter in sorted(by_chapter, key=order.index):
     print(f"{chapter}: {', '.join(sorted(by_chapter[chapter]))}")
 ```
 
-## R equivalents
+## R equivalents {#r-equivalents}
 
-The book does not run R. The table below names the R package and function
-that is the usual counterpart of each family, for readers arriving from R.
-None of these was run for the book, so the table makes no claim about
-agreement, and it lists only pairings that are standard.
+Every chapter that has Stata code has the same analysis in R, in the third
+tab. The table gives one line to each method: the StatsPAI function, the
+Stata command and the R function, in the chapter where all three were run on
+the same rows. `package::function` names the package; a function without one
+comes with R. *Written out* means that R has no function for the step in
+common use, or that the code is shorter than a call, and the chapter's R tab
+does the calculation itself.
 
-| Family | StatsPAI | R package and function |
-|---|---|---|
-| OLS with robust or clustered standard errors | `sp.regress` | `lm` with `sandwich::vcovHC`, `sandwich::vcovCL` |
-| Regression with many fixed effects | `sp.feols` | `fixest::feols` |
-| Two-stage least squares | `sp.ivreg` | `AER::ivreg`; `fixest::feols` |
-| Matching | `sp.match` | `MatchIt::matchit` |
-| Propensity score and balancing weights | `sp.ipw`, `sp.ebalance` | `WeightIt::weightit` |
-| Double machine learning | `sp.dml` | the `DoubleML` package |
-| Causal forest | `sp.causal_forest` | `grf::causal_forest` |
-| Regression discontinuity | `sp.rdrobust`, `sp.rddensity` | `rdrobust::rdrobust`, `rddensity::rddensity` |
-| Staggered difference-in-differences | `sp.callaway_santanna`, `sp.aggte` | `did::att_gt`, `did::aggte` |
-| Sensitivity of parallel trends | `sp.honest_did` | the `HonestDiD` package |
-| Synthetic control | `sp.synth` | `Synth::synth` |
-| Sensitivity to unmeasured confounding | `sp.sensemakr`, `sp.evalue` | `sensemakr::sensemakr`; the `EValue` package |
-| Survival | `sp.kaplan_meier`, `sp.cox` | `survival::survfit`, `survival::coxph` |
+```{python}
+#| label: rows-r
+#| code-fold: true
+#| code-summary: "Code: the rows for R, each checked against its chapter"
+def r_blocks(text):
+    """Each R block of a chapter, and whether its output follows it."""
+    return [(m.group(1), m.group(2) is not None)
+            for m in re.finditer(r"```r\n(.*?)\n```(\n\n```text)?", text, re.S)]
 
-: R counterparts by family. Not run for this book. {tbl-colwidths="[34,30,36]"}
 
-Several StatsPAI datasets are extracts of the copies that ship with these
-R packages, and their `attrs` say so: `lee_2008_senate` records
+R_ROWS = []
+
+
+def r_row(task, call, stata, r, sec, note, find=None):
+    """One method in three languages. `find` is R code of the chapter where `r` does not name a function."""
+    text = chapter_text[sec]
+    for name in re.findall(r"sp\.([A-Za-z_][\w.]*)", call):
+        lookup(name)
+        assert f"sp.{name}" in text, f"{sec}: chapter never names sp.{name}"
+    for word in re.findall(r"`(\w+)", stata):
+        assert any(re.search(rf"\b{word}\b", code) for code, _ in stata_blocks(text)), f"{sec}: no Stata block has {word}"
+    blocks = r_blocks(text)
+    code = "\n".join(c for c, _ in blocks)
+    assert any(has_output for _, has_output in blocks), f"{sec}: no R output"
+    for package, function in re.findall(r"`(?:([\w.]+)::)?([\w.]+)\(", r):
+        assert not package or f"library({package})" in code, f"{sec}: the R code does not load {package}"
+        assert re.search(rf"(?<![\w.]){re.escape(function)}\(", code), f"{sec}: no R block calls {function}()"
+    assert not find or find in code, f"{sec}: no R block contains {find!r}"
+    R_ROWS.append(f"| {task} | {call} | {stata} | {r} | @{sec}. {note} |")
+
+
+r_row("Difference in means", "`sp.ttest`", "`ttest, unequal`", "`t.test()`", "sec-randomized-experiments",
+      "Identical.")
+r_row("Difference in means, blocked design", "`sp.difference_in_means`", "`regress` and `margins`",
+      "`estimatr::difference_in_means()`", "sec-randomized-experiments", "Identical.")
+r_row("Randomization test", "`sp.ri_test`", "`ritest`", "`ri2::conduct_ri()`; written out, with no package, in @sec-randomized-experiments",
+      "sec-cluster-block-power", "The same exact p-value in `sp.ri_test` and `ri2`; `ritest` samples.",
+      find="conduct_ri(")
+r_row("Risk difference, risk ratio, odds ratio", "`sp.risk_difference`, `sp.relative_risk`, `sp.odds_ratio`", "`cs`",
+      "`epiR::epi.2by2()`", "sec-potential-outcomes",
+      "Identical, but for the odds-ratio interval: Woolf in StatsPAI and `epiR`, Cornfield in Stata.")
+r_row("Regression with interacted covariates", "`sp.lm_lin`", "`regress`", "`estimatr::lm_lin()`",
+      "sec-regression-in-experiments", "Identical.")
+r_row("Power with clusters", "`sp.power_cluster_rct`", "`power twomeans, cluster`", "written out; `power.t.test()` without clusters",
+      "sec-cluster-block-power", "Identical to four digits.")
+r_row("Wild cluster bootstrap", "`sp.wild_cluster_bootstrap`", "`boottest`", "`fwildclusterboot::boottest()`",
+      "sec-cluster-block-power", "The same p-value, 0.131.")
+r_row("Trimming bounds", "`sp.lee_bounds`", "`leebounds`", "written out", "sec-broken-experiments",
+      "The upper bound differs in the fourth decimal: the R code trims a whole number of people.", find="trimmed")
+r_row("Sequential test boundaries", "`sp.group_sequential`", "`gsbounds`", "`gsDesign::gsDesign()`",
+      "sec-online-experiments", "Identical.")
+r_row("Least squares, robust errors", "`sp.regress`", "`regress, vce(robust)`", '`fixest::feols(vcov = "HC1")`',
+      "sec-first-analysis", "Identical to twelve decimals.")
+r_row("Effects by subgroup", "`sp.regress`", "`regress` and `margins`", "`fixest::feols()`, `marginaleffects::avg_slopes()`",
+      "sec-heterogeneous-effects", "Identical.")
+r_row("Selection on the outcome", "`sp.heckman`", "`heckman`", "`sampleSelection::selection()`", "sec-bias",
+      "Identical, two-step and maximum likelihood.")
+r_row("Errors in a regressor", "`sp.simex`", "`eivreg`", "`eivtools::eivreg()`, `simex::simex()`", "sec-bias",
+      "`eivreg` identical. `simex` works by simulation.")
+r_row("Standardization", "`sp.g_computation`", "`teffects ra`", "`marginaleffects::avg_comparisons()`", "sec-outcome-regression",
+      "Same estimates. The R standard error leaves out the variation of the effects between people.")
+r_row("Propensity-score matching", "`sp.match`", "`teffects psmatch`", "`MatchIt::matchit()`", "sec-propensity-score",
+      "Same estimate. `MatchIt` has no standard error for it.")
+r_row("Inverse probability weighting", "`sp.ipw`", "`teffects ipw`", "`WeightIt::weightit()`, `WeightIt::lm_weightit()`",
+      "sec-propensity-score", "StatsPAI and R agree and warn; Stata declines.")
+r_row("Doubly robust estimation", "`sp.aipw`", "`teffects aipw`", "written out", "sec-doubly-robust",
+      "Same estimate.", find="glm(")
+r_row("Targeted maximum likelihood", "`sp.tmle`", "`eltmle`", "`tmle::tmle()`", "sec-doubly-robust",
+      "Same as `sp.tmle` when given the same two models.")
+r_row("Double selection with the lasso", "`sp.rlasso_effect`", "`dsregress`", "`hdm::rlassoEffect()`", "sec-double-ml",
+      "Same estimate to seven digits.")
+r_row("Cross-fitted partialling out", "`sp.dml`", "`ddml`", "written out, with `hdm::rlasso()`", "sec-double-ml",
+      "Same estimate on the same folds.")
+r_row("Omitted-variable bias", "`sp.sensemakr`", "`sensemakr`", "`sensemakr::sensemakr()`", "sec-sensitivity", "Identical.")
+r_row("E-value", "`sp.evalue`", "`evalue`", "`EValue::evalues.RR()`", "sec-sensitivity", "Identical, up to the rounding of the numbers typed in.")
+r_row("Coefficient stability", "`sp.oster_bounds`", "`psacalc`", "`robomit::o_delta()`", "sec-sensitivity", "Identical.")
+r_row("Rosenbaum bounds", "`sp.rosenbaum_bounds`", "`rbounds`", "`rbounds::psens()`, `rbounds::hlsens()`", "sec-sensitivity",
+      "Same p-values. `hlsens()` finds the estimates on a grid of 0.1.")
+r_row("Two-stage least squares", "`sp.ivreg`", "`ivregress 2sls`", "`ivreg::ivreg()`; `feols()` with the first stage after a bar",
+      "sec-tables-replication", "Same estimate. The standard error depends on the default of each program.", find="ivreg(")
+r_row("Anderson-Rubin interval", "`sp.anderson_rubin_test`", "`weakiv`", "written out", "sec-instrumental-variables",
+      "Same p-value. `weakiv` stops one grid point short.", find="feols(")
+r_row("Regression discontinuity", "`sp.rdrobust`", "`rdrobust`", "`rdrobust::rdrobust()`", "sec-regression-discontinuity",
+      "Identical.")
+r_row("Local randomization", "`sp.rdrandinf`", "`rdrandinf`", "`rdlocrand::rdrandinf()`", "sec-regression-discontinuity",
+      "Identical but for the draws.")
+r_row("Density test", "`sp.rddensity`", "`rddensity`", "`rddensity::rddensity()`", "sec-regression-discontinuity", "Identical.")
+r_row("Fixed effects", "`sp.feols`", "`reghdfe`", '`fixest::feols(fixef.rm = "singleton")`', "sec-panel-data",
+      "Identical, once singletons are dropped in R too.")
+r_row("Random effects, Hausman test", "`sp.panel`, `sp.hausman_test`", "`xtreg`, `hausman`", "`plm::plm()`, `plm::phtest()`",
+      "sec-panel-data", "Identical.")
+r_row("Two-by-two difference-in-differences", "`sp.did_2x2`", "`didregress`", "`fixest::feols()`", "sec-difference-in-differences",
+      "Same estimate. `feols` has StatsPAI's standard error, and Stata's with one option.")
+r_row("Staggered adoption", "`sp.callaway_santanna`, `sp.aggte`", "`csdid`", "`did::att_gt()`, `did::aggte()`",
+      "sec-staggered-did", "Identical, with the same base year.")
+r_row("Interaction-weighted event study", "`sp.sun_abraham`", "`eventstudyinteract`", "`fixest::sunab()`", "sec-staggered-did",
+      "Same estimates.")
+r_row("Goodman-Bacon decomposition", "`sp.bacon_decomposition`", "`bacondecomp`", "`bacondecomp::bacon()`", "sec-staggered-did",
+      "Identical.")
+r_row("Switchers against not-yet-treated", "none", "`did_multiplegt_dyn`", "`DIDmultiplegtDYN::did_multiplegt_dyn()`",
+      "sec-staggered-did", "Identical.")
+r_row("Violations of parallel trends", "`sp.honest_did`", "`honestdid`",
+      "`HonestDiD::createSensitivityResults_relativeMagnitudes`", "sec-staggered-did", "Bounds within 0.003.",
+      find="createSensitivityResults_relativeMagnitudes")
+r_row("Synthetic control", "`sp.synth`", "`synth`", "`Synth::synth()`", "sec-synthetic-control", "R searches for the predictor weights and Stata takes them from a regression, so the donors differ.")
+r_row("Synthetic difference-in-differences", "`sp.sdid`", "`sdid`", "`synthdid::panel.matrices()`, `synthdid::synthdid_estimate`",
+      "sec-synthetic-control", "Same estimates. Placebo standard errors differ by the draws.", find="synthdid")
+r_row("Marginal structural model", "`sp.msm`", "`logit` and `regress`", "`glm()` and `fixest::feols()`", "sec-g-methods",
+      "Identical.")
+r_row("Kaplan-Meier curves, log-rank test", "`sp.kaplan_meier`, `sp.logrank_test`", "`sts`",
+      "`survival::survfit()`, `survival::survdiff()`", "sec-survival", "Identical.")
+r_row("Restricted mean survival time", "`sp.rmst`", "`stci, rmean`", "`survRM2::rmst2()`", "sec-survival", "Identical.")
+r_row("Cox model", "`sp.cox`", "`stcox`", "`survival::coxph()`", "sec-survival",
+      "Identical once the ties match: the default is Efron's method in StatsPAI and R, Breslow's in Stata.")
+r_row("Subdistribution hazard", "none; `sp.cuminc` for the curves", "`stcrreg`", "`cmprsk::crr()`", "sec-survival", "Identical.")
+r_row("Mediation", "`sp.mediate`", "`mediate`, `medeff`", "`mediation::mediate()`", "sec-mediation",
+      "`medeff` and R simulate, and differ in the third decimal.")
+r_row("Meta-analysis", "`sp.meta_analysis`, `sp.meta_regression`", "`meta`", "`metafor::rma()`", "sec-transport", "Identical.")
+r_row("Off-policy evaluation", "`sp.ope.evaluate`", "`mean`", "written out", "sec-off-policy", "Identical.", find="weighted.mean")
+r_row("Specification search", "`sp.spec_curve`", "a loop over `reghdfe`", "`lapply()` over `fixest::feols()`", "sec-forking-paths",
+      "The same four of 36 below 0.05 as in the Stata loop.")
+r_row("Regression tables", "`sp.regtable`", "`esttab`, `etable`", "`fixest::etable()`", "sec-tables-replication",
+      "The same three columns.")
+print(f"{len(R_ROWS)} methods; every R function named was found in an R block of the chapter cited")
+```
+
+```{python}
+#| label: tbl-tt-r
+#| tbl-cap: "The same method in three languages, and what the chapter found when it compared the outputs."
+#| tbl-colwidths: [17,21,16,22,24]
+#| output: asis
+#| echo: false
+print("| Method | StatsPAI | Stata | R | Chapter, and agreement |")
+print("|:---|:---|:---|:---|:---|")
+print("\n".join(R_ROWS))
+```
+
+"Identical" means here what it means in the Stata tables: the same to the
+digits shown. The differences have the causes listed above, and R adds one of
+its own. Its packages come from many authors, so two functions for
+neighbouring tasks can follow different conventions. `feols()` applies a
+small-sample factor to every clustered or robust standard error unless told
+otherwise, and `avg_comparisons()` treats the covariates as fixed. Which
+packages the book used, in which versions, and how to install them is in
+@sec-setup.
+
+Several StatsPAI datasets are extracts of the copies that ship with R
+packages, and their `attrs` say so: `lee_2008_senate` records
 `rdrobust::rdrobust_RDsenate` as its origin and `nsw_lalonde` records
 `MatchIt::lalonde` (@sec-datasets).
 
