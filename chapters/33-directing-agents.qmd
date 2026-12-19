@@ -808,6 +808,197 @@ runs, under 13 per cent for a model with its variables. Each run is one
 basic analysis, not the range.
 :::
 
+## Design before outcome: a run in three files {#sec-dir-stages}
+
+The table above keeps the agent from choosing a specification after seeing
+estimates by asking it not to look. There is a stronger way. An agent cannot
+choose by a number that is not on its machine. @rubin2008objective
+argued that an observational study should be designed the way a trial is,
+with no outcome data in sight until the design is settled. People rarely
+work like this, because nobody wants to lock a file against themselves. With an agent it costs you
+one script.
+
+Difference-in-differences needs one refinement. Outcomes from *before* the
+treatment are part of the design, since they are the only evidence on parallel
+trends. So the data go into three files and not two, and the agent gets
+them one at a time.
+
+```{python}
+#| label: stage-files
+first_law = int(castle.loc[castle.g > 0, "g"].min())
+outcomes = ["l_homicide", "homicide", "l_larceny", "l_motor"]     # every crime rate, not only the main one
+keys = ["sid", "year"]
+stage_dir = Path(tempfile.mkdtemp(prefix="castle-stages-"))
+files = {"1_design.csv": castle.drop(columns=outcomes),
+         "2_before.csv": castle.loc[castle.year < first_law, keys + outcomes],
+         "3_outcome.csv": castle[keys + outcomes]}
+for name, table in files.items():
+    table.to_csv(stage_dir / name, index=False)
+    print(f"{name:<14} {table.shape[0]:>4} rows, {table.shape[1]:>2} columns, "
+          f"outcomes from {table.year.min()} to {table.year.max()}" if "l_homicide" in table else
+          f"{name:<14} {table.shape[0]:>4} rows, {table.shape[1]:>2} columns, no outcome column")
+
+design_file = pd.read_csv(stage_dir / "1_design.csv")
+try:
+    sp.causal_question("treated", "l_homicide", data=design_file, estimand="ATT", design="did",
+                       time="year", id="sid", cohort="g").estimate()
+except Exception as err:
+    print(f"\nestimating from the design file: {type(err).__name__}: {str(err).splitlines()[0][:90]}")
+```
+
+Only the first file goes into the agent's project. The other two stay in a
+folder it cannot reach, and you copy each one in when the steps before it are
+done. The table gives the steps. An ordered list of this kind is an old
+habit of careful people. Cunningham gives one in the online edition of
+[*The Mixtape*](https://mixtape.scunning.com/) [see also -@cunningham2021causal], and credits much of it to
+Pedro Sant'Anna; its last step is to give up on difference-in-differences when the hand is a losing
+one. What an agent adds is that the order can be enforced.
+
+| Step | Files open | The agent hands back | Stop if |
+|:--|:--|:--|:--|
+| 1. The question | none | The estimand in one sentence, and the smallest effect that would matter to anybody | You cannot name that effect |
+| 2. The rollout | design | Units and treated unit-years in each cohort | Most of the answer would come from one or two units |
+| 3. The comparison | design | Who the controls are, and why they were not treated | The reason is something that also moves the outcome |
+| 4. The bite | design | The effect on take-up, coverage or price | The policy changed nothing it was meant to change first |
+| 5. The balance | design | Characteristics in levels, and their changes before treatment | Those that drive the outcome were already moving apart |
+| 6. The past | design, before | The drift between the groups before treatment, and the smallest drift these data could have shown | A drift as large as the effect in step 1 could be there unseen |
+| 7. The decision | no new one | One of three words: *go*, *narrow*, *stop* | |
+| 8. The estimate | all three | What the brief asks for | |
+
+: The steps of a difference-in-differences run, and what is open at each. {#tbl-dir-steps tbl-colwidths="[15,14,38,33]"}
+
+Step 7 is yours. *Stop* means: do not do difference-in-differences here. It
+has to be on the list, in writing, as a result that counts as finished work. An agent asked for an
+estimate will produce one, and it will treat a failed check as a
+paragraph for the limitations section.
+
+Here are the steps for the castle study, for an agent that has never seen a homicide rate.
+Say that in step 1 you wrote 10 per cent: smaller changes would not alter anyone's
+view of these laws.
+
+```{python}
+#| label: stage-design
+worth_finding = 0.10                                                  # step 1, in log points
+states = design_file.drop_duplicates("sid")
+print("step 2, states per cohort:", states[states.g > 0].g.value_counts().sort_index().to_dict(),
+      f"| never: {(states.g == 0).sum()} | treated state-years: {design_file.treated.sum()}")
+
+wide = design_file[design_file.year < first_law].set_index(keys)
+start, end = wide.xs(2000, level="year"), wide.xs(first_law - 1, level="year")
+ever = end.ever == 1
+def gap(x):
+    a, b = x[ever], x[~ever]
+    return [a.mean() - b.mean(), (a.mean() - b.mean()) / np.sqrt(a.var() / len(a) + b.var() / len(b))]
+
+names = {"south": "in the South", "poverty": "poverty rate", "l_income": "income (log)", "unemployrt": "unemployment rate",
+         "l_police": "police (log)", "l_prisoner": "prisoners (log)"}
+balance = pd.DataFrame({label: gap(end[v]) + (gap(end[v] - start[v]) if v != "south" else [np.nan, np.nan])
+                        for v, label in names.items()},
+                       index=["gap in 2004", "t", "change in gap, 2000 to 2004", "t of change"]).T
+print("step 5, adopting states minus the others:")
+balance.round(2)
+```
+
+Step 2 already narrows things down. Thirteen of the 21 adopting states start in 2006, so the
+study is largely about one year. Step 3 is a matter for reading: which
+legislatures passed these laws, and why then. Step 4 the agent cannot do. The file has nothing on whether people
+knew the law or used it, and the right hand-back is that sentence, not a substitute.
+In step 5 the adopting states are poorer, more often southern, and hold more
+prisoners. Difference-in-differences tolerates such gaps in levels. The
+change in poverty is another matter: it rose by half a point more in the
+adopting states before any law was in force.
+
+Now the second file. Every state was without a law until 2004, so five years
+of homicide rates can say whether the two groups were drifting apart.
+
+```{python}
+#| label: stage-gate
+before = pd.read_csv(stage_dir / "2_before.csv").merge(design_file[keys + ["ever", "g"]], on=keys)
+before["drift"] = before.ever * (before.year - before.year.min())
+trend = sp.feols("l_homicide ~ drift | sid + year", before, vcov={"CRV1": "sid"})
+drift, drift_se = trend.params["drift"], trend.std_errors["drift"]
+
+on = design_file[design_file.treated == 1]
+distance = (on.year - (on.g - 1)).mean()              # years from the base year to a treated year
+unseen = 2.8 * drift_se                               # detected with 80 per cent power at the 5 per cent level
+print(f"drift before the laws:            {drift:.3f} a year (se {drift_se:.3f})")
+print(f"smallest drift that would show:   {unseen:.3f} a year")
+print(f"average distance from base year:  {distance:.2f} years")
+print(f"bias such a drift would leave:    {unseen * distance:.2f}, against an effect worth finding of {worth_finding:.2f}")
+print("step 7:", "go" if unseen * distance < worth_finding else "stop, or narrow the question")
+```
+
+```{python}
+#| label: fig-dir-gate
+#| fig-cap: "What step 6 knows, and what it does not. The points are the gap in log homicide between adopting states and the rest, each year before the first law, with its average removed. The shaded fan is every drift that five such years would probably fail to show. The dotted lines are the effect worth finding. Nothing from after 2004 is drawn because the agent does not have it."
+#| fig-alt: "Line chart of years 2000 to 2010 against a gap in log points from minus 0.4 to 0.4. Five blue points from 2000 to 2004 lie between about minus 0.05 and 0.05. From 2004 an orange fan opens to the right, reaching about plus and minus 0.33 in 2010. Two dotted horizontal lines at plus and minus 0.10 are crossed by the edges of the fan before 2006. The area from 2005 on is labelled not opened yet."
+#| fig-height: 3.0
+means = before.groupby(["year", "ever"]).l_homicide.mean().unstack()
+lead_gap = means[1] - means[0]
+lead_gap -= lead_gap.mean()
+ahead = np.arange(first_law - 1, 2011)
+fig, ax = plt.subplots(figsize=(6.8, 3.0))
+ax.fill_between(ahead, -unseen * (ahead - ahead[0]), unseen * (ahead - ahead[0]), color=ORANGE, alpha=0.18, lw=0)
+ax.plot(lead_gap.index, lead_gap, "o-", color=BLUE, ms=5, lw=1.4)
+for level in (-worth_finding, worth_finding):
+    ax.axhline(level, color=INK, lw=0.9, ls=":")
+ax.text(1999.8, worth_finding + 0.015, "effect worth finding", fontsize=8.5, color=INK)
+ax.text(2009.9, 0.0, "drifts that would\nnot have shown", fontsize=8.5, color=ORANGE, ha="right", va="center")
+ax.axvline(first_law - 0.5, color=MUTED, lw=0.8)
+ax.text(first_law - 0.35, 0.36, "outcomes not opened yet", fontsize=8.5, color=MUTED, va="top")
+ax.set_ylim(-0.4, 0.4)
+ax.set_xlim(1999.6, 2010.2)
+ax.set_xlabel("year")
+ax.set_ylabel("gap, log points")
+fig.tight_layout()
+plt.show()
+```
+
+The drift is small, 0.015 a year, and nowhere near significant. An agent would
+report that the pre-trend test passed. The line below it is the one to read.
+Five years of data from 50 states would probably have missed a drift of up to 0.056 a year. The
+average treated state-year lies 2.85 years from its base year, so such a drift would leave a bias
+of 0.16, and the effect worth finding is 0.10 (@fig-dir-gate). By the rule
+written down in step 1, the run ends here, or the question changes.
+
+@sec-staggered-did arrived at much the same place from the other end.
+With all the outcomes in hand it found a breakdown value of 0.23: a modest departure
+from parallel trends is enough for the interval to include zero. Here the same weakness shows before
+anybody has seen an effect. That is when it is cheap to act on, and when nobody has
+a result to defend.
+
+The director has three honest moves. *Narrow*: take only the year of
+adoption, which is one year from its base, so the bias falls to 0.06. *Go back for more*: earlier years of
+homicide data exist, and @exr-dir-gate asks how many would be enough. *Go anyway*, with the reason in
+writing, and with the sensitivity analysis and not the point estimate as the headline. That is
+what our brief did. Only the first two change the answer to
+step 6.
+
+The rule is strict in one respect. It uses the years up to 2004 for every
+state, though states that adopted in 2007 have two more clean years. It is lenient in another, because it only
+looks for drifts in a straight line. Pick your own rule, as long as it is
+written before the second file is opened.
+
+In the project instructions the arrangement takes six lines.
+
+```markdown
+## Order of work
+- You have data/1_design.csv and nothing else. The outcome is not in it. Do not
+  look for it, download it, or use published results of this study.
+- Do steps 1 to 5 of docs/steps.md. Write docs/design.md. Stop.
+- I add data/2_before.csv. Do step 6. Report the smallest drift these data could
+  have shown, in the units of the effect, and not only the p-value. Stop.
+- I write go, narrow or stop in docs/design.md. "Stop" is a finished piece of
+  work: write up why this design cannot answer the question.
+- Only after "go" do I add data/3_outcome.csv. From then on docs/design.md
+  is read-only, for both of us.
+```
+
+The first line shows where the lock is weak. The castle file is public, and an agent with an
+internet connection can fetch it with one call. A model may also have read the paper, and so know what
+the answer is supposed to be. Withholding a file protects against a search over specifications. It does
+not make an agent ignorant of a famous result. For your own survey or a fresh administrative extract the lock is real.
+
 ## The transcript as a lab notebook
 
 A bench scientist's notebook records what was done, in order, at the
@@ -2007,6 +2198,9 @@ Before the run:
   reported number is pinned, or is listed as the agent's to raise.
 - [ ] The protocol and the `sp.causal_question` file are saved and
   committed before any estimator is called.
+- [ ] Where the design allows it, the outcome is not in the agent's folder
+  until the design is written down and you have said *go*. "Do not use
+  this design" is one of the answers on offer (@tbl-dir-steps).
 - [ ] Raw data are read-only and their checksums are on record.
 - [ ] The project instructions say what the agent decides, what it asks
   about and what it never does, and a permission rule stands behind the
@@ -2040,8 +2234,8 @@ rubric for scoring an analyst on them.
 
 The solutions are folded shut under each exercise. Write your own answer
 before opening one. The exercise marked *by hand* needs a pencil, those
-marked *compute* continue the code of this chapter, the *simulation* draws
-its own data, and the two marked *agent* are about a run by a coding agent.
+marked *compute* continue the code of this chapter, the *simulations* draw
+their own data, and the two marked *agent* are about a run by a coding agent.
 No exercise needs a live agent: as in the chapter, we send the requests
 ourselves and the replies are those of the installed StatsPAI server.
 
@@ -2481,6 +2675,78 @@ of the same shape where the null is true, and see how often it rejects.
 That is a known-truth task for a diagnostic, and @sec-crews-evaluation
 builds such tasks for a whole analysis.
 
+:::
+
+::: {#exr-dir-gate}
+
+## Simulation: how many earlier years would be enough?
+
+The run of @sec-dir-stages stopped at step 6: a drift of 0.056 a year could have hidden in
+five years of data, which over 2.85 years is a bias of 0.16. Suppose somebody offers you homicide
+rates for more years before the laws.
+
+\(a\) A state's log homicide rate jumps around by about 0.20 from year to year.
+If those jumps are independent, the standard error of the drift from $T$
+years is
+
+$$
+0.20 \sqrt{\tfrac{1}{21} + \tfrac{1}{29}} \Big/ \sqrt{T (T^2 - 1) / 12} .
+$$
+
+How many years before the laws make the bias that could go unseen smaller than 0.10? (b) Rates also
+wander: a state that has drifted up tends to stay up. Simulate 21 and 29 states whose
+rate is a random walk with steps of 0.10 plus independent noise of 0.13, which
+fits the differences in this file about as well. What happens to the answer, and to the
+value of twenty years of data? (c) An agent reports on step 6: "The pre-trend
+is insignificant (p = 0.46). Parallel trends hold, proceeding to the
+estimate." What do you reply?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-gate
+def formula(T, sd=0.20):
+    return 2.8 * sd * np.sqrt(1 / 21 + 1 / 29) / np.sqrt(T * (T**2 - 1) / 12) * distance
+
+def simulated(T, noise, walk, draws=400, seed=33):
+    r, t, adopt = np.random.default_rng(seed), np.arange(T) - (T - 1) / 2, np.arange(50) < 21
+    ses = []
+    for _ in range(draws):
+        y = r.normal(0, noise, (50, T)) + np.cumsum(r.normal(0, walk, (50, T)), axis=1)
+        slope = (y * t).sum(1) / (t**2).sum()                 # each state's own drift
+        ses.append(np.sqrt(slope[adopt].var(ddof=1) / 21 + slope[~adopt].var(ddof=1) / 29))
+    return 2.8 * np.mean(ses) * distance
+
+years_before = [5, 6, 7, 8, 10, 15, 20]
+print("a typical one-year change in this file, sd:",
+      round(float(before.sort_values(keys).groupby("sid").l_homicide.diff().std()), 2))
+pd.DataFrame({"independent, formula": [formula(T) for T in years_before],
+              "independent, simulated": [simulated(T, 0.20, 0.0) for T in years_before],
+              "wandering, simulated": [simulated(T, 0.13, 0.10) for T in years_before]},
+             index=pd.Index(years_before, name="years before")).round(3).T
+```
+
+\(a\) Seven. With five years the formula gives 0.145, close to the 0.16
+of the chapter, with six 0.109 and with seven 0.087. The simulation
+agrees with the formula. Each added year helps twice: it is another observation, and it stretches
+the line over which the drift is measured. That is why the standard error falls with
+$T^{3/2}$ and not with $\sqrt T$, and why ten years leave only 0.05.
+
+\(b\) Eight years are now on the border, and nine pass. The larger change is
+further out. Twenty years leave 0.057 where independent noise would leave 0.018.
+A state that wanders looks as if it were drifting, and more years of wandering do little to tell the two
+apart. Old data are also about an older world: the rule assumes that a drift before the laws would have gone
+on afterwards, which is harder to argue for 1985 than for 2003.
+
+\(c\) That an insignificant pre-trend is no evidence of parallel trends until
+you know what the test could have found. The same output says that a
+drift of 0.056 a year would have been missed one time in five, and
+smaller ones more often, and that such a drift explains more than the whole of an effect of 10
+per cent. The rule in docs/steps.md compares those two numbers, not the p-value with 0.05.
+By that rule the next word is *stop* or *narrow*, and choosing it is not the agent's
+job. It had no business opening the third file.
 :::
 
 ::: {#exr-dir-quiet-run}
