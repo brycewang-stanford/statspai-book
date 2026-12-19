@@ -291,7 +291,7 @@ def join(site: Path, edition: str, epub: bool) -> str:
             a.string = url
             note.append(a)
             div.replace_with(note)
-        # Tab sets (StatsPAI and Stata side by side): every pane, under its label.
+        # Tab sets (StatsPAI, Stata and R side by side): every pane, under its label.
         for tabset in main.select("div.panel-tabset"):
             labels = [a.get_text(" ", strip=True) for a in tabset.select("ul.nav a")]
             for label, pane in zip(labels, tabset.select("div.tab-pane")):

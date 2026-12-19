@@ -15,9 +15,12 @@ Compares each page with its version at REV paragraph by paragraph (blank-line
 separated). Inserted paragraphs are put into the frozen markdown after the
 paragraph that precedes them (or before the one that follows, when the one
 before is a code cell); changed and deleted paragraphs are changed or deleted
-there. Every paragraph used as an anchor must occur exactly once in the
-frozen markdown, and an edited paragraph may not be part of a code cell;
-otherwise nothing is written and the page has to be rendered on its own.
+there. A paragraph used as an anchor must occur in the frozen markdown as
+often as in the page (a tab heading such as "## Stata" repeats, and its n-th
+occurrence is then the n-th in both), and an edited paragraph may not be part
+of a code cell; otherwise nothing is written and the page has to be rendered
+on its own. At the end every paragraph of the edited page is looked up in the
+new markdown, in order.
 Finally the hash is set to the md5 of the edited .qmd.
 """
 
@@ -26,6 +29,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -76,8 +80,16 @@ def patch(page: Path, base: str, check: bool) -> bool:
     md = data["result"]["markdown"]
     a, b = paragraphs(old), paragraphs(new_text)
 
-    def locate(par: str) -> int:
-        return md.find(par) if md.count(par) == 1 else -1
+    def places(par: str, text: str) -> list[int]:
+        """Where the paragraph stands in the text as a paragraph of its own."""
+        return [m.start(1) for m in re.finditer(r"(?:\A|(?<=\n\n))(" + re.escape(par) + r")(?=\n\n|\n*\Z)", text)]
+
+    def locate(i: int) -> int:
+        par = a[i]
+        if md.count(par) == 1:
+            return md.find(par)
+        found = places(par, md)
+        return found[a[:i].count(par)] if len(found) == a.count(par) else -1
 
     edits: list[tuple[int, int, str]] = []   # (start, end, replacement) in md
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
@@ -94,7 +106,7 @@ def patch(page: Path, base: str, check: bool) -> bool:
             edits.append((0, md.index("\n---", 3) + 4, b[j1]))
             continue
         if tag in ("replace", "delete"):
-            start = locate(a[i1])
+            start = locate(i1)
             span = "\n\n".join(a[i1:i2])
             if start < 0 or md[start:start + len(span)] != span:
                 print(f"{rel}: cannot find the edited text in the freeze: {a[i1][:70]!r}")
@@ -105,11 +117,11 @@ def patch(page: Path, base: str, check: bool) -> bool:
             edits.append((start, end, added))
             continue
         # insert
-        if i1 > 0 and not is_cell(a[i1 - 1]) and locate(a[i1 - 1]) >= 0:
-            at = locate(a[i1 - 1]) + len(a[i1 - 1])
+        if i1 > 0 and not is_cell(a[i1 - 1]) and locate(i1 - 1) >= 0:
+            at = locate(i1 - 1) + len(a[i1 - 1])
             edits.append((at, at, "\n\n" + added))
-        elif i1 < len(a) and not is_cell(a[i1]) and locate(a[i1]) >= 0:
-            at = locate(a[i1])
+        elif i1 < len(a) and not is_cell(a[i1]) and locate(i1) >= 0:
+            at = locate(i1)
             edits.append((at, at, added + "\n\n"))
         else:
             print(f"{rel}: no unique prose paragraph next to the insertion before {b[j1][:70]!r}")
@@ -121,6 +133,19 @@ def patch(page: Path, base: str, check: bool) -> bool:
             return False
     for start, end, text in reversed(edits):
         md = md[:start] + text + md[end:]
+    at = 0
+    for par in b:
+        if is_cell(par) or par.startswith("---\n"):
+            continue
+        at = md.find(par, at)
+        if at < 0:
+            # an older freeze may lack a paragraph already; only a new one counts
+            if par not in a:
+                print(f"{rel}: an edited paragraph is missing or out of order in the result: {par[:70]!r}")
+                return False
+            at = 0
+            continue
+        at += len(par)
     print(f"{rel}: {len(edits)} edit(s) carried into the freeze")
     if not check:
         data["result"]["markdown"] = md
