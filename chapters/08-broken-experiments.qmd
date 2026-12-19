@@ -2155,6 +2155,86 @@ returns to bounds of this kind.
 
 :::
 
+::: {#exr-broken-colombia}
+
+## Compute: which treatment goes in the denominator?
+
+Return to the Colombian voucher lottery of @angrist2002vouchers. Angrist
+keeps the data on his archive at MIT. The cell below loads the 1,147
+applicants of the 1995 Bogotá lottery who were interviewed three years
+later: `vouch0` is 1 for lottery winners, `finish8` is 1 for pupils who had
+finished eighth grade, and `usngsch` is 1 for pupils who were *using* a
+scholarship in the year of the survey.
+
+```{python}
+#| label: ex-colombia-data
+VOUCHERS = Path("colombia_vouchers.dta")
+if not VOUCHERS.exists():                       # download once, then work offline
+    archive = "https://economics.mit.edu/sites/default/files/inline-files/aerdat4.sas7bdat"
+    urlretrieve(archive, "aerdat4.sas7bdat")
+    raw = pd.read_sas("aerdat4.sas7bdat").rename(columns=str.lower)
+    raw.loc[raw.tab3smpl == 1, ["bog95smp", "vouch0", "finish8", "usngsch"]].to_stata(VOUCHERS, write_index=False)
+    Path("aerdat4.sas7bdat").unlink()
+lottery = pd.read_stata(VOUCHERS).query("bog95smp == 1")
+print(f"{len(lottery):,} applicants, {int(lottery.vouch0.sum())} of them winners")
+```
+
+\(a\) Estimate the effect of winning on finishing eighth grade, with a
+standard error. (b) Compare the pupils who were using a scholarship with
+those who were not. Why is the gap so large? (c) Divide the effect of
+winning by its effect on `usngsch`. Table 7 of the paper, shown in this
+chapter, reports 0.151. Which number is nearer to the effect of a
+scholarship, and which assumption does yours break? (d) By the paper's
+Table 3, winning raised the share who had *ever* used a scholarship from
+0.243 by 0.672. What does the Wald ratio become?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-colombia
+win = sp.regress("finish8 ~ vouch0", lottery, robust="hc1")
+using = sp.regress("usngsch ~ vouch0", lottery, robust="hc1")
+wald_now = sp.ivreg("finish8 ~ (usngsch ~ vouch0)", lottery, robust="hc1")
+print(f"winning, finished 8th grade:  {win.params['vouch0']:.3f} (se {win.std_errors['vouch0']:.3f})")
+print(f"winning, using a scholarship: {using.params['vouch0']:.3f} (se {using.std_errors['vouch0']:.3f})")
+print(f"Wald ratio, use this year:    {wald_now.params['usngsch']:.3f} (se {wald_now.std_errors['usngsch']:.3f})")
+print(f"Wald ratio, ever used:        {win.params['vouch0'] / 0.672:.3f}")
+lottery.groupby(["vouch0", "usngsch"]).finish8.agg(["mean", "size"]).round(3).T
+```
+
+\(a\) 0.112 with a standard error of 0.027, on a base of 0.632 among the
+losers. Column 2 of the paper's Table 3 prints the same two numbers. This is
+the intention-to-treat effect, and the lottery alone protects it.
+
+\(b\) Among winners, 98 per cent of those using a scholarship had finished
+eighth grade, and 44 per cent of those not using one. A pupil who repeats a
+grade loses the voucher, and one who has left school cannot use it. Being
+on a scholarship three years later is in good part a *result* of doing well
+at school. The comparison sorts pupils by the outcome.
+
+\(c\) The ratio is 0.22, nearly half as large again as the paper's. Exclusion
+says that winning can matter only through the treatment in the denominator.
+Take a winner who used the voucher for two years, caught up, and left the
+programme before the survey. Winning helped, but `usngsch` is 0. The
+numerator counts that help, and the denominator does not count the pupil.
+Use this year is a late and partial measure of the treatment, so the ratio
+credits the whole effect to too few people.
+
+\(d\) $0.112/0.672 = 0.167$. The paper's 0.151 comes from 2SLS with
+covariates, and the difference between the two is small. The treatment that
+makes exclusion believable is the widest one, *ever used*, because then
+hardly any route from winning to school success goes round it.
+
+The instrument was a lottery and both first stages are strong, yet the two
+ratios differ by a third. No test on the output would have warned you. The
+definition of $D$ is a claim about how the programme works, and an agent
+that finds a column called "using scholarship" in the file will use it.
+Ask which column is the treatment, and since when.
+
+:::
+
 ::: {#exr-broken-agent-report}
 
 ## Agent: review a report

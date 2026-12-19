@@ -84,3 +84,4 @@ C. **Prompt, Brief and Project Instruction Templates**. CLAUDE.md for an empiric
 D. **StatsPAI MCP Tool Reference**. Data tools; Estimator tools; Diagnostic and audit tools; Sensitivity tools; Citation tools.
 E. **Glossary**. Terms in English and Chinese, from A to W.
 F. **Course Plans**. Who the course is for; How a week works; Fifteen weeks; Ten weeks; Changes for other courses; Grading when every student has an agent; The project; Before the first class; A course description to copy.
+G. **The Laureates' Studies in This Book**. The prizes; Experiments; Natural experiments and other observational studies; Methods and arguments; What came after; Working with their data.

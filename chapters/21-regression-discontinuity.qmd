@@ -2321,6 +2321,97 @@ and moved the running variable, and how precisely.
 
 :::
 
+::: {#exr-rd-maimonides}
+
+## Compute: Maimonides' rule
+
+Angrist keeps the class-level data of @angrist1999using on his archive at
+MIT. The cell loads the fifth grades of 1991 and drops the same classes as
+the authors' program. `classize` is the size of the class, `c_size` the
+enrollment of the grade, `tipuach` the percentage of disadvantaged pupils
+and `schlcode` the school; `read` is the class's mean reading score.
+
+```{python}
+#| label: ex-maimonides-data
+from pathlib import Path
+from urllib.request import urlretrieve
+
+GRADE5 = Path("final5.dta")
+if not GRADE5.exists():                        # download once, then work offline
+    urlretrieve("https://economics.mit.edu/sites/default/files/inline-files/final5.dta", GRADE5)
+g5 = pd.read_stata(GRADE5, convert_categoricals=False)
+g5["read"] = np.where(g5.avgverb > 100, g5.avgverb - 100, g5.avgverb)     # typing errors, corrected as in the program
+g5 = g5[g5.classize.between(2, 44) & (g5.c_size > 5) & (g5.c_leom == 1) & (g5.c_pik < 3)
+        & (g5.verbsize != 0)].dropna(subset=["read"])
+print(f"{len(g5):,} classes in {g5.schlcode.nunique():,} schools")
+```
+
+\(a\) Write the rule as a function of enrollment: the class size if a grade is
+split into as few equal classes as a maximum of 40 allows. (b) Regress the
+reading score on class size, alone and then with `tipuach`. What does the
+first regression seem to say about small classes, and why? (c) Use the rule
+as an instrument for class size, with `tipuach` and with `tipuach` and
+`c_size`, and cluster on schools. Do it again with only the grades within
+five pupils of a multiple of 40. (d) Count the schools with 36 to 40 pupils in
+the grade and those with 41 to 45. What worries you?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-maimonides
+g5["rule"] = g5.c_size / ((g5.c_size - 1) // 40 + 1)
+near = g5[g5.c_size.between(36, 45) | g5.c_size.between(76, 85) | g5.c_size.between(116, 125)]
+fits = {"OLS": sp.regress("read ~ classize", g5, cluster="schlcode"),
+        "OLS, + tipuach": sp.regress("read ~ classize + tipuach", g5, cluster="schlcode"),
+        "2SLS, + tipuach": sp.ivreg("read ~ (classize ~ rule) + tipuach", g5, cluster="schlcode"),
+        "2SLS, + enrollment": sp.ivreg("read ~ (classize ~ rule) + tipuach + c_size", g5, cluster="schlcode"),
+        "2SLS, within 5 pupils": sp.ivreg("read ~ (classize ~ rule) + tipuach", near, cluster="schlcode")}
+first5 = sp.regress("classize ~ rule + tipuach + c_size", g5, cluster="schlcode")
+print(f"first stage: {first5.params['rule']:.2f} pupils per pupil of the rule (se {first5.std_errors['rule']:.2f})")
+grades = g5.drop_duplicates("schlcode").c_size
+below, above = grades.between(36, 40).sum(), grades.between(41, 45).sum()
+print(f"schools with 36 to 40 pupils: {below}; with 41 to 45: {above}; "
+      f"p if both were equally likely: {stats.binomtest(int(below), int(below + above)).pvalue:.3f}")
+pd.DataFrame({k: {"effect of one more pupil": f.params["classize"], "se": f.std_errors["classize"]}
+              for k, f in fits.items()}).T.round(3)
+```
+
+\(a\) A grade of $e$ pupils gets $\lfloor (e - 1)/40 \rfloor + 1$ classes, so
+the rule is $f(e) = e / (\lfloor (e-1)/40 \rfloor + 1)$: 40 at $e = 40$, 20.5
+at $e = 41$.
+
+\(b\) Alone, each extra pupil goes with a score 0.22 points *higher*: large
+classes look good. Small classes are in small schools, and small schools are
+more often in poor towns. With one covariate, the share of disadvantaged
+pupils, the coefficient falls to $-0.03$ and is no longer distinguishable
+from zero. If one covariate moves a coefficient this far, the covariates
+that are not in the file may move it further.
+
+\(c\) With the rule as instrument one more pupil lowers the score by 0.16
+points, and by 0.28 once enrollment is held fixed. The paper reports the
+same two estimates in its Table IV. Near the multiples of 40 the estimate is
+larger, $-0.41$, with nearly three times the standard error. Take the
+estimate of 0.28: a class of 20 instead of 40 would read about 5.5 points
+better, against a standard deviation between classes of 7.7. The first stage
+is 0.54 and not 1 because schools bend the rule. The design is fuzzy,
+so this is a ratio, as in @exr-rd-fuzzy-by-hand. Compliers here are grades
+whose class size follows the rule. The clusters are schools because a school
+with five classes has one enrollment, and so one draw of the instrument.
+
+\(d\) There are 38 schools just below the cutoff and 64 just above. If
+enrollment fell where it liked, so lopsided a split would come up about once
+in eighty times. A head teacher with 40 pupils in the grade gains a class, and a
+teacher, by finding one more. If the heads who manage that run better
+schools, the comparison at the cutoff is spoiled in the way the sorting
+section describes. Twenty years later @angrist2019maimonides found the
+same heaping in newer data and replaced enrollment with a count predicted
+from birthdays. A check that
+takes one line was available from the first day.
+
+:::
+
 ::: {#exr-rd-agent-report}
 
 ## Agent: review a report

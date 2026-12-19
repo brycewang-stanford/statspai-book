@@ -28,6 +28,7 @@
 
 - Chapters show the classic papers they rest on as crops of the typeset pages: a `::: {.classic-paper}` block with the label `[Classic paper]{.classic-paper-label}` (经典论文 on zh pages), a title strip (`<key>-title.png`: title, authors, abstract), the exhibit the paper is remembered for (`<key>-fig2.png`, `-tab5.png`, `-p231.png` for a passage) with a caption naming the authors in plain text (a `@key` in a caption shows raw in the lightbox), `fig-alt` on both, and a paragraph that cites `@key`. Unnumbered, so figure numbers do not move. Each paper appears in one chapter.
 - `tools/paper_figures.tsv` lists every picture with its source URL, page and crop box in PDF points; `python tools/paper_figures.py crop [file]` cuts them again from sources cached in `~/.cache/statspai-book/papers/<key>.pdf`, `page <key> <n>` draws a page with a grid for choosing a box, and `check` fails on a picture that is unlisted, unused, undescribed or uncited.
+- Appendix G (`chapters/G-nobel-studies.qmd`) lists every study by a Nobel laureate in economics with its chapter, what later work said, and the seven exercises that use the laureates' data. Add a row when a chapter takes up another one, and check the new prize each October.
 - Adding a block is a prose-only edit: `python tools/freeze_prose.py <page.qmd>` carries it into the page's `_freeze` results and hash, so the page is not executed again; then a full `quarto render`.
 
 ## Jupyter notebooks (`notebooks/`)

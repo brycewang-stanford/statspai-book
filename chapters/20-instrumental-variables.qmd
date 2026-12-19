@@ -2747,6 +2747,97 @@ Standard errors by shock do.
 
 :::
 
+::: {#exr-iv-settlers}
+
+## Compute: sixty-four former colonies
+
+Acemoglu keeps the files of @acemoglu2001colonial on his data page, and
+QuantEcon has an identical copy that is easier to fetch. The cell loads the
+base sample of their Table 4: `logpgp95` is log GDP per capita in
+1995, `avexpr` the average protection against expropriation, 0 to 10, and
+`logem4` the log of settler mortality.
+
+```{python}
+#| label: ex-settlers-data
+COLONIES = Path("maketable4.dta")
+if not COLONIES.exists():                      # download once, then work offline
+    urlretrieve("https://raw.githubusercontent.com/QuantEcon/QuantEcon.lectures.code/master/ols/maketable4.dta", COLONIES)
+colonies = pd.read_stata(COLONIES).query("baseco == 1").reset_index(drop=True)
+print(f"{len(colonies)} countries")
+```
+
+\(a\) Reproduce column 1 of the table: OLS 0.52, first stage $-0.61$, 2SLS
+0.94 with a standard error of 0.16. (b) 2SLS is nearly twice OLS. The
+authors' explanation is that an index of institutions is measured with
+error. How noisy would it have to be? (c) Repeat the analysis without the
+four countries with `rich4 == 1`, Australia, Canada, New Zealand and the
+United States, and without Africa. Compute the Anderson-Rubin interval each
+time. (d) How many different values does the instrument take? What should
+that do to the standard errors?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-settlers
+colonies["source"] = colonies.logem4.round(4).rank(method="dense").astype(int)   # one code per mortality rate
+
+def settlers(d, **se):
+    ols_ = sp.regress("logpgp95 ~ avexpr", d, **se)
+    first = sp.regress("avexpr ~ logem4", d, **se)
+    iv_ = sp.ivreg("logpgp95 ~ (avexpr ~ logem4)", d, **se)
+    grid, inside = np.arange(-5, 15, 0.01), []
+    for b in grid:                             # Anderson-Rubin: which returns leave no reduced form?
+        ar = sp.regress("net ~ logem4", d.assign(net=d.logpgp95 - b * d.avexpr), **se)
+        inside.append(ar.pvalues["logem4"] > 0.05)
+    kept = grid[np.array(inside)]
+    return {"n": len(d), "OLS": ols_.params["avexpr"], "first stage": first.params["logem4"],
+            "F": (first.params["logem4"] / first.std_errors["logem4"]) ** 2,
+            "2SLS": iv_.params["avexpr"], "se": iv_.std_errors["avexpr"],
+            "AR low": kept.min(), "AR high": kept.max()}
+
+world_rows = {"all 64": settlers(colonies),
+              "without the rich four": settlers(colonies[colonies.rich4 != 1]),
+              "without Africa": settlers(colonies[colonies.africa != 1]),
+              "all 64, clustered by rate": settlers(colonies, cluster="source"),
+              "without the rich four, clustered": settlers(colonies[colonies.rich4 != 1], cluster="source")}
+shared = colonies.groupby("source").source.transform("size")
+print(f"{colonies.source.nunique()} different mortality rates; {(shared > 1).sum()} countries share theirs with another")
+pd.DataFrame(world_rows).T.round(2)
+```
+
+\(a\) All four numbers agree with the paper, with the classical standard
+errors it used.
+
+\(b\) Classical error in the treatment multiplies the OLS coefficient by the
+index's reliability, the share of its variance that is signal
+(@sec-bias). If nothing else were wrong, the reliability would be $0.52/0.94
+= 0.55$: nearly half the differences between countries in the index would be
+noise. That is a lot, though not absurd for a score meant to stand for a
+country's institutions over centuries. The other explanation is that the
+instrument has a route of its own. If exclusion fails by a small
+direct effect of the old disease environment, dividing by the first stage
+enlarges it. The gap between OLS and 2SLS cannot tell the two apart.
+
+\(c\) The sign survives both cuts, and the size does not. Without Africa the
+estimate falls to 0.58. Without the four rich settler countries it rises to
+1.28, and the first-stage F falls from 23 to under 9. The Anderson-Rubin
+interval then runs from 0.8 to 3.3, where it had stopped at 1.4. Four
+countries of 64 carry much of the first stage, and most of what the data say
+about how large the effect could be.
+
+\(d\) The 64 countries have 36 different mortality rates, and 41 of them share
+theirs with at least one other. A rate assigned to several countries is one
+observation of the instrument, as a village is in @sec-cluster-block-power.
+Clustering on it lowers the F from 23 to 13. Without the four rich
+countries it is 5.5, and the interval reaches 7.7. That is the least one can do
+with this file. @albouy2012colonial went back to the sources and asked
+whether the shared rates belonged to those countries at all, a question
+that no standard error can answer.
+
+:::
+
 ::: {#exr-iv-agent-report}
 
 ## Agent: review a report

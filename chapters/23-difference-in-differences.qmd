@@ -542,7 +542,10 @@ enrol. That is often what sends them there. Nothing about the coming
 training lowered those earnings, so no anticipation holds. What fails is
 parallel trends: their earnings would have recovered anyway, the comparison
 group's had no dip to recover from, and measured from the bottom of the dip
-the recovery looks like an effect of training. Either way the last
+the recovery looks like an effect of training. @ashenfelter1985using worked
+the problem out for the trainees of 1976: the size of the estimated effect
+turned on when people were assumed to have decided to enrol, and on whether
+their earnings were allowed trends of their own. Either way the last
 pre-period is a bad baseline, and the figure below shows what that does.
 
 ```{python}
@@ -2422,7 +2425,7 @@ programme, and how would you decide between them?
 \(a\) Region A rose by 32 and region B by 50, so the estimate is
 $32 - 50 = -18$ dollars a week.
 
-\(b\) $\ln(132/100) - \ln(250/200) = 0.278 - 0.223 = +0.054$, about 5.6 per
+\(b\) $\ln(132/100) - \ln(250/200)$ is $0.278 - 0.223 = +0.054$, about 5.6 per
 cent.
 
 \(c\) In levels, parallel trends says region A would have gained the same 50
@@ -2756,6 +2759,102 @@ dose, with the same untreated baseline. The slope is a property of the
 sample as much as of the treatment. And the 4 is not the value of a second
 session for anyone: in the table it was worth 1 to one group and 2 to the
 other.
+
+:::
+
+::: {#exr-did-new-jersey}
+
+## Compute: four hundred and ten restaurants
+
+Card keeps the survey of @card1994minimum on his page at Berkeley, as a text
+file with a codebook. The cell loads the columns you need. Full-time
+equivalents count managers and full-time workers as one and part-time
+workers as one half; `nj` is 1 for New Jersey.
+
+```{python}
+#| label: ex-new-jersey-data
+from pathlib import Path
+from urllib.request import urlretrieve
+from zipfile import ZipFile
+
+STORES = Path("fastfood_1992.dta")
+if not STORES.exists():                        # download once, then work offline
+    zipped, _ = urlretrieve("https://davidcard.berkeley.edu/data_sets/njmin.zip")
+    columns = {3: "nj", 11: "full1", 12: "part1", 13: "mgr1", 31: "full2", 32: "part2", 33: "mgr2"}
+    raw = pd.read_csv(ZipFile(zipped).open("public.dat"), sep=r"\s+", header=None, na_values=".")
+    raw[list(columns)].rename(columns=columns).to_stata(STORES, write_index=False)
+stores = pd.read_stata(STORES)
+for wave in (1, 2):
+    stores[f"fte{wave}"] = stores[f"full{wave}"] + stores[f"mgr{wave}"] + 0.5 * stores[f"part{wave}"]
+stores["change"] = stores.fte2 - stores.fte1
+print(f"{len(stores)} restaurants, {stores.change.notna().sum()} with employment in both waves")
+```
+
+\(a\) Rebuild the first three rows of their Table 3: the four means and the
+difference in differences. (b) Keep the stores with both waves, and estimate
+the effect twice: regress the change on `nj`, and run the usual regression on
+store-waves with `nj`, `post` and their product, with robust standard errors.
+Why do the standard errors differ? (c) Plot or list the changes in
+Pennsylvania. How much of the estimate comes from a few stores? (d) Regress
+the change on `nj` and employment before. The estimate halves. Which of the
+two regressions is right?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-new-jersey
+cell_means = stores.groupby("nj")[["fte1", "fte2"]].mean()
+print(cell_means.round(2).to_string())
+print(f"difference in differences, all available stores: "
+      f"{cell_means.diff(axis=1).fte2.diff().iloc[-1]:.2f}\n")
+
+both = stores.dropna(subset=["change"]).reset_index(drop=True)
+long_form = pd.concat([both.assign(fte=both.fte1, post=0), both.assign(fte=both.fte2, post=1)])
+long_form["nj_post"] = long_form.nj * long_form.post
+pa_worst = both[both.nj == 0].nsmallest(3, "change").index
+fits_nj = {"change on nj": (sp.regress("change ~ nj", both, robust="hc1"), "nj"),
+           "store-waves, robust": (sp.regress("fte ~ nj + post + nj_post", long_form, robust="hc1"), "nj_post"),
+           "change on nj, less 3 PA stores": (sp.regress("change ~ nj", both.drop(pa_worst), robust="hc1"), "nj"),
+           "change on nj and fte before": (sp.regress("change ~ nj + fte1", both, robust="hc1"), "nj")}
+print("largest falls in Pennsylvania:", both.loc[pa_worst, "change"].round(1).tolist())
+pd.DataFrame({k: {"estimate": f.params[x], "se": f.std_errors[x]} for k, (f, x) in fits_nj.items()}).T.round(2)
+```
+
+\(a\) 23.33 and 21.17 in Pennsylvania, 20.44 and 21.03 in New Jersey. The
+difference in differences is 2.75 (the paper prints 2.76).
+
+\(b\) Both give 2.75, because the two ways of writing a 2x2 with the same
+stores are one calculation. The standard errors are 1.34 and 1.84. A big
+restaurant is big in both waves. The change cancels that, and the regression on
+store-waves treats the two interviews of one store as two stores. Clustering
+on the store brings 1.84 back to 1.34. Here the mistake made the interval too
+wide. With a positive correlation *within* the treated period, as in longer
+panels, it makes it too narrow. Both standard errors describe how the estimate
+would vary over samples of stores. They say nothing about whatever else
+happened in either state between the two interviews. There is one New
+Jersey.
+
+\(c\) One store in Pennsylvania went from many workers to few, a change of
+$-41.5$. Without the three largest falls the estimate is 1.57 instead of
+2.75. That is a description, not a correction: choosing which stores to drop
+after seeing the outcome is how estimates are made to order, and dropping
+the three largest *rises* would push the other way. It says that 75
+stores are a small comparison group, and that the sign of this famous number
+is better established than its size.
+
+\(d\) Each answers under its own assumption. Pennsylvania's stores were
+larger before, 23.3 against 20.4, and stores that are unusually large in one
+wave tend to be smaller in the next, whatever the law. If the larger start
+was partly a good month, some of Pennsylvania's fall is that return, and
+holding employment before fixed removes it: 1.34. If instead the stores
+there are permanently larger and the two states move in parallel, the
+second regression subtracts something that was no bias, and 2.75 is right.
+With one wave before the law the data cannot say which
+(@exr-did-dip has the same question with the answer known). What both
+regressions agree on is the finding that made the paper: no sign that
+employment fell.
 
 :::
 
