@@ -1222,7 +1222,7 @@ error, and no bootstrap of the forest is needed. The denominator is where
 overlap enters: a treatment that the controls predict well leaves a small
 residual and a large standard error.
 
-## In StatsPAI and in Stata: sp.dml; ddml and xporegress
+## In StatsPAI, Stata and R: sp.dml; ddml and xporegress; hdm {#in-statspai-and-in-stata-sp.dml-ddml-and-xporegress}
 
 ### sp.dml against the hand calculation
 
@@ -1436,9 +1436,9 @@ selection need not be perfect for the interval to be right. It has to be
 done twice.
 :::
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: rlasso-effect
@@ -1510,12 +1510,62 @@ D-E[D|X]  = D-D1_rlasso_1
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+The package `hdm` is by the authors of the method: `rlassoEffect()` has both
+full-sample estimators.
+
+```r
+library(haven)
+library(hdm)
+
+big <- as.data.frame(read_dta("sim17.dta"))
+X <- as.matrix(big[, setdiff(names(big), c("y", "train", "fold"))])
+
+# the full sample, as dsregress and the first two rows of the Python table
+ds <- rlassoEffect(X, big$y, big$train, method = "double selection")
+po <- rlassoEffect(X, big$y, big$train, method = "partialling out")
+rbind("double selection" = c(estimate = ds$alpha, se = ds$se),
+      "partialling out" = c(po$alpha, po$se))
+```
+
+```text
+                 estimate.d1      se.d1
+double selection   0.9313027 0.05077401
+partialling out    0.9176655 0.04993823
+```
+
+The double-selection estimate is 0.9313027 in all three programs.
+
+For cross-fitting, the packages `DoubleML` and `ddml` do the work for any learner.
+With the folds of the file and the rigorous lasso it is a short loop:
+
+```r
+# cross-fitted on the fold column of the file, with the rigorous lasso of hdm
+rx <- ry <- numeric(nrow(big))
+for (k in unique(big$fold)) {
+  out <- big$fold == k
+  ry[out] <- big$y[out] - predict(rlasso(X[!out, ], big$y[!out]), X[out, ])
+  rx[out] <- big$train[out] - predict(rlasso(X[!out, ], big$train[!out]), X[out, ])
+}
+alpha <- sum(rx * ry) / sum(rx^2)
+se <- sqrt(sum(rx^2 * (ry - alpha * rx)^2)) / sum(rx^2)
+c(estimate = alpha, se = se)
+```
+
+```text
+  estimate         se
+0.88243337 0.05301544
+```
+
+The estimate is Stata's 0.8824, from the same five folds.
+
 :::
 
 The full-sample estimates agree with Stata. `dsregress` reports
 0.9313027, which is the double-selection estimate of `sp.rlasso_effect`
 to all seven digits, with a standard error of 0.05079 against 0.05077.
-The two programs set the lasso penalty by different formulas and select
+StatsPAI and Stata set the lasso penalty by different formulas and select
 the same four controls here. They need not in other data.
 
 The cross-fitted estimates agree where the folds are shared. `ddml` with

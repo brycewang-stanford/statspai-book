@@ -1028,7 +1028,7 @@ an effect the size of the point estimate would be detected about one time
 in seven, and it takes an effect about three times as large (7.7, against 5.6 from
 the weighted standard error) to reach the usual 80 per cent.
 
-## In StatsPAI and in Stata: sp.did and sp.event_study; didregress
+## In StatsPAI, Stata and R: sp.did and sp.event_study; didregress; feols {#in-statspai-and-in-stata-sp.did-and-sp.event_study-didregress}
 
 ### The 2x2
 
@@ -1036,9 +1036,9 @@ the weighted standard error) to reach the usual 80 per cent.
 point for DiD designs, and it is used further down, where covariates come
 in. Stata has had `didregress` and `xtdidregress` since version 17.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-did
@@ -1092,11 +1092,47 @@ ATET         |
 Note: ATET estimate adjusted for group effects and time effects.
 ```
 
+## R
+
+`feols()` fits the two sets of effects and the treatment indicator.
+
+```r
+library(haven)
+library(fixest)
+
+med <- as.data.frame(read_dta("medicaid23.dta"))
+two <- subset(med, year %in% c(2013, 2014))
+did <- feols(rate ~ treated | state_id + year, data = two, weights = ~set_wt, cluster = ~state_id)
+did
+
+# Stata's didregress also counts the 39 state effects
+se(did, ssc = ssc(K.fixef = "full"))["treated"]
+```
+
+```text
+OLS estimation, Dep. Var.: rate
+Observations: 4,400
+Weights: set_wt
+Fixed-effects: state_id: 39,  year: 2
+Standard-errors: Clustered (state_id)
+        Estimate Std. Error  t value Pr(>|t|)
+treated -2.56287    1.98067 -1.29394  0.20349
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 92.4     Adj. R2: 0.360289
+             Within R2: 4.727e-5
+ treated
+1.989285
+```
+
+The first standard error is StatsPAI's 1.981. Counting the state effects as
+estimated coefficients, as `didregress` does, gives Stata's 1.989285.
+
 :::
 
 Both give $-2.5629$, the number from the table of means. The standard errors
 are 1.981 and 1.989. The estimates are identical and the clustered variance
-is the same sum; the two programs scale it by different small-sample
+is the same sum; StatsPAI and Stata scale it by different small-sample
 factors. `didregress` fits an effect for each of the 39 states and counts
 them when it corrects for degrees of freedom: 41 coefficients with the year
 effect and the treatment term. `sp.feols` with state and year effects fits
@@ -1125,9 +1161,9 @@ estimate.
 
 ### All eleven years
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-twfe
@@ -1160,9 +1196,29 @@ ATET         |
 Note: ATET estimate adjusted for panel effects and time effects.
 ```
 
+## R
+
+```r
+feols(rate ~ treated | county_code + year, data = med, weights = ~set_wt, cluster = ~state_id)
+```
+
+```text
+OLS estimation, Dep. Var.: rate
+Observations: 24,200
+Weights: set_wt
+Fixed-effects: county_code: 2,200,  year: 11
+Standard-errors: Clustered (state_id)
+        Estimate Std. Error   t value Pr(>|t|)
+treated -2.53578    6.75717 -0.375272  0.70954
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 29.1     Adj. R2: 0.934803
+             Within R2: 4.626e-4
+```
+
 :::
 
-The two programs agree to the last digit shown: $-2.5358$ with a standard
+StatsPAI and Stata agree to the last digit shown: $-2.5358$ with a standard
 error of 6.757. Using all eleven years has left the point estimate almost
 where it was and more than tripled the standard error. More data gave a less
 precise answer. The reason is in @fig-did-event. The estimate is now the
@@ -1244,6 +1300,24 @@ papers. This section is about what it is worth.
 
 Stata offers two tests after `xtdidregress`.
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+`sp.pretrends_test` tests the four pre-period coefficients of the event study
+together, which is the second of the two tests. It is run below.
+
+```python
+test = sp.pretrends_test(ev)
+print(f"{test['stat_label']} = {test['statistic']:.2f}, p = {test['pvalue']:.4f}")
+```
+
+```text
+F(4, 38) = 3.79, p = 0.0108
+```
+
+## Stata
+
 ```stata
 estat ptrends
 estat granger
@@ -1262,6 +1336,37 @@ H0: No effect in anticipation of treatment
 F(4, 38) =   3.79
 Prob > F = 0.0108
 ```
+
+## R
+
+Both tests are Wald tests after a regression. The first regression has a linear
+trend for the expansion states, on the years before 2014. The second is the event
+study.
+
+```r
+pre <- subset(med, year <= 2013)
+
+# linear trends: does the slope before treatment differ between the groups?
+trend <- feols(rate ~ expand:year | county_code + year, data = pre,
+               weights = ~set_wt, cluster = ~state_id)
+unlist(wald(trend, "expand", print = FALSE)[c("stat", "p", "df1", "df2")])
+
+# the four event-study coefficients before treatment, 2013 as the reference
+event <- feols(rate ~ i(year, expand, ref = 2013) | county_code + year, data = med,
+               weights = ~set_wt, cluster = ~state_id)
+unlist(wald(event, "year::(2009|2010|2011|2012)", print = FALSE)[c("stat", "p", "df1", "df2")])
+```
+
+```text
+      stat          p        df1        df2
+ 0.1734232  0.6794302  1.0000000 38.0000000
+       stat           p         df1         df2
+ 3.79388995  0.01084056  4.00000000 38.00000000
+```
+
+0.17 and 3.79, the two F statistics Stata reports.
+
+:::
 
 The first passes comfortably. The second rejects at the 5 per cent level.
 They are run on the same eleven years of the same file. `sp.pretrends_test`
@@ -1920,14 +2025,14 @@ nothing. A flat comparison group is reassuring only if the shock you fear
 would have shown up in it.
 :::
 
-### In StatsPAI and in Stata
+### In StatsPAI, Stata and R {#in-statspai-and-in-stata}
 
 `sp.ddd` fits the regression with all the interactions of the three
 indicators. The coefficient on the triple product is the number above.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-ddd
@@ -1968,6 +2073,23 @@ Linear regression                               Number of obs     =      4,400
 ```
 
 We have kept three of the eight coefficients.
+
+## R
+
+```r
+ddd <- as.data.frame(read_dta("ddd23.dta"))
+two <- subset(ddd, year %in% c(2013, 2014))
+triple <- feols(rate ~ expand * post * poor, data = two, weights = ~set_wt, cluster = ~state_id)
+keep <- c("expand:post", "post:poor", "expand:post:poor")
+cbind(coeftable(triple)[keep, 1:2], confint(triple)[keep, ])
+```
+
+```text
+                  Estimate Std. Error     2.5 %    97.5 %
+expand:post      -3.645940   2.248509 -8.197808 0.9059273
+post:poor        -1.136325   1.882889 -4.948034 2.6753840
+expand:post:poor  2.535812   2.785559 -3.103257 8.1748821
+```
 
 :::
 
@@ -2294,12 +2416,29 @@ as soon as the slider leaves the left end. Nothing in the grey points says
 where the slider is.
 :::
 
-### In Stata
+### In Stata and in R {#in-stata}
 
 Stata has no built-in command for this design, and with two periods it needs
 none. With its defaults, `sp.cgs_continuous_did` fits a cubic in the dose, and
 `regress` can do that. `dose23.dta` holds the second world, one row per unit,
 with `change` the outcome after minus the outcome before.
+
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+The fit was made above for both worlds.
+
+```python
+fit = sp.cgs_continuous_did(long, y="y", dose="dose", time="t", unit="unit", cohort="first")
+print(f"at the doses taken {fit.overall_att:.6f}, per unit of dose {fit.overall_acrt:.6f}")
+```
+
+```text
+at the doses taken 4.159346, per unit of dose 10.808361
+```
+
+## Stata
 
 ```stata
 use dose23, clear
@@ -2328,6 +2467,29 @@ dy/dx wrt:  dose
         dose |   10.80836   .1679557    64.35   0.000       10.479    11.13772
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+`lm()` fits the cubic, and its derivative is written out. The package `contdid`
+estimates the same design with splines.
+
+```r
+dose <- as.data.frame(read_dta("dose23.dta"))
+base <- mean(dose$change[dose$dose == 0])
+treated <- subset(dose, dose > 0)
+cubic <- lm(change ~ dose + I(dose^2) + I(dose^3), data = treated)
+
+b <- coef(cubic)
+slope <- b[2] + 2 * b[3] * treated$dose + 3 * b[4] * treated$dose^2
+c(att = mean(fitted(cubic)) - base, acrt = mean(slope))
+```
+
+```text
+      att      acrt
+ 4.159346 10.808361
+```
+
+:::
 
 ```{python}
 #| label: dose-stata-check

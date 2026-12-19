@@ -1057,9 +1057,9 @@ trial(N, seed=28, taste=0.0, interact=0.5)[0].to_stata("med28i.dta", write_index
 cohort.to_stata("med28u.dta", write_index=False)
 ```
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-mediate
@@ -1125,6 +1125,45 @@ medeff (regress appetite quit age) (regress gain quit appetite age), ///
         Total Effect           |   3.03364      2.961183      3.108717
         % of Tot Eff mediated  |  .3396921      .3315811      .3481013
 ```
+
+## R
+
+The package `mediation` is by the authors of the approach. It takes the two fitted
+regressions and simulates the effects from them, as `medeff` does.
+
+```r
+library(haven)
+library(mediation)
+
+clean <- as.data.frame(read_dta("med28.dta"))
+med_fit <- lm(appetite ~ quit + age, data = clean)
+out_fit <- lm(gain ~ quit + appetite + age, data = clean)
+set.seed(28)
+summary(mediate(med_fit, out_fit, treat = "quit", mediator = "appetite",
+                robustSE = TRUE, sims = 1000))
+```
+
+```text
+Causal Mediation Analysis
+
+Quasi-Bayesian Confidence Intervals
+
+               Estimate 95% CI Lower 95% CI Upper   p-value
+ACME            1.03134      0.97425      1.09386 < 2.2e-16 ***
+ADE             2.00311      1.93936      2.06507 < 2.2e-16 ***
+Total Effect    3.03446      2.95516      3.11133 < 2.2e-16 ***
+Prop. Mediated  0.33929      0.32438      0.35600 < 2.2e-16 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+
+Sample Size Used: 5000
+
+
+Simulations: 1000
+```
+
+`ACME` is the indirect effect and `ADE` the direct one. The estimates differ from
+the product and the difference by simulation noise, in the third decimal.
 
 :::
 
@@ -1422,6 +1461,25 @@ the right answer to anyone who knows it, and to everyone else the range of
 answers the data allow. In Stata the companion of `medeff` is `medsens`,
 run here on `med28u.dta`:
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+The curve is steep where it crosses zero, so the crossing point is read from a finer
+grid than the one of the figure.
+
+```python
+near = sp.mediate_sensitivity(cohort, y="gain", treat="quit", mediator="appetite",
+                              covariates=["age"], rho_range=(0.8, 0.9), n_grid=51)
+print(f"{np.interp(0, -near.acme_at_rho, near.rho_grid):.4f}")
+```
+
+```text
+0.8667
+```
+
+## Stata
+
 ```stata
 use med28u, clear
 medsens (regress appetite quit age) (regress gain quit appetite age), ///
@@ -1438,7 +1496,30 @@ Sensitivity results
 ----------------------------------------------------------------
 ```
 
-Both programs put the zero at $\rho = 0.867$. The second line is the same
+## R
+
+`medsens()` belongs to the same R package and came first.
+
+```r
+cohort <- as.data.frame(read_dta("med28u.dta"))
+med_u <- mediate(lm(appetite ~ quit + age, data = cohort),
+                 lm(gain ~ quit + appetite + age, data = cohort),
+                 treat = "quit", mediator = "appetite", sims = 200)
+sens <- medsens(med_u, rho.by = 0.01, effect.type = "indirect")
+c("rho at which the indirect effect is 0" = sens$err.cr.d)
+```
+
+```text
+rho at which the indirect effect is 0
+                                 0.87
+```
+
+`medsens()` reports the point of its grid nearest to the crossing, so the step of
+0.01 sets the precision.
+
+:::
+
+StatsPAI and Stata put the zero at $\rho = 0.867$. Stata's second line is the same
 threshold in the units of @sec-sensitivity: a missing common cause would
 have to explain shares of the unexplained variance of appetite and of gain
 whose product is 0.75, for instance 87 per cent of each.

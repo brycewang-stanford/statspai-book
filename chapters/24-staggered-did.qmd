@@ -805,7 +805,7 @@ anything. They say whether the regression can be trusted on a given
 panel, and when it cannot, the repair is to stop asking one coefficient
 to do everything.
 
-## In StatsPAI and in Stata: sp.callaway_santanna and sp.sun_abraham; csdid and eventstudyinteract
+## In StatsPAI, Stata and R: sp.callaway_santanna and sp.sun_abraham; csdid and eventstudyinteract; did and sunab {#in-statspai-and-in-stata-sp.callaway_santanna-and-sp.sun_abraham-csdid-and-eventstudyinteract}
 
 @callaway2021difference estimate every $ATT(g,t)$ separately, each
 from a clean comparison, and only then average them with weights the
@@ -1250,9 +1250,9 @@ html`<div class="book-readout">
 ```
 :::
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-main
@@ -1373,6 +1373,100 @@ r1   .09258658   .11194189
   Av_tot_eff |  .1093274   .0406454    .029664   .1889909        299 
 ```
 
+## R
+
+The package `did` is by Callaway and Sant'Anna. `base_period = "universal"` asks
+for the fixed base year, and `bacon()` is from `bacondecomp`.
+
+```r
+library(haven)
+library(did)
+library(bacondecomp)
+
+castle <- as.data.frame(read_dta("castle24.dta"))
+parts <- bacon(l_homicide ~ treated, data = castle, id_var = "sid", time_var = "year")
+
+cs <- att_gt(yname = "l_homicide", tname = "year", idname = "sid", gname = "g",
+             data = castle, base_period = "universal", bstrap = FALSE, cband = FALSE)
+simple <- aggte(cs, type = "simple")
+c(ATT = simple$overall.att, se = simple$overall.se)
+event <- aggte(cs, type = "dynamic", min_e = 0, max_e = 5)
+data.frame(e = event$egt, att = event$att.egt, se = event$se.egt)
+```
+
+```text
+                      type  weight  avg_est
+1 Earlier vs Later Treated 0.05976 -0.00554
+2 Later vs Earlier Treated 0.03190  0.07032
+3     Treated vs Untreated 0.90834  0.08796
+Warning: Some groups in your dataset have very few observations, which may cause estimation problems.
+  Check groups: 2005,2007,2009,2008.
+Warning: Not returning pre-test Wald statistic due to singular covariance matrix
+       ATT         se
+0.11038303 0.03872424
+  e        att         se
+1 0 0.09721535 0.03964314
+2 1 0.11154911 0.04932118
+3 2 0.11156615 0.05931208
+4 3 0.13682539 0.05724294
+5 4 0.09258658 0.05370542
+6 5 0.11194189 0.05085404
+```
+
+The overall effect, the effects at each event time and their standard errors are
+those of `csdid`, and the three weights those of the decomposition above.
+
+`sunab()` in `fixest` makes the cohort-by-event-time dummies of Sun and Abraham and
+averages them:
+
+```r
+library(fixest)
+
+castle$cohort <- ifelse(castle$g == 0, 10000, castle$g)      # a year outside the data: never
+sa <- feols(l_homicide ~ sunab(cohort, year) | sid + year, data = castle, cluster = ~sid)
+round(coeftable(sa)[, 1:2], 4)
+```
+
+```text
+         Estimate Std. Error
+year::-9  -0.4040     0.0612
+year::-8  -0.1238     0.0670
+year::-7  -0.2331     0.1116
+year::-6   0.0453     0.0734
+year::-5   0.0316     0.0641
+year::-4  -0.0077     0.0465
+year::-3   0.0568     0.0487
+year::-2   0.0579     0.0401
+year::0    0.0972     0.0404
+year::1    0.1115     0.0464
+year::2    0.1116     0.0603
+year::3    0.1368     0.0612
+year::4    0.0926     0.0574
+year::5    0.1119     0.0544
+```
+
+The package `DIDmultiplegtDYN` is by the authors of `did_multiplegt_dyn`, for R and
+Stata both:
+
+```r
+library(polars)                                              # DIDmultiplegtDYN needs it attached
+library(DIDmultiplegtDYN)
+
+dcdh <- did_multiplegt_dyn(castle, outcome = "l_homicide", group = "sid", time = "year",
+                           treatment = "treated", effects = 5, placebo = 4, cluster = "sid",
+                           graph_off = TRUE)
+round(dcdh$results$Effects[, 1:4], 4)
+```
+
+```text
+             Estimate     SE   LB CI  UB CI
+Effect_1       0.1026 0.0439  0.0165 0.1886
+Effect_2       0.1133 0.0475  0.0202 0.2063
+Effect_3       0.0993 0.0599 -0.0182 0.2168
+Effect_4       0.1367 0.0603  0.0186 0.2549
+Effect_5       0.0926 0.0560 -0.0171 0.2023
+```
+
 :::
 
 `csdid` gives 0.110383 with a standard error of 0.0387242, and
@@ -1432,9 +1526,9 @@ drift further apart each year. The castle finding, which gives way at
 0.23, is far more fragile.
 :::
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: honest
@@ -1492,6 +1586,47 @@ post-treatment period, even if pre-treatment parallel trends is violated
 |  0.0400 | -0.009 |  0.257 | 
 (method = FLCI, Delta = DeltaSD, alpha = 0.050)
 ```
+
+## R
+
+`HonestDiD` is the original package. It wants the event-study coefficients without
+the reference year and their covariance matrix, which `did` keeps as influence
+functions.
+
+```r
+library(HonestDiD)
+
+es <- aggte(cs, type = "dynamic", min_e = -5, max_e = 4)
+keep <- es$egt != -1                                  # the reference year
+n <- length(unique(castle$sid))
+V <- crossprod(es$inf.function$dynamic.inf.func.e[, keep]) / n^2
+arg <- list(betahat = es$att.egt[keep], sigma = V, numPrePeriods = 4, numPostPeriods = 5)
+
+# the solver behind the package warns about accuracy; the bounds below are the check
+suppressWarnings({
+  relative <- do.call(createSensitivityResults_relativeMagnitudes, c(arg, list(Mbarvec = seq(0, 1, 0.25))))
+  smooth <- do.call(createSensitivityResults, c(arg, list(Mvec = seq(0, 0.04, 0.01))))
+})
+as.data.frame(relative[, c("Mbar", "lb", "ub")])
+as.data.frame(smooth[, c("M", "lb", "ub")])
+```
+
+```text
+  Mbar           lb        ub
+1 0.00  0.019841409 0.1738107
+2 0.25 -0.002380969 0.1928585
+3 0.50 -0.026190660 0.2150809
+4 0.75 -0.051587664 0.2404779
+5 1.00 -0.081746607 0.2674622
+     M           lb        ub
+1 0.00  0.044906490 0.1481252
+2 0.01  0.024099153 0.1769143
+3 0.02  0.006668132 0.2090162
+4 0.03  0.003403107 0.2384603
+5 0.04 -0.009219646 0.2568922
+```
+
+The bounds are within 0.003 of Stata's.
 
 :::
 

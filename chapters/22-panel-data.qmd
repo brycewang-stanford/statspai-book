@@ -395,9 +395,9 @@ on her four rows.
 Before any regression, split each variable's standard deviation into its
 two parts.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sasp-xtsum
@@ -433,9 +433,32 @@ school~g overall |  14.63035   1.398125         11         16 |     N =    1028
          within  |                    0   14.63035   14.63035 |     T =       4
 ```
 
+## R
+
+Base R has no `xtsum`, and the three numbers are three calls of `sd()`.
+
+```r
+library(haven)
+
+sasp <- as.data.frame(read_dta("sasp22.dta"))
+spread <- function(v) {
+  between <- ave(sasp[[v]], sasp$id)
+  c(overall = sd(sasp[[v]]), between = sd(between[!duplicated(sasp$id)]),
+    within = sd(sasp[[v]] - between))
+}
+round(t(sapply(c("lnw", "unsafe", "schooling"), spread)), 7)
+```
+
+```text
+            overall   between    within
+lnw       0.5047209 0.4085677 0.2971585
+unsafe    0.4964716 0.4412663 0.2287726
+schooling 1.3981254 1.4001720 0.0000000
+```
+
 :::
 
-The two programs agree. Wages vary more between providers than within
+StatsPAI and Stata agree. Wages vary more between providers than within
 them. `unsafe` varies mostly between providers: its within standard
 deviation is half its between one, and most providers do the same thing in
 all four sessions. `schooling` has no within variation at all. Now the
@@ -1286,9 +1309,9 @@ sweeps to move nothing by more than $10^{-8}$. `sp.feols` and Stata's
 `reghdfe` [@correia2017linear] do the same job with accelerated versions of the
 same idea.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: feols-jobs
@@ -1352,6 +1375,46 @@ Number of clusters (worker)  =      2,031         Root MSE        =     0.0998
          reg |  -.0436851   .0191586    -2.28   0.023    -.0814137   -.0059566
        _cons |   7.386697   .1035475    71.34   0.000     7.182783     7.59061
 -------------+----------------------------------------------------------------
+```
+
+## R
+
+`feols()` takes the fixed effects after a bar. It keeps singletons unless told
+otherwise, so `fixef.rm = "singleton"` is needed to match `reghdfe`.
+
+```r
+library(fixest)
+
+jobs <- as.data.frame(read_dta("jobs22.dta"))
+feols(lwage ~ training | worker + firm + year, data = jobs, cluster = ~worker,
+      fixef.rm = "singleton")
+feols(lnw ~ unsafe + llength + reg | id, data = sasp, cluster = ~id)
+```
+
+```text
+NOTE: 969/0/0 fixed-effect singletons were removed (969 observations).
+OLS estimation, Dep. Var.: lwage
+Observations: 6,541
+Fixed-effects: worker: 2,031,  firm: 150,  year: 6
+Standard-errors: Clustered (worker)
+         Estimate Std. Error t value  Pr(>|t|)
+training 0.009994    0.00051 19.5847 < 2.2e-16 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 0.081424     Adj. R2: 0.962148
+                 Within R2: 0.077615
+OLS estimation, Dep. Var.: lnw
+Observations: 1,028
+Fixed-effects: id: 257
+Standard-errors: Clustered (id)
+         Estimate Std. Error   t value  Pr(>|t|)
+unsafe   0.048488   0.029929   1.62009   0.10644
+llength -0.429527   0.023961 -17.92620 < 2.2e-16 ***
+reg     -0.043685   0.019159  -2.28018   0.02342 *
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 0.209545     Adj. R2: 0.769281
+                 Within R2: 0.502262
 ```
 
 :::
@@ -1692,9 +1755,9 @@ freedom as there are coefficients. In words: how far apart the two
 estimates are, measured in the units of the extra sampling noise that
 fixed effects carry.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: hausman
@@ -1744,6 +1807,36 @@ Test of H0: Difference in coefficients not systematic
     chi2(3) = (b-B)'[(V_b-V_B)^(-1)](b-B)
             =  42.05
 Prob > chi2 = 0.0000
+```
+
+## R
+
+Random effects and the Hausman test are in the package `plm`.
+
+```r
+library(plm)
+
+panel <- pdata.frame(sasp, index = c("id", "session"))
+fe <- plm(lnw ~ unsafe + llength + reg, data = panel, model = "within")
+re <- plm(lnw ~ unsafe + llength + reg, data = panel, model = "random")
+re$ercomp$theta
+round(cbind(fe = coef(fe), re = coef(re)[-1]), 7)
+phtest(fe, re)
+```
+
+```text
+       id
+0.6976481
+                fe         re
+unsafe   0.0484885  0.0400451
+llength -0.4295266 -0.4026332
+reg     -0.0436851 -0.0409758
+
+	Hausman Test
+
+data:  lnw ~ unsafe + llength + reg
+chisq = 42.048, df = 3, p-value = 3.919e-09
+alternative hypothesis: one model is inconsistent
 ```
 
 :::
@@ -1814,9 +1907,9 @@ what the fixed effects leave of it. Two things the agent may do follow.
 **A treatment that never varies within the unit.** The agent codes the
 treatment as "states that passed a law" and adds state dummies.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: absorbed
@@ -1864,6 +1957,34 @@ note: 51.sid omitted because of collinearity.
 
 ever = 1.0948633,  se = .08259773,  t = 13.255368
 ```
+
+## R
+
+`lm()` drops a redundant column and reports its coefficient as `NA`, without a
+warning. `feols()` stops.
+
+```r
+castle <- as.data.frame(read_dta("castle22.dta"))
+castle$ever <- as.integer(!is.na(castle$effyear))
+lsdv <- lm(l_homicide ~ ever + factor(sid), data = castle)
+summary(lsdv)$coefficients["ever", ]
+names(which(is.na(coef(lsdv))))
+
+tryCatch(feols(l_homicide ~ ever | sid + year, data = castle),
+         error = function(e) cat(conditionMessage(e), "\n"))
+```
+
+```text
+    Estimate   Std. Error      t value     Pr(>|t|)
+1.094863e+00 8.259773e-02 1.325537e+01 1.398131e-34
+[1] "factor(sid)51"
+in feols(l_homicide ~ ever | sid + year, data = cast...:
+The only variable, 'ever', is collinear with the fixed effects. Without
+doubt, your model is misspecified.
+```
+
+The state whose dummy `lm()` dropped is the last one, 51, as in the other two
+programs.
 
 :::
 

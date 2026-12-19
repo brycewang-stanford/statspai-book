@@ -916,13 +916,13 @@ The six estimates range over several thousand dollars. One of them is
 within 40 dollars of the experiment. An analyst who had only the survey
 data would have no way of knowing which.
 
-## In StatsPAI and in Stata: sp.match, sp.ipw and sp.ebalance; teffects psmatch and teffects ipw
+## In StatsPAI, Stata and R: sp.match, sp.ipw and sp.ebalance; teffects psmatch and teffects ipw; MatchIt and WeightIt {#in-statspai-and-in-stata-sp.match-sp.ipw-and-sp.ebalance-teffects-psmatch-and-teffects-ipw}
 
 ### Matching
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-match
@@ -983,9 +983,51 @@ Control obs   =        2,490          185
 -----------------------------------------------------------------
 ```
 
+## R
+
+`MatchIt` makes the matched sample and leaves the effect to a second step. Its
+`distance = "glm"` is the logit score.
+
+```r
+library(haven)
+library(MatchIt)
+
+obs <- as.data.frame(read_dta("nsw15.dta"))
+f <- treat ~ age + educ + black + hisp + married + nodegree + re74k + re75k
+m <- matchit(f, data = obs, method = "nearest", distance = "glm", replace = TRUE)
+round(summary(m)$sum.matched[, c("Means Treated", "Means Control", "Std. Mean Diff.")], 3)
+
+library(marginaleffects)
+matched <- match_data(m)
+fit <- lm(re78 ~ treat, data = matched, weights = weights)
+coef(fit)["treat"]
+```
+
+```text
+Warning: glm.fit: fitted probabilities numerically 0 or 1 occurred
+         Means Treated Means Control Std. Mean Diff.
+distance         0.636         0.634           0.007
+age             25.816        23.459           0.329
+educ            10.346        10.357          -0.005
+black            0.843         0.822           0.059
+hisp             0.059         0.070          -0.046
+married          0.189         0.097           0.235
+nodegree         0.708         0.686           0.048
+re74k            2.096         3.256          -0.237
+re75k            1.532         2.262          -0.227
+   treat
+2125.713
+```
+
+The estimate is 2,125.713 again. `matchit()` also warns that some scores are
+numerically 0 or 1. The spread in its balance table is the trained men's standard
+deviation and not the pooled one, so the standardized differences are not exactly
+Stata's. It prints no standard error: the one above, which allows for the
+estimated score, is not part of the package.
+
 :::
 
-The two programs give 2,125.713 with a standard error of 966.125, and the
+StatsPAI and Stata give 2,125.713 with a standard error of 966.125, and the
 estimate is the one computed by hand. The file `nsw15.dta` holds the 2,675
 rows of `obs`, written with `obs.to_stata("nsw15.dta")`. Three details are needed for the agreement.
 
@@ -1045,9 +1087,9 @@ random.
 
 ### Weighting
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-ipw
@@ -1095,6 +1137,45 @@ Linear regression                               Number of obs     =      2,675
        _cons |   4590.293    711.869     6.45   0.000     3194.423    5986.162
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+`WeightIt` makes the weights, and its `lm_weightit()` carries the uncertainty of
+the score into the standard error, as `se_method="sandwich"` does.
+
+```r
+library(WeightIt)
+
+w <- weightit(f, data = obs, method = "glm", estimand = "ATT")
+fit_w <- lm_weightit(re78 ~ treat, data = obs, weightit = w)
+summary(fit_w)
+summary(w)$effective.sample.size
+```
+
+```text
+Warning: Propensity scores numerically equal to 0 or 1 were estimated, indicating
+perfect separation and infinite parameter estimates. These may yield problems
+with inference. Consider trying a different `link`. See `?method_glm`
+(`?WeightIt::method_glm()`) for details.
+Warning: Some extreme weights were generated. Examine them with `summary()` and maybe
+trim them with `trim()`.
+
+Call:
+lm_weightit(formula = re78 ~ treat, data = obs, weightit = w)
+
+Coefficients:
+            Estimate Std. Error z value Pr(>|z|)
+(Intercept)   4590.3      761.6   6.027   <1e-06 ***
+treat         1758.9      917.8   1.916   0.0553 .
+Standard error: HC0 robust (adjusted for estimation of weights)
+              Control Treated
+Unweighted 2490.00000     185
+Weighted     42.63063     185
+```
+
+R neither declines nor stays silent. It returns 1,758.9 with a standard error of
+917.8, the numbers of `sp.ipw`, after two warnings. The last table gives the
+effective sample size: the weights use 43 of the 2,490 men.
 
 :::
 

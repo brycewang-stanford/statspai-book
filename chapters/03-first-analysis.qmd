@@ -3,7 +3,7 @@
 This chapter runs one regression three times: in Python with StatsPAI, in
 Stata, and by asking a coding agent. The three runs give the same numbers to
 ten decimal places. The chapter shows how to read each output, sets out how
-the rest of the book presents Stata code, and ends with what the regression
+the rest of the book presents code in Stata and R, and ends with what the regression
 does not tell us. It is also the first regression in the book, so along the
 way it shows what ordinary least squares computes, what the controls do, and
 what a standard error measures.
@@ -843,9 +843,10 @@ either direction and the robust one is not. Since we rarely know in advance,
 this book uses robust standard errors by default, and clustered ones when
 the observations come in groups.
 
-## In Stata: regress
+## In Stata and in R: regress and feols {#in-stata-regress}
 
-To run the same model in Stata, write the data to a `.dta` file.
+To run the same model in Stata or in R, write the data to a `.dta` file, which
+both can read.
 
 ```{python}
 #| label: to-stata
@@ -853,8 +854,54 @@ To run the same model in Stata, write the data to a `.dta` file.
 df.to_stata("card_1995.dta", write_index=False)
 ```
 
-The Stata command lists the outcome first and then the regressors. Stata's
-`vce(robust)` is HC1.
+The tabs below hold the same regression in three languages. The Stata command
+lists the outcome first and then the regressors, and its `vce(robust)` is HC1.
+Choose a tab once, and every page of the book opens in that language.
+
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+The fit of the section above, again, so that the three outputs stand together.
+
+```python
+ols = sp.regress("lwage ~ educ + exper + expersq + black + south + smsa", data=df, robust="hc1")
+print(ols.summary())
+```
+
+```text
+================================================================================
+Model: OLS
+Method: Least Squares
+Dependent Variable: lwage
+================================================================================
+           Coefficient  Std. Error  t-statistic  P>|t|  [0.025  0.975]
+Intercept       4.7337      0.0702      67.4718 0.0000  4.5961  4.8712
+educ            0.0740      0.0036      20.3208 0.0000  0.0669  0.0812
+exper           0.0836      0.0067      12.4165 0.0000  0.0704  0.0968
+expersq        -0.0022      0.0003      -7.0443 0.0000 -0.0029 -0.0016
+black          -0.1896      0.0174     -10.8781 0.0000 -0.2238 -0.1555
+south          -0.1249      0.0154      -8.1339 0.0000 -0.1550 -0.0948
+smsa            0.1614      0.0152      10.6374 0.0000  0.1317  0.1912
+
+Std. errors: HC1
+Inference: t(3003); joint tests F(q, 3003)
+Observations: 3010
+
+Model Diagnostics:
+--------------------
+R-squared           : 0.2905
+Adj. R-squared      : 0.2891
+F-statistic         : 217.7415
+Prob (F-statistic)  : 0.0000
+Log-Likelihood      : -1308.7016
+AIC                 : 2631.4031
+BIC                 : 2673.4710
+Root MSE            : 0.3742
+================================================================================
+```
+
+## Stata
 
 ```stata
 use card_1995, clear
@@ -882,23 +929,64 @@ Linear regression                               Number of obs     =      3,010
 ------------------------------------------------------------------------------
 ```
 
-This is the output of Stata 18 MP on the file written above.
+## R
+
+In R a regression is an object, as in Python. `read_dta()` from the package
+`haven` opens the file. Base R has `lm()`, which reports classical standard
+errors only; `feols()` from the package `fixest` takes the kind of standard
+error as an argument, and the book uses it for most regressions in R.
+
+```r
+library(haven)
+library(fixest)
+
+df <- read_dta("card_1995.dta")
+ols <- feols(lwage ~ educ + exper + expersq + black + south + smsa,
+             data = df, vcov = "HC1")
+ols
+```
+
+```text
+OLS estimation, Dep. Var.: lwage
+Observations: 3,010
+Standard-errors: Heteroskedasticity-robust
+             Estimate Std. Error   t value   Pr(>|t|)
+(Intercept)  4.733664   0.070158  67.47181  < 2.2e-16 ***
+educ         0.074009   0.003642  20.32079  < 2.2e-16 ***
+exper        0.083596   0.006733  12.41654  < 2.2e-16 ***
+expersq     -0.002241   0.000318  -7.04429 2.3017e-12 ***
+black       -0.189632   0.017432 -10.87809  < 2.2e-16 ***
+south       -0.124862   0.015351  -8.13390 6.0179e-16 ***
+smsa         0.161423   0.015175  10.63736  < 2.2e-16 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 0.373755   Adj. R2: 0.289088
+```
+
+The coefficients and the standard errors are those of the other two programs.
+`feols()` prints no confidence intervals; `confint(ols)` gives them.
+
+:::
+
+The Stata output is from Stata 18 MP and the R output from R 4.5.2, both on the
+file written above.
 
 ## Reading the two outputs side by side
 
-The two printouts are laid out differently and contain the same things.
+The Python and the Stata printout are laid out differently and contain the same
+things. The last column has the R names.
 
-| | StatsPAI | Stata |
-|---|---|---|
-| Call | `sp.regress("y ~ x1 + x2", data=df)` | `regress y x1 x2` |
-| Robust standard errors | `robust="hc1"` | `vce(robust)` |
-| Clustered standard errors | `cluster="id"` | `vce(cluster id)` |
-| Constant term | `Intercept` | `_cons` |
-| A coefficient | `ols.params["educ"]` | `_b[educ]` |
-| A standard error | `ols.std_errors["educ"]` | `_se[educ]` |
-| Observations | `ols.nobs` | `e(N)` |
-| R-squared | `ols.r2` | `e(r2)` |
-| Reference distribution | t with 3,003 degrees of freedom | t with 3,003 degrees of freedom |
+| | StatsPAI | Stata | R, `fixest` |
+|---|---|---|---|
+| Call | `sp.regress("y ~ x1 + x2", data=df)` | `regress y x1 x2` | `feols(y ~ x1 + x2, data = df)` |
+| Robust standard errors | `robust="hc1"` | `vce(robust)` | `vcov = "HC1"` |
+| Clustered standard errors | `cluster="id"` | `vce(cluster id)` | `cluster = ~id` |
+| Constant term | `Intercept` | `_cons` | `(Intercept)` |
+| A coefficient | `ols.params["educ"]` | `_b[educ]` | `coef(ols)["educ"]` |
+| A standard error | `ols.std_errors["educ"]` | `_se[educ]` | `se(ols)["educ"]` |
+| Observations | `ols.nobs` | `e(N)` | `nobs(ols)` |
+| R-squared | `ols.r2` | `e(r2)` | `r2(ols, "r2")` |
+| Reference distribution | t with 3,003 degrees of freedom | t with 3,003 degrees of freedom | t with 3,003 degrees of freedom |
 
 The header of the Stata output has two entries that the reading above did
 not cover. `F(6, 3003)` tests the hypothesis that all six slope coefficients
@@ -917,13 +1005,56 @@ print(f"Root MSE: {np.sqrt((ols.residuals() ** 2).sum() / ols.df_resid):.5f}")
 To compare the numbers at more digits than the printout shows, we asked Stata
 to display each coefficient and standard error to twelve decimal places:
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+```python
+for v in ols.params.index:
+    print(f"{v:<12} {ols.params[v]:15.12f}  {ols.std_errors[v]:15.12f}")
+```
+
+```text
+Intercept     4.733664331807   0.070157662677
+educ          0.074008994201   0.003642033531
+exper         0.083595839193   0.006732621414
+expersq      -0.002240884444   0.000318113534
+black        -0.189631536194   0.017432434247
+south        -0.124861514686   0.015350755145
+smsa          0.161422956389   0.015175095718
+```
+
+## Stata
+
 ```stata
 foreach v in educ exper expersq black south smsa _cons {
     display "`v'" _col(12) %15.12f _b[`v'] "  " %15.12f _se[`v']
 }
 ```
 
-The values it printed are entered below and set beside the StatsPAI result.
+## R
+
+```r
+for (v in names(coef(ols))) {
+  cat(sprintf("%-12s %15.12f  %15.12f\n", v, coef(ols)[v], se(ols)[v]))
+}
+```
+
+```text
+(Intercept)   4.733664331807   0.070157662677
+educ          0.074008994201   0.003642033531
+exper         0.083595839193   0.006732621414
+expersq      -0.002240884444   0.000318113534
+black        -0.189631536194   0.017432434247
+south        -0.124861514686   0.015350755145
+smsa          0.161422956389   0.015175095718
+```
+
+R prints the same twelve decimals as Stata.
+
+:::
+
+The values Stata printed are entered below and set beside the StatsPAI result.
 
 ```{python}
 #| label: parity
@@ -1102,27 +1233,37 @@ agents make with that design. For regression, the common ones are classical
 standard errors where robust or clustered ones are needed, and controls
 chosen because they are in the data.
 
-## How this book shows Stata code
+## How this book shows Stata and R code {#how-this-book-shows-stata-code}
 
 The rest of the book follows the pattern of this chapter.
 
-- **Python is run; Stata is shown.** Every Python cell is executed when the
-  book is built, and its output is what you see, except the few that only
-  write a file for Stata, which are shown without being run. Stata code appears beside
-  it, in a second tab or directly below. Where the book prints Stata output,
-  it is copied from a run of that code in Stata 18 MP.
+- **Python comes first; Stata and R are translations.** Where a method has
+  code in all three, it stands in three tabs: Python with StatsPAI, Stata, R.
+  Python is the tab that is open. The tab you choose is remembered for the
+  rest of the book.
+- **Python is run; Stata and R are shown.** Every Python cell is executed when
+  the book is built, and its output is what you see. The exceptions are the few
+  that only write a file for Stata and R, and a few short translations in the
+  Python tab of something the page has already run. Where the book prints Stata
+  or R output, it is copied from a run of that code, in Stata 18 MP and in
+  R 4.5.2.
+- **The files are the same.** Stata and R open the same `.dta` files, written
+  from the chapter's data frame with `to_stata()`. The code blocks of a chapter
+  belong together: a later one may use what an earlier one made.
 - **The commands are matched, not the output format.** We show the Stata
-  command that estimates the same thing with the same options. Where the two
-  programs have different defaults, the text says so.
+  command and the R call that estimate the same thing with the same options.
+  Where the programs have different defaults, the text says so.
 - **Community commands are marked.** Many modern estimators in Stata are
   user-written packages, such as `csdid`, `rdrobust` or `reghdfe`. The first
   time one appears, the text gives the line that installs it, for example
-  `ssc install reghdfe`.
-- **No Stata is needed to read the book.** Every analysis can be done with
-  StatsPAI alone. The Stata code is for readers who think in Stata and for
-  checking one implementation against another.
+  `ssc install reghdfe`. In R nearly every estimator comes in a package, and
+  `library()` at the top of the code names it. @sec-setup has the lines that
+  install them.
+- **Neither Stata nor R is needed to read the book.** Every analysis can be
+  done with StatsPAI alone. The other two tabs are for readers who think in
+  Stata or in R, and for checking one implementation against another.
 - **@sec-translation-table is the reference.** It lists each Stata command
-  used in the book with its StatsPAI call.
+  used in the book with its StatsPAI call, and the R function beside it.
 
 If you have Stata and want an agent to run it, the `stata-code` MCP server
 set up in @sec-setup gives the agent a tool that runs Stata code and returns

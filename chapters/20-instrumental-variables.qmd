@@ -1342,16 +1342,16 @@ differ in education and marital status from those who give birth at other
 times. With a first stage of a tenth of a year, the formula of the last
 section multiplies any such direct association by ten.
 
-## In StatsPAI and in Stata: sp.ivreg; ivregress 2sls and ivreg2
+## In StatsPAI, Stata and R: sp.ivreg; ivregress 2sls and ivreg2; feols {#in-statspai-and-in-stata-sp.ivreg-ivregress-2sls-and-ivreg2}
 
 `sp.ivreg` takes the formula with the first stage in parentheses: outcome,
 then `(treatment ~ instruments)`, then the controls. `sp.iv` is the same
 function with a `method=` argument for LIML and other estimators, used
 above.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-ivreg
@@ -1400,9 +1400,33 @@ estat firststage
   --------------------------------------------------------------------------
 ```
 
+## R
+
+In `feols()` the first stage comes after a bar.
+
+```r
+library(haven)
+library(fixest)
+
+card <- as.data.frame(read_dta("card20.dta"))
+iv <- feols(lwage ~ exper + expersq + black + south + smsa | educ ~ nearc4,
+            data = card, vcov = "HC1")
+coeftable(iv)["fit_educ", ]
+confint(iv)["fit_educ", ]
+fitstat(iv, ~ ivwald1)
+```
+
+```text
+   Estimate  Std. Error     t value    Pr(>|t|)
+0.132288840 0.048577860 2.723233160 0.006502029
+              2.5 %    97.5 %
+fit_educ 0.03703959 0.2275381
+Wald (1st stage), educ: stat = 17.513, p = 2.935e-5, on 1 and 3,003 DoF, VCOV: Heteroskedasticity-robust.
+```
+
 :::
 
-The two programs agree on the coefficient, 0.1322888, the standard error,
+StatsPAI and Stata agree on the coefficient, 0.1322888, the standard error,
 the interval and the first-stage F of 17.51. As in
 @sec-broken-experiments, `sp.ivreg` uses the conventions of Stata's `small`
 option; without it `ivregress` reports z statistics and a slightly smaller
@@ -1438,6 +1462,26 @@ In Stata the community commands `ivreg2` (Baum, Schaffer and Stillman) and
 installed here, and this is their output on the same rows, with the
 coefficient table of `ivreg2` left out because it repeats the one above.
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+The verdict above already holds both: the first-stage F and the Anderson-Rubin
+interval that StatsPAI prefers here.
+
+```python
+verdict = iv.report()
+print(f"first-stage F {iv.diagnostics['First-stage F (educ)']:.3f}")
+print(verdict["ci_method"], [round(end, 4) for end in verdict["ci"]])
+```
+
+```text
+first-stage F 17.513
+anderson_rubin [0.0415, 0.2603]
+```
+
+## Stata
+
 ```stata
 ivreg2 lwage (educ = nearc4) exper expersq black south smsa, robust small
 weakiv
@@ -1470,6 +1514,35 @@ Number of obs N = 3010.
 Method = lagrange multiplier (LM).
 Tests robust to heteroskedasticity.  Small sample adjustments were used.
 ```
+
+## R
+
+`fitstat(iv, ~ ivwald1)` printed the robust first-stage F of 17.513 above. The
+Anderson-Rubin interval takes a few lines, because the test is a regression.
+
+```r
+# Anderson-Rubin with robust errors: regress y - b * educ on the instrument and
+# the controls, and keep every b at which the instrument's t test does not reject
+ar_p <- function(b) {
+  card$left <- card$lwage - b * card$educ
+  m <- feols(left ~ nearc4 + exper + expersq + black + south + smsa, data = card, vcov = "HC1")
+  pvalue(m)[["nearc4"]]
+}
+ar_p(0)                                                    # H0: no return to schooling
+edge <- function(lo, hi) uniroot(function(b) ar_p(b) - 0.05, c(lo, hi), tol = 1e-9)$root
+c(edge(-0.1, coef(iv)["fit_educ"]), edge(coef(iv)["fit_educ"], 0.5))
+```
+
+```text
+[1] 0.00648089
+[1] 0.04151302 0.26034256
+```
+
+The p-value is Stata's 0.0065, and the interval is 0.042 to 0.260, the one found
+by hand. `weakiv` searches a grid of 100 points and stops at the last one inside,
+0.257.
+
+:::
 
 The Kleibergen-Paap F is the robust first-stage F, 17.513 in all three
 programs. `weakiv` gives an Anderson-Rubin set of 0.042 to 0.257 against
@@ -1953,16 +2026,16 @@ Chinese exports to eight other rich countries in the same industries, on the
 argument that what these have in common with American imports is the rise of
 Chinese supply.
 
-### The estimate, in StatsPAI and in Stata
+### The estimate, in StatsPAI, Stata and R {#the-estimate-in-statspai-and-in-stata}
 
 The file has the instrument ready made. The outcome is the change, in
 percentage points, of the share of working-age adults employed in
 manufacturing. `d_tradeusch_pw` is the growth of imports from China in
 thousands of dollars per worker.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: china-shock
@@ -2022,6 +2095,28 @@ d_tradeusc~w |  -.5963601   .0987739    -6.04   0.000    -.7899533   -.4027668
 ```
 
 The other 15 coefficients are left out.
+
+## R
+
+```r
+adh <- as.data.frame(read_dta("adh20.dta"))
+china <- feols(d_sh_empl_mfg ~ t2 + l_shind_manuf_cbp + .[grep("^reg_", names(adh), value = TRUE)] +
+                 l_sh_popedu_c + l_sh_popfborn + l_sh_empl_f + l_sh_routine33 + l_task_outsource |
+                 d_tradeusch_pw ~ d_tradeotch_pw_lag,
+               data = adh, weights = ~timepwt48, cluster = ~statefip)
+coeftable(china)["fit_d_tradeusch_pw", ]
+fitstat(china, ~ ivwald1)
+```
+
+```text
+     Estimate    Std. Error       t value      Pr(>|t|)
+-5.963601e-01  1.003772e-01 -5.941192e+00  3.303430e-07
+Wald (1st stage), d_tradeusch_pw: stat = 47.643, p = 7.67e-12, on 1 and 1,427 DoF, VCOV: Clustered (statefip).
+```
+
+The estimate and the first-stage F agree. The standard error, 0.1004, is that of
+`sp.ivreg` and not Stata's 0.0988: `fixest` applies the small-sample factor that
+`ivregress` leaves out without `small`.
 
 :::
 

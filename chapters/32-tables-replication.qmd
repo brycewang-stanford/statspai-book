@@ -273,7 +273,7 @@ print("templates:", ", ".join(sp.PAPER_TABLE_TEMPLATES))
 print(bundle.to_text()[:900])
 ```
 
-### The Stata counterparts
+### The Stata and R counterparts {#the-stata-counterparts}
 
 Stata needs the same rows. The data are handed over as files written from
 the session that fitted the models, so that both programs read one
@@ -283,16 +283,16 @@ analysis file:
 castle.to_stata("castle.dta", write_index=False)
 ```
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: regtable-short
 print(sp.regtable(m1, m2, m3, keep=["post"], coef_labels={"post": "Castle doctrine law"}, stats=["N", "r2"]))
 ```
 
-## Stata: esttab
+## Stata
 
 `esttab`, from the community package `estout`, is the long-standing
 standard. Models are stored with `eststo` and tabulated together.
@@ -324,8 +324,6 @@ Standard errors in parentheses
 
 `esttab using table1.tex, replace booktabs` writes LaTeX.
 
-## Stata: etable
-
 Since version 17 Stata has its own table commands, `etable` for regression
 tables and `collect` for anything else.
 
@@ -349,6 +347,45 @@ N           550     550        550
 
 `collect export table1.docx` writes Word, and `.tex`, `.xlsx` and `.html`
 work the same way.
+
+## R
+
+`etable()` from `fixest` prints a table of fits in the console. With `tex = TRUE` it
+writes LaTeX. `modelsummary`, which also takes models from other packages, writes
+Word, LaTeX and HTML.
+
+```r
+library(haven)
+library(fixest)
+
+castle <- as.data.frame(read_dta("castle.dta"))
+ctrl <- c("l_police", "unemployrt", "poverty", "l_income", "l_prisoner", "l_lagprisoner",
+          "blackm_15_24", "whitem_15_24", "blackm_25_44", "whitem_25_44",
+          "l_exp_subsidy", "l_exp_pubwelfare")
+m1 <- feols(l_homicide ~ post | sid + year, data = castle, cluster = ~sid)
+m2 <- feols(l_homicide ~ post | sid + year, data = castle, weights = ~popwt, cluster = ~sid)
+m3 <- feols(l_homicide ~ post + .[ctrl] | sid + year, data = castle, weights = ~popwt, cluster = ~sid)
+
+etable(m1, m2, m3, keep = "Castle", dict = c(post = "Castle doctrine law"),
+       digits = "r3", digits.stats = "r3", fitstat = ~ n + r2,
+       signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.10))
+```
+
+```text
+                               m1              m2              m3
+Dependent Var.:        l_homicide      l_homicide      l_homicide
+
+Castle doctrine law 0.069 (0.056) 0.076** (0.033) 0.080** (0.031)
+Fixed-Effects:      ------------- --------------- ---------------
+sid                           Yes             Yes             Yes
+year                          Yes             Yes             Yes
+___________________ _____________ _______________ _______________
+S.E.: Clustered           by: sid         by: sid         by: sid
+Observations                  550             550             550
+R2                          0.910           0.934           0.939
+---
+Signif. codes: 0 '***' 0.01 '**' 0.05 '*' 0.1 ' ' 1
+```
 
 :::
 
@@ -514,6 +551,23 @@ Here are the three castle doctrine models in Stata (Stata/MP 18.0 with
 chapter), printed to nine decimals. Nine printed decimals are enough to show the point on a page; an
 agent should read `e(b)` and `e(V)` from the structured result.
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+```python
+for m in (m1, m2, m3):
+    print(f"{m.params['post']:.9f}  {m.std_errors['post']:.9f}")
+```
+
+```text
+0.069398434  0.055859636
+0.075533245  0.033193607
+0.079634890  0.030875582
+```
+
+## Stata
+
 ```stata
 use castle.dta, clear
 local ctrl l_police unemployrt poverty l_income l_prisoner l_lagprisoner ///
@@ -536,6 +590,22 @@ estimates table m1 m2 m3, keep(post) b(%12.9f) se(%12.9f)
 -----------------------------------------------------------
                                                Legend: b/se
 ```
+
+## R
+
+The fits are those behind the R table earlier in the chapter.
+
+```r
+for (m in list(m1, m2, m3)) cat(sprintf("%.9f  %.9f\n", coef(m)["post"], se(m)["post"]))
+```
+
+```text
+0.069398434  0.055859636
+0.075533245  0.033193607
+0.079634890  0.030875582
+```
+
+:::
 
 And the comparison, done in code:
 
@@ -706,6 +776,10 @@ Callaway–Sant'Anna estimator needs to be told the first treated period of
 each state. The data have `effyear`, the year the law took effect. Is the
 first treated year `effyear`, or the year after?
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
 ```{python}
 #| label: coding
 rows = []
@@ -715,6 +789,8 @@ for label, shift in [("first treated year = effyear", 0), ("first treated year =
     rows.append({"coding": label, "ATT": att.estimate, "s.e.": att.se})
 pd.DataFrame(rows).set_index("coding").style.format("{:.7f}")
 ```
+
+## Stata
 
 ```stata
 use castle.dta, clear
@@ -741,6 +817,35 @@ Average Treatment Effect on Treated
          ATT |   .0194028   .0383886     0.51   0.613    -.0558375    .0946432
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+The package `did` is the reference implementation of this estimator.
+
+```r
+library(did)
+
+for (shift in 0:1) {
+  castle$g <- ifelse(is.na(castle$effyear), 0, castle$effyear + shift)
+  gt <- att_gt(yname = "l_homicide", tname = "year", idname = "sid", gname = "g",
+               data = castle, est_method = "dr", bstrap = FALSE, cband = FALSE)
+  att <- aggte(gt, type = "simple")
+  cat(sprintf("effyear + %d:  ATT %.7f  se %.7f\n", shift, att$overall.att, att$overall.se))
+}
+```
+
+```text
+Warning: Some groups in your dataset have very few observations, which may cause estimation problems.
+  Check groups: 2005,2007,2009,2008.
+Warning: Not returning pre-test Wald statistic due to singular covariance matrix
+effyear + 0:  ATT 0.1103830  se 0.0387242
+Warning: Some groups in your dataset have very few observations, which may cause estimation problems.
+  Check groups: 2006,2008,2010,2009.
+Warning: Not returning pre-test Wald statistic due to singular covariance matrix
+effyear + 1:  ATT 0.0194028  se 0.0383886
+```
+
+:::
 
 An effect of 12 per cent with $p = 0.004$, or 2 per cent with $p = 0.61$.
 The two programs agree with each other to six digits under either coding.
@@ -815,6 +920,10 @@ The second dataset is the extract of young men from @card1995using, where
 growing up near a four-year college is an instrument for schooling
 (@sec-instrumental-variables).
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
 ```{python}
 #| label: card
 card = sp.load_dataset("card_1995")
@@ -828,6 +937,8 @@ fits = {
 ours = pd.DataFrame({k: {"return to schooling": v.params["educ"], "s.e.": v.std_errors["educ"]} for k, v in fits.items()}).T
 ours.style.format("{:.7f}")
 ```
+
+## Stata
 
 ```stata
 * written from Python with card.to_stata("card.dta", write_index=False)
@@ -857,6 +968,30 @@ ivregress 2sls lwage exper expersq black south smsa (educ = nearc4), vce(robust)
 -------------+----------------------------------------------------------------
         educ |   .1322888   .0485213     2.73   0.006     .0371888    .2273889
 ```
+
+## R
+
+`ivreg()` is from the package of that name, and `sandwich` computes the robust
+variances. Every convention is available, and the default is one of them.
+
+```r
+library(ivreg)
+library(sandwich)
+
+card <- as.data.frame(read_dta("card.dta"))
+iv <- ivreg(lwage ~ exper + expersq + black + south + smsa | educ | nearc4, data = card)
+n <- nobs(iv); k <- length(coef(iv))
+se <- function(V) sqrt(V["educ", "educ"])
+c("vcov(iv)" = se(vcov(iv)), "times (n - k) / n" = se(vcov(iv) * (n - k) / n),
+  HC0 = se(vcovHC(iv, type = "HC0")), HC1 = se(vcovHC(iv, type = "HC1")))
+```
+
+```text
+         vcov(iv) times (n - k) / n               HC0               HC1
+       0.04923324        0.04917595        0.04852134        0.04857786
+```
+
+:::
 
 Every run gives a return to schooling of 0.1322888. The standard errors
 come in four values, and each of ours matches one of Stata's (the fourth

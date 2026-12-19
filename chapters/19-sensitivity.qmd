@@ -1561,7 +1561,7 @@ html`<div class="book-readout">
 ```
 :::
 
-## In StatsPAI and in Stata
+## In StatsPAI, Stata and R {#in-statspai-and-in-stata}
 
 All four Stata counterparts are community commands, each installed with
 `ssc install`: `sensemakr`, `evalue`, `psacalc` and `rbounds`. The files
@@ -1577,9 +1577,9 @@ out.to_stata("nhefs19.dta", write_index=False)
 pairs.to_stata("pairs19.dta", write_index=False)
 ```
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-summary
@@ -1665,9 +1665,98 @@ Gamma           sig+      sig-    t-hat+    t-hat-       CI+       CI-
     2        .358969         0   .174707   6.46778   -.90519     7.655  
 ```
 
+## R
+
+All four tools exist as R packages: `sensemakr`, `EValue`, `robomit` for Oster's
+method and `rbounds`.
+
+```r
+library(haven)
+library(sensemakr)
+library(EValue)
+library(robomit)
+library(rbounds)
+
+nh <- as.data.frame(read_dta("nhefs19.dta"))
+covs <- grep("^(sex|race|age|wt71|smoke|education_|exercise_|active_)", names(nh), value = TRUE)
+fit <- lm(reformulate(c("qsmk", covs), "wt82_71"), data = nh)
+
+sens <- sensemakr(fit, treatment = "qsmk", benchmark_covariates = list(age = c("age", "age_sq")),
+                  kd = 1:3)
+print(sens$sensitivity_stats[, c("estimate", "se", "rv_q", "rv_qa")], digits = 4)
+print(sens$bounds[, c("bound_label", "r2dz.x", "r2yz.dx", "adjusted_estimate", "adjusted_se")],
+      digits = 4)
+
+evalues.RR(est = 1.595, lo = 1.392, hi = 1.827)
+
+r2max <- 1.3 * summary(fit)$r.squared
+o_delta(y = "wt82_71", x = "qsmk", con = paste(covs, collapse = " + "), beta = 0,
+        R2max = r2max, type = "lm", data = nh)
+o_beta(y = "wt82_71", x = "qsmk", con = paste(covs, collapse = " + "), delta = 1,
+       R2max = r2max, type = "lm", data = nh)
+
+pairs <- as.data.frame(read_dta("pairs19.dta"))
+none <- rep(0, nrow(pairs))                  # psens() wants two columns: use the differences and zero
+psens(pairs$diff, none, Gamma = 2, GammaInc = 0.2)$bounds
+hlsens(pairs$diff, none, Gamma = 2, GammaInc = 0.2, pr = 0.1)$bounds
+```
+
+```text
+  estimate     se   rv_q rv_qa
+1    3.463 0.4385 0.1817  0.14
+  bound_label  r2dz.x r2yz.dx adjusted_estimate adjusted_se
+1      1x age 0.01362 0.03457             3.086      0.4339
+2      2x age 0.02724 0.06916             2.704      0.4290
+3      3x age 0.04086 0.10378             2.316      0.4240
+            point    lower upper
+RR       1.595000 1.392000 1.827
+E-values 2.569179 2.130691    NA
+# A tibble: 7 × 2
+  Name                       Value
+  <chr>                      <dbl>
+1 delta*                   -6.77
+2 Uncontrolled Coefficient  2.54
+3 Controlled Coefficient    3.46
+4 Uncontrolled R-square     0.0199
+5 Controlled R-square       0.147
+6 Max R-square              0.192
+7 beta hat                  0
+# A tibble: 10 × 2
+   Name                              Value
+   <chr>                             <dbl>
+ 1 beta*                            3.80
+ 2 (beta*-beta controlled)^2        0.117
+ 3 Alternative Solution 1         -41.5
+ 4 (beta[AS1]-beta controlled)^2 2025.
+ 5 Uncontrolled Coefficient         2.54
+ 6 Controlled Coefficient           3.46
+ 7 Uncontrolled R-square            0.0199
+ 8 Controlled R-square              0.147
+ 9 Max R-square                     0.192
+10 delta                            1
+  Gamma Lower bound Upper bound
+1   1.0           0      0.0000
+2   1.2           0      0.0000
+3   1.4           0      0.0005
+4   1.6           0      0.0145
+5   1.8           0      0.1113
+6   2.0           0      0.3590
+  Gamma Lower bound Upper bound
+1   1.0     3.23370      3.2337
+2   1.2     2.43370      4.1337
+3   1.4     1.73370      4.8337
+4   1.6     1.13370      5.5337
+5   1.8     0.53369      6.0337
+6   2.0     0.13369      6.5337
+```
+
+The numbers are those of the other two tabs, with one exception. `hlsens()` finds
+the Hodges-Lehmann estimates by stepping through a grid of width 0.1, so they
+agree with Stata's to the first decimal only.
+
 :::
 
-The two programs agree to four decimals or better on every number shown: the robustness values and
+StatsPAI and Stata agree to four decimals or better on every number shown: the robustness values and
 the three benchmark rows for age, the E-values, Oster's $\delta$ of minus
 6.77 and adjusted coefficient of 3.80, and the signed-rank bounds with
 their Hodges-Lehmann ranges. Three differences are worth knowing

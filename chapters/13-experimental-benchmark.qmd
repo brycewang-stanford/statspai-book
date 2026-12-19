@@ -1901,7 +1901,7 @@ imbalance and poor overlap in a world whose equations are in the
 function's source. The real file says how it copes with the selection
 that happened. Only the second is evidence about job training.
 
-## In StatsPAI and in Stata
+## In StatsPAI, Stata and R {#in-statspai-and-in-stata}
 
 The chapter needs two commands, both met in Part II. They are shown here
 on the benchmark rows, with Stata beside them. The data file for Stata
@@ -1922,9 +1922,9 @@ stacked.to_stata("nsw13.dta", write_index=False)
 
 ### The experimental estimate
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-ttest
@@ -1957,6 +1957,32 @@ H0: diff = 0                     Satterthwaite's degrees of freedom =  307.132
  Pr(T < t) = 0.0039         Pr(|T| > |t|) = 0.0079          Pr(T > t) = 0.9961
 ```
 
+## R
+
+`grp` says where a man comes from: 0 the randomized controls, 1 the trained, 2 the
+PSID, 3 the CPS.
+
+```r
+library(haven)
+
+nsw <- as.data.frame(read_dta("nsw13.dta"))
+trained <- subset(nsw, grp == 1)
+t.test(trained$re78, subset(nsw, grp == 0)$re78)
+```
+
+```text
+	Welch Two Sample t-test
+
+data:  trained$re78 and subset(nsw, grp == 0)$re78
+t = 2.6741, df = 307.13, p-value = 0.007893
+alternative hypothesis: true difference in means is not equal to 0
+95 percent confidence interval:
+  474.0105 3114.6743
+sample estimates:
+mean of x mean of y
+ 6349.144  4554.801
+```
+
 :::
 
 The two agree on every digit: 1,794.342 with a standard error of 670.9965
@@ -1970,9 +1996,9 @@ be a different number.
 
 ### The naive comparison
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-ttest-psid
@@ -2005,6 +2031,25 @@ H0: diff = 0                     Satterthwaite's degrees of freedom =  304.508
  Pr(T < t) = 1.0000         Pr(|T| > |t|) = 0.0000          Pr(T > t) = 0.0000
 ```
 
+## R
+
+```r
+t.test(trained$re78, subset(nsw, grp == 2)$re78)
+```
+
+```text
+	Welch Two Sample t-test
+
+data:  trained$re78 and subset(nsw, grp == 2)$re78
+t = -23.14, df = 304.51, p-value < 2.2e-16
+alternative hypothesis: true difference in means is not equal to 0
+95 percent confidence interval:
+ -16497.76 -13911.79
+sample estimates:
+mean of x mean of y
+ 6349.144 21553.921
+```
+
 :::
 
 The same command on the wrong comparison group gives a t statistic of 23.
@@ -2014,9 +2059,9 @@ row for group 0. Neither program has any way to tell which table is which.
 
 ### The regressions
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-regress
@@ -2093,9 +2138,30 @@ lincom treat
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+```r
+library(fixest)
+
+f <- re78 ~ treat + age + educ + black + hisp + married + nodegree + re74 + re75
+fits <- lapply(c(experiment = 0, PSID = 2, CPS = 3), function(g)
+  feols(f, data = subset(nsw, grp %in% c(1, g)), vcov = "HC2"))
+t(sapply(fits, function(m)
+  c(estimate = coef(m)[["treat"]], se = se(m)[["treat"]], n = nobs(m))))
+```
+
+```text
+            estimate       se     n
+experiment 1676.3426 677.0491   445
+PSID        751.9465 785.3307  2675
+CPS         699.1317 618.1657 16177
+```
+
+`coef(m)[["treat"]]` takes one coefficient out of a fit by its name.
+
 :::
 
-Coefficients and HC2 standard errors agree between the two programs to the
+Coefficients and HC2 standard errors agree between StatsPAI and Stata to the
 digits Stata prints, on all three samples. The PSID and CPS regressions
 return coefficients on training of 752 and 699 dollars with intervals that
 include zero: an analyst with only those tables would report no detectable

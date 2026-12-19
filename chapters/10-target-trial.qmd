@@ -863,9 +863,9 @@ covariates. Stabilized weights multiply a quitter's weight by the overall
 share who quit and a continuing smoker's by the share who did not, which
 keeps their mean near one and leaves the comparison unchanged.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: emulate-weighted
@@ -914,10 +914,43 @@ Linear regression                               Number of obs     =      1,566
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+```r
+library(haven)
+library(fixest)
+
+nh <- read_dta("nhefs10.dta")
+covs <- grep("^(sex|race|age|age_sq|wt71|wt71_sq|smoke.*|education_.*|exercise_.*|active_.*)$",
+             names(nh), value = TRUE)
+ps <- fitted(glm(reformulate(covs, "qsmk"), data = nh, family = binomial))
+nh$sw <- ifelse(nh$qsmk == 1, mean(nh$qsmk) / ps, (1 - mean(nh$qsmk)) / (1 - ps))
+summary(nh$sw)
+feols(wt82_71 ~ qsmk, data = nh, weights = ~sw, vcov = "HC1")
+```
+
+```text
+   Min. 1st Qu.  Median    Mean 3rd Qu.    Max.
+ 0.3312  0.8665  0.9503  0.9988  1.0793  4.2977
+OLS estimation, Dep. Var.: wt82_71
+Observations: 1,566
+Weights: sw
+Standard-errors: Heteroskedasticity-robust
+            Estimate Std. Error t value   Pr(>|t|)
+(Intercept)  1.77998   0.224874 7.91544 4.6294e-15 ***
+qsmk         3.44054   0.525829 6.54306 8.1447e-11 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 7.7922   Adj. R2: 0.035256
+```
+
+The weights, the estimate and the standard error are Stata's: `vcov = "HC1"` has
+the same factor $n/(n-2)$.
+
 :::
 
 The weighted estimate is 3.44 kg, with an interval from 2.4 to 4.5. It is
-the figure in *What If* (Chapter 12), and the two programs agree on the
+the figure in *What If* (Chapter 12), and StatsPAI and Stata agree on the
 point estimate and the weights to every digit shown. The standard errors
 differ in the fourth decimal place, 0.5255 against 0.5258, because
 `sp.target_trial_emulate` uses the HC0 sandwich and Stata's `vce(robust)`
@@ -1024,9 +1057,9 @@ model. We give it two. `frail` is the confounder. `grace_end` marks month
 censored, so that the model does not spread that censoring over the other
 months.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: ccw
@@ -1096,6 +1129,49 @@ list arm risk_plain risk_w if month == 23, noobs
   | start within 6 months   .34335256   .40138976 |
   +-----------------------------------------------+
 ```
+
+## R
+
+The function below does one arm: it drops a clone's months after it deviates, fits
+the censoring model on the months in which a clone can leave, multiplies the
+weights up and turns the hazards into a risk. The two arms differ in two lines.
+
+```r
+long <- as.data.frame(read_dta("long.dta"))
+long <- long[order(long$id, long$month), ]
+
+arm_risk <- function(deviates, can_leave) {
+  d <- long
+  d$deviates <- deviates(d)
+  # keep a clone up to and including the month it deviates
+  d <- d[ave(d$deviates, d$id, FUN = cumsum) - d$deviates == 0, ]
+  # probability of staying, by frailty, in the months in which a clone can leave
+  at_risk <- can_leave(d)
+  d$p_stay <- 1
+  stay <- glm(1 - deviates ~ factor(frail), data = d[at_risk, ], family = binomial)
+  d$p_stay[at_risk] <- fitted(stay)
+  d$w <- ave(1 / d$p_stay, d$id, FUN = cumprod)
+  d <- d[d$deviates == 0, ]
+  # monthly hazards, then the 24-month risk
+  plain <- tapply(d$event, d$month, mean)
+  weighted <- tapply(d$w * d$event, d$month, sum) / tapply(d$w, d$month, sum)
+  c(plain = 1 - prod(1 - plain), weighted = 1 - prod(1 - weighted))
+}
+
+rbind(
+  "never start" = arm_risk(function(d) as.integer(d$on == 1),
+                           function(d) rep(TRUE, nrow(d))),
+  "start within 6 months" = arm_risk(function(d) as.integer(d$month >= 5 & d$on == 0),
+                                     function(d) d$month == 5))
+```
+
+```text
+                          plain  weighted
+never start           0.5279538 0.4054972
+start within 6 months 0.3433526 0.4013898
+```
+
+Both columns agree with Stata to the seventh digit.
 
 :::
 
@@ -1365,13 +1441,36 @@ It lists exchangeability and positivity, as above, and no interference.
 It leaves consistency out, and it does not ask about time zero. For that
 the seven-part protocol is the right tool.
 
-## In Stata: stset and stsplit by hand
+## In Stata and in R: splitting the follow-up {#in-stata-stset-and-stsplit-by-hand}
 
 For the person-time analysis Stata's survival commands do the work.
 `stset` declares the follow-up and the event. `stsplit` cuts each
 patient's record at the month they start the drug, which is the step that
 moves the immortal months to the untreated side. The file `cohort.dta` is
 the simulated cohort built above, saved with `cohort.to_stata()`.
+
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+The split takes no survival command in pandas: the months before the start go to
+the untreated side.
+
+```python
+before = cohort.start.fillna(cohort.fu)              # months off the drug
+on = cohort.start.notna()
+deaths = [cohort.died[~on].sum(), cohort.died[on].sum()]
+months = [before.sum(), (cohort.fu - before).sum()]
+for drug, d, m in zip(("off", "on"), deaths, months):
+    print(f"{drug:<4} {d:,} deaths in {m:,.0f} months, {100 * d / m:.4f} per 100")
+```
+
+```text
+off  1,308 deaths in 44,656 months, 2.9291 per 100
+on   1,170 deaths in 66,640 months, 1.7557 per 100
+```
+
+## Stata
 
 ```stata
 use cohort, clear
@@ -1408,6 +1507,39 @@ Number of records = 9731
    Notes: Rate = D/Y = failures/person-time (per 100).
           Lower and Upper are bounds of 95% confidence intervals.
 ```
+
+## R
+
+In the package `survival`, `tmerge()` does the work of `stset` and `stsplit`:
+`event()` marks the death at the end of the follow-up and `tdc()` switches `post`
+on at the month the drug starts.
+
+```r
+library(survival)
+
+cohort <- as.data.frame(read_dta("cohort.dta"))
+aggregate(cbind(risk = died) ~ ever, data = cohort, FUN = mean)
+
+# tmerge cuts each record at the month the drug starts
+split <- tmerge(cohort, cohort, id = id, death = event(fu, died), post = tdc(start))
+nrow(split) - nrow(cohort)                             # records created
+by_drug <- aggregate(cbind(death, months = tstop - tstart) ~ post, data = split, FUN = sum)
+transform(by_drug, rate_per_100 = 100 * death / months)
+```
+
+```text
+  ever      risk
+1    0 0.7813620
+2    1 0.2704577
+[1] 3731
+  post death months rate_per_100
+1    0  1308  44656     2.929058
+2    1  1170  66640     1.755702
+```
+
+The same 3,731 new records, deaths and rates as in Stata.
+
+:::
 
 The first table is the ever-versus-never comparison and the last is the
 person-time split, with the same deaths, months and rates as the pandas

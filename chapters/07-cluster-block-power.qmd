@@ -1029,13 +1029,13 @@ html`<div class="book-readout">
 ```
 :::
 
-## In StatsPAI and in Stata: sp.power_rct and sp.wild_cluster_bootstrap; power and boottest
+## In StatsPAI, Stata and R: sp.power_rct and sp.wild_cluster_bootstrap; power and boottest; feols and boottest {#in-statspai-and-in-stata-sp.power_rct-and-sp.wild_cluster_bootstrap-power-and-boottest}
 
 ### Power
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-power
@@ -1071,6 +1071,37 @@ Estimated numbers of clusters:            K1 =        35
                                           K2 =        35
 ```
 
+## R
+
+Base R has `power.t.test()` for independent observations and nothing for
+clusters. With the design effect in the standard error, the formula is one line.
+
+```r
+# R's power.t.test has no option for clusters, so write the formula once
+J <- 40; m <- 25; rho <- 0.10
+se <- function(J) sqrt(4 * (1 + (m - 1) * rho) / (J * m))   # outcome with SD 1
+z <- qnorm(0.975)
+
+power <- function(J, d) pnorm(d / se(J) - z) + pnorm(-d / se(J) - z)
+power(40, 0.25)                                             # 20 + 20 villages of 25
+(z + qnorm(0.80)) * se(40)                                  # minimum detectable effect
+villages <- 10:200
+min(villages[power(villages, 0.25) >= 0.80])                # villages needed
+
+power.t.test(n = 500, delta = 0.25)$power                   # 1,000 people, no clusters
+```
+
+```text
+[1] 0.5729227
+[1] 0.3267182
+[1] 69
+[1] 0.9766536
+```
+
+The four numbers are those of `sp.power_cluster_rct`, `sp.mde` and `sp.power`,
+and, for the individual design, Stata's 0.9767: `power.t.test()` uses the t
+distribution, as Stata does.
+
 :::
 
 Power and the minimum detectable effect agree to four digits, with each
@@ -1097,9 +1128,9 @@ to come from somewhere: a pilot, a baseline survey, or a published study of
 the same outcome in a similar population. Here is one simulated trial of
 our design, and the estimate of $\rho$ from it.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-icc
@@ -1122,6 +1153,23 @@ loneway y cluster_id
          correlation      S.E.       [95% conf. interval]
          ------------------------------------------------
             0.10712     0.02946       0.04937     0.16486
+```
+
+## R
+
+One analysis of variance gives the two mean squares, and the formula worked out
+below turns them into $\rho$. The file `trial07.dta` holds `trial`.
+
+```r
+library(haven)
+
+trial <- read_dta("trial07.dta")
+ms <- summary(aov(y ~ factor(cluster_id), data = trial))[[1]][["Mean Sq"]]
+(ms[1] - ms[2]) / (ms[1] + (25 - 1) * ms[2])
+```
+
+```text
+[1] 0.1071172
 ```
 
 :::
@@ -1157,9 +1205,9 @@ Stata report.
 
 ### Analysing the trial
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-analysis
@@ -1203,6 +1251,49 @@ regress y treatment, vce(cluster cluster_id)
    treatment |   .2708551   .1119813     2.42   0.020     .0443516    .4973586
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+`fixest` has the first two. The CR2 variance, the one `sp.difference_in_means`
+uses with clusters, is in `estimatr`.
+
+```r
+library(estimatr)
+library(fixest)
+
+feols(y ~ treatment, data = trial, vcov = "HC2")
+feols(y ~ treatment, data = trial, cluster = ~cluster_id)
+
+# the CR2 variance of the last row of the Python table
+cr2 <- lm_robust(y ~ treatment, data = trial, clusters = cluster_id, se_type = "CR2")
+unlist(tidy(cr2)[2, c("estimate", "std.error", "df", "p.value")])
+```
+
+```text
+OLS estimation, Dep. Var.: y
+Observations: 1,000
+Standard-errors: HC2
+             Estimate Std. Error   t value   Pr(>|t|)
+(Intercept) -0.023600   0.046328 -0.509403 6.1058e-01
+treatment    0.270855   0.064303  4.212163 2.7581e-05 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 1.01891   Adj. R2: 0.016332
+OLS estimation, Dep. Var.: y
+Observations: 1,000
+Standard-errors: Clustered (cluster_id)
+             Estimate Std. Error   t value Pr(>|t|)
+(Intercept) -0.023600   0.099088 -0.238171 0.812996
+treatment    0.270855   0.111981  2.418754 0.020341 *
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 1.01891   Adj. R2: 0.016332
+   estimate   std.error          df     p.value
+ 0.27085513  0.11331152 37.60282021  0.02194946
+```
+
+CR2 comes with its own degrees of freedom, 37.6 here, which shrink when the
+clusters are few or unequal.
 
 :::
 
@@ -1266,9 +1357,9 @@ not: it is itself estimated from ten numbers, and it tends to be too small
 `boottest` is described in @roodman2019fast. The randomization test of @sec-randomized-experiments
 reassigns whole villages.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-few
@@ -1328,6 +1419,49 @@ T            |     T(obs)       c       n   p=c/n   SE(p) [95% Conf. Interval]
        _pm_1 |   .4042117    1112   10000  0.1112  0.0031  .1051021   .1175253
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+`boottest()` is in the package `fwildclusterboot`, written after the Stata
+command of that name. `ri2` reassigns whole villages once the design is declared.
+The file `small07.dta` holds `small`.
+
+```r
+library(fwildclusterboot)
+library(ri2)
+
+small <- as.data.frame(read_dta("small07.dta"))
+feols(y ~ treatment, data = small, cluster = ~cluster_id)
+
+set.seed(2026)
+# boottest() warns that ten villages allow only 1,024 sign patterns; it uses them all
+boot <- suppressWarnings(suppressMessages(
+  boottest(lm(y ~ treatment, data = small), clustid = "cluster_id", param = "treatment", B = 9999)))
+c(p_wild_bootstrap = boot$p_val)
+
+villages <- declare_ra(clusters = small$cluster_id, m = 6)
+summary(conduct_ri(y ~ treatment, assignment = "treatment", declaration = villages,
+                   sharp_hypothesis = 0, data = small))
+```
+
+```text
+OLS estimation, Dep. Var.: y
+Observations: 250
+Standard-errors: Clustered (cluster_id)
+             Estimate Std. Error  t value Pr(>|t|)
+(Intercept) -0.220223   0.171809 -1.28179 0.231952
+treatment    0.404212   0.219048  1.84531 0.098079 .
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 0.912813   Adj. R2: 0.041095
+p_wild_bootstrap
+       0.1308594
+       term  estimate two_tailed_p_value
+1 treatment 0.4042117          0.1095238
+```
+
+The three p-values are 0.098, 0.131 and 0.110. `ri2` found that there are only 210
+assignments and listed them, so its p-value is the exact one.
 
 :::
 
@@ -1656,6 +1790,10 @@ usual position of a study of a policy adopted by a handful of states.
 assigned one of each pair. It takes the difference in village means within
 each pair and applies a paired t test to the 20 differences.
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
 ```{python}
 #| label: sp-pairs
 rows = []
@@ -1674,6 +1812,8 @@ ignoring = sp.difference_in_means(paired_trial, "y", "treatment", cluster="villa
 print(f"analysed as pairs          : {mp.estimate:.3f}  se {mp.se:.3f}")
 print(f"analysed ignoring the pairs: {ignoring.estimate:.3f}  se {ignoring.se:.3f}")
 ```
+
+## Stata
 
 ```stata
 * Stata: one row per pair, then a paired t test
@@ -1696,6 +1836,33 @@ Variable |     Obs        Mean    Std. err.   Std. dev.   [95% conf. interval]
      mean(diff) = mean(y1 - y0)                                   t =   3.5466
  H0: mean(diff) = 0                              Degrees of freedom =       19
 ```
+
+## R
+
+`aggregate()` makes the village means, and the test is `t.test()` with
+`paired = TRUE`. The file `paired07.dta` holds `paired_trial`.
+
+```r
+paired <- read_dta("paired07.dta")
+means <- aggregate(y ~ pair + treatment, data = paired, FUN = mean)
+wide <- reshape(means, idvar = "pair", timevar = "treatment", direction = "wide")
+t.test(wide$y.1, wide$y.0, paired = TRUE)
+```
+
+```text
+	Paired t-test
+
+data:  wide$y.1 and wide$y.0
+t = 3.5466, df = 19, p-value = 0.002155
+alternative hypothesis: true mean difference is not equal to 0
+95 percent confidence interval:
+ 0.1412209 0.5479143
+sample estimates:
+mean difference
+      0.3445676
+```
+
+:::
 
 The paired t test in Stata gives the estimate and standard error of
 `sp.cluster_matched_pair`, 0.345 and 0.097.

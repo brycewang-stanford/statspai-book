@@ -1015,7 +1015,7 @@ take their place: the g-formula then leans on models for the outcome and
 the covariates, weighting on a model for treatment, and each is wrong in
 its own way. That is the situation of the next section.
 
-## In StatsPAI and in Stata: sp.gformula, sp.msm and sp.ltmle; gformula and weighted regression
+## In StatsPAI, Stata and R: sp.gformula, sp.msm and sp.ltmle; gformula and weighted regression {#in-statspai-and-in-stata-sp.gformula-sp.msm-and-sp.ltmle-gformula-and-weighted-regression}
 
 StatsPAI has a function for each g-method. There are two versions of the parametric g-formula, `sp.gformula.ice` in
 the `sp.gformula` namespace and `sp.gformula_mc` at the top level. `sp.msm` fits a marginal structural model with
@@ -1154,9 +1154,9 @@ of visits treated, so the model is $E[Y(\bar a)] = \beta_0 + \beta_1
 for each visit on the drug. The score is measured once, so
 `outcome_rows="last"` fits that regression on each patient's final row.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: msm
@@ -1219,9 +1219,47 @@ Linear regression                               Number of obs     =      4,000
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+```r
+library(haven)
+library(fixest)
+
+long <- as.data.frame(read_dta("gm_long.dta"))
+long <- long[order(long$id, long$visit), ]
+long$A_lag <- ave(long$A, long$id, FUN = function(v) c(0, head(v, -1)))
+
+p_den <- fitted(glm(A ~ A_lag + L, data = long, family = binomial))
+p_num <- fitted(glm(A ~ A_lag, data = long, family = binomial))
+ratio <- ifelse(long$A == 1, p_num / p_den, (1 - p_num) / (1 - p_den))
+long$sw <- ave(ratio, long$id, FUN = cumprod)
+long$cumA <- ave(long$A, long$id, FUN = cumsum)
+
+round(t(sapply(split(long$sw, long$visit), function(w) c(mean = mean(w), min = min(w), max = max(w)))), 3)
+feols(Y ~ cumA, data = subset(long, visit == 3), weights = ~sw, cluster = ~id)
+```
+
+```text
+   mean   min   max
+0 0.997 0.672 1.778
+1 1.002 0.451 3.073
+2 1.005 0.303 5.463
+3 1.014 0.204 9.442
+OLS estimation, Dep. Var.: Y
+Observations: 4,000
+Weights: sw
+Standard-errors: Clustered (id)
+            Estimate Std. Error t value  Pr(>|t|)
+(Intercept) 29.28502   1.029360 28.4497 < 2.2e-16 ***
+cumA         5.31786   0.473121 11.2400 < 2.2e-16 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 18.6   Adj. R2: 0.068197
+```
+
 :::
 
-The two programs agree on every weight statistic in the table and on the
+StatsPAI and Stata agree on every weight statistic in the table and on the
 estimate and its standard error to the digits StatsPAI prints: 5.318 with
 a standard error of 0.473. The standard error is the cluster-robust
 sandwich with patients as clusters, which treats the weights as known.
@@ -1597,7 +1635,7 @@ estimates between 3.45 and 3.52 from four sets of modelling assumptions
 is reassuring about the models. It says nothing about exchangeability,
 which all four assume.
 
-### gformula in Stata
+### gformula in Stata {#gformula-in-stata}
 
 Stata has no built-in g-formula for time-varying treatments. The community
 command `gformula` [@daniel2011gformula] implements the

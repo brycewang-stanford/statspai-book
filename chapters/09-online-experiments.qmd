@@ -960,13 +960,13 @@ minutes of the effect are subtracted with it. This is the post-treatment
 control of @sec-regression-in-experiments. A variance reduction that is
 better than usual is a reason to check the dates of the window.
 
-## In StatsPAI and in Stata: sp.cuped, sp.srm_test and sp.group_sequential; regress and gsbounds
+## In StatsPAI, Stata and R: sp.cuped, sp.srm_test and sp.group_sequential; regress and gsbounds; t.test and gsDesign {#in-statspai-and-in-stata-sp.cuped-sp.srm_test-and-sp.group_sequential-regress-and-gsbounds}
 
 ### Variance reduction
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-cuped
@@ -1014,6 +1014,50 @@ minutes_be~e |   .8427276   .0032878   256.32   0.000     .8362831     .849172
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+```r
+library(haven)
+library(fixest)
+
+ab <- read_dta("ab09.dta")
+
+# CUPED in two steps
+theta <- coef(lm(minutes ~ minutes_before, data = ab))["minutes_before"]
+ab$minutes_cuped <- ab$minutes - theta * (ab$minutes_before - mean(ab$minutes_before))
+t.test(minutes_cuped ~ new_ranking, data = ab)
+
+# the same adjustment in one step
+feols(minutes ~ new_ranking + minutes_before, data = ab, vcov = "HC2")
+```
+
+```text
+	Welch Two Sample t-test
+
+data:  minutes_cuped by new_ranking
+t = -2.3933, df = 19994, p-value = 0.01671
+alternative hypothesis: true difference in means between group 0 and group 1 is not equal to 0
+95 percent confidence interval:
+ -1.2051454 -0.1199259
+sample estimates:
+mean in group 0 mean in group 1
+       61.65005        62.31258
+
+OLS estimation, Dep. Var.: minutes
+Observations: 20,000
+Standard-errors: HC2
+                Estimate Std. Error   t value  Pr(>|t|)
+(Intercept)    11.196116   0.272762  41.04718 < 2.2e-16 ***
+new_ranking     0.662622   0.276874   2.39323   0.01671 *
+minutes_before  0.842728   0.003288 256.31765 < 2.2e-16 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 19.6   Adj. R2: 0.773784
+```
+
+`t.test()` subtracts in the order group 0 minus group 1, as Stata does, so its
+interval has the opposite sign.
+
 :::
 
 `sp.cuped` and the two-step calculation in Stata give the same estimate,
@@ -1025,9 +1069,9 @@ which is the number an experimentation team tracks.
 
 ### The sample-ratio check
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-srm
@@ -1057,6 +1101,22 @@ chi2(1) = 16.5731   p =  4.68e-05
   Pr(k <= 9,517 or k >= 10,087) = 0.000048  (two-sided test)
 ```
 
+## R
+
+```r
+chisq.test(c(10087, 9517))             # equal shares are the default
+binom.test(9517, 19604, p = 0.5)$p.value
+```
+
+```text
+	Chi-squared test for given probabilities
+
+data:  c(10087, 9517)
+X-squared = 16.573, df = 1, p-value = 4.681e-05
+
+[1] 4.821006e-05
+```
+
 :::
 
 `sp.srm_test` takes the row-level data or the counts. Stata has no command
@@ -1071,9 +1131,9 @@ A fixed design analyses the data once, at the planned sample size. A
 sets a boundary for each, chosen so that the chance of crossing any of
 them under no effect is 5 per cent in total.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-gs
@@ -1103,6 +1163,33 @@ Fixed-study crit. values = ±1.9600
     5 |  1.00    -2.0401    2.0401    0.0413
 --------------------------------------------
 ```
+
+## R
+
+The package `gsDesign` covers more boundaries than this one. Its `alpha` is
+one-sided, so 0.025 is the two-sided 5 per cent.
+
+```r
+library(gsDesign)
+
+gs <- gsDesign(k = 5, test.type = 2, alpha = 0.025, beta = 0.2, sfu = "OF")
+data.frame(look = 1:5, share = gs$timing, upper = round(gs$upper$bound, 4),
+           p = round(2 * pnorm(-gs$upper$bound), 4))
+max(gs$n.I)                            # maximum sample, fixed design = 1
+```
+
+```text
+  look share  upper      p
+1    1   0.2 4.5617 0.0000
+2    2   0.4 3.2256 0.0013
+3    3   0.6 2.6337 0.0084
+4    4   0.8 2.2809 0.0226
+5    5   1.0 2.0401 0.0413
+[1] 1.028411
+```
+
+The last number is the maximum sample as a multiple of the fixed design's, the
+line `Info. ratio` in Stata.
 
 :::
 

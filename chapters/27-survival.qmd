@@ -1030,13 +1030,13 @@ restricted mean answers "how much sooner or later, on average", which is the
 question this chapter started with, and it uses the whole curve where the
 ten-year survival uses its last point only.
 
-## In StatsPAI and in Stata: sp.kaplan_meier, sp.cox and sp.ipcw; sts, stcox and stcrreg
+## In StatsPAI, Stata and R: sp.kaplan_meier, sp.cox and sp.ipcw; sts, stcox and stcrreg; survfit, coxph and crr {#in-statspai-and-in-stata-sp.kaplan_meier-sp.cox-and-sp.ipcw-sts-stcox-and-stcrreg}
 
 ### Curves and the log-rank test
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-km
@@ -1099,6 +1099,48 @@ Total |       318         318.00
 `stset` declares the time and the event once, and every `st` command after
 it uses that declaration. `sts graph, by(qsmk)` draws @fig-surv-km.
 
+## R
+
+The package `survival` comes with R. `conf.type = "log-log"` gives the intervals
+Stata prints; the default is `"log"`. The file `nhefs27.dta` holds `nh`.
+
+```r
+library(haven)
+library(survival)
+
+nh <- as.data.frame(read_dta("nhefs27.dta"))
+km <- survfit(Surv(survtime, death) ~ qsmk, data = nh, conf.type = "log-log")
+summary(km, times = c(60, 120))
+survdiff(Surv(survtime, death) ~ qsmk, data = nh)
+```
+
+```text
+Call: survfit(formula = Surv(survtime, death) ~ qsmk, data = nh, conf.type = "log-log")
+
+                qsmk=0
+ time n.risk n.event survival std.err lower 95% CI upper 95% CI
+   60   1098     103    0.914 0.00808        0.897        0.929
+  120    986     113    0.820 0.01108        0.797        0.841
+
+                qsmk=1
+ time n.risk n.event survival std.err lower 95% CI upper 95% CI
+   60    374      54    0.874  0.0160        0.839        0.902
+  120    326      48    0.762  0.0206        0.718        0.799
+
+Call:
+survdiff(formula = Surv(survtime, death) ~ qsmk, data = nh)
+
+          N Observed Expected (O-E)^2/E (O-E)^2/V
+qsmk=0 1201      216    237.5      1.95      7.73
+qsmk=1  428      102     80.5      5.76      7.73
+
+ Chisq= 7.7  on 1 degrees of freedom, p= 0.005
+```
+
+One row counts differently: 1,098 at risk at month 60, where Stata prints 1,099.
+R counts the people still followed at month 60, Stata those at the last death
+before it. The survival probabilities and the test agree.
+
 :::
 
 ### Adjusted survival curves
@@ -1107,9 +1149,9 @@ it uses that declaration. `sts graph, by(qsmk)` draws @fig-surv-km.
 section. Given weights and a hazard formula without covariates it returns
 the weighted curves; given covariates in the formula it standardizes.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-gformula
@@ -1227,13 +1269,47 @@ the last observation. The command is doing what it was asked. The lesson is
 to ask for a quantity the follow-up can support, which is why the restricted
 mean stops at month 120.
 
+## R
+
+The steps are the same: one row per person-month, a weighted logistic model, a
+product of survival probabilities.
+
+```r
+pm <- nh[rep(seq_len(nrow(nh)), nh$survtime), c("seqn", "qsmk", "survtime", "death", "sw")]
+pm$time <- ave(pm$seqn, pm$seqn, FUN = seq_along) - 1
+pm$event <- as.integer(pm$time == pm$survtime - 1 & pm$death == 1)
+
+# quasibinomial: the same estimates as binomial, without a warning about the weights
+haz <- glm(event ~ qsmk * (time + I(time^2)), data = pm, weights = sw, family = quasibinomial)
+round(coef(haz), 7)
+
+curve <- function(arm) {
+  grid <- data.frame(qsmk = arm, time = 0:119)
+  cumprod(1 - predict(haz, grid, type = "response"))[c(60, 120)]
+}
+rbind("others" = curve(0), "quitters" = curve(1))
+```
+
+```text
+   (Intercept)           qsmk           time      I(time^2)      qsmk:time
+    -6.8969958     -0.1793840      0.0188875     -0.0001181      0.0189455
+qsmk:I(time^2)
+    -0.0002103
+                60       120
+others   0.9101905 0.8046516
+quitters 0.8951844 0.8066673
+```
+
+The months are counted from 0, so element 120 of the product is survival after 120
+months.
+
 :::
 
 ### Restricted mean survival time
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-rmst
@@ -1267,6 +1343,39 @@ qsmk         |  subjects        mean      Std. err.    [95% conf. interval]
 The footnote is Stata's reminder that this is the mean up to month 120 and
 not the mean lifetime.
 
+## R
+
+`rmst2()` from the package `survRM2` prints the difference between the arms with
+its interval, which Stata's `stci` leaves to the reader.
+
+```r
+library(survRM2)
+
+rmst2(nh$survtime, nh$death, nh$qsmk, tau = 120)
+```
+
+```text
+The truncation time: tau = 120  was specified.
+
+Restricted Mean Survival Time (RMST) by arm
+                Est.    se lower .95 upper .95
+RMST (arm=1) 104.741 1.496   101.809   107.673
+RMST (arm=0) 109.854 0.741   108.402   111.306
+
+
+Restricted Mean Time Lost (RMTL) by arm
+               Est.    se lower .95 upper .95
+RMTL (arm=1) 15.259 1.496    12.327    18.191
+RMTL (arm=0) 10.146 0.741     8.694    11.598
+
+
+Between-group contrast
+                       Est. lower .95 upper .95     p
+RMST (arm=1)-(arm=0) -5.114    -8.386    -1.842 0.002
+RMST (arm=1)/(arm=0)  0.953     0.924     0.983 0.003
+RMTL (arm=1)/(arm=0)  1.504     1.184     1.911 0.001
+```
+
 :::
 
 ### The Cox model
@@ -1295,9 +1404,9 @@ ratio change with time, as a check of "a simple model of proportional
 hazards"; @fig-surv-hrtime looks at the same thing in the smoking data.
 :::
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-cox
@@ -1369,6 +1478,30 @@ Cox regression with Breslow method for ties
 Weights go in `stset`, not in `stcox`, and with weights Stata reports a
 robust standard error automatically.
 
+## R
+
+`coxph()` uses the Efron method for ties by default. The weighted fit asks for
+Breslow to match Stata.
+
+```r
+raw <- coxph(Surv(survtime, death) ~ qsmk, data = nh, ties = "efron")
+adj <- coxph(Surv(survtime, death) ~ qsmk + sex + race + age + smokeintensity + smokeyrs + wt71,
+             data = nh, ties = "efron")
+ipw <- coxph(Surv(survtime, death) ~ qsmk, data = nh, weights = sw, robust = TRUE, ties = "breslow")
+t(sapply(list(unadjusted = raw, covariates = adj, weighted = ipw),
+         function(m) summary(m)$conf.int["qsmk", c(1, 3, 4)]))
+```
+
+```text
+           exp(coef) lower .95 upper .95
+unadjusted  1.394503 1.1019154  1.764781
+covariates  1.064524 0.8361625  1.355252
+weighted    1.001346 0.7701832  1.301889
+```
+
+The weighted interval differs from Stata's in the fourth decimal, by the
+small-sample factor of the robust variance.
+
 :::
 
 The three hazard ratios tell the story of the survival curves in one number
@@ -1382,6 +1515,25 @@ For the cancer example of the previous section, `sp.cuminc` gave the
 cumulative incidence in each arm. The regression counterparts are a Cox
 model with the other cause censored, for the cause-specific hazard, and the
 Fine–Gray model [@fine1999proportional], for the cumulative incidence.
+
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+The two were computed in the section on competing events.
+
+```python
+cancer = cr.assign(cancer=(cr.cause == 1).astype(int))
+cox = sp.cox("month ~ drug", data=cancer, event="cancer")
+print(f"cause-specific hazard ratio {np.exp(cox.params['drug']):.4f}")
+sp.cuminc(cr, duration="month", event="cause", group="drug")    # the two curves, drawn above
+```
+
+```text
+cause-specific hazard ratio 0.9677
+```
+
+## Stata
 
 ```stata
 stset month, failure(cause == 1)
@@ -1409,6 +1561,30 @@ Competing event: cause == 2                       No. competing   =      1,979
         drug |   1.410396   .0691349     7.02   0.000       1.2812    1.552621
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+`crr()` from the package `cmprsk` fits the Fine–Gray model. The file `cr27.dta`
+holds `cr`.
+
+```r
+cr <- as.data.frame(read_dta("cr27.dta"))
+cause_specific <- coxph(Surv(month, cause == 1) ~ drug, data = cr, ties = "efron")
+summary(cause_specific)$conf.int
+
+library(cmprsk)
+fine_gray <- crr(cr$month, cr$cause, cov1 = cbind(drug = cr$drug), failcode = 1, cencode = 0)
+summary(fine_gray)$conf.int
+```
+
+```text
+     exp(coef) exp(-coef) lower .95 upper .95
+drug 0.9676808   1.033399 0.8785415  1.065864
+     exp(coef) exp(-coef)     2.5%    97.5%
+drug  1.410396  0.7090207 1.281215 1.552602
+```
+
+:::
 
 `stcox` reports 0.97, the cause-specific hazard ratio that `sp.cox` gave
 above. `stcrreg` reports a subdistribution hazard ratio of 1.41. Both are

@@ -1125,7 +1125,7 @@ estimators are nearly the same number, as the next section shows on NHEFS.
 They separate where weights are large, and there TMLE is the steadier of
 the two.
 
-## In StatsPAI and in Stata: sp.aipw and sp.tmle; teffects aipw and eltmle
+## In StatsPAI, Stata and R: sp.aipw and sp.tmle; teffects aipw and eltmle; WeightIt and tmle {#in-statspai-and-in-stata-sp.aipw-and-sp.tmle-teffects-aipw-and-eltmle}
 
 ### sp.aipw and teffects aipw
 
@@ -1136,9 +1136,9 @@ two models over five folds and clips estimated probabilities to the range
 0.01 to 0.99. Three arguments turn it into the calculation we did by hand,
 and into Stata's `teffects aipw`.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-aipw
@@ -1191,6 +1191,34 @@ POmean       |
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+Written out, the estimator is a logit, two regressions and one line for the
+scores. The package `AIPW` offers the cross-fitted version.
+
+```r
+library(haven)
+
+nh <- as.data.frame(read_dta("nhefs16.dta"))
+for (v in c("sex", "race", "education", "exercise", "active")) nh[[v]] <- factor(nh[[v]])
+x <- ~ sex + race + age + I(age^2) + education + smokeintensity + I(smokeintensity^2) +
+  smokeyrs + I(smokeyrs^2) + exercise + active + wt71 + I(wt71^2)
+
+e <- fitted(glm(update(x, qsmk ~ .), data = nh, family = binomial))
+m1 <- predict(lm(update(x, wt82_71 ~ .), data = nh, subset = qsmk == 1), nh)
+m0 <- predict(lm(update(x, wt82_71 ~ .), data = nh, subset = qsmk == 0), nh)
+a <- nh$qsmk; y <- nh$wt82_71
+score <- m1 - m0 + a * (y - m1) / e - (1 - a) * (y - m0) / (1 - e)
+c(AIPW = mean(score), se = sd(score) / sqrt(length(score)))
+```
+
+```text
+     AIPW        se
+3.3732646 0.4728444
+```
+
+The estimate is 3.373265, and the standard error is the influence one, 0.4728.
+
 :::
 
 The point estimate is 3.373265 by hand, in `sp.aipw` and in Stata. The
@@ -1225,9 +1253,9 @@ regression adjustment** [@wooldridge2007inverse] fits the outcome regressions by
 squares, with the inverse probability weights, and then standardizes as
 usual. There is no correction term. The weights are inside the fit.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 StatsPAI 1.49 has no function under this name, and the estimator is three
 lines by hand.
@@ -1274,6 +1302,32 @@ POmean       |
 ------------------------------------------------------------------------------
 ```
 
+## R
+
+`lm_weightit()` fits the outcome regression with the inverse probability weights;
+`avg_comparisons()` then standardizes.
+
+```r
+library(WeightIt)
+library(marginaleffects)
+
+w <- weightit(update(x, qsmk ~ .), data = nh, method = "glm", estimand = "ATE")
+ipwra <- lm_weightit(update(x, wt82_71 ~ qsmk * (.)), data = nh, weightit = w)
+print(avg_comparisons(ipwra, variables = "qsmk"), digits = 7)
+```
+
+```text
+ Estimate Std. Error        z Pr(>|z|)    S    2.5 %   97.5 %
+ 3.357834  0.4678518 7.177132  < 0.001 40.4 2.440861 4.274807
+
+Term: qsmk
+Type: probs
+Comparison: 1 - 0
+```
+
+The estimate is Stata's 3.357834. The standard error is 0.468 against 0.474: it
+allows for the estimated weights and takes the covariates as fixed.
+
 :::
 
 The hand calculation and Stata agree on 3.357834. It is a different
@@ -1297,9 +1351,9 @@ and the predictions are rescaled to lie between 0 and 1 using the
 smallest and largest observed outcome, the five steps run as before, and
 the result is scaled back.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-tmle
@@ -1358,6 +1412,26 @@ eltmle wt82_71 qsmk sex race age age2 education smokeintensity si2 ///
 TMLE:    | 3.397069   .4890708    0.0000     (  2.43849, 4.355648)
 -----------------------------------------------------------------------
 ```
+
+## R
+
+The package `tmle` is by the authors of the method. It runs a super learner by
+default; `Q` and `g1W` hand it the two fitted models instead.
+
+```r
+library(tmle)
+
+fit <- tmle(Y = y, A = a, W = model.matrix(x, nh)[, -1], Q = cbind(m0, m1), g1W = e)
+with(fit$estimates$ATE, c(estimate = psi, se = sqrt(var.psi), lower = CI[1], upper = CI[2]))
+```
+
+```text
+ estimate        se     lower     upper
+3.3725689 0.4724369 2.4466096 4.2985282
+```
+
+With the same two models the result is the 3.3726 of `sp.tmle` and of the
+calculation by hand.
 
 :::
 
@@ -1723,6 +1797,31 @@ survey households out to where the trainees are.
 Stata declines the PSID comparison. `nsw16.dta` holds the 185 trained men
 and the 2,490 PSID respondents.
 
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+The same comparison is in `four_estimators()` above. Printed and not silenced,
+`sp.ipw` warns of quasi-complete separation.
+
+```python
+risky = sp.ipw(pd.concat([trained, psid]), y="re78", treat="treat", covariates=x_nsw, estimand="ATT")
+print(f"{risky.estimate:.1f}")
+```
+
+```text
+ConvergenceWarning: ipw: quasi-complete separation suspected: 139 fitted propensity
+scores are numerically 0 or 1 (clipped to 1e-08 / 1 - 1e-08). Those units have no
+counterpart in the other arm and their weights are set by the clipping bound, not by
+the data.
+AssumptionWarning: ipw: the weights leave the control arm an effective sample of 43
+out of 2490 (2%); propensity scores run from 0.000 to 0.935. The estimate rests on a
+few heavily weighted units and can move far from estimators that model the outcome.
+1758.9
+```
+
+## Stata
+
 ```stata
 use nsw16, clear
 teffects ipwra (re78 age educ black hisp married nodegree re74 re75) ///
@@ -1733,6 +1832,27 @@ teffects ipwra (re78 age educ black hisp married nodegree re74 re75) ///
 treatment model has 153 observations completely determined; the model, as
 specified, is not identified
 ```
+
+## R
+
+`glm()` warns and goes on. The last line counts the fitted probabilities that are
+zero to eight decimals.
+
+```r
+nsw <- as.data.frame(read_dta("nsw16.dta"))
+score_fit <- glm(treat ~ age + educ + black + hisp + married + nodegree + re74 + re75,
+                 data = nsw, family = binomial)
+sum(fitted(score_fit) < 1e-8)
+```
+
+```text
+Warning: glm.fit: fitted probabilities numerically 0 or 1 occurred
+[1] 139
+```
+
+The warning is one line, and an agent that silences warnings will not pass it on.
+
+:::
 
 `teffects aipw`, which has no `atet` option and estimates the ATE, stops
 with the same message, as does `teffects ipw`. For 153 respondents the logit predicts a probability indistinguishable from

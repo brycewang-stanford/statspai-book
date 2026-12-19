@@ -2082,7 +2082,7 @@ given. SIMEX also assumes that the error is classical. It does not help
 with differential error, and it does nothing about a variable that
 measures the wrong concept.
 
-## In StatsPAI and in Stata
+## In StatsPAI, Stata and R {#in-statspai-and-in-stata}
 
 | Task | StatsPAI | Stata |
 |---|---|---|
@@ -2100,9 +2100,9 @@ estimator is the one built by hand above. Maximum likelihood estimates
 both equations at once, and is Stata's default. The file `women12.dta`
 holds the 6,000 rows built above, saved with `women.to_stata()`.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: heckman-both
@@ -2188,9 +2188,83 @@ employed     |
 LR test of indep. eqns. (rho = 0): chi2(1) = 136.57       Prob > chi2 = 0.0000
 ```
 
+## R
+
+The package `sampleSelection` has both estimators under one function.
+
+```r
+library(haven)
+library(sampleSelection)
+
+women <- as.data.frame(read_dta("women12.dta"))
+two_step <- selection(employed ~ course + educ + kids, lnwage ~ course + educ,
+                      data = women, method = "2step")
+ml <- selection(employed ~ course + educ + kids, lnwage ~ course + educ,
+                data = women, method = "ml")
+summary(two_step)
+summary(ml)
+```
+
+```text
+--------------------------------------------
+Tobit 2 model (sample selection model)
+2-step Heckman / heckit estimation
+6000 observations (2821 censored and 3179 observed)
+10 free parameters (df = 5991)
+Probit selection equation:
+             Estimate Std. Error t value Pr(>|t|)
+(Intercept) -0.828787   0.088963  -9.316   <2e-16 ***
+course       0.705706   0.035165  20.069   <2e-16 ***
+educ         0.086969   0.007151  12.163   <2e-16 ***
+kids        -0.795362   0.028422 -27.984   <2e-16 ***
+Outcome equation:
+            Estimate Std. Error t value Pr(>|t|)
+(Intercept) 0.974636   0.062722  15.539  < 2e-16 ***
+course      0.122947   0.020770   5.919 3.41e-09 ***
+educ        0.078076   0.003749  20.827  < 2e-16 ***
+Multiple R-Squared:0.1401,	Adjusted R-Squared:0.1393
+   Error terms:
+              Estimate Std. Error t value Pr(>|t|)
+invMillsRatio   0.3525     0.0322   10.95   <2e-16 ***
+sigma           0.5135         NA      NA       NA
+rho             0.6864         NA      NA       NA
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+--------------------------------------------
+--------------------------------------------
+Tobit 2 model (sample selection model)
+Maximum Likelihood estimation
+Newton-Raphson maximisation, 3 iterations
+Return code 8: successive function values within relative tolerance limit (reltol)
+Log-Likelihood: -5403.304
+6000 observations (2821 censored and 3179 observed)
+9 free parameters (df = 5991)
+Probit selection equation:
+             Estimate Std. Error t value Pr(>|t|)
+(Intercept) -0.833109   0.088355  -9.429   <2e-16 ***
+course       0.706694   0.034960  20.214   <2e-16 ***
+educ         0.087766   0.007102  12.359   <2e-16 ***
+kids        -0.805726   0.027464 -29.338   <2e-16 ***
+Outcome equation:
+            Estimate Std. Error t value Pr(>|t|)
+(Intercept) 1.005741   0.054813  18.349  < 2e-16 ***
+course      0.115208   0.019182   6.006 2.01e-09 ***
+educ        0.077064   0.003611  21.342  < 2e-16 ***
+   Error terms:
+      Estimate Std. Error t value Pr(>|t|)
+sigma  0.50659    0.01019   49.71   <2e-16 ***
+rho    0.65229    0.03517   18.54   <2e-16 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+--------------------------------------------
+```
+
+Both columns of the Python table and both Stata outputs are here to the digits
+printed, with the log likelihood of −5403.304.
+
 :::
 
-The two programs agree on both estimators. The two-step coefficient on
+StatsPAI and Stata agree on both estimators. The two-step coefficient on
 the course is 0.1229 with a standard error of 0.0208 in each, and the
 by-hand coefficient was the same number. Maximum likelihood gives 0.1152
 with 0.0192 in each, at the same log likelihood, −5403.304.
@@ -2217,9 +2291,9 @@ implements simulation-extrapolation. It is not installed on the machine
 that built this book, so its code is shown without output and was not
 run. The file `trainees12.dta` holds the 3,000 rows built above.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: simex-both
@@ -2287,6 +2361,46 @@ Errors-in-variables regression
        _cons |    20.1698   .2374424    84.95   0.000     19.70423    20.63536
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+`eivreg()` from the package `eivtools` is the counterpart of Stata's command. CRAN
+archived it in 2025, and @sec-setup has the line that still installs it. `simex`
+implements simulation-extrapolation.
+
+```r
+library(eivtools)
+library(simex)
+
+tr <- as.data.frame(read_dta("trainees12.dta"))
+reliability <- cor(tr$reported, tr$reported2)
+eiv <- eivreg(earn ~ reported, data = tr, reliability = c(reported = reliability))
+c(reliability = reliability, slope = coef(eiv)[["reported"]],
+  se = sqrt(vcov(eiv)["reported", "reported"]))
+
+# simulation-extrapolation, error SD from the two reports
+naive <- lm(earn ~ reported, data = tr, x = TRUE, y = TRUE)
+sigma_u <- sd(tr$reported - tr$reported2) / sqrt(2)
+set.seed(12)
+for (shape in c("quadratic", "nonlinear")) {
+  fit <- simex(naive, SIMEXvariable = "reported", measurement.error = sigma_u,
+               B = 100, fitting.method = shape, jackknife.estimation = FALSE)
+  row <- summary(fit)$coefficients$asymptotic["reported", ]
+  cat(sprintf("simex, %-9s  slope %.4f  se %.4f\n", shape, row[1], row[2]))
+}
+```
+
+```text
+reliability       slope          se
+  0.6445247   0.4917373   0.0236051
+simex, quadratic  slope 0.4339  se 0.0211
+simex, nonlinear  slope 0.4821  se 0.0255
+```
+
+`eivreg()` gives Stata's 0.4917 and its standard error. The quadratic extrapolant
+agrees with `sp.simex`, 0.434 against 0.435. The nonlinear one gives 0.482 against
+0.500. That fit has three coefficients and five points to find them
+from, and with other seeds `simex()` can stop without converging.
 
 :::
 

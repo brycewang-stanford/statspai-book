@@ -927,7 +927,7 @@ html`<div class="book-readout">
 Thornton's first stage is far from this danger. Its trouble is the other
 ingredient, a noisy outcome, as the next section shows.
 
-## In StatsPAI and in Stata: sp.ivreg and sp.lee_bounds; ivregress and leebounds
+## In StatsPAI, Stata and R: sp.ivreg and sp.lee_bounds; ivregress and leebounds; feols {#in-statspai-and-in-stata-sp.ivreg-and-sp.lee_bounds-ivregress-and-leebounds}
 
 ### The complier average effect
 
@@ -960,9 +960,9 @@ a second stage run in this way would be wrong, because it treats the fitted
 values as if they were data. `sp.ivreg` and `ivregress` compute the right
 one.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-iv
@@ -999,6 +999,48 @@ estat firststage
   -------------+------------------------------------------------------------
            got |  0.1838      0.1827       0.1838       146.751    0.0000
 ```
+
+## R
+
+`feols()` takes the instrument after a second bar: outcome, controls (here only
+the constant, `1`), then `treatment ~ instrument`.
+
+```r
+library(haven)
+library(fixest)
+
+th <- read_dta("thornton_hiv.dta")
+ru <- subset(th, site == 3 & !is.na(got) & !is.na(any))
+iv <- feols(numcond ~ 1 | got ~ any, data = ru, vcov = "HC1")
+summary(iv)
+fitstat(iv, ~ ivwald1)
+```
+
+```text
+NOTE: 233 observations removed because of NA values (LHS: 233).
+TSLS estimation
+|- D.V.   : numcond
+|- Endo.  : got
+|- Instr. : any
+|
+|=> Second Stage
+|   Dep. Var.: numcond
+Observations: 753
+Standard-errors: Heteroskedasticity-robust
+             Estimate Std. Error  t value  Pr(>|t|)
+(Intercept)  0.709756   0.246601  2.87815 0.0041137 **
+fit_got     -0.334884   0.333869 -1.00304 0.3161651
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 1.68096   Adj. R2: 2.805e-4
+F-test (1st stage), got: stat = 169.11448, p < 2.2e-16 , on 1 and 751 DoF.
+             Wu-Hausman: stat =   0.07358, p = 0.786262, on 1 and 750 DoF.
+Wald (1st stage), got: stat = 146.75, p < 2.2e-16, on 1 and 751 DoF, VCOV: Heteroskedasticity-robust.
+```
+
+`fit_got` is the fitted treatment, so its row is the effect of learning the status.
+The robust first-stage F is the 146.75 of the other two programs; the 169.11
+printed with the estimates assumes equal variances.
 
 :::
 
@@ -1065,9 +1107,9 @@ Of the 986 people in Rumphi, 753 were interviewed at follow-up. The
 analysis above used those 753. That is safe if the incentive did not change who was lost. The first check is whether the
 two arms lost people at the same rate.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-attrition
@@ -1094,6 +1136,30 @@ tabulate any followed, row chi2
            |     20.06      79.94 |    100.00
 -----------+----------------------+----------
           Pearson chi2(1) =  12.1954   Pr = 0.000
+```
+
+## R
+
+`correct = FALSE` switches off the continuity correction, which R applies to
+two-by-two tables by default.
+
+```r
+ru$followed <- as.integer(!is.na(ru$numcond))
+tab <- table(any = ru$any, followed = ru$followed)
+round(prop.table(tab, margin = 1), 4)
+chisq.test(tab, correct = FALSE)
+```
+
+```text
+   followed
+any      0      1
+  0 0.2989 0.7011
+  1 0.2006 0.7994
+
+	Pearson's Chi-squared test
+
+data:  tab
+X-squared = 12.195, df = 1, p-value = 0.0004791
 ```
 
 :::
@@ -1203,9 +1269,9 @@ proportion from the top of its outcome distribution, then from the bottom,
 and the two trimmed comparisons bracket the effect for the people who would
 have been followed up either way.
 
-::: {.panel-tabset}
+::: {.panel-tabset group="language"}
 
-## StatsPAI
+## Python (StatsPAI)
 
 ```{python}
 #| label: sp-lee
@@ -1239,6 +1305,34 @@ any          |
        upper |  -.0820159   .1494946    -0.55   0.583    -.3750199    .2109881
 ------------------------------------------------------------------------------
 ```
+
+## R
+
+The bounds are a sort and two means, so we write them out instead of looking for a
+package.
+
+```r
+# trim the arm with the higher follow-up rate by its excess share
+rate <- tapply(ru$followed, ru$any, mean)
+p <- (rate["1"] - rate["0"]) / rate["1"]
+
+y1 <- sort(ru$numcond[ru$any == 1 & ru$followed == 1])
+y0 <- ru$numcond[ru$any == 0 & ru$followed == 1]
+k <- round(p * length(y1))                              # people to trim
+c(trimmed = k, share = unname(p))
+c(lower = mean(head(y1, -k)) - mean(y0), upper = mean(tail(y1, -k)) - mean(y0))
+```
+
+```text
+trimmed.1     share
+62.000000  0.122905
+      lower       upper
+-0.58167331 -0.08167331
+```
+
+The lower bound is Stata's to every digit. The upper one differs from it in the
+fourth decimal, −0.0817 against −0.0820: the excess is 61.7 people, which we
+rounded to 62 and `leebounds` does not round.
 
 :::
 
