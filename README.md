@@ -11,6 +11,9 @@ All 34 chapters and the seven appendices are written; the book is still being re
 Read it at <https://brycewang-stanford.github.io/statspai-book/>.
 The Chinese edition (`zh/`) covers the whole book.
 
+- Code in three languages: every method is run in Python with StatsPAI, the
+  default, and shown in Stata and in R in two further tabs. `tools/r_blocks.py`
+  runs the R code and checks the printed output.
 - Jupyter notebooks: [`notebooks/`](notebooks/) holds the code of every chapter
   and appendix as a notebook, in English and in Chinese (`notebooks/zh/`),
   generated from the `.qmd` sources by `python tools/notebooks.py`.

@@ -19,13 +19,13 @@ ROOT = Path(__file__).resolve().parents[1]
 # The book's rule: every design is read against the randomized experiment it
 # stands in for. Observational and quasi-experimental chapters share this shape.
 DESIGN = ["The question", "The target trial", "What replaces randomization",
-          "Doing it by hand", "In StatsPAI and in Stata",
+          "Doing it by hand", "In StatsPAI, Stata and R",
           "Asking the agent, and where agents go wrong",
           "Against the experimental benchmark", "Checklist"]
 
 # Chapters about experiments themselves share this shape.
 EXPERIMENT = ["The question", "The design", "Doing it by hand",
-              "In StatsPAI and in Stata",
+              "In StatsPAI, Stata and R",
               "Asking the agent, and where agents go wrong",
               "Where this returns in observational data", "Checklist"]
 
@@ -81,7 +81,7 @@ PARTS = [
          "ch. 1"),
         ("setup", "Setting Up: StatsPAI, Stata and a Coding Agent",
          ["A Python environment with StatsPAI",
-          "Stata beside Python: stata-code",
+          "Stata and R beside Python: stata-code",
           "Claude Code and Codex",
           "The StatsPAI MCP server, skills and plugins",
           "A research project layout and project instructions",
@@ -96,11 +96,11 @@ PARTS = [
         ("first-analysis", "A First Analysis, Three Ways",
          ["The question: returns to schooling",
           "In StatsPAI: sp.regress",
-          "In Stata: regress",
+          "In Stata and in R: regress and feols",
           "Reading the two outputs side by side",
           "Asking the agent for the same regression",
           "What the agent called, and why",
-          "How this book shows Stata code",
+          "How this book shows Stata and R code",
           "What this regression does not tell us", "Summary"],
          "card_1995",
          ["sp.regress", "sp.regtable", "sp.datasets.list_datasets"],
@@ -120,7 +120,7 @@ PARTS = [
           "The assignment mechanism",
           "Selection bias: why a comparison of means can mislead",
           "Consistency, no interference and well-defined treatments",
-          "In StatsPAI and in Stata: effect measures from a 2x2 table",
+          "In StatsPAI, Stata and R: effect measures from a 2x2 table",
           "Checklist"],
          "simulated, thornton_hiv",
          ["sp.dgp_rct", "sp.risk_difference", "sp.relative_risk",
@@ -214,7 +214,7 @@ PARTS = [
           "Time zero and immortal time bias",
           "Exchangeability, positivity and consistency",
           "Writing and checking a protocol with sp.target_trial",
-          "In Stata: stset and stsplit by hand",
+          "In Stata and in R: splitting the follow-up",
           "Asking the agent, and where agents go wrong: a protocol written "
           "after the results",
           "Checklist"],
@@ -251,7 +251,7 @@ PARTS = [
           "Bad controls: conditioning on an outcome of treatment",
           "M-bias and the kitchen-sink regression",
           "Measurement error in treatment, outcome and confounders",
-          "In StatsPAI and in Stata",
+          "In StatsPAI, Stata and R",
           "Checklist"],
          "sp.dag_examples (bad_control_earnings, m_bias), simulated",
          ["sp.dag", "sp.dag_examples", "sp.heckman", "sp.simex",
@@ -267,7 +267,7 @@ PARTS = [
           "Naive comparisons against the experimental answer",
           "What a benchmark comparison can and cannot show",
           "Known-truth simulation when no experiment exists",
-          "In StatsPAI and in Stata",
+          "In StatsPAI, Stata and R",
           "How later chapters use this benchmark"],
          "nsw_dw, nsw_lalonde",
          ["sp.ttest", "sp.regress", "sp.balance_vs_randomization",
@@ -364,7 +364,7 @@ PARTS = [
           "Rosenbaum bounds for matched studies",
           "Negative controls and proximal inference",
           "Partial identification: bounds without the assumption",
-          "In StatsPAI and in Stata",
+          "In StatsPAI, Stata and R",
           "Asking the agent, and where agents go wrong: sensitivity "
           "analysis as decoration",
           "Checklist"],
@@ -545,7 +545,7 @@ PARTS = [
           "Do trials and observational studies agree? "
           "sp.rwd_rct_concordance",
           "Combining studies: meta-analysis",
-          "In StatsPAI and in Stata",
+          "In StatsPAI, Stata and R",
           "Asking the agent, and where agents go wrong: treating a trial "
           "estimate as universal",
           "Checklist"],
@@ -634,7 +634,7 @@ PARTS = [
 ]
 
 APPENDICES = [
-    ("translation-table", "Stata to StatsPAI Translation Table",
+    ("translation-table", "Stata, R and StatsPAI Translation Table",
      ["How to read the table", "Experiments and power",
       "Regression and inference", "Matching, weighting and doubly robust",
       "Instrumental variables and regression discontinuity",
