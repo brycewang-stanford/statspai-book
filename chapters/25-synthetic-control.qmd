@@ -1171,6 +1171,137 @@ hull: the pre-period RMSPE falls from 1.66 to 0.73 and the estimate moves
 from −19.5 to −16.0. The ridge penalty, chosen by cross-validation, is
 what keeps this from becoming the unconstrained regression of @fig-sc-ols.
 
+### Subtract the level first
+
+The augmented estimator repairs a poor fit afterwards. A simpler idea is to
+ask for less of a fit. Two states can move together at different levels, and
+a difference in level that is the same before and after does no harm. So
+subtract from every unit its own pre-period mean, and choose the weights, with
+the usual constraints, on what is left. This is the **demeaned synthetic
+control**. Subtracting each unit's own linear trend as well gives a *detrended*
+version.
+
+@ferman2021synthetic studied what happens when the fit is imperfect, as with noisy data it always
+is. If the treated unit was treated because of the very trend that nobody observes, none
+of these estimators is free of bias, and a longer pre-period does not cure
+it. But the demeaned version still does better than difference-in-differences,
+in bias and in variance. An exercise at the end of the chapter shows both
+facts in the simulated world.
+
+```{python}
+#| label: demeaned
+demeaned = {"as it is": (sc.estimate, sc.model_info["pre_treatment_rmse"])}
+for name, variant in (("own mean subtracted", "demeaned"), ("own mean and trend subtracted", "detrended")):
+    fit = sp.demeaned_synth(prop, **kw, variant=variant, placebo=False)
+    demeaned[name] = (fit.estimate, fit.model_info["pre_treatment_rmse"])
+pd.DataFrame(demeaned, index=["estimate", "pre-period RMSPE"]).T.round(2)
+```
+
+The fit gets better at each step and the estimate gets smaller: $-19.5$,
+$-11.1$, $-9.7$. Both changes have one source. Free to match California's
+*movements* at any level, the weights find states that were leaving cigarettes as fast as California
+was in the 1980s, and less of the fall after 1989 is left for the law. It is what backdating
+warned of. The detrended version goes furthest, and takes the biggest
+risk: it assumes that California's own line of 1970 to 1988 would have run on
+for twelve more years. It also fits to 0.3 packs. A fit
+that close, in a series this noisy, is the sign of overfitting that the next section is
+about.
+
+### Fill in the missing cells
+
+There is another way to see the problem. Write the panel as a table with a
+row for each state and a column for each year, and enter sales *without the
+law*. Every cell is known but twelve, California from 1989 to 2000. Estimating the
+effect means filling in those twelve.
+
+Here is a small table with one hole:
+
+| | Year 1 | Year 2 | Year 3 |
+|:--|--:|--:|--:|
+| A | 2 | 4 | 6 |
+| B | 3 | 6 | 9 |
+| C | 1 | 2 | ? |
+
+Everybody writes 3. The rows are multiples of one pattern, 1, 2, 3, and once
+the first two entries of C have fixed its multiple, the pattern gives the third.
+A table made of one pattern is said to have rank one. Real tables are sums of a few
+patterns (a national decline, a tax wave, a fashion) plus noise. **Matrix
+completion** [@athey2021matrix] looks for the table with the fewest and weakest
+patterns that still comes close to the cells we know, and reads the missing
+cells from it. How few is set by a penalty, chosen by predicting known cells
+that were hidden on purpose.
+
+```{python}
+#| label: matrix-completion
+mc = sp.mc_synth(prop, **kw, placebo=False, seed=0)
+penalties = np.array([1000, 300, 200, 100, 50, 25, 12, 6, 3])
+path = pd.DataFrame([{"penalty": p, "estimate": f.estimate, "patterns": f.model_info["rank"],
+                      "RMSPE": f.model_info["pre_treatment_rmspe"]}
+                     for p in penalties for f in [sp.mc_synth(prop, **kw, placebo=False, lambda_reg=float(p))]])
+print(f"cross-validated penalty {mc.model_info['lambda_reg']:.0f}: estimate {mc.estimate:.2f}, "
+      f"{mc.model_info['rank']} patterns, pre-period RMSPE {mc.model_info['pre_treatment_rmspe']:.2f}")
+path.round(2).T
+```
+
+```{python}
+#| label: fig-sc-penalty
+#| fig-cap: "Matrix completion on the cigarette panel as the penalty on patterns is relaxed, from left to right. With no pattern allowed, the estimate is difference-in-differences. A few patterns take it to the neighbourhood of the synthetic control (dotted), where it stays. The orange point is the penalty chosen by cross-validation."
+#| fig-alt: "Line chart with the penalty on a reversed log axis from 1000 to 3 and the estimated effect from minus 30 to minus 15. A blue line with points starts at minus 27.3 at a penalty of 1000, labelled difference-in-differences, rises to minus 21.5 at 100 and levels off near minus 20 from 50 on. A dotted horizontal line at minus 19.5 is labelled synthetic control. An orange point at a penalty of about 12 is labelled chosen by cross-validation."
+#| fig-height: 2.9
+fig, ax = plt.subplots(figsize=(6.6, 2.9))
+ax.plot(path.penalty, path.estimate, color=BLUE, lw=2.2, marker="o", ms=4)
+ax.axhline(sc.estimate, color=INK, lw=0.9, ls=":")
+ax.text(1000, sc.estimate + 0.35, "synthetic control", fontsize=8.5, color=INK)
+ax.text(900, path.estimate[0] - 1.5, "no patterns: difference-in-differences", fontsize=8.5, color=BLUE)
+ax.plot(mc.model_info["lambda_reg"], mc.estimate, "o", color=ORANGE, ms=8)
+ax.annotate("chosen by cross-validation", (mc.model_info["lambda_reg"], mc.estimate), xytext=(0, -20),
+            textcoords="offset points", ha="center", fontsize=8.5, color=ORANGE)
+ax.set_xscale("log")
+ax.set_xlim(1300, 2.5)
+ax.set_xticks([1000, 300, 100, 30, 10, 3])
+ax.set_xticklabels(["1000", "300", "100", "30", "10", "3"])
+ax.minorticks_off()
+ax.set_ylim(-30, -15)
+ax.set_xlabel("penalty on patterns (weaker to the right)")
+ax.set_ylabel("estimated effect, packs")
+fig.tight_layout()
+plt.show()
+```
+
+The left end of @fig-sc-penalty is worth a pause. Forbid all
+patterns, and only a constant for each state and one for each year remain. That is
+difference-in-differences, and the estimate is its $-27.3$. The
+synthetic control fits into the same frame: it too writes California as
+a combination of the other rows, with the restriction that the weights are
+shares. Athey and her co-authors show that the estimators of this
+chapter and the last two all fill in the same table, and differ in what they forbid.
+
+Matrix completion has no donor weights to print, so a reader cannot see
+who stands in for California, and with one treated unit that is a real loss. It comes into its
+own with many treated units and many dates, where a table of weights would not be read anyway.
+
+### Seven answers
+
+The same file has now given seven estimates for the same law:
+
+| Estimator | Packs per person | What it assumes would have gone on |
+|:--|--:|:--|
+| Difference-in-differences | $-27.3$ | the gap to the average state |
+| Matrix completion | $-19.9$ | the patterns shared by all states |
+| Synthetic control | $-19.5$ | a mixture matched on level and movement |
+| Augmented | $-16.0$ | the same, corrected for the misses |
+| Synthetic difference-in-differences | $-15.6$ | the gap to a mixture with the same movements, as of 1986 to 1988 |
+| Demeaned | $-11.1$ | the gap to a mixture with the same movements, as of 1970 to 1988 |
+| Detrended | $-9.7$ | California's own line as well |
+
+All are negative, and they differ by a factor of almost three. No standard error printed by any
+one of them contains that range, because each takes its own assumption as
+given. The order in the table is the finding. The more an estimator allows
+California to have been on a path of its own before 1989, the less it
+credits to the law. Which row to believe is then a question about smoking in
+California in the 1980s, and not about software. The table is also an
+invitation to pick. Name the estimator in advance, and show the others.
+
 ## Asking the agent, and where agents go wrong: overfitting the pre-period and choosing donors after the fact
 
 An agent asked for a synthetic control returns a figure in which two lines
@@ -1835,8 +1966,9 @@ Before reporting a synthetic control:
   called significant at a level below $1/(J+1)$.
 - [ ] The placebo p-value is described as what a randomization test would
   give if the treated unit had been drawn by lot, which it was not.
-- [ ] A second estimator that leans on a different assumption, SDID or
-  the augmented synthetic control, is reported beside the first.
+- [ ] A second estimator that leans on a different assumption (SDID, the
+  augmented or the demeaned synthetic control, matrix completion) is reported
+  beside the first, and the first was named in advance.
 
 | Element | In the one-unit trial | With a synthetic control |
 |---|---|---|
