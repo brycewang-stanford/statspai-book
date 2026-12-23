@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c83de8f"
+zh-source: "8ea3cec"
 ---
 
 # 第 12 章　混杂、选择偏差与测量偏差 {#sec-zh-bias .unnumbered}
@@ -1386,6 +1386,51 @@ pd.DataFrame(slopes).agg(["mean", "std"]).T.round(3)
 在一千个各含 500 名工人的样本中，收入中的噪声让平均斜率保持在 0.50，离散程度则几乎翻倍。小时数中的噪声把平均值移到 0.32，离散程度如果说有什么变化的话，反而略有缩小：衰减后的估计值是两者中更精确的那一个。这又是一个小标准误围绕着错误数值的例子。
 
 关于结果误差的好消息，取决于误差与处理无关。如果受过培训的工人高报了自己的收入，那么高报的部分就成了估计效应的一部分。大小或方向依赖于处理或结果的测量误差称为**差异性**（differential）误差，它可能造成任何方向的偏差。而对于二元结果，即使是非差异性的误分类，也会使风险差向零偏，因为 0 只可能被误读为更高的值，1 只可能被误读为更低的值。
+
+### 当语言模型来读取结果 {#sec-zh-llm-labels}
+
+如今，结果变量常常由语言模型从文本中读出：这条投诉是不是关于薪酬，这个帖子是否带有敌意，患者有没有好转？标签是一种测量，它的误差未必与处理无关。假设 10,000 名求职者写下自己找工作的经历，其中一半是在上过一门课程之后写的。一篇文本为正面的概率，没有上课时为 0.30，上过课时为 0.35，效应是五个百分点。模型给 91% 的文本贴对了标签。但这门课程教人写得更含蓄，所以在上过课的人中，模型漏掉的正面文本更多，误报则更少。
+
+有一种补救办法。随机抽取一部分文本由人来读，这里是 500 篇。单独使用这 500 篇，估计值无偏但不精确。*预测驱动推断*（prediction-powered inference）[@angelopoulos2023prediction] 两者都用：它先取模型标签给出的估计值，再用人工阅读的样本中两种读法之间的差异加以纠正。
+
+```{python}
+#| label: llm-labels
+def read_texts(rng_t, n=10_000):
+    course = rng_t.integers(0, 2, n).astype(float)
+    truth = rng_t.random(n) < 0.30 + 0.05 * course
+    missed = rng_t.random(n) < np.where(course == 1, 0.25, 0.05)
+    false_alarm = rng_t.random(n) < np.where(course == 1, 0.03, 0.08)
+    label = np.where(truth, ~missed, false_alarm)
+    return course, truth.astype(float), label.astype(float)
+
+
+def label_gap(y, d):
+    a, b = y[d == 1], y[d == 0]
+    return a.mean() - b.mean(), np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b))
+
+
+label_rows, agree = [], []
+for r in range(300):
+    rng_t = np.random.default_rng([1213, r])
+    course, truth, label = read_texts(rng_t)
+    agree.append((truth == label).mean())
+    by_hand = np.zeros(len(course), bool)
+    by_hand[rng_t.choice(len(course), 500, replace=False)] = True
+    X_t = pd.DataFrame({"course": course})
+    both = sp.ppi_ols(X=X_t[by_hand], y=truth[by_hand], yhat=label[by_hand],
+                      X_unlabeled=X_t[~by_hand], yhat_unlabeled=label[~by_hand], target="course")
+    for how, (est_t, se_t) in {"模型的标签，全部 10,000 篇": label_gap(label, course),
+                                "人工阅读，500 篇": label_gap(truth[by_hand], course[by_hand]),
+                                "两者结合": (both.estimate, both.se)}.items():
+        label_rows.append({"结果变量": how, "平均估计值": est_t, "标准误": se_t,
+                           "包含 0.05 的比例": abs(est_t - 0.05) < 1.96 * se_t})
+print(f"标签正确的文本比例：{np.mean(agree):.2f}")
+pd.DataFrame(label_rows).groupby("结果变量", sort=False).mean().round(3)
+```
+
+标签十次里有九次是对的，效应的符号却是错的，标准误很小，区间从来没有包含真值。由人阅读的 500 篇给出了正确的答案，但区间很宽；把两者结合起来，答案保持不变，标准误则缩小了三分之一以上。请注意决定这一结果的是什么：那 500 篇是*随机抽取*的。如果因为看起来可疑而挑出一些文本，就不行。
+
+真实的例子是有的。在一篇预印本中，@baumann2025large 让 18 个语言模型重做已发表的社会科学研究中的 37 项标注任务，并在所得标签上检验了 2,361 个假设。用最好的模型时，大约 31% 的结论是错的；用小模型时，约有一半。把提示词改写几次，就足以让几乎任何东西变得显著，这正是[第 31 章](31-forking-paths.qmd)的主题。让智能体给数据编码时，要求它报告所用的模型、提示词原文，以及在一个由人读过的随机样本中*按处理组分别计算*的准确率。
 
 ### 混杂因素中的误差：残余混杂
 

@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c83de8f"
+zh-source: "8ea3cec"
 ---
 
 # 第 15 章　倾向得分：匹配与加权 {#sec-zh-propensity-score .unnumbered}
@@ -936,6 +936,30 @@ for name, r in [("八个协变量", eb8), ("更丰富的协变量集", eb14)]:
 在 Stata 中，这种方法是社区命令 `ebalance` [@hainmueller2013ebalance]，运行方式为 `ebalance treat age educ ..., targets(1)`，随后做一次加权回归。构建本书的机器上没有安装它，所以这里不展示输出。
 
 均值上的完全平衡并不等于重叠。在这里实现这种平衡的权重同样是集中的，因为只有那同样的几名调查受访者能提供受训者的均值。而且均值不是分布：平衡某一年的平均收入，并不能平衡那一年没有收入的人所占的比例。
+
+### 不需要截断值的权重
+
+截尾需要一个阈值。**重叠权重**（overlap weights）[@li2018balancing] 则不需要：受训者的权重是 $1 - e$，比较组男性的权重是 $e$，其中 $e$ 是得分。用文字说，每个人的分量，是他本来会在*另一组*的概率。任何人的权重都不会超过 1；处在边缘、没有对应者的人会逐渐淡出，而不是被一刀切掉。
+
+```{python}
+#| label: overlap-weights
+#| warning: false
+e8 = np.asarray(sp.propensity_score(obs, treatment="treat", covariates=x8))
+is_trained = obs.treat.to_numpy() == 1
+earned_75 = 1000 * obs.re75k.to_numpy()[is_trained]
+overlap_rows = {}
+for name, estimand, w in [("ATT 权重", "ATT", np.ones(is_trained.sum())),
+                          ("重叠权重", "ATO", 1 - e8[is_trained])]:
+    r = sp.overlap_weights(obs, y="re78", treat="treat", covariates=x8,
+                           estimand=estimand, se_method="sandwich")
+    overlap_rows[name] = {"估计值": r.estimate, "标准误": r.se,
+                          "有效受训者": r.model_info["ess_treated"],
+                          "有效 PSID": r.model_info["ess_control"],
+                          "受训者 1975 年收入（加权）": np.average(earned_75, weights=w)}
+pd.DataFrame(overlap_rows).T.round(0)
+```
+
+有效比较组从 43 人增加到 172 人，估计值从 1,759 降到 491。两个数字谁也没有纠正谁。第一个针对全部 185 名受训者；第二个针对的，是同样有可能成为 PSID 受访者的那些受训者，最后一列显示，这些人在项目开始前挣得更多。共同支撑的改善，是以改变所问的问题为代价换来的，与截尾一样；报告必须说明加权后的总体是些什么人。标准误都在 800 美元以上，无法把两个估计值区分开。
 
 ### 辅助函数
 
