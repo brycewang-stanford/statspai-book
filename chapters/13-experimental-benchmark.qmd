@@ -1512,6 +1512,88 @@ certificate for 100 kilograms, or for a different floor. And if the
 a few kilograms, a scale that reads 8 has not been shown to be wrong.
 :::
 
+### The same test in other settings {#sec-within-study}
+
+LaLonde's survey comparisons and the Facebook advertisements both went
+badly. It would be wrong to conclude that observational estimates always
+do. A study that sets an observational estimate beside an experiment on the
+same treatment is called a *within-study comparison*, and there are by now
+enough of them to count.
+
+The cleanest one randomized the randomization. @shadish2008can took 445
+students and drew lots twice. The first draw sent 235 of them into an
+experiment, where a second draw decided who was taught mathematics and who
+vocabulary. The other 210 chose for themselves. Everyone was taught and
+tested in the same way at the same time, so any difference between the two
+halves comes from choosing. Regression on the full set of pretest variables
+removed 84 to 94 per cent of the bias from self-selection, and propensity
+score methods 58 to 96 per cent, depending on the method and the outcome. When the
+score was built only from what is easy to collect, sex, age, marital status
+and ethnicity, it did poorly. The variables that worked had been chosen to
+predict which course a student would pick.
+
+@waddington2023can collected comparisons of this kind from low- and
+middle-income countries. Their unit is the gap between the two estimates in
+standard deviations of the outcome, whichever sign it has:
+
+| How the comparison was made | Mean absolute gap | Estimates |
+|---|---:|---:|
+| Regression discontinuity | 0.05 | 173 |
+| Matching on the outcome measured before treatment | 0.12 | 14 |
+| Difference-in-differences | 0.14 | 2 |
+| Regression on one cross-section | 0.24 | 10 |
+| Matching, all versions | 0.28 | 177 |
+| Instrumental variable the reviewers judged appropriate | 0.01 | 1 |
+| Instrumental variable the reviewers judged inappropriate | 0.31 | 2 |
+
+: Simple averages from Table 5 of @waddington2023can. Some rows overlap. {.striped}
+
+Read the last column first. The 173 discontinuity estimates come from four
+studies, and the instrumental-variable and difference-in-differences rows
+all come from one, which @sec-instrumental-variables takes up. The ranking of
+matching depends on the averaging: weighted by precision, its gap is 0.06
+rather than 0.28. The authors found some risk of bias in every study they included. What
+survives these cautions is the first row, and other reviews agree with it.
+Across 15 comparisons of a discontinuity with a trial at the same cutoff,
+@chaplin2018internal put the average bias below 0.01 standard deviations.
+
+The successes have something in common. @cook2008three went through 12
+comparisons and found agreement in eight, of three kinds: designs with a
+cutoff, comparisons of whole intact groups matched on the pretest, best of
+all from the same area, and studies where the process that selected people
+was known. Two more agreed under some conditions, and the last two, which
+did not agree, were poorly designed. @weidmann2021lurking added 14 trials in
+English primary schools, where earlier test scores are on file, and matching
+missed by 0.03 standard deviations on average, never by more than 0.11.
+@arceneaux2006comparing had nearly two million people to match with in a
+study of telephone calls that urge people to vote. The experiment found that
+the calls did nothing. Matching found a large and significant effect,
+because people who can be reached by telephone differ from those who
+cannot in ways that also bear on voting.
+
+::: {.callout-note title="Intuition"}
+The sample size and the algorithm do not separate the successes from the
+failures. What does is whether the analyst had the variable that did the
+selecting: a cutoff written in a rule, last year's test score, the answer
+to "why did you sign up?". That is decided when the data are collected.
+:::
+
+The newest study turns the question around. In a preprint,
+@chetty2026experimentally estimate 37 job training trials a second time from
+the tax records of all American adults, with the double machine learning of
+@sec-double-ml and years of earlier earnings. Their estimates and the trials'
+have a correlation of 0.93. Instead of asking whether the
+bias is zero, they estimate how large it usually is: a root mean square of
+about 1,700 dollars a year, and about 2,100 with sampling error included,
+the same as the typical error of the trials. Those are
+dollars of 2025. The 1,794 of this chapter are dollars of about 1980, each of
+which bought what three to five dollars buy today, so the typical bias is a
+fifth to a third of the effect measured here. It is
+an estimated number, for one kind
+of programme, one country and one very rich file. The study has not been
+peer reviewed, and one author leads an organization that uses the method to
+invest in training programmes.
+
 ### Asking the agent, and where agents go wrong
 
 Asked to "replicate LaLonde with StatsPAI", an agent meets every hazard of
@@ -1888,6 +1970,78 @@ whether selection runs through measured variables. In NSW that was
 decided by how the programme recruited, and nobody knows the answer in
 full. The experiment is what tells us that, on these data, the measured
 covariates happen to carry most of it.
+
+### When the rule changes, the right method changes {#sec-rule-by-method}
+
+Selection on a measured variable and selection on an unmeasured one are two
+rules for who gets treated. There are more, and each of the designs in the
+second half of this book was made for one of them. We build a single world
+and change nothing but the rule. Earnings depend on a measured trait $x$, on
+a fixed ability nobody recorded, and on momentum, an unrecorded trait that starts
+to matter only after last year's earnings were measured. Treatment adds 2 for everyone.
+
+```{python}
+#| label: seven-rules
+TAU2 = 2.0
+
+
+def seven_rules(rule, rng_, n=2000):
+    """One world, thousand dollars; only the rule for who is treated differs."""
+    x, ability, momentum = rng_.normal(size=(3, n))
+    last_year = 10 + 2 * x + 2 * ability + 1.5 * rng_.normal(size=n)
+    y0 = 11 + 2 * x + 2 * ability + 1.5 * momentum + 1.5 * rng_.normal(size=n)
+    score = (x + ability + momentum + rng_.normal(size=n)) / 2
+    letter = rng_.integers(0, 2, n)
+    push = {"lottery": 0 * x, "measured trait": 1.2 * x, "last year's earnings": -0.4 * (last_year - 10),
+            "ability": 1.2 * ability, "momentum": 1.2 * momentum,
+            "random letter": 0.8 * ability + 0.8 * momentum + 2.2 * letter - 1.1}
+    d = score >= 0 if rule == "cutoff on a score" else push[rule] + rng_.logistic(size=n) > 0
+    return {"y": y0 + TAU2 * d, "d": d.astype(float), "x": x, "last": last_year, "score": score, "z": letter}
+
+
+def coef(y, *cols, w=None):
+    X, w = np.column_stack([np.ones_like(y), *cols]), np.ones_like(y) if w is None else np.sqrt(w)
+    return np.linalg.lstsq(X * w[:, None], y * w, rcond=None)[0][1]
+
+
+methods = {
+    "difference in means": lambda s: coef(s["y"], s["d"]),
+    "adjust for x": lambda s: coef(s["y"], s["d"], s["x"]),
+    "adjust for x and last year": lambda s: coef(s["y"], s["d"], s["x"], s["last"]),
+    "difference-in-differences": lambda s: coef(s["y"] - s["last"], s["d"]),
+    "regression discontinuity": lambda s: coef(s["y"], s["d"], s["score"], s["score"] * s["d"],
+                                               w=np.clip(1 - np.abs(s["score"]) / 0.8, 0, None)),
+    "instrument: the letter": lambda s: coef(s["y"], s["z"]) / coef(s["d"], s["z"]),
+}
+rules = ["lottery", "measured trait", "last year's earnings", "ability", "momentum",
+         "cutoff on a score", "random letter"]
+only = {"regression discontinuity": "cutoff on a score", "instrument: the letter": "random letter"}
+bias, mc_error = {}, 0.0
+for i, rule in enumerate(rules):
+    rng_rule = np.random.default_rng([1323, i])
+    worlds = [seven_rules(rule, rng_rule) for _ in range(400)]
+    for name, f in methods.items():
+        if only.get(name, rule) == rule:
+            draws = np.array([f(s) for s in worlds])
+            bias[name, rule] = draws.mean() - TAU2
+            mc_error = max(mc_error, draws.std() / np.sqrt(len(draws)))
+print(f"mean error over 400 datasets of 2,000 people; simulation error at most {mc_error:.2f}")
+grid = pd.Series(bias).unstack().loc[list(methods), rules]
+grid.map(lambda v: "" if pd.isna(v) else f"{v + 0.0:.1f}".replace("-0.0", "0.0"))
+```
+
+Each column is a rule and each row a method, and a zero is a right answer.
+Under the lottery all four methods that can be used work. After that, no row is right everywhere.
+Difference-in-differences removes ability, which is the same in both years,
+and is wrong when people enrol because last year was bad: their earnings
+would have recovered anyway. Adjusting for last year's earnings handles that rule
+and leaves part of ability behind. The last two designs answer only when the rule supplies
+a cutoff or a random letter, and then they are right where every other row is wrong.
+
+Look also at the momentum column. Three methods that control for something
+agree with each other to within simulation error, and all three are wrong
+by 1.4. Methods that miss the same variable err together, so agreement
+among them is no evidence that they are right.
 
 ### What a simulation can and cannot show
 

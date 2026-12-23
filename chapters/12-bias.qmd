@@ -1898,6 +1898,73 @@ in either direction. And for a binary outcome even non-differential
 misclassification biases the risk difference towards zero, because a 0 can
 only be misread upward and a 1 only downward.
 
+### When a language model reads the outcome {#sec-llm-labels}
+
+Outcomes are now often read off texts by a language model: is this complaint
+about pay, is this post hostile, did the patient improve? A label is a measurement,
+and its errors need not be unrelated to treatment. Suppose 10,000
+job seekers write about their search, half of them after a course. A positive
+text has probability 0.30 without the course and 0.35 with it, an effect of five
+percentage points. The model labels 91 per cent of the texts correctly. But
+the course teaches people to write in a more reserved way, so among them the model misses
+more of the positive texts and raises fewer false alarms.
+
+There is a repair. Have people read a random sample of the texts, 500
+here. Used alone, those 500 are unbiased and imprecise. *Prediction-powered
+inference* [@angelopoulos2023prediction] uses both: it takes the estimate from
+the model's labels and corrects it by the difference that the hand-read sample
+shows between the two readings.
+
+```{python}
+#| label: llm-labels
+def read_texts(rng_t, n=10_000):
+    course = rng_t.integers(0, 2, n).astype(float)
+    truth = rng_t.random(n) < 0.30 + 0.05 * course
+    missed = rng_t.random(n) < np.where(course == 1, 0.25, 0.05)
+    false_alarm = rng_t.random(n) < np.where(course == 1, 0.03, 0.08)
+    label = np.where(truth, ~missed, false_alarm)
+    return course, truth.astype(float), label.astype(float)
+
+
+def label_gap(y, d):
+    a, b = y[d == 1], y[d == 0]
+    return a.mean() - b.mean(), np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b))
+
+
+label_rows, agree = [], []
+for r in range(300):
+    rng_t = np.random.default_rng([1213, r])
+    course, truth, label = read_texts(rng_t)
+    agree.append((truth == label).mean())
+    by_hand = np.zeros(len(course), bool)
+    by_hand[rng_t.choice(len(course), 500, replace=False)] = True
+    X_t = pd.DataFrame({"course": course})
+    both = sp.ppi_ols(X=X_t[by_hand], y=truth[by_hand], yhat=label[by_hand],
+                      X_unlabeled=X_t[~by_hand], yhat_unlabeled=label[~by_hand], target="course")
+    for how, (est_t, se_t) in {"model's labels, all 10,000": label_gap(label, course),
+                                "read by hand, 500": label_gap(truth[by_hand], course[by_hand]),
+                                "both combined": (both.estimate, both.se)}.items():
+        label_rows.append({"outcome": how, "mean estimate": est_t, "standard error": se_t,
+                           "covers 0.05": abs(est_t - 0.05) < 1.96 * se_t})
+print(f"share of texts labelled correctly: {np.mean(agree):.2f}")
+pd.DataFrame(label_rows).groupby("outcome", sort=False).mean().round(3)
+```
+
+The labels are right nine times in ten and the effect has the wrong sign, with a
+small standard error and an interval that never contains the truth. The 500
+texts read by people give the right answer with a wide interval, and combining
+the two keeps the answer and cuts the standard error by more than a third. Note what
+decided this: the *sampling* of the 500 was random. Texts picked because
+they looked doubtful would not do.
+
+Real cases exist. In a preprint, @baumann2025large
+had 18 language models redo 37 annotation tasks from published social science, and tested
+2,361 hypotheses on the labels. With the best models about 31 per cent of the conclusions
+were wrong, and with small ones about half. Rewording the prompt a few
+times was enough to make almost anything significant, which is the subject of
+@sec-forking-paths. When an agent codes the data, ask it to report the model, the exact prompt,
+and accuracy *by treatment arm* in a random sample that a person has read.
+
 ### Error in a confounder: residual confounding
 
 The third case is the one that passes unnoticed. Go back to the opening
