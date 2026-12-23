@@ -1104,6 +1104,7 @@ window.Quarto = {
   <ul class="collapse">
   <li><a href="#error-in-the-treatment-attenuation" id="toc-error-in-the-treatment-attenuation" class="nav-link" data-scroll-target="#error-in-the-treatment-attenuation">Error in the treatment: attenuation</a></li>
   <li><a href="#error-in-the-outcome-no-bias-less-precision" id="toc-error-in-the-outcome-no-bias-less-precision" class="nav-link" data-scroll-target="#error-in-the-outcome-no-bias-less-precision">Error in the outcome: no bias, less precision</a></li>
+  <li><a href="#sec-llm-labels" id="toc-sec-llm-labels" class="nav-link" data-scroll-target="#sec-llm-labels">When a language model reads the outcome</a></li>
   <li><a href="#error-in-a-confounder-residual-confounding" id="toc-error-in-a-confounder-residual-confounding" class="nav-link" data-scroll-target="#error-in-a-confounder-residual-confounding">Error in a confounder: residual confounding</a></li>
   <li><a href="#simex-add-more-noise-on-purpose-then-extrapolate-back" id="toc-simex-add-more-noise-on-purpose-then-extrapolate-back" class="nav-link" data-scroll-target="#simex-add-more-noise-on-purpose-then-extrapolate-back">SIMEX: add more noise on purpose, then extrapolate back</a></li>
   </ul></li>
@@ -3469,25 +3470,111 @@ Figure&nbsp;12.11: The same 3,000 workers plotted against true hours and against
 <p>Across a thousand samples of 500 workers, noise in earnings leaves the average slope at 0.50 and nearly doubles its spread. Noise in hours moves the average to 0.32 and, if anything, shrinks the spread: the attenuated estimate is the more precise of the two, which is one more case of a small standard error around the wrong number.</p>
 <p>The good news about outcome error depends on the error being unrelated to treatment. If trained workers overstate their earnings, the overstatement is part of the estimated effect. Measurement error whose size or direction depends on the treatment, or on the outcome, is called <strong>differential</strong>, and it can bias in either direction. And for a binary outcome even non-differential misclassification biases the risk difference towards zero, because a 0 can only be misread upward and a 1 only downward.</p>
 </section>
+<section id="sec-llm-labels" class="level3">
+<h3 class="anchored" data-anchor-id="sec-llm-labels">When a language model reads the outcome</h3>
+<p>Outcomes are now often read off texts by a language model: is this complaint about pay, is this post hostile, did the patient improve? A label is a measurement, and its errors need not be unrelated to treatment. Suppose 10,000 job seekers write about their search, half of them after a course. A positive text has probability 0.30 without the course and 0.35 with it, an effect of five percentage points. The model labels 91 per cent of the texts correctly. But the course teaches people to write in a more reserved way, so among them the model misses more of the positive texts and raises fewer false alarms.</p>
+<p>There is a repair. Have people read a random sample of the texts, 500 here. Used alone, those 500 are unbiased and imprecise. <em>Prediction-powered inference</em> <span class="citation" data-cites="angelopoulos2023prediction">(<a href="../references.html#ref-angelopoulos2023prediction" role="doc-biblioref">Angelopoulos et al. 2023</a>)</span> uses both: it takes the estimate from the model’s labels and corrects it by the difference that the hand-read sample shows between the two readings.</p>
+<div id="cell-llm-labels" class="cell" data-execution_count="38">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb67"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb67-1"><a href="#cb67-1" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> read_texts(rng_t, n<span class="op">=</span><span class="dv">10_000</span>):</span>
+<span id="cb67-2"><a href="#cb67-2" aria-hidden="true" tabindex="-1"></a>    course <span class="op">=</span> rng_t.integers(<span class="dv">0</span>, <span class="dv">2</span>, n).astype(<span class="bu">float</span>)</span>
+<span id="cb67-3"><a href="#cb67-3" aria-hidden="true" tabindex="-1"></a>    truth <span class="op">=</span> rng_t.random(n) <span class="op">&lt;</span> <span class="fl">0.30</span> <span class="op">+</span> <span class="fl">0.05</span> <span class="op">*</span> course</span>
+<span id="cb67-4"><a href="#cb67-4" aria-hidden="true" tabindex="-1"></a>    missed <span class="op">=</span> rng_t.random(n) <span class="op">&lt;</span> np.where(course <span class="op">==</span> <span class="dv">1</span>, <span class="fl">0.25</span>, <span class="fl">0.05</span>)</span>
+<span id="cb67-5"><a href="#cb67-5" aria-hidden="true" tabindex="-1"></a>    false_alarm <span class="op">=</span> rng_t.random(n) <span class="op">&lt;</span> np.where(course <span class="op">==</span> <span class="dv">1</span>, <span class="fl">0.03</span>, <span class="fl">0.08</span>)</span>
+<span id="cb67-6"><a href="#cb67-6" aria-hidden="true" tabindex="-1"></a>    label <span class="op">=</span> np.where(truth, <span class="op">~</span>missed, false_alarm)</span>
+<span id="cb67-7"><a href="#cb67-7" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> course, truth.astype(<span class="bu">float</span>), label.astype(<span class="bu">float</span>)</span>
+<span id="cb67-8"><a href="#cb67-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb67-9"><a href="#cb67-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb67-10"><a href="#cb67-10" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> label_gap(y, d):</span>
+<span id="cb67-11"><a href="#cb67-11" aria-hidden="true" tabindex="-1"></a>    a, b <span class="op">=</span> y[d <span class="op">==</span> <span class="dv">1</span>], y[d <span class="op">==</span> <span class="dv">0</span>]</span>
+<span id="cb67-12"><a href="#cb67-12" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> a.mean() <span class="op">-</span> b.mean(), np.sqrt(a.var(ddof<span class="op">=</span><span class="dv">1</span>) <span class="op">/</span> <span class="bu">len</span>(a) <span class="op">+</span> b.var(ddof<span class="op">=</span><span class="dv">1</span>) <span class="op">/</span> <span class="bu">len</span>(b))</span>
+<span id="cb67-13"><a href="#cb67-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb67-14"><a href="#cb67-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb67-15"><a href="#cb67-15" aria-hidden="true" tabindex="-1"></a>label_rows, agree <span class="op">=</span> [], []</span>
+<span id="cb67-16"><a href="#cb67-16" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> r <span class="kw">in</span> <span class="bu">range</span>(<span class="dv">300</span>):</span>
+<span id="cb67-17"><a href="#cb67-17" aria-hidden="true" tabindex="-1"></a>    rng_t <span class="op">=</span> np.random.default_rng([<span class="dv">1213</span>, r])</span>
+<span id="cb67-18"><a href="#cb67-18" aria-hidden="true" tabindex="-1"></a>    course, truth, label <span class="op">=</span> read_texts(rng_t)</span>
+<span id="cb67-19"><a href="#cb67-19" aria-hidden="true" tabindex="-1"></a>    agree.append((truth <span class="op">==</span> label).mean())</span>
+<span id="cb67-20"><a href="#cb67-20" aria-hidden="true" tabindex="-1"></a>    by_hand <span class="op">=</span> np.zeros(<span class="bu">len</span>(course), <span class="bu">bool</span>)</span>
+<span id="cb67-21"><a href="#cb67-21" aria-hidden="true" tabindex="-1"></a>    by_hand[rng_t.choice(<span class="bu">len</span>(course), <span class="dv">500</span>, replace<span class="op">=</span><span class="va">False</span>)] <span class="op">=</span> <span class="va">True</span></span>
+<span id="cb67-22"><a href="#cb67-22" aria-hidden="true" tabindex="-1"></a>    X_t <span class="op">=</span> pd.DataFrame({<span class="st">"course"</span>: course})</span>
+<span id="cb67-23"><a href="#cb67-23" aria-hidden="true" tabindex="-1"></a>    both <span class="op">=</span> sp.ppi_ols(X<span class="op">=</span>X_t[by_hand], y<span class="op">=</span>truth[by_hand], yhat<span class="op">=</span>label[by_hand],</span>
+<span id="cb67-24"><a href="#cb67-24" aria-hidden="true" tabindex="-1"></a>                      X_unlabeled<span class="op">=</span>X_t[<span class="op">~</span>by_hand], yhat_unlabeled<span class="op">=</span>label[<span class="op">~</span>by_hand], target<span class="op">=</span><span class="st">"course"</span>)</span>
+<span id="cb67-25"><a href="#cb67-25" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> how, (est_t, se_t) <span class="kw">in</span> {<span class="st">"model's labels, all 10,000"</span>: label_gap(label, course),</span>
+<span id="cb67-26"><a href="#cb67-26" aria-hidden="true" tabindex="-1"></a>                                <span class="st">"read by hand, 500"</span>: label_gap(truth[by_hand], course[by_hand]),</span>
+<span id="cb67-27"><a href="#cb67-27" aria-hidden="true" tabindex="-1"></a>                                <span class="st">"both combined"</span>: (both.estimate, both.se)}.items():</span>
+<span id="cb67-28"><a href="#cb67-28" aria-hidden="true" tabindex="-1"></a>        label_rows.append({<span class="st">"outcome"</span>: how, <span class="st">"mean estimate"</span>: est_t, <span class="st">"standard error"</span>: se_t,</span>
+<span id="cb67-29"><a href="#cb67-29" aria-hidden="true" tabindex="-1"></a>                           <span class="st">"covers 0.05"</span>: <span class="bu">abs</span>(est_t <span class="op">-</span> <span class="fl">0.05</span>) <span class="op">&lt;</span> <span class="fl">1.96</span> <span class="op">*</span> se_t})</span>
+<span id="cb67-30"><a href="#cb67-30" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"share of texts labelled correctly: </span><span class="sc">{</span>np<span class="sc">.</span>mean(agree)<span class="sc">:.2f}</span><span class="ss">"</span>)</span>
+<span id="cb67-31"><a href="#cb67-31" aria-hidden="true" tabindex="-1"></a>pd.DataFrame(label_rows).groupby(<span class="st">"outcome"</span>, sort<span class="op">=</span><span class="va">False</span>).mean().<span class="bu">round</span>(<span class="dv">3</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>share of texts labelled correctly: 0.91</code></pre>
+</div>
+<div id="llm-labels" class="cell-output cell-output-display" data-execution_count="38">
+<div>
+
+
+<table class="dataframe caption-top table table-sm table-striped small" data-border="1">
+<thead>
+<tr class="header">
+<th data-quarto-table-cell-role="th"></th>
+<th data-quarto-table-cell-role="th">mean estimate</th>
+<th data-quarto-table-cell-role="th">standard error</th>
+<th data-quarto-table-cell-role="th">covers 0.05</th>
+</tr>
+<tr class="even">
+<th data-quarto-table-cell-role="th">outcome</th>
+<th data-quarto-table-cell-role="th"></th>
+<th data-quarto-table-cell-role="th"></th>
+<th data-quarto-table-cell-role="th"></th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<th data-quarto-table-cell-role="th">model's labels, all 10,000</th>
+<td>-0.059</td>
+<td>0.009</td>
+<td>0.000</td>
+</tr>
+<tr class="even">
+<th data-quarto-table-cell-role="th">read by hand, 500</th>
+<td>0.049</td>
+<td>0.042</td>
+<td>0.953</td>
+</tr>
+<tr class="odd">
+<th data-quarto-table-cell-role="th">both combined</th>
+<td>0.051</td>
+<td>0.026</td>
+<td>0.943</td>
+</tr>
+</tbody>
+</table>
+
+</div>
+</div>
+</div>
+<p>The labels are right nine times in ten and the effect has the wrong sign, with a small standard error and an interval that never contains the truth. The 500 texts read by people give the right answer with a wide interval, and combining the two keeps the answer and cuts the standard error by more than a third. Note what decided this: the <em>sampling</em> of the 500 was random. Texts picked because they looked doubtful would not do.</p>
+<p>Real cases exist. In a preprint, <span class="citation" data-cites="baumann2025large">Baumann et al. (<a href="../references.html#ref-baumann2025large" role="doc-biblioref">2025</a>)</span> had 18 language models redo 37 annotation tasks from published social science, and tested 2,361 hypotheses on the labels. With the best models about 31 per cent of the conclusions were wrong, and with small ones about half. Rewording the prompt a few times was enough to make almost anything significant, which is the subject of <a href="31-forking-paths.html" class="quarto-xref"><span>Chapter 31</span></a>. When an agent codes the data, ask it to report the model, the exact prompt, and accuracy <em>by treatment arm</em> in a random sample that a person has read.</p>
+</section>
 <section id="error-in-a-confounder-residual-confounding" class="level3">
 <h3 class="anchored" data-anchor-id="error-in-a-confounder-residual-confounding">Error in a confounder: residual confounding</h3>
 <p>The third case is the one that passes unnoticed. Go back to the opening example, where workers with more drive choose the course and the difference in means is 5.0 against a true 2.0. Suppose the file contains a measure of drive, an interviewer’s rating, which is drive plus classical error. We adjust for it.</p>
-<div id="cell-residual-confounding" class="cell" data-execution_count="38">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb67"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb67-1"><a href="#cb67-1" aria-hidden="true" tabindex="-1"></a>rng_q <span class="op">=</span> np.random.default_rng(<span class="dv">1210</span>)</span>
-<span id="cb67-2"><a href="#cb67-2" aria-hidden="true" tabindex="-1"></a>y_chosen <span class="op">=</span> earnings(chose)</span>
-<span id="cb67-3"><a href="#cb67-3" aria-hidden="true" tabindex="-1"></a>pre_period <span class="op">=</span> <span class="dv">15</span> <span class="op">+</span> <span class="fl">3.0</span> <span class="op">*</span> drive <span class="op">+</span> rng_q.normal(<span class="dv">0</span>, <span class="dv">2</span>, n)   <span class="co"># earnings two years earlier</span></span>
-<span id="cb67-4"><a href="#cb67-4" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb67-5"><a href="#cb67-5" aria-hidden="true" tabindex="-1"></a>residual <span class="op">=</span> {}</span>
-<span id="cb67-6"><a href="#cb67-6" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> reliability <span class="kw">in</span> (<span class="fl">1.0</span>, <span class="fl">0.9</span>, <span class="fl">0.8</span>, <span class="fl">0.6</span>, <span class="fl">0.4</span>, <span class="fl">0.2</span>):</span>
-<span id="cb67-7"><a href="#cb67-7" aria-hidden="true" tabindex="-1"></a>    rating <span class="op">=</span> drive <span class="op">+</span> rng_q.normal(<span class="dv">0</span>, np.sqrt(<span class="dv">1</span> <span class="op">/</span> reliability <span class="op">-</span> <span class="dv">1</span>), n)</span>
-<span id="cb67-8"><a href="#cb67-8" aria-hidden="true" tabindex="-1"></a>    residual[reliability] <span class="op">=</span> {</span>
-<span id="cb67-9"><a href="#cb67-9" aria-hidden="true" tabindex="-1"></a>        <span class="st">"course coefficient, adjusting for the rating"</span>: ols(y_chosen, chose, rating)[<span class="dv">1</span>],</span>
-<span id="cb67-10"><a href="#cb67-10" aria-hidden="true" tabindex="-1"></a>        <span class="st">"negative control: effect on earlier earnings"</span>: ols(pre_period, chose, rating)[<span class="dv">1</span>]}</span>
-<span id="cb67-11"><a href="#cb67-11" aria-hidden="true" tabindex="-1"></a>residual <span class="op">=</span> pd.DataFrame(residual).T</span>
-<span id="cb67-12"><a href="#cb67-12" aria-hidden="true" tabindex="-1"></a>residual.index.name <span class="op">=</span> <span class="st">"reliability of the rating"</span></span>
-<span id="cb67-13"><a href="#cb67-13" aria-hidden="true" tabindex="-1"></a>residual.loc[<span class="st">"no adjustment"</span>] <span class="op">=</span> [gap(y_chosen, chose), gap(pre_period, chose)]</span>
-<span id="cb67-14"><a href="#cb67-14" aria-hidden="true" tabindex="-1"></a>residual.<span class="bu">round</span>(<span class="dv">2</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
-<div id="residual-confounding" class="cell-output cell-output-display" data-execution_count="38">
+<div id="cell-residual-confounding" class="cell" data-execution_count="39">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb69"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb69-1"><a href="#cb69-1" aria-hidden="true" tabindex="-1"></a>rng_q <span class="op">=</span> np.random.default_rng(<span class="dv">1210</span>)</span>
+<span id="cb69-2"><a href="#cb69-2" aria-hidden="true" tabindex="-1"></a>y_chosen <span class="op">=</span> earnings(chose)</span>
+<span id="cb69-3"><a href="#cb69-3" aria-hidden="true" tabindex="-1"></a>pre_period <span class="op">=</span> <span class="dv">15</span> <span class="op">+</span> <span class="fl">3.0</span> <span class="op">*</span> drive <span class="op">+</span> rng_q.normal(<span class="dv">0</span>, <span class="dv">2</span>, n)   <span class="co"># earnings two years earlier</span></span>
+<span id="cb69-4"><a href="#cb69-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb69-5"><a href="#cb69-5" aria-hidden="true" tabindex="-1"></a>residual <span class="op">=</span> {}</span>
+<span id="cb69-6"><a href="#cb69-6" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> reliability <span class="kw">in</span> (<span class="fl">1.0</span>, <span class="fl">0.9</span>, <span class="fl">0.8</span>, <span class="fl">0.6</span>, <span class="fl">0.4</span>, <span class="fl">0.2</span>):</span>
+<span id="cb69-7"><a href="#cb69-7" aria-hidden="true" tabindex="-1"></a>    rating <span class="op">=</span> drive <span class="op">+</span> rng_q.normal(<span class="dv">0</span>, np.sqrt(<span class="dv">1</span> <span class="op">/</span> reliability <span class="op">-</span> <span class="dv">1</span>), n)</span>
+<span id="cb69-8"><a href="#cb69-8" aria-hidden="true" tabindex="-1"></a>    residual[reliability] <span class="op">=</span> {</span>
+<span id="cb69-9"><a href="#cb69-9" aria-hidden="true" tabindex="-1"></a>        <span class="st">"course coefficient, adjusting for the rating"</span>: ols(y_chosen, chose, rating)[<span class="dv">1</span>],</span>
+<span id="cb69-10"><a href="#cb69-10" aria-hidden="true" tabindex="-1"></a>        <span class="st">"negative control: effect on earlier earnings"</span>: ols(pre_period, chose, rating)[<span class="dv">1</span>]}</span>
+<span id="cb69-11"><a href="#cb69-11" aria-hidden="true" tabindex="-1"></a>residual <span class="op">=</span> pd.DataFrame(residual).T</span>
+<span id="cb69-12"><a href="#cb69-12" aria-hidden="true" tabindex="-1"></a>residual.index.name <span class="op">=</span> <span class="st">"reliability of the rating"</span></span>
+<span id="cb69-13"><a href="#cb69-13" aria-hidden="true" tabindex="-1"></a>residual.loc[<span class="st">"no adjustment"</span>] <span class="op">=</span> [gap(y_chosen, chose), gap(pre_period, chose)]</span>
+<span id="cb69-14"><a href="#cb69-14" aria-hidden="true" tabindex="-1"></a>residual.<span class="bu">round</span>(<span class="dv">2</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div id="residual-confounding" class="cell-output cell-output-display" data-execution_count="39">
 <div>
 
 
@@ -3546,20 +3633,20 @@ Figure&nbsp;12.11: The same 3,000 workers plotted against true hours and against
 </div>
 </div>
 </div>
-<div id="cell-fig-residual-confounding" class="cell" data-fig-height="3" data-execution_count="39">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb68"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb68-1"><a href="#cb68-1" aria-hidden="true" tabindex="-1"></a>curve <span class="op">=</span> residual.iloc[:<span class="op">-</span><span class="dv">1</span>, <span class="dv">0</span>]</span>
-<span id="cb68-2"><a href="#cb68-2" aria-hidden="true" tabindex="-1"></a>fig, ax <span class="op">=</span> plt.subplots(figsize<span class="op">=</span>(<span class="dv">7</span>, <span class="fl">3.0</span>))</span>
-<span id="cb68-3"><a href="#cb68-3" aria-hidden="true" tabindex="-1"></a>ax.plot([<span class="dv">0</span>, <span class="op">*</span>curve.index[::<span class="op">-</span><span class="dv">1</span>]], [residual.iloc[<span class="op">-</span><span class="dv">1</span>, <span class="dv">0</span>], <span class="op">*</span>curve.values[::<span class="op">-</span><span class="dv">1</span>]],</span>
-<span id="cb68-4"><a href="#cb68-4" aria-hidden="true" tabindex="-1"></a>        color<span class="op">=</span>BLUE, lw<span class="op">=</span><span class="dv">2</span>, marker<span class="op">=</span><span class="st">"o"</span>, ms<span class="op">=</span><span class="dv">4</span>)</span>
-<span id="cb68-5"><a href="#cb68-5" aria-hidden="true" tabindex="-1"></a>ax.axhline(<span class="fl">2.0</span>, color<span class="op">=</span>INK, lw<span class="op">=</span><span class="dv">1</span>, ls<span class="op">=</span><span class="st">"--"</span>)</span>
-<span id="cb68-6"><a href="#cb68-6" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="fl">0.02</span>, <span class="fl">2.08</span>, <span class="st">"true effect"</span>, fontsize<span class="op">=</span><span class="fl">8.5</span>, color<span class="op">=</span>INK)</span>
-<span id="cb68-7"><a href="#cb68-7" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="fl">0.03</span>, residual.iloc[<span class="op">-</span><span class="dv">1</span>, <span class="dv">0</span>] <span class="op">+</span> <span class="fl">0.12</span>, <span class="st">"no adjustment"</span>, fontsize<span class="op">=</span><span class="fl">8.5</span>, color<span class="op">=</span>BLUE)</span>
-<span id="cb68-8"><a href="#cb68-8" aria-hidden="true" tabindex="-1"></a>ax.set_xlabel(<span class="st">"reliability of the measured confounder"</span>)</span>
-<span id="cb68-9"><a href="#cb68-9" aria-hidden="true" tabindex="-1"></a>ax.set_ylabel(<span class="st">"coefficient on the course"</span>)</span>
-<span id="cb68-10"><a href="#cb68-10" aria-hidden="true" tabindex="-1"></a>ax.set_ylim(<span class="fl">1.6</span>, <span class="fl">5.5</span>)</span>
-<span id="cb68-11"><a href="#cb68-11" aria-hidden="true" tabindex="-1"></a>ax.set_xlim(<span class="op">-</span><span class="fl">0.02</span>, <span class="fl">1.02</span>)</span>
-<span id="cb68-12"><a href="#cb68-12" aria-hidden="true" tabindex="-1"></a>fig.tight_layout()</span>
-<span id="cb68-13"><a href="#cb68-13" aria-hidden="true" tabindex="-1"></a>plt.show()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div id="cell-fig-residual-confounding" class="cell" data-fig-height="3" data-execution_count="40">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb70"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb70-1"><a href="#cb70-1" aria-hidden="true" tabindex="-1"></a>curve <span class="op">=</span> residual.iloc[:<span class="op">-</span><span class="dv">1</span>, <span class="dv">0</span>]</span>
+<span id="cb70-2"><a href="#cb70-2" aria-hidden="true" tabindex="-1"></a>fig, ax <span class="op">=</span> plt.subplots(figsize<span class="op">=</span>(<span class="dv">7</span>, <span class="fl">3.0</span>))</span>
+<span id="cb70-3"><a href="#cb70-3" aria-hidden="true" tabindex="-1"></a>ax.plot([<span class="dv">0</span>, <span class="op">*</span>curve.index[::<span class="op">-</span><span class="dv">1</span>]], [residual.iloc[<span class="op">-</span><span class="dv">1</span>, <span class="dv">0</span>], <span class="op">*</span>curve.values[::<span class="op">-</span><span class="dv">1</span>]],</span>
+<span id="cb70-4"><a href="#cb70-4" aria-hidden="true" tabindex="-1"></a>        color<span class="op">=</span>BLUE, lw<span class="op">=</span><span class="dv">2</span>, marker<span class="op">=</span><span class="st">"o"</span>, ms<span class="op">=</span><span class="dv">4</span>)</span>
+<span id="cb70-5"><a href="#cb70-5" aria-hidden="true" tabindex="-1"></a>ax.axhline(<span class="fl">2.0</span>, color<span class="op">=</span>INK, lw<span class="op">=</span><span class="dv">1</span>, ls<span class="op">=</span><span class="st">"--"</span>)</span>
+<span id="cb70-6"><a href="#cb70-6" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="fl">0.02</span>, <span class="fl">2.08</span>, <span class="st">"true effect"</span>, fontsize<span class="op">=</span><span class="fl">8.5</span>, color<span class="op">=</span>INK)</span>
+<span id="cb70-7"><a href="#cb70-7" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="fl">0.03</span>, residual.iloc[<span class="op">-</span><span class="dv">1</span>, <span class="dv">0</span>] <span class="op">+</span> <span class="fl">0.12</span>, <span class="st">"no adjustment"</span>, fontsize<span class="op">=</span><span class="fl">8.5</span>, color<span class="op">=</span>BLUE)</span>
+<span id="cb70-8"><a href="#cb70-8" aria-hidden="true" tabindex="-1"></a>ax.set_xlabel(<span class="st">"reliability of the measured confounder"</span>)</span>
+<span id="cb70-9"><a href="#cb70-9" aria-hidden="true" tabindex="-1"></a>ax.set_ylabel(<span class="st">"coefficient on the course"</span>)</span>
+<span id="cb70-10"><a href="#cb70-10" aria-hidden="true" tabindex="-1"></a>ax.set_ylim(<span class="fl">1.6</span>, <span class="fl">5.5</span>)</span>
+<span id="cb70-11"><a href="#cb70-11" aria-hidden="true" tabindex="-1"></a>ax.set_xlim(<span class="op">-</span><span class="fl">0.02</span>, <span class="fl">1.02</span>)</span>
+<span id="cb70-12"><a href="#cb70-12" aria-hidden="true" tabindex="-1"></a>fig.tight_layout()</span>
+<span id="cb70-13"><a href="#cb70-13" aria-hidden="true" tabindex="-1"></a>plt.show()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-display">
 <div id="fig-residual-confounding" class="quarto-float quarto-figure quarto-figure-center anchored" alt="A line falling from about 5.0 at reliability 0, which is no adjustment, to 2.0 at reliability 1. At reliability 0.6 it is about 3.4. A horizontal dashed line marks the true effect of 2.0.">
 <figure class="quarto-float quarto-float-fig figure">
@@ -3581,30 +3668,30 @@ Figure&nbsp;12.12: The course coefficient after adjusting for a noisy measure of
 <h3 class="anchored" data-anchor-id="simex-add-more-noise-on-purpose-then-extrapolate-back">SIMEX: add more noise on purpose, then extrapolate back</h3>
 <p>Attenuation has a known size when the reliability is known, and for a linear regression one can divide by it. In a logit, and in most other nonlinear models, there is no such exact formula. <strong>Simulation-extrapolation</strong>, SIMEX, is a method that needs none <span class="citation" data-cites="cook1994simulation">(<a href="../references.html#ref-cook1994simulation" role="doc-biblioref">Cook and Stefanski 1994</a>)</span>. Its idea fits in one sentence. We cannot remove the noise from the data, but we can add more, watch what that does to the estimate, and follow the trend backwards to the point where there would be no noise at all.</p>
 <p>It needs one outside fact, the standard deviation of the error. Here it comes from the two reports. Their difference contains no true hours, only the two errors, so its variance is twice the error variance.</p>
-<div id="error-sd" class="cell" data-execution_count="40">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb69"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb69-1"><a href="#cb69-1" aria-hidden="true" tabindex="-1"></a>sigma_u <span class="op">=</span> (trainees.reported <span class="op">-</span> trainees.reported2).std() <span class="op">/</span> np.sqrt(<span class="dv">2</span>)</span>
-<span id="cb69-2"><a href="#cb69-2" aria-hidden="true" tabindex="-1"></a>reliability <span class="op">=</span> <span class="dv">1</span> <span class="op">-</span> sigma_u <span class="op">**</span> <span class="dv">2</span> <span class="op">/</span> trainees.reported.var()</span>
-<span id="cb69-3"><a href="#cb69-3" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"estimated error s.d.: </span><span class="sc">{</span>sigma_u<span class="sc">:.3f}</span><span class="ss"> (truth 1.5)"</span>)</span>
-<span id="cb69-4"><a href="#cb69-4" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"estimated reliability of one report: </span><span class="sc">{</span>reliability<span class="sc">:.3f}</span><span class="ss"> (truth 0.64)"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div id="error-sd" class="cell" data-execution_count="41">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb71"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb71-1"><a href="#cb71-1" aria-hidden="true" tabindex="-1"></a>sigma_u <span class="op">=</span> (trainees.reported <span class="op">-</span> trainees.reported2).std() <span class="op">/</span> np.sqrt(<span class="dv">2</span>)</span>
+<span id="cb71-2"><a href="#cb71-2" aria-hidden="true" tabindex="-1"></a>reliability <span class="op">=</span> <span class="dv">1</span> <span class="op">-</span> sigma_u <span class="op">**</span> <span class="dv">2</span> <span class="op">/</span> trainees.reported.var()</span>
+<span id="cb71-3"><a href="#cb71-3" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"estimated error s.d.: </span><span class="sc">{</span>sigma_u<span class="sc">:.3f}</span><span class="ss"> (truth 1.5)"</span>)</span>
+<span id="cb71-4"><a href="#cb71-4" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"estimated reliability of one report: </span><span class="sc">{</span>reliability<span class="sc">:.3f}</span><span class="ss"> (truth 0.64)"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
 <pre><code>estimated error s.d.: 1.492 (truth 1.5)
 estimated reliability of one report: 0.642 (truth 0.64)</code></pre>
 </div>
 </div>
 <p>Now the simulation step. For each <span class="math inline">\(\lambda\)</span> in a grid, add fresh noise of variance <span class="math inline">\(\lambda\sigma_u^2\)</span> to the reported hours, so that the total error variance is <span class="math inline">\((1 + \lambda)\sigma_u^2\)</span>, and fit the regression. Do it 100 times for each <span class="math inline">\(\lambda\)</span> and average.</p>
-<div id="simex-by-hand" class="cell" data-execution_count="41">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb71"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb71-1"><a href="#cb71-1" aria-hidden="true" tabindex="-1"></a>rng_x <span class="op">=</span> np.random.default_rng(<span class="dv">1211</span>)</span>
-<span id="cb71-2"><a href="#cb71-2" aria-hidden="true" tabindex="-1"></a>lambdas <span class="op">=</span> np.array([<span class="fl">0.0</span>, <span class="fl">0.5</span>, <span class="fl">1.0</span>, <span class="fl">1.5</span>, <span class="fl">2.0</span>])</span>
-<span id="cb71-3"><a href="#cb71-3" aria-hidden="true" tabindex="-1"></a>path <span class="op">=</span> [np.mean([ols(trainees.earn,</span>
-<span id="cb71-4"><a href="#cb71-4" aria-hidden="true" tabindex="-1"></a>                     trainees.reported <span class="op">+</span> np.sqrt(lam) <span class="op">*</span> sigma_u <span class="op">*</span> rng_x.normal(size<span class="op">=</span>n_w))[<span class="dv">1</span>]</span>
-<span id="cb71-5"><a href="#cb71-5" aria-hidden="true" tabindex="-1"></a>                 <span class="cf">for</span> _ <span class="kw">in</span> <span class="bu">range</span>(<span class="dv">100</span> <span class="cf">if</span> lam <span class="op">&gt;</span> <span class="dv">0</span> <span class="cf">else</span> <span class="dv">1</span>)])</span>
-<span id="cb71-6"><a href="#cb71-6" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> lam <span class="kw">in</span> lambdas]</span>
-<span id="cb71-7"><a href="#cb71-7" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb71-8"><a href="#cb71-8" aria-hidden="true" tabindex="-1"></a>quadratic <span class="op">=</span> np.polyfit(lambdas, path, <span class="dv">2</span>)             <span class="co"># slope as a curve in lambda</span></span>
-<span id="cb71-9"><a href="#cb71-9" aria-hidden="true" tabindex="-1"></a>reciprocal <span class="op">=</span> np.polyfit(lambdas, <span class="dv">1</span> <span class="op">/</span> np.array(path), <span class="dv">1</span>)   <span class="co"># 1 / slope as a line</span></span>
-<span id="cb71-10"><a href="#cb71-10" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(pd.Series(path, index<span class="op">=</span>pd.Index(lambdas, name<span class="op">=</span><span class="st">"lambda"</span>), name<span class="op">=</span><span class="st">"slope"</span>).<span class="bu">round</span>(<span class="dv">4</span>).to_string())</span>
-<span id="cb71-11"><a href="#cb71-11" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"</span><span class="ch">\n</span><span class="ss">quadratic extrapolated to lambda = -1 : </span><span class="sc">{</span>np<span class="sc">.</span>polyval(quadratic, <span class="op">-</span><span class="dv">1</span>)<span class="sc">:.3f}</span><span class="ss">"</span>)</span>
-<span id="cb71-12"><a href="#cb71-12" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"reciprocal line extrapolated to -1    : </span><span class="sc">{</span><span class="dv">1</span> <span class="op">/</span> np<span class="sc">.</span>polyval(reciprocal, <span class="op">-</span><span class="dv">1</span>)<span class="sc">:.3f}</span><span class="ss">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div id="simex-by-hand" class="cell" data-execution_count="42">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb73"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb73-1"><a href="#cb73-1" aria-hidden="true" tabindex="-1"></a>rng_x <span class="op">=</span> np.random.default_rng(<span class="dv">1211</span>)</span>
+<span id="cb73-2"><a href="#cb73-2" aria-hidden="true" tabindex="-1"></a>lambdas <span class="op">=</span> np.array([<span class="fl">0.0</span>, <span class="fl">0.5</span>, <span class="fl">1.0</span>, <span class="fl">1.5</span>, <span class="fl">2.0</span>])</span>
+<span id="cb73-3"><a href="#cb73-3" aria-hidden="true" tabindex="-1"></a>path <span class="op">=</span> [np.mean([ols(trainees.earn,</span>
+<span id="cb73-4"><a href="#cb73-4" aria-hidden="true" tabindex="-1"></a>                     trainees.reported <span class="op">+</span> np.sqrt(lam) <span class="op">*</span> sigma_u <span class="op">*</span> rng_x.normal(size<span class="op">=</span>n_w))[<span class="dv">1</span>]</span>
+<span id="cb73-5"><a href="#cb73-5" aria-hidden="true" tabindex="-1"></a>                 <span class="cf">for</span> _ <span class="kw">in</span> <span class="bu">range</span>(<span class="dv">100</span> <span class="cf">if</span> lam <span class="op">&gt;</span> <span class="dv">0</span> <span class="cf">else</span> <span class="dv">1</span>)])</span>
+<span id="cb73-6"><a href="#cb73-6" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> lam <span class="kw">in</span> lambdas]</span>
+<span id="cb73-7"><a href="#cb73-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb73-8"><a href="#cb73-8" aria-hidden="true" tabindex="-1"></a>quadratic <span class="op">=</span> np.polyfit(lambdas, path, <span class="dv">2</span>)             <span class="co"># slope as a curve in lambda</span></span>
+<span id="cb73-9"><a href="#cb73-9" aria-hidden="true" tabindex="-1"></a>reciprocal <span class="op">=</span> np.polyfit(lambdas, <span class="dv">1</span> <span class="op">/</span> np.array(path), <span class="dv">1</span>)   <span class="co"># 1 / slope as a line</span></span>
+<span id="cb73-10"><a href="#cb73-10" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(pd.Series(path, index<span class="op">=</span>pd.Index(lambdas, name<span class="op">=</span><span class="st">"lambda"</span>), name<span class="op">=</span><span class="st">"slope"</span>).<span class="bu">round</span>(<span class="dv">4</span>).to_string())</span>
+<span id="cb73-11"><a href="#cb73-11" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"</span><span class="ch">\n</span><span class="ss">quadratic extrapolated to lambda = -1 : </span><span class="sc">{</span>np<span class="sc">.</span>polyval(quadratic, <span class="op">-</span><span class="dv">1</span>)<span class="sc">:.3f}</span><span class="ss">"</span>)</span>
+<span id="cb73-12"><a href="#cb73-12" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"reciprocal line extrapolated to -1    : </span><span class="sc">{</span><span class="dv">1</span> <span class="op">/</span> np<span class="sc">.</span>polyval(reciprocal, <span class="op">-</span><span class="dv">1</span>)<span class="sc">:.3f}</span><span class="ss">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
 <pre><code>lambda
 0.0    0.3169
@@ -3618,32 +3705,32 @@ reciprocal line extrapolated to -1    : 0.501</code></pre>
 </div>
 </div>
 <p>Each added dose of noise lowers the slope, as the attenuation formula says it must. The extrapolation step fits a curve to these five points and reads it at <span class="math inline">\(\lambda = -1\)</span>, where the total error variance <span class="math inline">\((1 + \lambda)\sigma_u^2\)</span> is zero. <a href="#fig-simex" class="quarto-xref">Figure&nbsp;<span>12.13</span></a> shows two curves.</p>
-<div id="cell-fig-simex" class="cell" data-fig-height="3.3" data-execution_count="42">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb73"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb73-1"><a href="#cb73-1" aria-hidden="true" tabindex="-1"></a>lam_grid <span class="op">=</span> np.linspace(<span class="op">-</span><span class="dv">1</span>, <span class="dv">2</span>, <span class="dv">200</span>)</span>
-<span id="cb73-2"><a href="#cb73-2" aria-hidden="true" tabindex="-1"></a>fig, ax <span class="op">=</span> plt.subplots(figsize<span class="op">=</span>(<span class="dv">7</span>, <span class="fl">3.3</span>))</span>
-<span id="cb73-3"><a href="#cb73-3" aria-hidden="true" tabindex="-1"></a>ax.axvspan(<span class="op">-</span><span class="fl">1.08</span>, <span class="dv">0</span>, color<span class="op">=</span><span class="st">"#f3f4f6"</span>, zorder<span class="op">=</span><span class="dv">0</span>)</span>
-<span id="cb73-4"><a href="#cb73-4" aria-hidden="true" tabindex="-1"></a>ax.plot(lam_grid, np.polyval(quadratic, lam_grid), color<span class="op">=</span>ORANGE, lw<span class="op">=</span><span class="fl">1.8</span>)</span>
-<span id="cb73-5"><a href="#cb73-5" aria-hidden="true" tabindex="-1"></a>ax.plot(lam_grid, <span class="dv">1</span> <span class="op">/</span> np.polyval(reciprocal, lam_grid), color<span class="op">=</span>BLUE, lw<span class="op">=</span><span class="fl">1.8</span>)</span>
-<span id="cb73-6"><a href="#cb73-6" aria-hidden="true" tabindex="-1"></a>ax.scatter(lambdas, path, color<span class="op">=</span>INK, zorder<span class="op">=</span><span class="dv">3</span>, s<span class="op">=</span><span class="dv">30</span>)</span>
-<span id="cb73-7"><a href="#cb73-7" aria-hidden="true" tabindex="-1"></a>ax.scatter([<span class="op">-</span><span class="dv">1</span>, <span class="op">-</span><span class="dv">1</span>], [np.polyval(quadratic, <span class="op">-</span><span class="dv">1</span>), <span class="dv">1</span> <span class="op">/</span> np.polyval(reciprocal, <span class="op">-</span><span class="dv">1</span>)],</span>
-<span id="cb73-8"><a href="#cb73-8" aria-hidden="true" tabindex="-1"></a>           facecolor<span class="op">=</span><span class="st">"white"</span>, edgecolor<span class="op">=</span>[ORANGE, BLUE], zorder<span class="op">=</span><span class="dv">3</span>, s<span class="op">=</span><span class="dv">40</span>, lw<span class="op">=</span><span class="fl">1.6</span>)</span>
-<span id="cb73-9"><a href="#cb73-9" aria-hidden="true" tabindex="-1"></a>ax.axhline(with_truth.params[<span class="st">"hours"</span>], color<span class="op">=</span>INK, lw<span class="op">=</span><span class="dv">1</span>, ls<span class="op">=</span><span class="st">"--"</span>)</span>
-<span id="cb73-10"><a href="#cb73-10" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="fl">2.0</span>, with_truth.params[<span class="st">"hours"</span>] <span class="op">+</span> <span class="fl">0.008</span>, <span class="st">"slope with true hours"</span>, ha<span class="op">=</span><span class="st">"right"</span>,</span>
-<span id="cb73-11"><a href="#cb73-11" aria-hidden="true" tabindex="-1"></a>        fontsize<span class="op">=</span><span class="fl">8.5</span>, color<span class="op">=</span>INK)</span>
-<span id="cb73-12"><a href="#cb73-12" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="op">-</span><span class="fl">0.95</span>, np.polyval(quadratic, <span class="op">-</span><span class="dv">1</span>) <span class="op">-</span> <span class="fl">0.075</span>, <span class="st">"quadratic"</span>, color<span class="op">=</span>ORANGE,</span>
-<span id="cb73-13"><a href="#cb73-13" aria-hidden="true" tabindex="-1"></a>        fontsize<span class="op">=</span><span class="fl">8.5</span>)</span>
-<span id="cb73-14"><a href="#cb73-14" aria-hidden="true" tabindex="-1"></a>ax.annotate(<span class="st">"reciprocal"</span>, (<span class="op">-</span><span class="fl">0.8</span>, <span class="dv">1</span> <span class="op">/</span> np.polyval(reciprocal, <span class="op">-</span><span class="fl">0.8</span>)), xytext<span class="op">=</span>(<span class="op">-</span><span class="fl">0.52</span>, <span class="fl">0.44</span>),</span>
-<span id="cb73-15"><a href="#cb73-15" aria-hidden="true" tabindex="-1"></a>            color<span class="op">=</span>BLUE, fontsize<span class="op">=</span><span class="fl">8.5</span>, va<span class="op">=</span><span class="st">"center"</span>,</span>
-<span id="cb73-16"><a href="#cb73-16" aria-hidden="true" tabindex="-1"></a>            arrowprops<span class="op">=</span><span class="bu">dict</span>(arrowstyle<span class="op">=</span><span class="st">"-"</span>, color<span class="op">=</span>BLUE, lw<span class="op">=</span><span class="fl">0.8</span>))</span>
-<span id="cb73-17"><a href="#cb73-17" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="fl">0.05</span>, path[<span class="dv">0</span>] <span class="op">+</span> <span class="fl">0.012</span>, <span class="st">"the data as reported"</span>, fontsize<span class="op">=</span><span class="fl">8.5</span>, color<span class="op">=</span>INK)</span>
-<span id="cb73-18"><a href="#cb73-18" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="op">-</span><span class="fl">0.5</span>, <span class="fl">0.13</span>, <span class="st">"extrapolation"</span>, ha<span class="op">=</span><span class="st">"center"</span>, fontsize<span class="op">=</span><span class="fl">8.5</span>, color<span class="op">=</span>MUTED)</span>
-<span id="cb73-19"><a href="#cb73-19" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="fl">1.0</span>, <span class="fl">0.13</span>, <span class="st">"simulation: noise added"</span>, ha<span class="op">=</span><span class="st">"center"</span>, fontsize<span class="op">=</span><span class="fl">8.5</span>, color<span class="op">=</span>MUTED)</span>
-<span id="cb73-20"><a href="#cb73-20" aria-hidden="true" tabindex="-1"></a>ax.set_xlabel(<span class="st">"λ: added error variance, as a multiple of the original"</span>)</span>
-<span id="cb73-21"><a href="#cb73-21" aria-hidden="true" tabindex="-1"></a>ax.set_ylabel(<span class="st">"slope on reported hours"</span>)</span>
-<span id="cb73-22"><a href="#cb73-22" aria-hidden="true" tabindex="-1"></a>ax.set_xlim(<span class="op">-</span><span class="fl">1.08</span>, <span class="fl">2.08</span>)</span>
-<span id="cb73-23"><a href="#cb73-23" aria-hidden="true" tabindex="-1"></a>ax.set_ylim(<span class="fl">0.1</span>, <span class="fl">0.56</span>)</span>
-<span id="cb73-24"><a href="#cb73-24" aria-hidden="true" tabindex="-1"></a>fig.tight_layout()</span>
-<span id="cb73-25"><a href="#cb73-25" aria-hidden="true" tabindex="-1"></a>plt.show()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div id="cell-fig-simex" class="cell" data-fig-height="3.3" data-execution_count="43">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb75"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb75-1"><a href="#cb75-1" aria-hidden="true" tabindex="-1"></a>lam_grid <span class="op">=</span> np.linspace(<span class="op">-</span><span class="dv">1</span>, <span class="dv">2</span>, <span class="dv">200</span>)</span>
+<span id="cb75-2"><a href="#cb75-2" aria-hidden="true" tabindex="-1"></a>fig, ax <span class="op">=</span> plt.subplots(figsize<span class="op">=</span>(<span class="dv">7</span>, <span class="fl">3.3</span>))</span>
+<span id="cb75-3"><a href="#cb75-3" aria-hidden="true" tabindex="-1"></a>ax.axvspan(<span class="op">-</span><span class="fl">1.08</span>, <span class="dv">0</span>, color<span class="op">=</span><span class="st">"#f3f4f6"</span>, zorder<span class="op">=</span><span class="dv">0</span>)</span>
+<span id="cb75-4"><a href="#cb75-4" aria-hidden="true" tabindex="-1"></a>ax.plot(lam_grid, np.polyval(quadratic, lam_grid), color<span class="op">=</span>ORANGE, lw<span class="op">=</span><span class="fl">1.8</span>)</span>
+<span id="cb75-5"><a href="#cb75-5" aria-hidden="true" tabindex="-1"></a>ax.plot(lam_grid, <span class="dv">1</span> <span class="op">/</span> np.polyval(reciprocal, lam_grid), color<span class="op">=</span>BLUE, lw<span class="op">=</span><span class="fl">1.8</span>)</span>
+<span id="cb75-6"><a href="#cb75-6" aria-hidden="true" tabindex="-1"></a>ax.scatter(lambdas, path, color<span class="op">=</span>INK, zorder<span class="op">=</span><span class="dv">3</span>, s<span class="op">=</span><span class="dv">30</span>)</span>
+<span id="cb75-7"><a href="#cb75-7" aria-hidden="true" tabindex="-1"></a>ax.scatter([<span class="op">-</span><span class="dv">1</span>, <span class="op">-</span><span class="dv">1</span>], [np.polyval(quadratic, <span class="op">-</span><span class="dv">1</span>), <span class="dv">1</span> <span class="op">/</span> np.polyval(reciprocal, <span class="op">-</span><span class="dv">1</span>)],</span>
+<span id="cb75-8"><a href="#cb75-8" aria-hidden="true" tabindex="-1"></a>           facecolor<span class="op">=</span><span class="st">"white"</span>, edgecolor<span class="op">=</span>[ORANGE, BLUE], zorder<span class="op">=</span><span class="dv">3</span>, s<span class="op">=</span><span class="dv">40</span>, lw<span class="op">=</span><span class="fl">1.6</span>)</span>
+<span id="cb75-9"><a href="#cb75-9" aria-hidden="true" tabindex="-1"></a>ax.axhline(with_truth.params[<span class="st">"hours"</span>], color<span class="op">=</span>INK, lw<span class="op">=</span><span class="dv">1</span>, ls<span class="op">=</span><span class="st">"--"</span>)</span>
+<span id="cb75-10"><a href="#cb75-10" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="fl">2.0</span>, with_truth.params[<span class="st">"hours"</span>] <span class="op">+</span> <span class="fl">0.008</span>, <span class="st">"slope with true hours"</span>, ha<span class="op">=</span><span class="st">"right"</span>,</span>
+<span id="cb75-11"><a href="#cb75-11" aria-hidden="true" tabindex="-1"></a>        fontsize<span class="op">=</span><span class="fl">8.5</span>, color<span class="op">=</span>INK)</span>
+<span id="cb75-12"><a href="#cb75-12" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="op">-</span><span class="fl">0.95</span>, np.polyval(quadratic, <span class="op">-</span><span class="dv">1</span>) <span class="op">-</span> <span class="fl">0.075</span>, <span class="st">"quadratic"</span>, color<span class="op">=</span>ORANGE,</span>
+<span id="cb75-13"><a href="#cb75-13" aria-hidden="true" tabindex="-1"></a>        fontsize<span class="op">=</span><span class="fl">8.5</span>)</span>
+<span id="cb75-14"><a href="#cb75-14" aria-hidden="true" tabindex="-1"></a>ax.annotate(<span class="st">"reciprocal"</span>, (<span class="op">-</span><span class="fl">0.8</span>, <span class="dv">1</span> <span class="op">/</span> np.polyval(reciprocal, <span class="op">-</span><span class="fl">0.8</span>)), xytext<span class="op">=</span>(<span class="op">-</span><span class="fl">0.52</span>, <span class="fl">0.44</span>),</span>
+<span id="cb75-15"><a href="#cb75-15" aria-hidden="true" tabindex="-1"></a>            color<span class="op">=</span>BLUE, fontsize<span class="op">=</span><span class="fl">8.5</span>, va<span class="op">=</span><span class="st">"center"</span>,</span>
+<span id="cb75-16"><a href="#cb75-16" aria-hidden="true" tabindex="-1"></a>            arrowprops<span class="op">=</span><span class="bu">dict</span>(arrowstyle<span class="op">=</span><span class="st">"-"</span>, color<span class="op">=</span>BLUE, lw<span class="op">=</span><span class="fl">0.8</span>))</span>
+<span id="cb75-17"><a href="#cb75-17" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="fl">0.05</span>, path[<span class="dv">0</span>] <span class="op">+</span> <span class="fl">0.012</span>, <span class="st">"the data as reported"</span>, fontsize<span class="op">=</span><span class="fl">8.5</span>, color<span class="op">=</span>INK)</span>
+<span id="cb75-18"><a href="#cb75-18" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="op">-</span><span class="fl">0.5</span>, <span class="fl">0.13</span>, <span class="st">"extrapolation"</span>, ha<span class="op">=</span><span class="st">"center"</span>, fontsize<span class="op">=</span><span class="fl">8.5</span>, color<span class="op">=</span>MUTED)</span>
+<span id="cb75-19"><a href="#cb75-19" aria-hidden="true" tabindex="-1"></a>ax.text(<span class="fl">1.0</span>, <span class="fl">0.13</span>, <span class="st">"simulation: noise added"</span>, ha<span class="op">=</span><span class="st">"center"</span>, fontsize<span class="op">=</span><span class="fl">8.5</span>, color<span class="op">=</span>MUTED)</span>
+<span id="cb75-20"><a href="#cb75-20" aria-hidden="true" tabindex="-1"></a>ax.set_xlabel(<span class="st">"λ: added error variance, as a multiple of the original"</span>)</span>
+<span id="cb75-21"><a href="#cb75-21" aria-hidden="true" tabindex="-1"></a>ax.set_ylabel(<span class="st">"slope on reported hours"</span>)</span>
+<span id="cb75-22"><a href="#cb75-22" aria-hidden="true" tabindex="-1"></a>ax.set_xlim(<span class="op">-</span><span class="fl">1.08</span>, <span class="fl">2.08</span>)</span>
+<span id="cb75-23"><a href="#cb75-23" aria-hidden="true" tabindex="-1"></a>ax.set_ylim(<span class="fl">0.1</span>, <span class="fl">0.56</span>)</span>
+<span id="cb75-24"><a href="#cb75-24" aria-hidden="true" tabindex="-1"></a>fig.tight_layout()</span>
+<span id="cb75-25"><a href="#cb75-25" aria-hidden="true" tabindex="-1"></a>plt.show()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-display">
 <div id="fig-simex" class="quarto-float quarto-figure quarto-figure-center anchored" alt="A plot of the regression slope against lambda from −1 to 2. Five filled points fall from about 0.32 at lambda 0 to about 0.18 at lambda 2. A quadratic curve through them reaches about 0.43 at lambda −1. A second, more curved line reaches about 0.50 at lambda −1. A horizontal dashed line marks the slope of 0.49 obtained with true hours.">
 <figure class="quarto-float quarto-float-fig figure">
@@ -3659,13 +3746,13 @@ Figure&nbsp;12.13: SIMEX on the hours data. Filled points: the slope after addin
 </div>
 <p>The quadratic is the usual default. It recovers a slope of 0.43: a real improvement on 0.32 and still short of the 0.49 that true hours give. The points do not lie on a parabola. By the attenuation formula the slope at <span class="math inline">\(\lambda\)</span> is <span class="math inline">\(\beta \operatorname{Var}(X) / (\operatorname{Var}(X) + (1+\lambda)\sigma_u^2)\)</span>, whose <em>reciprocal</em> is a straight line in <span class="math inline">\(\lambda\)</span>. Fitting that line and inverting it gives 0.50, close to the slope with true hours. In a linear model we happen to know the right curve. In the models SIMEX was built for we do not, and the extrapolation is then an approximation whose quality cannot be checked from the simulated points alone, since any smooth curve fits five points on a gentle arc.</p>
 <p><code>sp.simex</code> does the simulation and the extrapolation, and gives standard errors.</p>
-<div id="simex-sp" class="cell" data-execution_count="43">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb74"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb74-1"><a href="#cb74-1" aria-hidden="true" tabindex="-1"></a>simex_q <span class="op">=</span> sp.simex(<span class="st">"earn ~ reported"</span>, trainees,</span>
-<span id="cb74-2"><a href="#cb74-2" aria-hidden="true" tabindex="-1"></a>                   error_sd<span class="op">=</span>{<span class="st">"reported"</span>: sigma_u}, B<span class="op">=</span><span class="dv">100</span>, seed<span class="op">=</span><span class="dv">12</span>)</span>
-<span id="cb74-3"><a href="#cb74-3" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(simex_q.model_info[<span class="st">"path"</span>][<span class="st">"reported"</span>].<span class="bu">round</span>(<span class="dv">4</span>).to_string())</span>
-<span id="cb74-4"><a href="#cb74-4" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"</span><span class="ch">\n</span><span class="ss">naive slope </span><span class="sc">{</span>simex_q<span class="sc">.</span>model_info[<span class="st">'naive_params'</span>][<span class="st">'reported'</span>]<span class="sc">:.3f}</span><span class="ss">, "</span></span>
-<span id="cb74-5"><a href="#cb74-5" aria-hidden="true" tabindex="-1"></a>      <span class="ss">f"SIMEX (quadratic) </span><span class="sc">{</span>simex_q<span class="sc">.</span>params[<span class="st">'reported'</span>]<span class="sc">:.3f}</span><span class="ss">, "</span></span>
-<span id="cb74-6"><a href="#cb74-6" aria-hidden="true" tabindex="-1"></a>      <span class="ss">f"std. error </span><span class="sc">{</span>simex_q<span class="sc">.</span>std_errors[<span class="st">'reported'</span>]<span class="sc">:.3f}</span><span class="ss">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div id="simex-sp" class="cell" data-execution_count="44">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb76"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb76-1"><a href="#cb76-1" aria-hidden="true" tabindex="-1"></a>simex_q <span class="op">=</span> sp.simex(<span class="st">"earn ~ reported"</span>, trainees,</span>
+<span id="cb76-2"><a href="#cb76-2" aria-hidden="true" tabindex="-1"></a>                   error_sd<span class="op">=</span>{<span class="st">"reported"</span>: sigma_u}, B<span class="op">=</span><span class="dv">100</span>, seed<span class="op">=</span><span class="dv">12</span>)</span>
+<span id="cb76-3"><a href="#cb76-3" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(simex_q.model_info[<span class="st">"path"</span>][<span class="st">"reported"</span>].<span class="bu">round</span>(<span class="dv">4</span>).to_string())</span>
+<span id="cb76-4"><a href="#cb76-4" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"</span><span class="ch">\n</span><span class="ss">naive slope </span><span class="sc">{</span>simex_q<span class="sc">.</span>model_info[<span class="st">'naive_params'</span>][<span class="st">'reported'</span>]<span class="sc">:.3f}</span><span class="ss">, "</span></span>
+<span id="cb76-5"><a href="#cb76-5" aria-hidden="true" tabindex="-1"></a>      <span class="ss">f"SIMEX (quadratic) </span><span class="sc">{</span>simex_q<span class="sc">.</span>params[<span class="st">'reported'</span>]<span class="sc">:.3f}</span><span class="ss">, "</span></span>
+<span id="cb76-6"><a href="#cb76-6" aria-hidden="true" tabindex="-1"></a>      <span class="ss">f"std. error </span><span class="sc">{</span>simex_q<span class="sc">.</span>std_errors[<span class="st">'reported'</span>]<span class="sc">:.3f}</span><span class="ss">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
 <pre><code>lambda
 0.0    0.3169
@@ -3735,19 +3822,19 @@ naive slope 0.317, SIMEX (quadratic) 0.435, std. error 0.018</code></pre>
 <ul class="nav nav-tabs" role="tablist"><li class="nav-item" role="presentation"><a class="nav-link active" id="tabset-1-1-tab" data-bs-toggle="tab" data-bs-target="#tabset-1-1" role="tab" aria-controls="tabset-1-1" aria-selected="true" href="" aria-current="page">Python (StatsPAI)</a></li><li class="nav-item" role="presentation"><a class="nav-link" id="tabset-1-2-tab" data-bs-toggle="tab" data-bs-target="#tabset-1-2" role="tab" aria-controls="tabset-1-2" aria-selected="false" href="">Stata</a></li><li class="nav-item" role="presentation"><a class="nav-link" id="tabset-1-3-tab" data-bs-toggle="tab" data-bs-target="#tabset-1-3" role="tab" aria-controls="tabset-1-3" aria-selected="false" href="">R</a></li></ul>
 <div class="tab-content" data-group="language">
 <div id="tabset-1-1" class="tab-pane active" role="tabpanel" aria-labelledby="tabset-1-1-tab">
-<div id="heckman-both" class="cell" data-execution_count="44">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb76"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb76-1"><a href="#cb76-1" aria-hidden="true" tabindex="-1"></a>ml <span class="op">=</span> sp.heckman(women, y<span class="op">=</span><span class="st">"lnwage"</span>, x<span class="op">=</span>[<span class="st">"course"</span>, <span class="st">"educ"</span>], select<span class="op">=</span><span class="st">"employed"</span>,</span>
-<span id="cb76-2"><a href="#cb76-2" aria-hidden="true" tabindex="-1"></a>                z<span class="op">=</span>[<span class="st">"course"</span>, <span class="st">"educ"</span>, <span class="st">"kids"</span>], method<span class="op">=</span><span class="st">"ml"</span>)</span>
-<span id="cb76-3"><a href="#cb76-3" aria-hidden="true" tabindex="-1"></a>both <span class="op">=</span> pd.DataFrame({</span>
-<span id="cb76-4"><a href="#cb76-4" aria-hidden="true" tabindex="-1"></a>    <span class="st">"two-step"</span>: heck.params, <span class="st">"se"</span>: heck.std_errors,</span>
-<span id="cb76-5"><a href="#cb76-5" aria-hidden="true" tabindex="-1"></a>    <span class="st">"maximum likelihood"</span>: ml.params, <span class="st">"se "</span>: ml.std_errors,</span>
-<span id="cb76-6"><a href="#cb76-6" aria-hidden="true" tabindex="-1"></a>}).loc[[<span class="st">"course"</span>, <span class="st">"educ"</span>, <span class="st">"Intercept"</span>]]</span>
-<span id="cb76-7"><a href="#cb76-7" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(both.<span class="bu">round</span>(<span class="dv">4</span>))</span>
-<span id="cb76-8"><a href="#cb76-8" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"</span><span class="ch">\n</span><span class="ss">two-step: lambda </span><span class="sc">{</span>heck<span class="sc">.</span>model_info[<span class="st">'lambda_coef'</span>]<span class="sc">:.4f}</span><span class="ss">, "</span></span>
-<span id="cb76-9"><a href="#cb76-9" aria-hidden="true" tabindex="-1"></a>      <span class="ss">f"rho </span><span class="sc">{</span>heck<span class="sc">.</span>model_info[<span class="st">'rho'</span>]<span class="sc">:.4f}</span><span class="ss">, sigma </span><span class="sc">{</span>heck<span class="sc">.</span>model_info[<span class="st">'sigma'</span>]<span class="sc">:.4f}</span><span class="ss">"</span>)</span>
-<span id="cb76-10"><a href="#cb76-10" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"ML      : lambda </span><span class="sc">{</span>ml<span class="sc">.</span>model_info[<span class="st">'lambda_coef'</span>]<span class="sc">:.4f}</span><span class="ss">, "</span></span>
-<span id="cb76-11"><a href="#cb76-11" aria-hidden="true" tabindex="-1"></a>      <span class="ss">f"rho </span><span class="sc">{</span>ml<span class="sc">.</span>model_info[<span class="st">'rho'</span>]<span class="sc">:.4f}</span><span class="ss">, sigma </span><span class="sc">{</span>ml<span class="sc">.</span>model_info[<span class="st">'sigma'</span>]<span class="sc">:.4f}</span><span class="ss">, "</span></span>
-<span id="cb76-12"><a href="#cb76-12" aria-hidden="true" tabindex="-1"></a>      <span class="ss">f"log likelihood </span><span class="sc">{</span>ml<span class="sc">.</span>model_info[<span class="st">'log_likelihood'</span>]<span class="sc">:.3f}</span><span class="ss">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div id="heckman-both" class="cell" data-execution_count="45">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb78"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb78-1"><a href="#cb78-1" aria-hidden="true" tabindex="-1"></a>ml <span class="op">=</span> sp.heckman(women, y<span class="op">=</span><span class="st">"lnwage"</span>, x<span class="op">=</span>[<span class="st">"course"</span>, <span class="st">"educ"</span>], select<span class="op">=</span><span class="st">"employed"</span>,</span>
+<span id="cb78-2"><a href="#cb78-2" aria-hidden="true" tabindex="-1"></a>                z<span class="op">=</span>[<span class="st">"course"</span>, <span class="st">"educ"</span>, <span class="st">"kids"</span>], method<span class="op">=</span><span class="st">"ml"</span>)</span>
+<span id="cb78-3"><a href="#cb78-3" aria-hidden="true" tabindex="-1"></a>both <span class="op">=</span> pd.DataFrame({</span>
+<span id="cb78-4"><a href="#cb78-4" aria-hidden="true" tabindex="-1"></a>    <span class="st">"two-step"</span>: heck.params, <span class="st">"se"</span>: heck.std_errors,</span>
+<span id="cb78-5"><a href="#cb78-5" aria-hidden="true" tabindex="-1"></a>    <span class="st">"maximum likelihood"</span>: ml.params, <span class="st">"se "</span>: ml.std_errors,</span>
+<span id="cb78-6"><a href="#cb78-6" aria-hidden="true" tabindex="-1"></a>}).loc[[<span class="st">"course"</span>, <span class="st">"educ"</span>, <span class="st">"Intercept"</span>]]</span>
+<span id="cb78-7"><a href="#cb78-7" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(both.<span class="bu">round</span>(<span class="dv">4</span>))</span>
+<span id="cb78-8"><a href="#cb78-8" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"</span><span class="ch">\n</span><span class="ss">two-step: lambda </span><span class="sc">{</span>heck<span class="sc">.</span>model_info[<span class="st">'lambda_coef'</span>]<span class="sc">:.4f}</span><span class="ss">, "</span></span>
+<span id="cb78-9"><a href="#cb78-9" aria-hidden="true" tabindex="-1"></a>      <span class="ss">f"rho </span><span class="sc">{</span>heck<span class="sc">.</span>model_info[<span class="st">'rho'</span>]<span class="sc">:.4f}</span><span class="ss">, sigma </span><span class="sc">{</span>heck<span class="sc">.</span>model_info[<span class="st">'sigma'</span>]<span class="sc">:.4f}</span><span class="ss">"</span>)</span>
+<span id="cb78-10"><a href="#cb78-10" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"ML      : lambda </span><span class="sc">{</span>ml<span class="sc">.</span>model_info[<span class="st">'lambda_coef'</span>]<span class="sc">:.4f}</span><span class="ss">, "</span></span>
+<span id="cb78-11"><a href="#cb78-11" aria-hidden="true" tabindex="-1"></a>      <span class="ss">f"rho </span><span class="sc">{</span>ml<span class="sc">.</span>model_info[<span class="st">'rho'</span>]<span class="sc">:.4f}</span><span class="ss">, sigma </span><span class="sc">{</span>ml<span class="sc">.</span>model_info[<span class="st">'sigma'</span>]<span class="sc">:.4f}</span><span class="ss">, "</span></span>
+<span id="cb78-12"><a href="#cb78-12" aria-hidden="true" tabindex="-1"></a>      <span class="ss">f"log likelihood </span><span class="sc">{</span>ml<span class="sc">.</span>model_info[<span class="st">'log_likelihood'</span>]<span class="sc">:.3f}</span><span class="ss">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
 <pre><code>           two-step      se  maximum likelihood     se 
 course       0.1229  0.0208              0.1152  0.0192
@@ -3760,9 +3847,9 @@ ML      : lambda 0.3304, rho 0.6523, sigma 0.5066, log likelihood -5403.304</cod
 </div>
 </div>
 <div id="tabset-1-2" class="tab-pane" role="tabpanel" aria-labelledby="tabset-1-2-tab">
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb78"><pre class="sourceCode stata code-with-copy"><code class="sourceCode stata"><span id="cb78-1"><a href="#cb78-1" aria-hidden="true" tabindex="-1"></a><span class="kw">use</span> women12, <span class="kw">clear</span></span>
-<span id="cb78-2"><a href="#cb78-2" aria-hidden="true" tabindex="-1"></a><span class="kw">heckman</span> lnwage course educ, select(employed = course educ kids) twostep</span>
-<span id="cb78-3"><a href="#cb78-3" aria-hidden="true" tabindex="-1"></a><span class="kw">heckman</span> lnwage course educ, select(employed = course educ kids)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb80"><pre class="sourceCode stata code-with-copy"><code class="sourceCode stata"><span id="cb80-1"><a href="#cb80-1" aria-hidden="true" tabindex="-1"></a><span class="kw">use</span> women12, <span class="kw">clear</span></span>
+<span id="cb80-2"><a href="#cb80-2" aria-hidden="true" tabindex="-1"></a><span class="kw">heckman</span> lnwage course educ, select(employed = course educ kids) twostep</span>
+<span id="cb80-3"><a href="#cb80-3" aria-hidden="true" tabindex="-1"></a><span class="kw">heckman</span> lnwage course educ, select(employed = course educ kids)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <pre class="text"><code>Heckman selection model -- two-step estimates   Number of obs     =      6,000
 (regression model with sample selection)              Selected    =      3,179
                                                       Nonselected =      2,821
@@ -3823,16 +3910,16 @@ LR test of indep. eqns. (rho = 0): chi2(1) = 136.57       Prob &gt; chi2 = 0.000
 </div>
 <div id="tabset-1-3" class="tab-pane" role="tabpanel" aria-labelledby="tabset-1-3-tab">
 <p>The package <code>sampleSelection</code> has both estimators under one function.</p>
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb80"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb80-1"><a href="#cb80-1" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(haven)</span>
-<span id="cb80-2"><a href="#cb80-2" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(sampleSelection)</span>
-<span id="cb80-3"><a href="#cb80-3" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb80-4"><a href="#cb80-4" aria-hidden="true" tabindex="-1"></a>women <span class="ot">&lt;-</span> <span class="fu">as.data.frame</span>(<span class="fu">read_dta</span>(<span class="st">"women12.dta"</span>))</span>
-<span id="cb80-5"><a href="#cb80-5" aria-hidden="true" tabindex="-1"></a>two_step <span class="ot">&lt;-</span> <span class="fu">selection</span>(employed <span class="sc">~</span> course <span class="sc">+</span> educ <span class="sc">+</span> kids, lnwage <span class="sc">~</span> course <span class="sc">+</span> educ,</span>
-<span id="cb80-6"><a href="#cb80-6" aria-hidden="true" tabindex="-1"></a>                      <span class="at">data =</span> women, <span class="at">method =</span> <span class="st">"2step"</span>)</span>
-<span id="cb80-7"><a href="#cb80-7" aria-hidden="true" tabindex="-1"></a>ml <span class="ot">&lt;-</span> <span class="fu">selection</span>(employed <span class="sc">~</span> course <span class="sc">+</span> educ <span class="sc">+</span> kids, lnwage <span class="sc">~</span> course <span class="sc">+</span> educ,</span>
-<span id="cb80-8"><a href="#cb80-8" aria-hidden="true" tabindex="-1"></a>                <span class="at">data =</span> women, <span class="at">method =</span> <span class="st">"ml"</span>)</span>
-<span id="cb80-9"><a href="#cb80-9" aria-hidden="true" tabindex="-1"></a><span class="fu">summary</span>(two_step)</span>
-<span id="cb80-10"><a href="#cb80-10" aria-hidden="true" tabindex="-1"></a><span class="fu">summary</span>(ml)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb82"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb82-1"><a href="#cb82-1" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(haven)</span>
+<span id="cb82-2"><a href="#cb82-2" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(sampleSelection)</span>
+<span id="cb82-3"><a href="#cb82-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb82-4"><a href="#cb82-4" aria-hidden="true" tabindex="-1"></a>women <span class="ot">&lt;-</span> <span class="fu">as.data.frame</span>(<span class="fu">read_dta</span>(<span class="st">"women12.dta"</span>))</span>
+<span id="cb82-5"><a href="#cb82-5" aria-hidden="true" tabindex="-1"></a>two_step <span class="ot">&lt;-</span> <span class="fu">selection</span>(employed <span class="sc">~</span> course <span class="sc">+</span> educ <span class="sc">+</span> kids, lnwage <span class="sc">~</span> course <span class="sc">+</span> educ,</span>
+<span id="cb82-6"><a href="#cb82-6" aria-hidden="true" tabindex="-1"></a>                      <span class="at">data =</span> women, <span class="at">method =</span> <span class="st">"2step"</span>)</span>
+<span id="cb82-7"><a href="#cb82-7" aria-hidden="true" tabindex="-1"></a>ml <span class="ot">&lt;-</span> <span class="fu">selection</span>(employed <span class="sc">~</span> course <span class="sc">+</span> educ <span class="sc">+</span> kids, lnwage <span class="sc">~</span> course <span class="sc">+</span> educ,</span>
+<span id="cb82-8"><a href="#cb82-8" aria-hidden="true" tabindex="-1"></a>                <span class="at">data =</span> women, <span class="at">method =</span> <span class="st">"ml"</span>)</span>
+<span id="cb82-9"><a href="#cb82-9" aria-hidden="true" tabindex="-1"></a><span class="fu">summary</span>(two_step)</span>
+<span id="cb82-10"><a href="#cb82-10" aria-hidden="true" tabindex="-1"></a><span class="fu">summary</span>(ml)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <pre class="text"><code>--------------------------------------------
 Tobit 2 model (sample selection model)
 2-step Heckman / heckit estimation
@@ -3898,28 +3985,28 @@ Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
 <ul class="nav nav-tabs" role="tablist"><li class="nav-item" role="presentation"><a class="nav-link active" id="tabset-2-1-tab" data-bs-toggle="tab" data-bs-target="#tabset-2-1" role="tab" aria-controls="tabset-2-1" aria-selected="true" href="">Python (StatsPAI)</a></li><li class="nav-item" role="presentation"><a class="nav-link" id="tabset-2-2-tab" data-bs-toggle="tab" data-bs-target="#tabset-2-2" role="tab" aria-controls="tabset-2-2" aria-selected="false" href="">Stata</a></li><li class="nav-item" role="presentation"><a class="nav-link" id="tabset-2-3-tab" data-bs-toggle="tab" data-bs-target="#tabset-2-3" role="tab" aria-controls="tabset-2-3" aria-selected="false" href="">R</a></li></ul>
 <div class="tab-content" data-group="language">
 <div id="tabset-2-1" class="tab-pane active" role="tabpanel" aria-labelledby="tabset-2-1-tab">
-<div id="cell-simex-both" class="cell" data-execution_count="45">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb82"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb82-1"><a href="#cb82-1" aria-hidden="true" tabindex="-1"></a>simex_n <span class="op">=</span> sp.simex(<span class="st">"earn ~ reported"</span>, trainees,</span>
-<span id="cb82-2"><a href="#cb82-2" aria-hidden="true" tabindex="-1"></a>                   error_sd<span class="op">=</span>{<span class="st">"reported"</span>: sigma_u}, B<span class="op">=</span><span class="dv">100</span>, seed<span class="op">=</span><span class="dv">12</span>,</span>
-<span id="cb82-3"><a href="#cb82-3" aria-hidden="true" tabindex="-1"></a>                   extrapolant<span class="op">=</span><span class="st">"nonlinear"</span>, variance<span class="op">=</span><span class="st">"asymptotic"</span>)</span>
-<span id="cb82-4"><a href="#cb82-4" aria-hidden="true" tabindex="-1"></a>jackknife_se <span class="op">=</span> sp.simex(<span class="st">"earn ~ reported"</span>, trainees, error_sd<span class="op">=</span>{<span class="st">"reported"</span>: sigma_u},</span>
-<span id="cb82-5"><a href="#cb82-5" aria-hidden="true" tabindex="-1"></a>                        B<span class="op">=</span><span class="dv">100</span>, seed<span class="op">=</span><span class="dv">12</span>, extrapolant<span class="op">=</span><span class="st">"nonlinear"</span>).std_errors[<span class="st">"reported"</span>]</span>
-<span id="cb82-6"><a href="#cb82-6" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"nonlinear extrapolant, default jackknife std. error: </span><span class="sc">{</span>jackknife_se<span class="sc">:.4f}</span><span class="ss">"</span>)</span>
-<span id="cb82-7"><a href="#cb82-7" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb82-8"><a href="#cb82-8" aria-hidden="true" tabindex="-1"></a>pd.DataFrame({</span>
-<span id="cb82-9"><a href="#cb82-9" aria-hidden="true" tabindex="-1"></a>    <span class="st">"slope on hours"</span>: [with_report.params[<span class="st">"reported"</span>], simex_q.params[<span class="st">"reported"</span>],</span>
-<span id="cb82-10"><a href="#cb82-10" aria-hidden="true" tabindex="-1"></a>                       simex_n.params[<span class="st">"reported"</span>],</span>
-<span id="cb82-11"><a href="#cb82-11" aria-hidden="true" tabindex="-1"></a>                       with_report.params[<span class="st">"reported"</span>] <span class="op">/</span> reliability,</span>
-<span id="cb82-12"><a href="#cb82-12" aria-hidden="true" tabindex="-1"></a>                       with_truth.params[<span class="st">"hours"</span>]],</span>
-<span id="cb82-13"><a href="#cb82-13" aria-hidden="true" tabindex="-1"></a>    <span class="st">"std. error"</span>: [with_report.std_errors[<span class="st">"reported"</span>], simex_q.std_errors[<span class="st">"reported"</span>],</span>
-<span id="cb82-14"><a href="#cb82-14" aria-hidden="true" tabindex="-1"></a>                   simex_n.std_errors[<span class="st">"reported"</span>], np.nan,</span>
-<span id="cb82-15"><a href="#cb82-15" aria-hidden="true" tabindex="-1"></a>                   with_truth.std_errors[<span class="st">"hours"</span>]],</span>
-<span id="cb82-16"><a href="#cb82-16" aria-hidden="true" tabindex="-1"></a>}, index<span class="op">=</span>[<span class="st">"naive, reported hours"</span>, <span class="st">"sp.simex, quadratic"</span>, <span class="st">"sp.simex, nonlinear"</span>,</span>
-<span id="cb82-17"><a href="#cb82-17" aria-hidden="true" tabindex="-1"></a>          <span class="st">"naive slope / reliability"</span>, <span class="st">"true hours (not available in practice)"</span>]).<span class="bu">round</span>(<span class="dv">4</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div id="cell-simex-both" class="cell" data-execution_count="46">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb84"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb84-1"><a href="#cb84-1" aria-hidden="true" tabindex="-1"></a>simex_n <span class="op">=</span> sp.simex(<span class="st">"earn ~ reported"</span>, trainees,</span>
+<span id="cb84-2"><a href="#cb84-2" aria-hidden="true" tabindex="-1"></a>                   error_sd<span class="op">=</span>{<span class="st">"reported"</span>: sigma_u}, B<span class="op">=</span><span class="dv">100</span>, seed<span class="op">=</span><span class="dv">12</span>,</span>
+<span id="cb84-3"><a href="#cb84-3" aria-hidden="true" tabindex="-1"></a>                   extrapolant<span class="op">=</span><span class="st">"nonlinear"</span>, variance<span class="op">=</span><span class="st">"asymptotic"</span>)</span>
+<span id="cb84-4"><a href="#cb84-4" aria-hidden="true" tabindex="-1"></a>jackknife_se <span class="op">=</span> sp.simex(<span class="st">"earn ~ reported"</span>, trainees, error_sd<span class="op">=</span>{<span class="st">"reported"</span>: sigma_u},</span>
+<span id="cb84-5"><a href="#cb84-5" aria-hidden="true" tabindex="-1"></a>                        B<span class="op">=</span><span class="dv">100</span>, seed<span class="op">=</span><span class="dv">12</span>, extrapolant<span class="op">=</span><span class="st">"nonlinear"</span>).std_errors[<span class="st">"reported"</span>]</span>
+<span id="cb84-6"><a href="#cb84-6" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"nonlinear extrapolant, default jackknife std. error: </span><span class="sc">{</span>jackknife_se<span class="sc">:.4f}</span><span class="ss">"</span>)</span>
+<span id="cb84-7"><a href="#cb84-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb84-8"><a href="#cb84-8" aria-hidden="true" tabindex="-1"></a>pd.DataFrame({</span>
+<span id="cb84-9"><a href="#cb84-9" aria-hidden="true" tabindex="-1"></a>    <span class="st">"slope on hours"</span>: [with_report.params[<span class="st">"reported"</span>], simex_q.params[<span class="st">"reported"</span>],</span>
+<span id="cb84-10"><a href="#cb84-10" aria-hidden="true" tabindex="-1"></a>                       simex_n.params[<span class="st">"reported"</span>],</span>
+<span id="cb84-11"><a href="#cb84-11" aria-hidden="true" tabindex="-1"></a>                       with_report.params[<span class="st">"reported"</span>] <span class="op">/</span> reliability,</span>
+<span id="cb84-12"><a href="#cb84-12" aria-hidden="true" tabindex="-1"></a>                       with_truth.params[<span class="st">"hours"</span>]],</span>
+<span id="cb84-13"><a href="#cb84-13" aria-hidden="true" tabindex="-1"></a>    <span class="st">"std. error"</span>: [with_report.std_errors[<span class="st">"reported"</span>], simex_q.std_errors[<span class="st">"reported"</span>],</span>
+<span id="cb84-14"><a href="#cb84-14" aria-hidden="true" tabindex="-1"></a>                   simex_n.std_errors[<span class="st">"reported"</span>], np.nan,</span>
+<span id="cb84-15"><a href="#cb84-15" aria-hidden="true" tabindex="-1"></a>                   with_truth.std_errors[<span class="st">"hours"</span>]],</span>
+<span id="cb84-16"><a href="#cb84-16" aria-hidden="true" tabindex="-1"></a>}, index<span class="op">=</span>[<span class="st">"naive, reported hours"</span>, <span class="st">"sp.simex, quadratic"</span>, <span class="st">"sp.simex, nonlinear"</span>,</span>
+<span id="cb84-17"><a href="#cb84-17" aria-hidden="true" tabindex="-1"></a>          <span class="st">"naive slope / reliability"</span>, <span class="st">"true hours (not available in practice)"</span>]).<span class="bu">round</span>(<span class="dv">4</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
 <pre><code>nonlinear extrapolant, default jackknife std. error: 0.0183</code></pre>
 </div>
-<div id="simex-both" class="cell-output cell-output-display" data-execution_count="45">
+<div id="simex-both" class="cell-output cell-output-display" data-execution_count="46">
 <div>
 
 
@@ -3965,16 +4052,16 @@ Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
 </div>
 </div>
 <div id="tabset-2-2" class="tab-pane" role="tabpanel" aria-labelledby="tabset-2-2-tab">
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb84"><pre class="sourceCode stata code-with-copy"><code class="sourceCode stata"><span id="cb84-1"><a href="#cb84-1" aria-hidden="true" tabindex="-1"></a><span class="kw">use</span> trainees12, <span class="kw">clear</span></span>
-<span id="cb84-2"><a href="#cb84-2" aria-hidden="true" tabindex="-1"></a><span class="kw">regress</span> earn reported</span>
-<span id="cb84-3"><a href="#cb84-3" aria-hidden="true" tabindex="-1"></a>correlate reported reported2</span>
-<span id="cb84-4"><a href="#cb84-4" aria-hidden="true" tabindex="-1"></a><span class="kw">eivreg</span> earn reported, reliab(reported <span class="ot">`=r(rho)'</span>)</span>
-<span id="cb84-5"><a href="#cb84-5" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb84-6"><a href="#cb84-6" aria-hidden="true" tabindex="-1"></a>* community command (Hardin, Schmiediche and Carroll 2003), <span class="kw">not</span> <span class="kw">run</span>:</span>
-<span id="cb84-7"><a href="#cb84-7" aria-hidden="true" tabindex="-1"></a>* <span class="kw">generate</span> <span class="fu">diff</span> = reported - reported2</span>
-<span id="cb84-8"><a href="#cb84-8" aria-hidden="true" tabindex="-1"></a>* <span class="kw">summarize</span> <span class="fu">diff</span></span>
-<span id="cb84-9"><a href="#cb84-9" aria-hidden="true" tabindex="-1"></a>* <span class="fu">matrix</span> suu = (<span class="fu">r</span>(Var) / 2)</span>
-<span id="cb84-10"><a href="#cb84-10" aria-hidden="true" tabindex="-1"></a>* simex (earn=) (hours: reported), suuinit(suu) <span class="dv">seed</span>(12)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb86"><pre class="sourceCode stata code-with-copy"><code class="sourceCode stata"><span id="cb86-1"><a href="#cb86-1" aria-hidden="true" tabindex="-1"></a><span class="kw">use</span> trainees12, <span class="kw">clear</span></span>
+<span id="cb86-2"><a href="#cb86-2" aria-hidden="true" tabindex="-1"></a><span class="kw">regress</span> earn reported</span>
+<span id="cb86-3"><a href="#cb86-3" aria-hidden="true" tabindex="-1"></a>correlate reported reported2</span>
+<span id="cb86-4"><a href="#cb86-4" aria-hidden="true" tabindex="-1"></a><span class="kw">eivreg</span> earn reported, reliab(reported <span class="ot">`=r(rho)'</span>)</span>
+<span id="cb86-5"><a href="#cb86-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb86-6"><a href="#cb86-6" aria-hidden="true" tabindex="-1"></a>* community command (Hardin, Schmiediche and Carroll 2003), <span class="kw">not</span> <span class="kw">run</span>:</span>
+<span id="cb86-7"><a href="#cb86-7" aria-hidden="true" tabindex="-1"></a>* <span class="kw">generate</span> <span class="fu">diff</span> = reported - reported2</span>
+<span id="cb86-8"><a href="#cb86-8" aria-hidden="true" tabindex="-1"></a>* <span class="kw">summarize</span> <span class="fu">diff</span></span>
+<span id="cb86-9"><a href="#cb86-9" aria-hidden="true" tabindex="-1"></a>* <span class="fu">matrix</span> suu = (<span class="fu">r</span>(Var) / 2)</span>
+<span id="cb86-10"><a href="#cb86-10" aria-hidden="true" tabindex="-1"></a>* simex (earn=) (hours: reported), suuinit(suu) <span class="dv">seed</span>(12)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <pre class="text"><code>------------------------------------------------------------------------------
         earn | Coefficient  Std. err.      t    P&gt;|t|     [95% conf. interval]
 -------------+----------------------------------------------------------------
@@ -4006,25 +4093,25 @@ Errors-in-variables regression
 </div>
 <div id="tabset-2-3" class="tab-pane" role="tabpanel" aria-labelledby="tabset-2-3-tab">
 <p><code>eivreg()</code> from the package <code>eivtools</code> is the counterpart of Stata’s command. CRAN archived it in 2025, and <a href="02-setup.html" class="quarto-xref"><span>Chapter 2</span></a> has the line that still installs it. <code>simex</code> implements simulation-extrapolation.</p>
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb86"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb86-1"><a href="#cb86-1" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(eivtools)</span>
-<span id="cb86-2"><a href="#cb86-2" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(simex)</span>
-<span id="cb86-3"><a href="#cb86-3" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb86-4"><a href="#cb86-4" aria-hidden="true" tabindex="-1"></a>tr <span class="ot">&lt;-</span> <span class="fu">as.data.frame</span>(<span class="fu">read_dta</span>(<span class="st">"trainees12.dta"</span>))</span>
-<span id="cb86-5"><a href="#cb86-5" aria-hidden="true" tabindex="-1"></a>reliability <span class="ot">&lt;-</span> <span class="fu">cor</span>(tr<span class="sc">$</span>reported, tr<span class="sc">$</span>reported2)</span>
-<span id="cb86-6"><a href="#cb86-6" aria-hidden="true" tabindex="-1"></a>eiv <span class="ot">&lt;-</span> <span class="fu">eivreg</span>(earn <span class="sc">~</span> reported, <span class="at">data =</span> tr, <span class="at">reliability =</span> <span class="fu">c</span>(<span class="at">reported =</span> reliability))</span>
-<span id="cb86-7"><a href="#cb86-7" aria-hidden="true" tabindex="-1"></a><span class="fu">c</span>(<span class="at">reliability =</span> reliability, <span class="at">slope =</span> <span class="fu">coef</span>(eiv)[[<span class="st">"reported"</span>]],</span>
-<span id="cb86-8"><a href="#cb86-8" aria-hidden="true" tabindex="-1"></a>  <span class="at">se =</span> <span class="fu">sqrt</span>(<span class="fu">vcov</span>(eiv)[<span class="st">"reported"</span>, <span class="st">"reported"</span>]))</span>
-<span id="cb86-9"><a href="#cb86-9" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb86-10"><a href="#cb86-10" aria-hidden="true" tabindex="-1"></a><span class="co"># simulation-extrapolation, error SD from the two reports</span></span>
-<span id="cb86-11"><a href="#cb86-11" aria-hidden="true" tabindex="-1"></a>naive <span class="ot">&lt;-</span> <span class="fu">lm</span>(earn <span class="sc">~</span> reported, <span class="at">data =</span> tr, <span class="at">x =</span> <span class="cn">TRUE</span>, <span class="at">y =</span> <span class="cn">TRUE</span>)</span>
-<span id="cb86-12"><a href="#cb86-12" aria-hidden="true" tabindex="-1"></a>sigma_u <span class="ot">&lt;-</span> <span class="fu">sd</span>(tr<span class="sc">$</span>reported <span class="sc">-</span> tr<span class="sc">$</span>reported2) <span class="sc">/</span> <span class="fu">sqrt</span>(<span class="dv">2</span>)</span>
-<span id="cb86-13"><a href="#cb86-13" aria-hidden="true" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">12</span>)</span>
-<span id="cb86-14"><a href="#cb86-14" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> (shape <span class="cf">in</span> <span class="fu">c</span>(<span class="st">"quadratic"</span>, <span class="st">"nonlinear"</span>)) {</span>
-<span id="cb86-15"><a href="#cb86-15" aria-hidden="true" tabindex="-1"></a>  fit <span class="ot">&lt;-</span> <span class="fu">simex</span>(naive, <span class="at">SIMEXvariable =</span> <span class="st">"reported"</span>, <span class="at">measurement.error =</span> sigma_u,</span>
-<span id="cb86-16"><a href="#cb86-16" aria-hidden="true" tabindex="-1"></a>               <span class="at">B =</span> <span class="dv">100</span>, <span class="at">fitting.method =</span> shape, <span class="at">jackknife.estimation =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb86-17"><a href="#cb86-17" aria-hidden="true" tabindex="-1"></a>  row <span class="ot">&lt;-</span> <span class="fu">summary</span>(fit)<span class="sc">$</span>coefficients<span class="sc">$</span>asymptotic[<span class="st">"reported"</span>, ]</span>
-<span id="cb86-18"><a href="#cb86-18" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span>(<span class="fu">sprintf</span>(<span class="st">"simex, %-9s  slope %.4f  se %.4f</span><span class="sc">\n</span><span class="st">"</span>, shape, row[<span class="dv">1</span>], row[<span class="dv">2</span>]))</span>
-<span id="cb86-19"><a href="#cb86-19" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb88"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb88-1"><a href="#cb88-1" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(eivtools)</span>
+<span id="cb88-2"><a href="#cb88-2" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(simex)</span>
+<span id="cb88-3"><a href="#cb88-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb88-4"><a href="#cb88-4" aria-hidden="true" tabindex="-1"></a>tr <span class="ot">&lt;-</span> <span class="fu">as.data.frame</span>(<span class="fu">read_dta</span>(<span class="st">"trainees12.dta"</span>))</span>
+<span id="cb88-5"><a href="#cb88-5" aria-hidden="true" tabindex="-1"></a>reliability <span class="ot">&lt;-</span> <span class="fu">cor</span>(tr<span class="sc">$</span>reported, tr<span class="sc">$</span>reported2)</span>
+<span id="cb88-6"><a href="#cb88-6" aria-hidden="true" tabindex="-1"></a>eiv <span class="ot">&lt;-</span> <span class="fu">eivreg</span>(earn <span class="sc">~</span> reported, <span class="at">data =</span> tr, <span class="at">reliability =</span> <span class="fu">c</span>(<span class="at">reported =</span> reliability))</span>
+<span id="cb88-7"><a href="#cb88-7" aria-hidden="true" tabindex="-1"></a><span class="fu">c</span>(<span class="at">reliability =</span> reliability, <span class="at">slope =</span> <span class="fu">coef</span>(eiv)[[<span class="st">"reported"</span>]],</span>
+<span id="cb88-8"><a href="#cb88-8" aria-hidden="true" tabindex="-1"></a>  <span class="at">se =</span> <span class="fu">sqrt</span>(<span class="fu">vcov</span>(eiv)[<span class="st">"reported"</span>, <span class="st">"reported"</span>]))</span>
+<span id="cb88-9"><a href="#cb88-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb88-10"><a href="#cb88-10" aria-hidden="true" tabindex="-1"></a><span class="co"># simulation-extrapolation, error SD from the two reports</span></span>
+<span id="cb88-11"><a href="#cb88-11" aria-hidden="true" tabindex="-1"></a>naive <span class="ot">&lt;-</span> <span class="fu">lm</span>(earn <span class="sc">~</span> reported, <span class="at">data =</span> tr, <span class="at">x =</span> <span class="cn">TRUE</span>, <span class="at">y =</span> <span class="cn">TRUE</span>)</span>
+<span id="cb88-12"><a href="#cb88-12" aria-hidden="true" tabindex="-1"></a>sigma_u <span class="ot">&lt;-</span> <span class="fu">sd</span>(tr<span class="sc">$</span>reported <span class="sc">-</span> tr<span class="sc">$</span>reported2) <span class="sc">/</span> <span class="fu">sqrt</span>(<span class="dv">2</span>)</span>
+<span id="cb88-13"><a href="#cb88-13" aria-hidden="true" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">12</span>)</span>
+<span id="cb88-14"><a href="#cb88-14" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> (shape <span class="cf">in</span> <span class="fu">c</span>(<span class="st">"quadratic"</span>, <span class="st">"nonlinear"</span>)) {</span>
+<span id="cb88-15"><a href="#cb88-15" aria-hidden="true" tabindex="-1"></a>  fit <span class="ot">&lt;-</span> <span class="fu">simex</span>(naive, <span class="at">SIMEXvariable =</span> <span class="st">"reported"</span>, <span class="at">measurement.error =</span> sigma_u,</span>
+<span id="cb88-16"><a href="#cb88-16" aria-hidden="true" tabindex="-1"></a>               <span class="at">B =</span> <span class="dv">100</span>, <span class="at">fitting.method =</span> shape, <span class="at">jackknife.estimation =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb88-17"><a href="#cb88-17" aria-hidden="true" tabindex="-1"></a>  row <span class="ot">&lt;-</span> <span class="fu">summary</span>(fit)<span class="sc">$</span>coefficients<span class="sc">$</span>asymptotic[<span class="st">"reported"</span>, ]</span>
+<span id="cb88-18"><a href="#cb88-18" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span>(<span class="fu">sprintf</span>(<span class="st">"simex, %-9s  slope %.4f  se %.4f</span><span class="sc">\n</span><span class="st">"</span>, shape, row[<span class="dv">1</span>], row[<span class="dv">2</span>]))</span>
+<span id="cb88-19"><a href="#cb88-19" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <pre class="text"><code>reliability       slope          se
   0.6445247   0.4917373   0.0236051
 simex, quadratic  slope 0.4339  se 0.0211
@@ -4262,25 +4349,25 @@ simex, nonlinear  slope 0.4821  se 0.0255</code></pre>
 </div>
 <div id="callout-6" class="callout-6-contents callout-collapse collapse">
 <div class="callout-body-container callout-body">
-<div id="ex-selection-repairs" class="cell" data-execution_count="46">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb88"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb88-1"><a href="#cb88-1" aria-hidden="true" tabindex="-1"></a>y_one <span class="op">=</span> <span class="fl">1.0</span> <span class="op">*</span> d <span class="op">+</span> u <span class="op">+</span> shock                                   <span class="co"># the effect is 1</span></span>
-<span id="cb88-2"><a href="#cb88-2" aria-hidden="true" tabindex="-1"></a>kept_by <span class="op">=</span> {<span class="st">"treatment and a cause of the outcome"</span>: d <span class="op">+</span> u <span class="op">+</span> pick <span class="op">&gt;</span> <span class="fl">0.5</span>,</span>
-<span id="cb88-3"><a href="#cb88-3" aria-hidden="true" tabindex="-1"></a>           <span class="st">"treatment and the outcome"</span>: d <span class="op">+</span> y_one <span class="op">+</span> pick <span class="op">&gt;</span> <span class="fl">1.0</span>}</span>
-<span id="cb88-4"><a href="#cb88-4" aria-hidden="true" tabindex="-1"></a>design <span class="op">=</span> sm.add_constant(np.column_stack([d, u]))</span>
-<span id="cb88-5"><a href="#cb88-5" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb88-6"><a href="#cb88-6" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> weighted_gap(y, d, w, keep):</span>
-<span id="cb88-7"><a href="#cb88-7" aria-hidden="true" tabindex="-1"></a>    t, c0 <span class="op">=</span> keep <span class="op">&amp;</span> (d <span class="op">==</span> <span class="dv">1</span>), keep <span class="op">&amp;</span> (d <span class="op">==</span> <span class="dv">0</span>)</span>
-<span id="cb88-8"><a href="#cb88-8" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> np.average(y[t], weights<span class="op">=</span>w[t]) <span class="op">-</span> np.average(y[c0], weights<span class="op">=</span>w[c0])</span>
-<span id="cb88-9"><a href="#cb88-9" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb88-10"><a href="#cb88-10" aria-hidden="true" tabindex="-1"></a>repairs, largest <span class="op">=</span> {}, {}</span>
-<span id="cb88-11"><a href="#cb88-11" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> name, keep <span class="kw">in</span> kept_by.items():</span>
-<span id="cb88-12"><a href="#cb88-12" aria-hidden="true" tabindex="-1"></a>    w_kept <span class="op">=</span> <span class="dv">1</span> <span class="op">/</span> sm.Probit(keep.astype(<span class="bu">int</span>), design).fit(disp<span class="op">=</span><span class="dv">0</span>).predict()</span>
-<span id="cb88-13"><a href="#cb88-13" aria-hidden="true" tabindex="-1"></a>    repairs[name] <span class="op">=</span> {<span class="st">"difference in means"</span>: gap(y_one, d, keep),</span>
-<span id="cb88-14"><a href="#cb88-14" aria-hidden="true" tabindex="-1"></a>                     <span class="st">"adjusting for u"</span>: ols(y_one[keep], d[keep], u[keep])[<span class="dv">1</span>],</span>
-<span id="cb88-15"><a href="#cb88-15" aria-hidden="true" tabindex="-1"></a>                     <span class="st">"weighting by 1 / P(kept | d, u)"</span>: weighted_gap(y_one, d, w_kept, keep)}</span>
-<span id="cb88-16"><a href="#cb88-16" aria-hidden="true" tabindex="-1"></a>    largest[name] <span class="op">=</span> w_kept[keep].<span class="bu">max</span>()</span>
-<span id="cb88-17"><a href="#cb88-17" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(pd.DataFrame(repairs).<span class="bu">round</span>(<span class="dv">2</span>).to_string())</span>
-<span id="cb88-18"><a href="#cb88-18" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"</span><span class="ch">\n</span><span class="ss">largest weight under the first rule: </span><span class="sc">{</span>largest[<span class="st">'treatment and a cause of the outcome'</span>]<span class="sc">:,.0f}</span><span class="ss">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div id="ex-selection-repairs" class="cell" data-execution_count="47">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb90"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb90-1"><a href="#cb90-1" aria-hidden="true" tabindex="-1"></a>y_one <span class="op">=</span> <span class="fl">1.0</span> <span class="op">*</span> d <span class="op">+</span> u <span class="op">+</span> shock                                   <span class="co"># the effect is 1</span></span>
+<span id="cb90-2"><a href="#cb90-2" aria-hidden="true" tabindex="-1"></a>kept_by <span class="op">=</span> {<span class="st">"treatment and a cause of the outcome"</span>: d <span class="op">+</span> u <span class="op">+</span> pick <span class="op">&gt;</span> <span class="fl">0.5</span>,</span>
+<span id="cb90-3"><a href="#cb90-3" aria-hidden="true" tabindex="-1"></a>           <span class="st">"treatment and the outcome"</span>: d <span class="op">+</span> y_one <span class="op">+</span> pick <span class="op">&gt;</span> <span class="fl">1.0</span>}</span>
+<span id="cb90-4"><a href="#cb90-4" aria-hidden="true" tabindex="-1"></a>design <span class="op">=</span> sm.add_constant(np.column_stack([d, u]))</span>
+<span id="cb90-5"><a href="#cb90-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb90-6"><a href="#cb90-6" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> weighted_gap(y, d, w, keep):</span>
+<span id="cb90-7"><a href="#cb90-7" aria-hidden="true" tabindex="-1"></a>    t, c0 <span class="op">=</span> keep <span class="op">&amp;</span> (d <span class="op">==</span> <span class="dv">1</span>), keep <span class="op">&amp;</span> (d <span class="op">==</span> <span class="dv">0</span>)</span>
+<span id="cb90-8"><a href="#cb90-8" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> np.average(y[t], weights<span class="op">=</span>w[t]) <span class="op">-</span> np.average(y[c0], weights<span class="op">=</span>w[c0])</span>
+<span id="cb90-9"><a href="#cb90-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb90-10"><a href="#cb90-10" aria-hidden="true" tabindex="-1"></a>repairs, largest <span class="op">=</span> {}, {}</span>
+<span id="cb90-11"><a href="#cb90-11" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> name, keep <span class="kw">in</span> kept_by.items():</span>
+<span id="cb90-12"><a href="#cb90-12" aria-hidden="true" tabindex="-1"></a>    w_kept <span class="op">=</span> <span class="dv">1</span> <span class="op">/</span> sm.Probit(keep.astype(<span class="bu">int</span>), design).fit(disp<span class="op">=</span><span class="dv">0</span>).predict()</span>
+<span id="cb90-13"><a href="#cb90-13" aria-hidden="true" tabindex="-1"></a>    repairs[name] <span class="op">=</span> {<span class="st">"difference in means"</span>: gap(y_one, d, keep),</span>
+<span id="cb90-14"><a href="#cb90-14" aria-hidden="true" tabindex="-1"></a>                     <span class="st">"adjusting for u"</span>: ols(y_one[keep], d[keep], u[keep])[<span class="dv">1</span>],</span>
+<span id="cb90-15"><a href="#cb90-15" aria-hidden="true" tabindex="-1"></a>                     <span class="st">"weighting by 1 / P(kept | d, u)"</span>: weighted_gap(y_one, d, w_kept, keep)}</span>
+<span id="cb90-16"><a href="#cb90-16" aria-hidden="true" tabindex="-1"></a>    largest[name] <span class="op">=</span> w_kept[keep].<span class="bu">max</span>()</span>
+<span id="cb90-17"><a href="#cb90-17" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(pd.DataFrame(repairs).<span class="bu">round</span>(<span class="dv">2</span>).to_string())</span>
+<span id="cb90-18"><a href="#cb90-18" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"</span><span class="ch">\n</span><span class="ss">largest weight under the first rule: </span><span class="sc">{</span>largest[<span class="st">'treatment and a cause of the outcome'</span>]<span class="sc">:,.0f}</span><span class="ss">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
 <pre><code>                                 treatment and a cause of the outcome  treatment and the outcome
 difference in means                                              0.68                       0.16
@@ -4311,21 +4398,21 @@ largest weight under the first rule: 514</code></pre>
 </div>
 <div id="callout-7" class="callout-7-contents callout-collapse collapse">
 <div class="callout-body-container callout-body">
-<div id="ex-false-exclusion" class="cell" data-execution_count="47">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb90"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb90-1"><a href="#cb90-1" aria-hidden="true" tabindex="-1"></a>other_women, _, _ <span class="op">=</span> labour_market(np.random.default_rng(<span class="dv">1221</span>), <span class="dv">6000</span>, kids_in_wage<span class="op">=-</span><span class="fl">0.10</span>)</span>
-<span id="cb90-2"><a href="#cb90-2" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb90-3"><a href="#cb90-3" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> warnings.catch_warnings():</span>
-<span id="cb90-4"><a href="#cb90-4" aria-hidden="true" tabindex="-1"></a>    warnings.simplefilter(<span class="st">"ignore"</span>)</span>
-<span id="cb90-5"><a href="#cb90-5" aria-hidden="true" tabindex="-1"></a>    h_excl <span class="op">=</span> sp.heckman(other_women, y<span class="op">=</span><span class="st">"lnwage"</span>, x<span class="op">=</span>[<span class="st">"course"</span>, <span class="st">"educ"</span>], select<span class="op">=</span><span class="st">"employed"</span>,</span>
-<span id="cb90-6"><a href="#cb90-6" aria-hidden="true" tabindex="-1"></a>                        z<span class="op">=</span>[<span class="st">"course"</span>, <span class="st">"educ"</span>, <span class="st">"kids"</span>])</span>
-<span id="cb90-7"><a href="#cb90-7" aria-hidden="true" tabindex="-1"></a>    h_both <span class="op">=</span> sp.heckman(other_women, y<span class="op">=</span><span class="st">"lnwage"</span>, x<span class="op">=</span>[<span class="st">"course"</span>, <span class="st">"educ"</span>, <span class="st">"kids"</span>],</span>
-<span id="cb90-8"><a href="#cb90-8" aria-hidden="true" tabindex="-1"></a>                        select<span class="op">=</span><span class="st">"employed"</span>, z<span class="op">=</span>[<span class="st">"course"</span>, <span class="st">"educ"</span>, <span class="st">"kids"</span>])</span>
-<span id="cb90-9"><a href="#cb90-9" aria-hidden="true" tabindex="-1"></a>    lee_other <span class="op">=</span> sp.lee_bounds(other_women, y<span class="op">=</span><span class="st">"lnwage"</span>, treat<span class="op">=</span><span class="st">"course"</span>, selection<span class="op">=</span><span class="st">"employed"</span>,</span>
-<span id="cb90-10"><a href="#cb90-10" aria-hidden="true" tabindex="-1"></a>                              trimming<span class="op">=</span><span class="st">"exact"</span>, n_bootstrap<span class="op">=</span><span class="dv">50</span>)</span>
-<span id="cb90-11"><a href="#cb90-11" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb90-12"><a href="#cb90-12" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> name, h <span class="kw">in</span> [(<span class="st">"kids excluded from the wage equation"</span>, h_excl), (<span class="st">"kids in both equations"</span>, h_both)]:</span>
-<span id="cb90-13"><a href="#cb90-13" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Heckman, </span><span class="sc">{</span>name<span class="sc">:37s}</span><span class="ss">: </span><span class="sc">{</span>h<span class="sc">.</span>params[<span class="st">'course'</span>]<span class="sc">:.3f}</span><span class="ss"> (SE </span><span class="sc">{</span>h<span class="sc">.</span>std_errors[<span class="st">'course'</span>]<span class="sc">:.3f}</span><span class="ss">)"</span>)</span>
-<span id="cb90-14"><a href="#cb90-14" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"Lee bounds: </span><span class="sc">{</span>lee_other<span class="sc">.</span>model_info[<span class="st">'lower_bound'</span>]<span class="sc">:.2f}</span><span class="ss"> to </span><span class="sc">{</span>lee_other<span class="sc">.</span>model_info[<span class="st">'upper_bound'</span>]<span class="sc">:.2f}</span><span class="ss">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div id="ex-false-exclusion" class="cell" data-execution_count="48">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb92"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb92-1"><a href="#cb92-1" aria-hidden="true" tabindex="-1"></a>other_women, _, _ <span class="op">=</span> labour_market(np.random.default_rng(<span class="dv">1221</span>), <span class="dv">6000</span>, kids_in_wage<span class="op">=-</span><span class="fl">0.10</span>)</span>
+<span id="cb92-2"><a href="#cb92-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb92-3"><a href="#cb92-3" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> warnings.catch_warnings():</span>
+<span id="cb92-4"><a href="#cb92-4" aria-hidden="true" tabindex="-1"></a>    warnings.simplefilter(<span class="st">"ignore"</span>)</span>
+<span id="cb92-5"><a href="#cb92-5" aria-hidden="true" tabindex="-1"></a>    h_excl <span class="op">=</span> sp.heckman(other_women, y<span class="op">=</span><span class="st">"lnwage"</span>, x<span class="op">=</span>[<span class="st">"course"</span>, <span class="st">"educ"</span>], select<span class="op">=</span><span class="st">"employed"</span>,</span>
+<span id="cb92-6"><a href="#cb92-6" aria-hidden="true" tabindex="-1"></a>                        z<span class="op">=</span>[<span class="st">"course"</span>, <span class="st">"educ"</span>, <span class="st">"kids"</span>])</span>
+<span id="cb92-7"><a href="#cb92-7" aria-hidden="true" tabindex="-1"></a>    h_both <span class="op">=</span> sp.heckman(other_women, y<span class="op">=</span><span class="st">"lnwage"</span>, x<span class="op">=</span>[<span class="st">"course"</span>, <span class="st">"educ"</span>, <span class="st">"kids"</span>],</span>
+<span id="cb92-8"><a href="#cb92-8" aria-hidden="true" tabindex="-1"></a>                        select<span class="op">=</span><span class="st">"employed"</span>, z<span class="op">=</span>[<span class="st">"course"</span>, <span class="st">"educ"</span>, <span class="st">"kids"</span>])</span>
+<span id="cb92-9"><a href="#cb92-9" aria-hidden="true" tabindex="-1"></a>    lee_other <span class="op">=</span> sp.lee_bounds(other_women, y<span class="op">=</span><span class="st">"lnwage"</span>, treat<span class="op">=</span><span class="st">"course"</span>, selection<span class="op">=</span><span class="st">"employed"</span>,</span>
+<span id="cb92-10"><a href="#cb92-10" aria-hidden="true" tabindex="-1"></a>                              trimming<span class="op">=</span><span class="st">"exact"</span>, n_bootstrap<span class="op">=</span><span class="dv">50</span>)</span>
+<span id="cb92-11"><a href="#cb92-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb92-12"><a href="#cb92-12" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> name, h <span class="kw">in</span> [(<span class="st">"kids excluded from the wage equation"</span>, h_excl), (<span class="st">"kids in both equations"</span>, h_both)]:</span>
+<span id="cb92-13"><a href="#cb92-13" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Heckman, </span><span class="sc">{</span>name<span class="sc">:37s}</span><span class="ss">: </span><span class="sc">{</span>h<span class="sc">.</span>params[<span class="st">'course'</span>]<span class="sc">:.3f}</span><span class="ss"> (SE </span><span class="sc">{</span>h<span class="sc">.</span>std_errors[<span class="st">'course'</span>]<span class="sc">:.3f}</span><span class="ss">)"</span>)</span>
+<span id="cb92-14"><a href="#cb92-14" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"Lee bounds: </span><span class="sc">{</span>lee_other<span class="sc">.</span>model_info[<span class="st">'lower_bound'</span>]<span class="sc">:.2f}</span><span class="ss"> to </span><span class="sc">{</span>lee_other<span class="sc">.</span>model_info[<span class="st">'upper_bound'</span>]<span class="sc">:.2f}</span><span class="ss">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
 <pre><code>Heckman, kids excluded from the wage equation : 0.019 (SE 0.019)
 Heckman, kids in both equations               : 0.117 (SE 0.070)
@@ -4355,27 +4442,27 @@ Lee bounds: -0.30 to 0.26</code></pre>
 </div>
 <div id="callout-8" class="callout-8-contents callout-collapse collapse">
 <div class="callout-body-container callout-body">
-<div id="ex-data-driven" class="cell" data-execution_count="48">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb92"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb92-1"><a href="#cb92-1" aria-hidden="true" tabindex="-1"></a>columns <span class="op">=</span> [<span class="st">"ability"</span>, <span class="st">"age"</span>, <span class="st">"voucher"</span>, <span class="st">"registered"</span>, <span class="st">"hours"</span>, <span class="st">"car"</span>]</span>
-<span id="cb92-2"><a href="#cb92-2" aria-hidden="true" tabindex="-1"></a>crude <span class="op">=</span> sink.loc[<span class="st">"no controls"</span>, <span class="st">"coefficient on course"</span>]</span>
-<span id="cb92-3"><a href="#cb92-3" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb92-4"><a href="#cb92-4" aria-hidden="true" tabindex="-1"></a>one_at_a_time, chosen <span class="op">=</span> {}, []</span>
-<span id="cb92-5"><a href="#cb92-5" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> sp.silence(<span class="st">"specification_search"</span>):</span>
-<span id="cb92-6"><a href="#cb92-6" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> v <span class="kw">in</span> columns:</span>
-<span id="cb92-7"><a href="#cb92-7" aria-hidden="true" tabindex="-1"></a>        r <span class="op">=</span> sp.regress(<span class="ss">f"earnings ~ course + </span><span class="sc">{</span>v<span class="sc">}</span><span class="ss">"</span>, <span class="bu">file</span>, robust<span class="op">=</span><span class="st">"hc2"</span>)</span>
-<span id="cb92-8"><a href="#cb92-8" aria-hidden="true" tabindex="-1"></a>        one_at_a_time[v] <span class="op">=</span> {<span class="st">"coefficient on course"</span>: r.params[<span class="st">"course"</span>],</span>
-<span id="cb92-9"><a href="#cb92-9" aria-hidden="true" tabindex="-1"></a>                            <span class="st">"change, per cent"</span>: <span class="dv">100</span> <span class="op">*</span> (r.params[<span class="st">"course"</span>] <span class="op">/</span> crude <span class="op">-</span> <span class="dv">1</span>),</span>
-<span id="cb92-10"><a href="#cb92-10" aria-hidden="true" tabindex="-1"></a>                            <span class="st">"t of the added column"</span>: r.params[v] <span class="op">/</span> r.std_errors[v],</span>
-<span id="cb92-11"><a href="#cb92-11" aria-hidden="true" tabindex="-1"></a>                            <span class="st">"R-squared"</span>: r.r2}</span>
-<span id="cb92-12"><a href="#cb92-12" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(pd.DataFrame(one_at_a_time).T.<span class="bu">round</span>(<span class="dv">2</span>).to_string(), <span class="st">"</span><span class="ch">\n</span><span class="st">"</span>)</span>
-<span id="cb92-13"><a href="#cb92-13" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb92-14"><a href="#cb92-14" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> step <span class="kw">in</span> <span class="bu">range</span>(<span class="dv">3</span>):</span>
-<span id="cb92-15"><a href="#cb92-15" aria-hidden="true" tabindex="-1"></a>        rest <span class="op">=</span> [v <span class="cf">for</span> v <span class="kw">in</span> columns <span class="cf">if</span> v <span class="kw">not</span> <span class="kw">in</span> chosen]</span>
-<span id="cb92-16"><a href="#cb92-16" aria-hidden="true" tabindex="-1"></a>        chosen.append(<span class="bu">max</span>(rest, key<span class="op">=</span><span class="kw">lambda</span> v: sp.regress(</span>
-<span id="cb92-17"><a href="#cb92-17" aria-hidden="true" tabindex="-1"></a>            <span class="st">"earnings ~ course + "</span> <span class="op">+</span> <span class="st">" + "</span>.join(chosen <span class="op">+</span> [v]), <span class="bu">file</span>).r2))</span>
-<span id="cb92-18"><a href="#cb92-18" aria-hidden="true" tabindex="-1"></a>        r <span class="op">=</span> sp.regress(<span class="st">"earnings ~ course + "</span> <span class="op">+</span> <span class="st">" + "</span>.join(chosen), <span class="bu">file</span>, robust<span class="op">=</span><span class="st">"hc2"</span>)</span>
-<span id="cb92-19"><a href="#cb92-19" aria-hidden="true" tabindex="-1"></a>        <span class="bu">print</span>(<span class="ss">f"step </span><span class="sc">{</span>step <span class="op">+</span> <span class="dv">1</span><span class="sc">}</span><span class="ss">: </span><span class="sc">{</span><span class="st">', '</span><span class="sc">.</span>join(chosen)<span class="sc">:22s}</span><span class="ss"> coefficient </span><span class="sc">{</span>r<span class="sc">.</span>params[<span class="st">'course'</span>]<span class="sc">:5.2f}</span><span class="ss">, "</span></span>
-<span id="cb92-20"><a href="#cb92-20" aria-hidden="true" tabindex="-1"></a>              <span class="ss">f"R-squared </span><span class="sc">{</span>r<span class="sc">.</span>r2<span class="sc">:.2f}</span><span class="ss">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div id="ex-data-driven" class="cell" data-execution_count="49">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb94"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb94-1"><a href="#cb94-1" aria-hidden="true" tabindex="-1"></a>columns <span class="op">=</span> [<span class="st">"ability"</span>, <span class="st">"age"</span>, <span class="st">"voucher"</span>, <span class="st">"registered"</span>, <span class="st">"hours"</span>, <span class="st">"car"</span>]</span>
+<span id="cb94-2"><a href="#cb94-2" aria-hidden="true" tabindex="-1"></a>crude <span class="op">=</span> sink.loc[<span class="st">"no controls"</span>, <span class="st">"coefficient on course"</span>]</span>
+<span id="cb94-3"><a href="#cb94-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb94-4"><a href="#cb94-4" aria-hidden="true" tabindex="-1"></a>one_at_a_time, chosen <span class="op">=</span> {}, []</span>
+<span id="cb94-5"><a href="#cb94-5" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> sp.silence(<span class="st">"specification_search"</span>):</span>
+<span id="cb94-6"><a href="#cb94-6" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> v <span class="kw">in</span> columns:</span>
+<span id="cb94-7"><a href="#cb94-7" aria-hidden="true" tabindex="-1"></a>        r <span class="op">=</span> sp.regress(<span class="ss">f"earnings ~ course + </span><span class="sc">{</span>v<span class="sc">}</span><span class="ss">"</span>, <span class="bu">file</span>, robust<span class="op">=</span><span class="st">"hc2"</span>)</span>
+<span id="cb94-8"><a href="#cb94-8" aria-hidden="true" tabindex="-1"></a>        one_at_a_time[v] <span class="op">=</span> {<span class="st">"coefficient on course"</span>: r.params[<span class="st">"course"</span>],</span>
+<span id="cb94-9"><a href="#cb94-9" aria-hidden="true" tabindex="-1"></a>                            <span class="st">"change, per cent"</span>: <span class="dv">100</span> <span class="op">*</span> (r.params[<span class="st">"course"</span>] <span class="op">/</span> crude <span class="op">-</span> <span class="dv">1</span>),</span>
+<span id="cb94-10"><a href="#cb94-10" aria-hidden="true" tabindex="-1"></a>                            <span class="st">"t of the added column"</span>: r.params[v] <span class="op">/</span> r.std_errors[v],</span>
+<span id="cb94-11"><a href="#cb94-11" aria-hidden="true" tabindex="-1"></a>                            <span class="st">"R-squared"</span>: r.r2}</span>
+<span id="cb94-12"><a href="#cb94-12" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(pd.DataFrame(one_at_a_time).T.<span class="bu">round</span>(<span class="dv">2</span>).to_string(), <span class="st">"</span><span class="ch">\n</span><span class="st">"</span>)</span>
+<span id="cb94-13"><a href="#cb94-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb94-14"><a href="#cb94-14" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> step <span class="kw">in</span> <span class="bu">range</span>(<span class="dv">3</span>):</span>
+<span id="cb94-15"><a href="#cb94-15" aria-hidden="true" tabindex="-1"></a>        rest <span class="op">=</span> [v <span class="cf">for</span> v <span class="kw">in</span> columns <span class="cf">if</span> v <span class="kw">not</span> <span class="kw">in</span> chosen]</span>
+<span id="cb94-16"><a href="#cb94-16" aria-hidden="true" tabindex="-1"></a>        chosen.append(<span class="bu">max</span>(rest, key<span class="op">=</span><span class="kw">lambda</span> v: sp.regress(</span>
+<span id="cb94-17"><a href="#cb94-17" aria-hidden="true" tabindex="-1"></a>            <span class="st">"earnings ~ course + "</span> <span class="op">+</span> <span class="st">" + "</span>.join(chosen <span class="op">+</span> [v]), <span class="bu">file</span>).r2))</span>
+<span id="cb94-18"><a href="#cb94-18" aria-hidden="true" tabindex="-1"></a>        r <span class="op">=</span> sp.regress(<span class="st">"earnings ~ course + "</span> <span class="op">+</span> <span class="st">" + "</span>.join(chosen), <span class="bu">file</span>, robust<span class="op">=</span><span class="st">"hc2"</span>)</span>
+<span id="cb94-19"><a href="#cb94-19" aria-hidden="true" tabindex="-1"></a>        <span class="bu">print</span>(<span class="ss">f"step </span><span class="sc">{</span>step <span class="op">+</span> <span class="dv">1</span><span class="sc">}</span><span class="ss">: </span><span class="sc">{</span><span class="st">', '</span><span class="sc">.</span>join(chosen)<span class="sc">:22s}</span><span class="ss"> coefficient </span><span class="sc">{</span>r<span class="sc">.</span>params[<span class="st">'course'</span>]<span class="sc">:5.2f}</span><span class="ss">, "</span></span>
+<span id="cb94-20"><a href="#cb94-20" aria-hidden="true" tabindex="-1"></a>              <span class="ss">f"R-squared </span><span class="sc">{</span>r<span class="sc">.</span>r2<span class="sc">:.2f}</span><span class="ss">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
 <pre><code>            coefficient on course  change, per cent  t of the added column  R-squared
 ability                      1.96            -40.92                  74.02       0.33
@@ -4412,23 +4499,23 @@ step 3: car, hours, ability    coefficient -0.05, R-squared 0.67</code></pre>
 </div>
 <div id="callout-9" class="callout-9-contents callout-collapse collapse">
 <div class="callout-body-container callout-body">
-<div id="cell-ex-outcome-error" class="cell" data-execution_count="49">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb94"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb94-1"><a href="#cb94-1" aria-hidden="true" tabindex="-1"></a>rng_b <span class="op">=</span> np.random.default_rng(<span class="dv">1220</span>)</span>
-<span id="cb94-2"><a href="#cb94-2" aria-hidden="true" tabindex="-1"></a>n_b <span class="op">=</span> <span class="dv">200_000</span></span>
-<span id="cb94-3"><a href="#cb94-3" aria-hidden="true" tabindex="-1"></a>took <span class="op">=</span> rng_b.binomial(<span class="dv">1</span>, <span class="fl">0.5</span>, n_b)</span>
-<span id="cb94-4"><a href="#cb94-4" aria-hidden="true" tabindex="-1"></a>earn_b <span class="op">=</span> <span class="dv">20</span> <span class="op">+</span> <span class="fl">2.0</span> <span class="op">*</span> took <span class="op">+</span> rng_b.normal(<span class="dv">0</span>, <span class="dv">4</span>, n_b)</span>
-<span id="cb94-5"><a href="#cb94-5" aria-hidden="true" tabindex="-1"></a>job <span class="op">=</span> (rng_b.random(n_b) <span class="op">&lt;</span> <span class="fl">0.5</span> <span class="op">+</span> <span class="fl">0.2</span> <span class="op">*</span> took).astype(<span class="bu">int</span>)</span>
-<span id="cb94-6"><a href="#cb94-6" aria-hidden="true" tabindex="-1"></a>wrong <span class="op">=</span> rng_b.random(n_b) <span class="op">&lt;</span> <span class="fl">0.15</span></span>
-<span id="cb94-7"><a href="#cb94-7" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb94-8"><a href="#cb94-8" aria-hidden="true" tabindex="-1"></a>pd.Series({</span>
-<span id="cb94-9"><a href="#cb94-9" aria-hidden="true" tabindex="-1"></a>    <span class="st">"earnings, exact"</span>: gap(earn_b, took),</span>
-<span id="cb94-10"><a href="#cb94-10" aria-hidden="true" tabindex="-1"></a>    <span class="st">"earnings, with classical noise"</span>: gap(earn_b <span class="op">+</span> rng_b.normal(<span class="dv">0</span>, <span class="dv">4</span>, n_b), took),</span>
-<span id="cb94-11"><a href="#cb94-11" aria-hidden="true" tabindex="-1"></a>    <span class="st">"earnings, the trained overstate by 5%"</span>: gap(earn_b <span class="op">*</span> np.where(took <span class="op">==</span> <span class="dv">1</span>, <span class="fl">1.05</span>, <span class="fl">1.0</span>), took),</span>
-<span id="cb94-12"><a href="#cb94-12" aria-hidden="true" tabindex="-1"></a>    <span class="st">"employed, exact"</span>: gap(job, took),</span>
-<span id="cb94-13"><a href="#cb94-13" aria-hidden="true" tabindex="-1"></a>    <span class="st">"employed, 15</span><span class="sc">% o</span><span class="st">f records flipped"</span>: gap(np.where(wrong, <span class="dv">1</span> <span class="op">-</span> job, job), took),</span>
-<span id="cb94-14"><a href="#cb94-14" aria-hidden="true" tabindex="-1"></a>    <span class="st">"employed, 15</span><span class="sc">% o</span><span class="st">f jobs not recorded"</span>: gap(np.where(wrong <span class="op">&amp;</span> (job <span class="op">==</span> <span class="dv">1</span>), <span class="dv">0</span>, job), took),</span>
-<span id="cb94-15"><a href="#cb94-15" aria-hidden="true" tabindex="-1"></a>}).<span class="bu">round</span>(<span class="dv">3</span>).to_frame(<span class="st">"difference between the arms"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
-<div id="ex-outcome-error" class="cell-output cell-output-display" data-execution_count="49">
+<div id="cell-ex-outcome-error" class="cell" data-execution_count="50">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb96"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb96-1"><a href="#cb96-1" aria-hidden="true" tabindex="-1"></a>rng_b <span class="op">=</span> np.random.default_rng(<span class="dv">1220</span>)</span>
+<span id="cb96-2"><a href="#cb96-2" aria-hidden="true" tabindex="-1"></a>n_b <span class="op">=</span> <span class="dv">200_000</span></span>
+<span id="cb96-3"><a href="#cb96-3" aria-hidden="true" tabindex="-1"></a>took <span class="op">=</span> rng_b.binomial(<span class="dv">1</span>, <span class="fl">0.5</span>, n_b)</span>
+<span id="cb96-4"><a href="#cb96-4" aria-hidden="true" tabindex="-1"></a>earn_b <span class="op">=</span> <span class="dv">20</span> <span class="op">+</span> <span class="fl">2.0</span> <span class="op">*</span> took <span class="op">+</span> rng_b.normal(<span class="dv">0</span>, <span class="dv">4</span>, n_b)</span>
+<span id="cb96-5"><a href="#cb96-5" aria-hidden="true" tabindex="-1"></a>job <span class="op">=</span> (rng_b.random(n_b) <span class="op">&lt;</span> <span class="fl">0.5</span> <span class="op">+</span> <span class="fl">0.2</span> <span class="op">*</span> took).astype(<span class="bu">int</span>)</span>
+<span id="cb96-6"><a href="#cb96-6" aria-hidden="true" tabindex="-1"></a>wrong <span class="op">=</span> rng_b.random(n_b) <span class="op">&lt;</span> <span class="fl">0.15</span></span>
+<span id="cb96-7"><a href="#cb96-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb96-8"><a href="#cb96-8" aria-hidden="true" tabindex="-1"></a>pd.Series({</span>
+<span id="cb96-9"><a href="#cb96-9" aria-hidden="true" tabindex="-1"></a>    <span class="st">"earnings, exact"</span>: gap(earn_b, took),</span>
+<span id="cb96-10"><a href="#cb96-10" aria-hidden="true" tabindex="-1"></a>    <span class="st">"earnings, with classical noise"</span>: gap(earn_b <span class="op">+</span> rng_b.normal(<span class="dv">0</span>, <span class="dv">4</span>, n_b), took),</span>
+<span id="cb96-11"><a href="#cb96-11" aria-hidden="true" tabindex="-1"></a>    <span class="st">"earnings, the trained overstate by 5%"</span>: gap(earn_b <span class="op">*</span> np.where(took <span class="op">==</span> <span class="dv">1</span>, <span class="fl">1.05</span>, <span class="fl">1.0</span>), took),</span>
+<span id="cb96-12"><a href="#cb96-12" aria-hidden="true" tabindex="-1"></a>    <span class="st">"employed, exact"</span>: gap(job, took),</span>
+<span id="cb96-13"><a href="#cb96-13" aria-hidden="true" tabindex="-1"></a>    <span class="st">"employed, 15</span><span class="sc">% o</span><span class="st">f records flipped"</span>: gap(np.where(wrong, <span class="dv">1</span> <span class="op">-</span> job, job), took),</span>
+<span id="cb96-14"><a href="#cb96-14" aria-hidden="true" tabindex="-1"></a>    <span class="st">"employed, 15</span><span class="sc">% o</span><span class="st">f jobs not recorded"</span>: gap(np.where(wrong <span class="op">&amp;</span> (job <span class="op">==</span> <span class="dv">1</span>), <span class="dv">0</span>, job), took),</span>
+<span id="cb96-15"><a href="#cb96-15" aria-hidden="true" tabindex="-1"></a>}).<span class="bu">round</span>(<span class="dv">3</span>).to_frame(<span class="st">"difference between the arms"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div id="ex-outcome-error" class="cell-output cell-output-display" data-execution_count="50">
 <div>
 
 
@@ -4535,8 +4622,14 @@ would follow if reporting differed by arm.</code></pre>
 <section id="bibliography" class="level1 unnumbered">
 <h1 class="unnumbered">References</h1>
 <div id="refs" class="references csl-bib-body hanging-indent" role="list" style="display: none">
+<div id="ref-angelopoulos2023prediction" class="csl-entry" role="listitem">
+Angelopoulos, Anastasios N., Stephen Bates, Clara Fannjiang, Michael I. Jordan, and Tijana Zrnic. 2023. <span>“Prediction-Powered Inference.”</span> <em>Science</em> 382 (6671): 669–74. <a href="https://doi.org/10.1126/science.adi6000">https://doi.org/10.1126/science.adi6000</a>.
+</div>
 <div id="ref-angrist2009mostly" class="csl-entry" role="listitem">
 Angrist, Joshua D., and Jörn-Steffen Pischke. 2009. <em>Mostly Harmless Econometrics: An Empiricist’s Companion</em>. Princeton University Press. <a href="https://doi.org/10.1515/9781400829828">https://doi.org/10.1515/9781400829828</a>.
+</div>
+<div id="ref-baumann2025large" class="csl-entry" role="listitem">
+Baumann, Joachim, Paul Röttger, Aleksandra Urman, et al. 2025. <span>“Large Language Model Hacking: Quantifying the Hidden Risks of Using <span>LLMs</span> for Text Annotation.”</span> <em>arXiv Preprint arXiv:2509.08825</em>, ahead of print. <a href="https://doi.org/10.48550/arXiv.2509.08825">https://doi.org/10.48550/arXiv.2509.08825</a>.
 </div>
 <div id="ref-berkson1946limitations" class="csl-entry" role="listitem">
 Berkson, Joseph. 1946. <span>“Limitations of the Application of Fourfold Table Analysis to Hospital Data.”</span> <em>Biometrics Bulletin</em> 2 (3): 47–53. <a href="https://doi.org/10.2307/3002000">https://doi.org/10.2307/3002000</a>.
