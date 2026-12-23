@@ -2030,6 +2030,132 @@ argument about an institution: who sets the running variable, what they know,
 and how precisely they can act. The tests can contradict that argument and
 cannot prove it.
 
+## Two relatives: a kink and a border {#sec-kink-border}
+
+### A rule that bends
+
+Some rules do not jump. Unemployment benefit replaces a fraction of past pay
+between a floor and a ceiling. At the floor the benefit does not jump. What changes there is the *slope*: below, another euro of
+past pay adds little to the benefit, and above, it adds more. If benefits
+affect how long people stay out of work, the slope of duration against past
+pay should bend at the same place. The **regression kink design** compares
+the two bends:
+
+$$
+\text{effect of the benefit} = \frac{\text{change in the slope of the outcome}}{\text{change in the slope of the benefit}} .
+$$
+
+::: {.classic-paper}
+[Classic paper]{.classic-paper-label}
+
+![](../figures/papers/card2015inference-title.png){.paper-title .lightbox fig-alt="Title page of the NBER working paper of November 2012 by David Card, David Lee, Zhuan Pei and Andrea Weber, under its earlier title Nonlinear Policy Rules and the Identification and Estimation of Causal Effects in a Generalized Regression Kink Design, with its abstract."}
+
+![Figure 3 of the working paper of Card, Lee, Pei and Weber (2015): the daily unemployment benefit in Austria, by past earnings relative to the point where the minimum benefit ends.](../figures/papers/card2015inference-fig3.png){.lightbox fig-alt="Dots for average daily benefit against base-year earnings, with a vertical line at zero. The dots rise gently from about 22.2 to 22.8 on the left and steeply from 22.8 to 24.3 on the right. A fitted line bends at zero."}
+
+![Figure 5 of the same paper: the log of the time to the next job, for the same people.](../figures/papers/card2015inference-fig5.png){.lightbox fig-alt="Dots for log duration against base-year earnings. A fitted line falls from about 4.65 to 4.54 on the left of zero and then falls more slowly, to about 4.51, on the right. The dots scatter widely around the line."}
+
+@card2015inference use the Austrian schedule. In the first picture the
+benefit bends upward at the kink. In the second, people with higher past pay
+find work sooner, and to the right of the kink that decline flattens: just where benefits
+begin to rise faster, spells stop getting shorter as fast. In the working
+paper the two bends together give an elasticity of joblessness with respect to the
+benefit of about 1.7. Compare the scatter in the two pictures. The benefit follows its rule closely. The behaviour is noisy, and a change of slope is hard to see.
+:::
+
+That difficulty is general, and it is worth meeting in a simulation
+before trusting a kink. Take 200,000 claimants. In the first world each extra
+euro of daily benefit lengthens the spell by 0.10 log points. In the second, benefits do
+nothing, but the relation between pay and duration is a gentle curve.
+
+```{python}
+#| label: kink-two-worlds
+def claimants(effect, curve, seed=2101, n=200_000):
+    g = np.random.default_rng(seed)
+    pay = g.uniform(-2, 2, n)                                  # past pay, thousands from the kink
+    benefit = 22.8 + 0.35 * pay + 0.50 * np.clip(pay, 0, None)  # the slope rises by 0.50 at zero
+    spell = 4.55 - 0.10 * pay + curve * pay**2 + effect * (benefit - 22.8) + g.normal(0, 1, n)
+    return pd.DataFrame({"pay": pay, "benefit": benefit, "spell": spell})
+
+rows = []
+for story_k, (effect, curve) in {"effect 0.10, no curve": (0.10, 0.0), "no effect, gentle curve": (0.0, 0.02)}.items():
+    people = claimants(effect, curve)
+    for h in (0.5, 1.0, 2.0):
+        info = sp.rkd(people, y="spell", x="pay", c=0, treatment="benefit", h=h).model_info
+        rows.append({"world": story_k, "bandwidth": h, "estimate": info["conventional"]["estimate"],
+                     "SE": info["conventional"]["se"], "bias-corrected": info["robust"]["estimate"],
+                     "robust SE": info["robust"]["se"]})
+kinks = pd.DataFrame(rows).set_index(["world", "bandwidth"]).round(3)
+kinks
+```
+
+At the widest bandwidth both worlds report an effect, 0.10 in the first and
+0.13 in the second, with a standard error of 0.02. In the second there is none. A straight line on
+each side of a smooth curve has a different slope on each side, and the
+design reads that as a kink. A narrower window would protect us, but look at the standard error: it goes up almost
+threefold each time the window is halved, because the variance of a slope
+grows with one over the cube of the bandwidth. In the narrowest window even 200,000 people
+say nothing. The robust columns admit it, by being uncertain everywhere.
+
+A discontinuity asks about a level at a point. A kink asks about a
+derivative at a point, and derivatives are expensive. So a kink design needs a
+very large file, a rule with a sharp bend, estimates at many bandwidths and,
+most of all, *placebo kinks*: the same estimate at places where the rule does not
+bend. If the curve bends everywhere, the bend at the kink is no news.
+
+### A line on a map
+
+The running variable can be the distance to a border. On one side a policy is
+in force, on the other it is not, and people who live a street apart are
+compared.
+
+::: {.classic-paper}
+[Classic paper]{.classic-paper-label}
+
+![](../figures/papers/keele2015geographic-title.png){.paper-title .lightbox fig-alt="The opening of the article Geographic Boundaries as Regression Discontinuities by Luke Keele and Rocío Titiunik in Political Analysis, with its abstract."}
+
+![Fig. 2 of Keele and Titiunik (2015): the border between two television markets inside one Californian county.](../figures/papers/keele2015geographic-fig2.png){.lightbox fig-alt="A map of El Dorado County in California. A dashed line, the border between the Reno and Sacramento media markets, runs through the county near Lake Tahoe. Dots mark households of registered voters, most of them in two clusters, one well to the west of the line and one to the east near the lake."}
+
+@keele2015geographic ask whether presidential advertising on television brings people out to
+vote. Broadcasters divide the country into markets, and neighbours on
+two sides of a market border saw very different numbers of ads in 2008. The difficulty is
+that borders come in bundles. A media market usually ends where a county ends, and
+often where a state or a school district does. Everything that differs
+between the two sides arrives at once, a **compound treatment**. The map shows a rare
+place where the market border runs *through* a county. It also shows the next
+problem: few of the voters live near the line. For their main analysis the authors
+chose a stretch of border in New Jersey that runs through a single school district. It is still a
+county line, so they have to assume that the county itself does not matter. There they found little
+sign of an effect on turnout.
+:::
+
+The estimation is what this chapter has done throughout, with signed distance
+as the running variable. The bundle is what is new, and no statistic of the
+running variable shows it.
+
+```{python}
+#| label: border-bundle
+g_map = np.random.default_rng(2105)
+km = g_map.uniform(-15, 15, 20_000)                       # signed distance to the border
+east = (km >= 0).astype(float)
+noise = g_map.normal(0, 10, len(km))
+for story, schools in {"only the ads differ": 0.0, "schools change there too": -3.0}.items():
+    turnout = 55 + 0.10 * km + 2.0 * east + schools * east + noise     # the ads are worth +2
+    fit_map = sp.rdrobust(pd.DataFrame({"km": km, "turnout": turnout}), y="turnout", x="km", c=0)
+    print(f"{story:26s} {fit_map.estimate:5.2f}  ({fit_map.ci[0]:.2f} to {fit_map.ci[1]:.2f})")
+```
+
+Both estimates are good estimates of what happens at the line. Only the first
+is the effect of the ads. The remedies are in the history of the place and not in
+the software: list every institution that uses the border, look for a stretch
+where the others do not follow it, and test covariates and outcomes from
+before the policy began. Three more habits help. People choose
+where to live, and they know where the border is, so sorting is the
+normal case and not the exception. Distance hides direction: two homes five
+kilometres from the line may be fifty from each other, so estimate at
+several points along the border (`sp.geographic_rd` takes two coordinates).
+And neighbours resemble each other, so standard errors that treat them as
+independent are too small.
+
 ## Checklist
 
 Before reporting a regression discontinuity estimate:

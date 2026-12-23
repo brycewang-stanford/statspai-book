@@ -1,0 +1,1261 @@
+# Machine-Made Data: Texts, Images and Language Models {#sec-machine-made-data}
+
+The last two chapters put an agent in the analyst's chair. This one puts a
+model somewhere else: in the place of the measuring instrument. More and more
+of the columns in an empirical file were not collected by anyone. A model
+read a million job advertisements and marked the remote ones. It looked at
+night-time photographs and wrote down incomes. It was asked what a consumer
+would answer, and answered.
+
+An agent can add such a column in an afternoon, and the column looks like any
+other. It has a name, a type and no missing values. What it lacks is the thing
+that made the other columns usable, which is some knowledge of how they go
+wrong. This chapter is about getting that knowledge and using it. The tools
+are old. They are the measurement error of @sec-bias, the random sample of
+@sec-randomized-experiments, the augmented estimator of @sec-doubly-robust and the
+forking paths of @sec-forking-paths.
+
+One thing to know before the code: no language model is called on this page.
+The labellers, forecasters and respondents below are short simulations, with
+error rates we chose, so that the truth is known and the page gives the same
+numbers every time. What real models did is reported from published studies and
+preprints, with their numbers.
+
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** A language model has read 16,000 job advertisements and
+marked which are for remote work. Can its label go into a regression as if it
+were data?
+
+**The idea.** A label is a measurement, and accuracy does not tell you what it
+does to an estimate. Remote jobs are rare here. A few false alarms among the
+many ordinary jobs are enough to fill the group called remote with jobs that
+are not. Have a person read a random sample, and use it to correct the
+estimate.
+
+```python
+import numpy as np, pandas as pd, statspai as sp
+
+r = np.random.default_rng(3500)
+remote = (r.random(16_000) < 0.03).astype(float)
+wage = pd.Series(3 + 0.5 * remote + r.normal(0, 0.5, 16_000))
+label = pd.Series(np.where(remote == 1, r.random(16_000) > 0.10,
+                           r.random(16_000) < 0.012).astype(float))
+human = pd.Series(remote).where(r.random(16_000) < 1000 / 16_000)
+
+fit = sp.llm_annotator_correct(annotations_llm=label, outcome=wage,
+                               annotations_human=human)
+print(f"labels right         {(label == remote).mean():.1%}")
+print("true effect          0.50")
+print(f"using the labels     {fit.naive_estimate:.2f}")
+print(f"after the correction {fit.estimate:.2f} (SE {fit.se:.2f})")
+```
+
+```text
+labels right         98.5%
+true effect          0.50
+using the labels     0.36
+after the correction 0.54 (SE 0.07)
+```
+
+**How to read it.** The labels are right more than 98 times in a hundred and
+the estimate is more than a quarter too small. The correction divides it by a factor
+learned from about a thousand advertisements that a person read.
+
+**What it rests on.** That the thousand were drawn *at random*, and that the
+model's mistakes have nothing to do with the wage. The second can fail. If
+well-paid jobs draw more false alarms, this correction overshoots; correcting
+the averages, shown below, does not.
+
+**The usual mistake.** Reporting accuracy and going on. An instrument that
+called every job "not remote" would be 97 per cent accurate.
+
+**If you read two sections,** read [why a good label gives a bad
+estimate](#a-label-that-is-98-per-cent-right) and [how to correct
+it](#when-the-errors-follow-the-outcome).
+:::
+
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN = "#2a9d6f"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+warnings.filterwarnings("ignore")
+pd.set_option("display.width", 120)
+```
+
+```{ojs}
+//| echo: false
+import { scrubber, rng, mean, sd, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## Four jobs for a model
+
+It helps to ask first what the model is being used *for*. There are four jobs,
+and each has its own way of going wrong.
+
+| The model is | It returns | The estimate is right if | It goes wrong when |
+|:--|:--|:--|:--|
+| an instrument | a label, a score, a count for each unit | the errors are known, from a random sample that people have read | the errors depend on treatment or outcome, and nobody looked |
+| a forecaster | a prediction of something in the past | the model never saw what it predicts | the answer was in its training text |
+| a subject | what a person would say or do | real people answered too, and the two are combined | its replies are counted as people |
+| an estimator | a causal effect from a table of data | the design is right, as for every other estimator | its training is taken for an identification strategy |
+
+: The four jobs, and what each needs {#tbl-model-jobs tbl-colwidths="[15,25,31,29]"}
+
+Most of the chapter is about the first job, because most of the use is there.
+The rule for it was worked out long before language models.
+
+## Measurement before language models
+
+### Counting words
+
+Economists wanted a monthly measure of uncertainty about economic policy. No
+agency collects one. So they counted newspaper articles.
+
+::: {.classic-paper}
+[Classic paper]{.classic-paper-label}
+
+![](../figures/papers/baker2016measuring-title.png){.paper-title .lightbox fig-alt="Title page of the NBER working paper Measuring Economic Policy Uncertainty by Scott Baker, Nicholas Bloom and Steven Davis, October 2015, with its abstract. The authors build an index from the frequency of newspaper coverage and check it with human readings of 12,000 articles."}
+
+![Figure 5 of Baker, Bloom and Davis (2016), in the working-paper version: the uncertainty index made by the computer rule and the one made by people reading the same articles, by quarter.](../figures/papers/baker2016measuring-fig5.png){.lightbox fig-alt="Two lines from 1985 to 2012, one labelled Human and one Computer, that rise and fall together, with peaks around 1987, 2001, 2008 and 2011. The figure notes a correlation of 0.86."}
+
+@baker2016measuring count an article if it has a word for the economy, a word
+for uncertainty and a word for policy, such as "deficit" or "Federal
+Reserve". The rule is crude, and the paper spends its effort on showing how
+crude. A team followed a written guide of 65 pages and read 12,009 articles, drawn at random from those in eight of the newspapers that already had a
+word for the economy and a word for uncertainty. So the audit tests the third list, the policy words. It cannot
+show what the first two lists missed. The figure sets the index they produced beside
+the computer's. The quarterly correlation is 0.86. The authors then asked the
+question that matters for anyone who puts the index in a regression: do the
+*errors* move with the economy? The correlation of the net error with the
+growth of GDP is −0.02.
+:::
+
+The language model has replaced the three lists of words, and the reading is
+better. The rest of the paper's procedure has lost none of its use: a
+written definition, a random sample, people who read it, and a test of whether
+the errors are related to anything the regression contains.
+@gentzkow2019text survey the methods from the years between.
+
+### Light from space
+
+::: {.classic-paper}
+[Classic paper]{.classic-paper-label}
+
+![](../figures/papers/henderson2012measuring-title.png){.paper-title .lightbox fig-alt="Title page of the NBER working paper Measuring Economic Growth from Outer Space by Vernon Henderson, Adam Storeygard and David Weil, revised December 2010, with its abstract, which proposes satellite data on lights at night as a proxy for growth where national accounts are poor."}
+
+![Figure 2 of Henderson, Storeygard and Weil (2012), in the working-paper version: lights at night over the Korean peninsula in 1992 and 2008.](../figures/papers/henderson2012measuring-fig2.png){.lightbox fig-alt="Two satellite maps of the Korean peninsula side by side. In both the south is dotted with bright cities and the north is almost entirely dark. In 2008 the bright areas in the south are larger than in 1992, and the north looks much the same."}
+
+@henderson2012measuring use brightness at night to measure growth in
+countries whose statistics are weak. They do not claim that lights are
+accurate. They claim that lights and national accounts are wrong *for
+different reasons*, and that two measures with unrelated errors are worth more
+than either. For the countries with the poorest data the best estimate of
+growth puts a weight of 0.48 on the official figure and 0.52 on the figure
+predicted from lights. For countries with good data the official figure gets
+0.85.
+:::
+
+The gain from a second bad measure is easy to compute. Suppose growth is
+measured twice, with independent errors. Give each measure a weight in
+proportion to one over the variance of its error.
+
+```{python}
+#| label: two-measures
+r = np.random.default_rng(3501)
+n = 5_000
+growth = r.normal(4, 2, n)
+official = growth + r.normal(0, 2.0, n)
+lights = growth + r.normal(0, 2.5, n)
+
+w = (1 / 2.0**2) / (1 / 2.0**2 + 1 / 2.5**2)
+both = w * official + (1 - w) * lights
+print(f"weight on the official figure: {w:.2f}")
+for name, m in {"official": official, "lights": lights, "both": both}.items():
+    print(f"typical error, {name:9s} {np.sqrt(np.mean((m - growth) ** 2)):.2f}")
+
+print(f"\nvariance of true growth {growth.var():.2f}, of the official figure {official.var():.2f}"
+      f"\ncovariance of the two measures {np.cov(official, lights)[0, 1]:.2f}")
+```
+
+The last line holds a second use. The covariance of two measures with
+unrelated errors is the variance of the truth, so the noise can be measured
+without ever seeing the truth. That is also why one noisy measure can serve as
+an instrument for another (@sec-instrumental-variables). When growth is the
+*regressor*, the slope on the official figure is pulled towards zero, and
+using lights as its instrument undoes the damage:
+
+```{python}
+#| label: lights-instrument
+schooling = 0.5 * growth + r.normal(0, 1, n)          # an outcome with a true slope of 0.5
+frame = pd.DataFrame({"schooling": schooling, "official": official, "lights": lights})
+plain = sp.regress("schooling ~ official", frame).params["official"]
+two = sp.ivreg("schooling ~ (official ~ lights)", frame).params["official"]
+print(f"true slope 0.50   official figure {plain:.2f}   lights as its instrument {two:.2f}")
+```
+
+Everything rests on the word *unrelated*, and a treatment can break it. Take a
+programme that brings electricity to villages. Brightness goes up because
+there are now lamps. If lights are the outcome, the programme will seem to
+have raised incomes even where it did not.
+
+```{python}
+#| label: lamps
+grid = r.integers(0, 2, n)
+seen_from_space = growth + 2.0 * grid + r.normal(0, 2.5, n)   # the lamps, not the incomes
+def gap(y, d):
+    """Difference in means and its standard error."""
+    y, d = np.asarray(y, float), np.asarray(d)
+    a, b = y[d == 1], y[d == 0]
+    return a.mean() - b.mean(), np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b))
+
+print("effect of the grid on true growth: %.2f (SE %.2f)" % gap(growth, grid))
+print("effect of the grid on the lights:  %.2f (SE %.2f)" % gap(seen_from_space, grid))
+```
+
+Daylight photographs carry more. @jean2016combining trained a network to find
+the features of an image that go with consumption, and @yeh2020using applied
+the idea to about 20,000 African villages: their maps account for about 70 per
+cent of the variation in village wealth in countries the model had not seen.
+For *changes* over time the figure is at most about half, even after averaging
+over districts. Causal designs live on changes. A measure that is good at
+telling rich villages from poor ones can still be poor at telling which
+village has grown, and the first number is the one that gets quoted.
+
+## A label that is 98 per cent right
+
+@sec-llm-labels took the case of a model that reads the *outcome*, and
+@sec-bias showed what noise does to a treatment. Labels made by a model
+bring something else: they are very often labels of something *rare*. A few
+postings are remote, a few posts are hostile, a few patients have the
+complication. Rarity changes the arithmetic.
+
+### By hand
+
+There are 10,000 job advertisements and 300 of them are for remote work. A
+model reads them all. It misses one remote job in ten, and it raises a false
+alarm on 1.2 per cent of the others. Count.
+
+|  | labelled remote | labelled not remote | all |
+|:--|--:|--:|--:|
+| truly remote | 270 | 30 | 300 |
+| truly not remote | 116 | 9,584 | 9,700 |
+| all | 386 | 9,614 | 10,000 |
+
+Of 10,000 labels 146 are wrong, so the model is 98.5 per cent accurate. But
+look down the first column. Only $270/386 = 70$ per cent of the jobs it calls
+remote are remote. Among the rest, $30/9{,}614 = 0.3$ per cent are.
+
+Suppose a remote job pays 0.50 more, in logs. Nearly a third of the group
+called remote are ordinary jobs that pay nothing extra. So the difference in
+mean wages between the two labelled groups is not 0.50 but
+
+$$
+0.50 \times \left(\frac{270}{386} - \frac{30}{9{,}614}\right)
+= 0.50 \times (0.699 - 0.003) = 0.35 .
+$$
+
+The factor in brackets is the share of true cases among the units labelled
+yes, minus the share among those labelled no. It says how much of an effect
+survives, provided the mistakes have nothing to do with the outcome. It can be
+0.7 when accuracy is 0.985. And accuracy is a poor guide in the other
+direction as well: a rule that labels every job "not remote" is right 97 times
+in a hundred and measures nothing.
+
+::: {.interactive}
+**Try it: what survives of an effect of 0.50.** Set how common the thing is
+and how often the model errs. The bars show who is in the group that the model
+called remote. Start by moving only the first slider: the same model, with the
+same two error rates, is a good instrument for something common and a bad one
+for something rare.
+
+```{ojs}
+//| echo: false
+viewof ml_share = Inputs.range([1, 50], {value: 3, step: 1, label: "Truly remote, %"})
+viewof ml_miss = Inputs.range([0, 50], {value: 10, step: 1, label: "Remote jobs missed, %"})
+viewof ml_false = Inputs.range([0, 10], {value: 1.2, step: 0.2, label: "False alarms, %"})
+```
+
+```{ojs}
+//| echo: false
+ml = {
+  const s = ml_share / 100, tp = s * (1 - ml_miss / 100), fn = s - tp;
+  const fp = (1 - s) * ml_false / 100, tn = 1 - s - fp;
+  const ppv = tp / (tp + fp), out = fn / (fn + tn);
+  return {tp, fn, fp, tn, ppv, out, acc: tp + tn, factor: ppv - out};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 190,
+  marginLeft: 110,
+  x: {domain: [0, 100], label: "Share of the labelled group, %"},
+  y: {domain: ["called remote", "called not"], label: null},
+  marks: [
+    Plot.barX([
+      {g: "called remote", kind: "remote", v: 100 * ml.ppv}, {g: "called remote", kind: "not", v: 100 * (1 - ml.ppv)},
+      {g: "called not", kind: "remote", v: 100 * ml.out}, {g: "called not", kind: "not", v: 100 * (1 - ml.out)}
+    ], {x: "v", y: "g", fill: d => d.kind === "remote" ? BLUE : ORANGE, fillOpacity: 0.85}),
+    Plot.ruleX([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>labels that are right</small><b>${(100 * ml.acc).toFixed(1)}%</b></div>
+  <div><small>truly remote, of those called remote (blue)</small><b>${(100 * ml.ppv).toFixed(0)}%</b></div>
+  <div><small>share of the effect that survives</small><b>${ml.factor.toFixed(2)}</b></div>
+  <div><small>estimate of a true 0.50</small><b>${(0.5 * ml.factor).toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+### A real case
+
+::: {.classic-paper}
+[Recent paper]{.classic-paper-label}
+
+![](../figures/papers/battaglia2025inference-title.png){.paper-title .lightbox fig-alt="Title page of Inference for Regression with Variables Generated by AI or Machine Learning by Laura Battaglia, Timothy Christensen, Stephen Hansen and Szymon Sacher, April 2025, with its abstract, which says that treating such variables as data gives biased estimates and invalid inference."}
+
+![Table 1 of Battaglia, Christensen, Hansen and Sacher (2025), arXiv version: remote work and posted wages in San Diego, estimated with the labels as they are and with two corrections.](../figures/papers/battaglia2025inference-tab1.png){.lightbox fig-alt="A table with three estimation strategies in columns. Without controls the two-step estimate is 0.648, the bias-corrected estimate 1.052 and the joint estimate 0.563. With occupation effects they are 0.364, 0.641 and 0.448. Confidence intervals are in brackets."}
+
+@battaglia2025inference take 16,315 postings by hotels, restaurants and bars in
+San Diego. A language model has marked which offer remote work, and it is
+right 98 to 99 per cent of the time. The first column puts the label straight
+into a regression. The second corrects the bias, and the coefficient goes from
+0.65 to 1.05. The two intervals do not overlap. The third models label and
+wage together and gives 0.56. The authors prefer the second row, with occupation effects, and there both corrections raise the
+estimate, from 0.36 to 0.64 and to 0.45. Their point is that an error of one or two per
+cent is not small when the thing measured is rare and the sample is large,
+because the standard error shrinks as the sample grows and the bias does not.
+:::
+
+### The correction, and what it assumes
+
+Our own postings let us see the truth. The function below draws them.
+
+```{python}
+#| label: postings
+def postings(seed, n=16_000, share=0.03, effect=0.5, miss=0.10, false_alarm=0.012, lean=0.0):
+    """Job ads with a true remote flag, a log wage and a model's label.
+
+    lean > 0 makes false alarms more likely on well-paid jobs."""
+    r = np.random.default_rng(seed)
+    remote = (r.random(n) < share).astype(float)
+    wage = 3.0 + effect * remote + r.normal(0, 0.5, n)
+    alarm = np.clip(false_alarm * (1 + lean * (wage - 3.0) / 0.5), 0, 1)
+    label = np.where(remote == 1, r.random(n) > miss, r.random(n) < alarm).astype(float)
+    return pd.DataFrame({"wage": wage, "remote": remote, "label": label})
+
+
+ads = postings(3502)
+r = np.random.default_rng(3503)
+read = r.random(len(ads)) < 1_000 / len(ads)          # a person reads about 1,000, drawn at random
+human = ads.remote.where(read)                        # everything else stays unknown
+
+print(f"labels that are right: {(ads.label == ads.remote).mean():.3f}")
+print("with the true flag      %.3f (SE %.3f)" % gap(ads.wage, ads.remote))
+print("with the model's label  %.3f (SE %.3f)" % gap(ads.wage, ads.label))
+print("hand-read ads only      %.3f (SE %.3f)" % gap(ads.wage[read], ads.remote[read]))
+
+fixed = sp.llm_annotator_correct(annotations_llm=ads.label, outcome=ads.wage, annotations_human=human)
+print(f"corrected               {fixed.estimate:.3f} (SE {fixed.se:.3f}), "
+      f"factor {fixed.correction_factor:.3f}")
+```
+
+`sp.llm_annotator_correct` is the by-hand sum run backwards. It estimates the
+factor from the advertisements that a person has read and divides by it. It is marked
+*experimental* in StatsPAI 1.49.0, and the arithmetic is short enough to
+check: the naive estimate divided by the factor is the corrected one.
+
+Its assumption is the one we made by hand. Given what a job really is, the
+label must have nothing to do with the wage. There are good reasons to doubt
+that. Advertisements for well-paid office jobs talk about "flexible"
+arrangements, laptops and video calls. A model that is a little too quick to
+say "remote" will make more of its mistakes there.
+
+## When the errors follow the outcome
+
+Let false alarms become more likely as the wage rises, and run the same
+analysis on 200 fresh samples.
+
+```{python}
+#| label: audited-gap
+def audited_gap(y, label, truth, read, prob):
+    """Difference in means between the true groups: labels for all rows,
+    the truth for those read, with known probability `prob`."""
+    y, label, truth = (np.asarray(v, float) for v in (y, label, truth))
+    prob = np.broadcast_to(prob, len(y))
+    fixed = label.copy()
+    fixed[read] += (truth[read] - label[read]) / prob[read]  # what matters
+    share, total, ybar = fixed.mean(), (fixed * y).mean(), y.mean()
+    estimate = total / share - (ybar - total) / (1 - share)
+    d_share, d_total, d_y = fixed - share, fixed * y - total, y - ybar
+    influence = (d_total / share - total / share**2 * d_share
+                 - (d_y - d_total) / (1 - share) - (ybar - total) / (1 - share) ** 2 * d_share)
+    return estimate, influence.std(ddof=1) / np.sqrt(len(y))
+
+
+def four_ways(seed, lean, reading=1_000):
+    """Estimate and standard error of each approach in one sample."""
+    a = postings([3510, seed], lean=lean)
+    r = np.random.default_rng([3511, seed])
+    n = len(a)
+    read = r.random(n) < reading / n
+    flagged = (a.label == 1).to_numpy()
+    prob = np.where(flagged, min(1, reading / 2 / flagged.sum()), reading / 2 / (~flagged).sum())
+    read_half = r.random(n) < prob
+    c = sp.llm_annotator_correct(annotations_llm=a.label, outcome=a.wage,
+                                 annotations_human=a.remote.where(read))
+    return {"the label as data": gap(a.wage, a.label),
+            "hand-read ads only": gap(a.wage[read], a.remote[read]),
+            "divide by the factor": (c.estimate, c.se),
+            "correct the averages": audited_gap(a.wage, a.label, a.remote, read, reading / n),
+            "same, half on flagged ads":
+                audited_gap(a.wage, a.label, a.remote, read_half, prob)}
+
+
+def summary(lean, draws=200):
+    rows = [(k, *v) for s in range(draws) for k, v in four_ways(s, lean).items()]
+    t = pd.DataFrame(rows, columns=["approach", "estimate", "se"])
+    t["covers"] = (t.estimate - 0.5).abs() < 1.96 * t.se
+    g = t.groupby("approach", sort=False)
+    return pd.DataFrame({"mean": g.estimate.mean(), "spread": g.estimate.std(),
+                         "mean SE": g.se.mean(), "covers 0.50": g.covers.mean()}).round(3)
+
+
+results = {lean: summary(lean) for lean in (0.0, 0.9)}
+print("false alarms unrelated to the wage\n", results[0.0].to_string())
+print("\nfalse alarms rise with the wage\n", results[0.9].to_string())
+```
+
+The spread is the standard deviation of the 200 estimates. In the first table every approach but the label used as data is centred on the truth, or close to it. In the
+second, dividing by the factor gives a number well above it. The factor
+measures how many of the flagged jobs are remote. It cannot know that the ones
+that are not remote were flagged partly *because* they pay well. The label
+used as data looks better in the second table than in the first, by luck: two
+errors in opposite directions partly cancel.
+
+The method that holds in both tables does not divide by anything. It repairs
+the column of labels and then takes means. For each advertisement that a
+person has read, the repaired label is
+
+$$
+\tilde D_i = \hat D_i + \frac{D_i - \hat D_i}{\pi_i},
+$$
+
+where $\hat D_i$ is the model's label, $D_i$ the person's and $\pi_i$ the
+probability with which this advertisement was chosen for reading. The rest
+keep $\hat D_i$. Average $\tilde D_i$ over the draw of the audit and you get
+$D_i$, for every single row, whatever the model did and whatever its errors go
+along with. So any mean built from $\tilde D_i$ is right on average: the
+share that is remote, and the share times the wage. The two group means
+follow.
+
+You have met this formula. Put a model's prediction in every row and add the
+prediction error, weighted by one over the probability of being observed:
+that is the augmented estimator of @sec-doubly-robust. There the probability
+had to be estimated and defended. Here you set it yourself, by deciding whom
+to read. An audit is a small randomized experiment, and it buys what an
+experiment always buys. In the literature on language models it is the
+*design-based* correction of @egami2023using, and with equal probabilities it is the
+*prediction-powered inference* of @angelopoulos2023prediction.
+@sec-llm-labels used StatsPAI's version for an outcome. Here is the same
+check for a mean, on the share that is remote:
+
+```{python}
+#| label: ppi-check
+by_formula = (ads.label + np.where(read, (ads.remote - ads.label) / (1_000 / len(ads)), 0)).mean()
+ppi = sp.ppi_mean(y=ads.remote[read], yhat=ads.label[read], yhat_unlabeled=ads.label[~read])
+print(f"share remote: true {ads.remote.mean():.4f}, by the model's labels {ads.label.mean():.4f}")
+print(f"corrected: by the formula {by_formula:.4f}, sp.ppi_mean {ppi.estimate:.4f} (SE {ppi.se:.4f})")
+```
+
+The two corrected figures differ slightly because `sp.ppi_mean` also chooses how much weight the
+labels deserve.
+
+### Read more where it matters
+
+Look at the first table again. With a simple random audit, correcting the
+averages is no more precise than throwing the labels away and using the thousand
+hand-read advertisements alone. The labels seem to have been made for
+nothing. (In the second table they do help, 0.061 against 0.089, because there the wages of the
+falsely flagged jobs are closer to those of remote jobs. You cannot count on that.) The last row uses the same formula and the same number of readings,
+and its spread is little more than half as large. The only difference is
+*which* thousand. A
+simple random sample of advertisements that are 97 per cent ordinary spends almost all
+the reader's time on ordinary jobs. Half the reading was moved to the ones the
+model had flagged. That is allowed because $\pi_i$ stands in the formula: an
+over-read group counts for less.
+
+```{python}
+#| label: fig-machine-audit
+#| fig-cap: "The estimates from 200 samples under the two kinds of error. Each line is the mean of the estimates plus and minus 1.96 of their standard deviations. Dividing by the factor is right only when the errors have nothing to do with the wage. Correcting the averages is right both times, and reading more of the flagged advertisements makes it precise."
+#| fig-alt: "Two panels of horizontal intervals for five approaches, with a dashed line at the true effect of 0.50. In the left panel the label as data sits near 0.35 and the other four are centred on 0.50. In the right panel the label as data is near 0.46, dividing by the factor is near 0.69, and hand-reading and correcting the averages are centred on 0.50. The last approach has the shortest interval of those centred on the truth."
+#| fig-height: 3.3
+fig, axes = plt.subplots(1, 2, figsize=(8.4, 3.3), sharey=True, sharex=True)
+for ax, (lean, t) in zip(axes, results.items()):
+    for i, (name, row) in enumerate(t[::-1].iterrows()):
+        colour = BLUE if "averages" in name or "flagged" in name else MUTED if "hand" in name else ORANGE
+        half = 1.96 * row["spread"]
+        ax.plot([row["mean"] - half, row["mean"] + half], [i, i], color=colour, lw=1.8)
+        ax.plot(row["mean"], i, "o", color=colour, ms=6)
+    ax.axvline(0.5, color=INK, lw=1, ls="--")
+    ax.set_title("errors unrelated to the wage" if lean == 0 else "errors rise with the wage",
+                 fontsize=10, loc="left", color=INK)
+    ax.set_xlabel("estimate (true effect 0.50)")
+axes[0].set_yticks(range(5), ["same, half the reading\non flagged ads", "correct the averages",
+                              "divide by the factor", "hand-read ads only", "the label as data"])
+fig.tight_layout()
+plt.show()
+```
+
+One caution about that last row: its standard error is somewhat smaller than
+the true spread, because the few missed jobs that the audit finds carry large weights. The
+interval still covers about 95 per cent of the time here. With a smaller audit, check that by simulation.
+
+Two things are not allowed. The reader may not pick the doubtful cases by
+feel, because then $\pi_i$ is unknown. And no group may have $\pi_i = 0$:
+reading only flagged advertisements says nothing about the remote jobs the model
+missed.
+
+Two limits remain. People also disagree, so "the truth" here is what a
+careful reader following the written definition would say; have some items read
+twice and report how often the readers agree. And everything above compares
+means. With controls the idea is the same, but the estimator needs more work;
+@egami2023using give it for regressions.
+
+## Which model, which prompt
+
+So far one model gave one column. In practice there are several models, and
+for each a dozen ways to put the question. Every combination gives a
+different column, and nothing in the output says which to use.
+@sec-forking-paths was about this problem, with specifications in place of
+prompts.
+
+::: {.classic-paper}
+[Recent paper]{.classic-paper-label}
+
+![](../figures/papers/ludwig2025large-title.png){.paper-title .lightbox fig-alt="Title page of Large Language Models: An Applied Econometric Framework by Jens Ludwig, Sendhil Mullainathan and Ashesh Rambachan, December 2025, with its abstract. It asks for no training leakage in prediction problems and for a validation sample in estimation problems."}
+
+![Figure 1 of Ludwig, Mullainathan and Rambachan (2025), arXiv version: t-statistics from regressions of stock returns on a language model's label for financial headlines. Each point is one pair of model and prompt.](../figures/papers/ludwig2025large-fig1.png){.lightbox fig-alt="Six panels, for negative and positive headlines at horizons of one, five and ten days. In each, the t-statistics of the model and prompt pairs are sorted from low to high. They range widely, and in two panels from below minus three to above zero."}
+
+@ludwig2025large gave the same financial headlines to five models with nine
+prompts each. They asked whether a headline was good or bad news and
+regressed the stock's return on the answer. Each point in the figure is the
+t-statistic from one of the forty-five labellings. Within a panel they change
+size, significance and sometimes sign. How often two prompts give a headline the same label varies a great deal too. The paper's remedy is the one of the last section. In a simulation from
+data on bills in Congress, 5,000 bills with 250 checked by hand were enough to
+remove the bias, and the corrected estimate was always more accurate than the
+250 alone.
+:::
+
+We can build the figure with a known answer. Below, being remote has *no* effect on
+the wage: the gap that a reader of all 16,000 advertisements would find is set to
+exactly zero. Forty-five labellers, five "models" with nine "prompts" each, differ a
+little in how much they miss, how often they raise false alarms, and whether
+their errors lean towards well-paid or badly paid jobs. One audit of 1,000
+advertisements serves them all. Half of it is drawn from those the first labeller
+flagged.
+
+```{python}
+#| label: forty-five
+r = np.random.default_rng(3520)
+n = 16_000
+remote = (r.random(n) < 0.10).astype(float)
+wage = 3 + r.normal(0, 0.5, n)
+wage -= remote * gap(wage, remote)[0]                 # reading everything would show a gap of zero
+z = (wage - 3) / 0.5
+
+models = pd.DataFrame({"miss": r.uniform(0.05, 0.25, 5), "alarm": r.uniform(0.005, 0.03, 5),
+                       "lean": r.normal(0, 0.35, 5)})
+columns = []
+for m in models.itertuples():
+    for prompt in range(9):
+        miss, alarm = m.miss * np.exp(r.normal(0, 0.2)), m.alarm * np.exp(r.normal(0, 0.2))
+        lean = m.lean + r.normal(0, 0.25)
+        hit = r.random(n) > np.clip(miss * (1 - lean * z), 0, 1)
+        false = r.random(n) < np.clip(alarm * (1 + lean * z), 0, 1)
+        columns.append(np.where(remote == 1, hit, false).astype(float))
+
+first = columns[0] == 1
+prob = np.where(first, 500 / first.sum(), 500 / (~first).sum())
+read = r.random(n) < prob
+rows = []
+for label in columns:
+    plug, audit = gap(wage, label), audited_gap(wage, label, remote, read, prob)
+    rows.append({"accuracy": (label == remote).mean(), "plug": plug[0], "t_plug": plug[0] / plug[1],
+                 "audit": audit[0], "t_audit": audit[0] / audit[1]})
+many = pd.DataFrame(rows)
+print(f"accuracy: {many.accuracy.min():.3f} to {many.accuracy.max():.3f}")
+print(f"labels as data: estimates {many.plug.min():.2f} to {many.plug.max():.2f}")
+print(f"  of 45, {(many.t_plug > 1.96).sum()} significantly positive, "
+      f"{(many.t_plug < -1.96).sum()} significantly negative")
+print(f"after the audit: estimates {many.audit.min():.2f} to {many.audit.max():.2f}, "
+      f"{(many.t_audit.abs() > 1.96).sum()} of 45 significant")
+```
+
+```{python}
+#| label: fig-machine-forty-five
+#| fig-cap: "Forty-five labellings of the same advertisements, when the true gap is zero. Left: t-statistics with the labels used as data, sorted. Right: the same labellings after correction with one audit of about 1,000 advertisements. The band marks t-statistics between −1.96 and 1.96."
+#| fig-alt: "Two panels of sorted dots. On the left the t-statistics run from clearly negative to far above two, and most lie outside the shaded band. On the right they lie close together inside the band."
+#| fig-height: 3.0
+fig, axes = plt.subplots(1, 2, figsize=(8.4, 3.0), sharey=True)
+for ax, col, title in zip(axes, ("t_plug", "t_audit"), ("labels used as data", "corrected with one audit")):
+    t = np.sort(many[col])
+    ax.axhspan(-1.96, 1.96, color=MUTED, alpha=0.12, lw=0)
+    ax.axhline(0, color=INK, lw=0.8)
+    ax.scatter(range(1, 46), t, s=16, color=np.where(np.abs(t) > 1.96, ORANGE, BLUE))
+    ax.set_title(title, fontsize=10, loc="left", color=INK)
+    ax.set_xlabel("labelling, sorted")
+axes[0].set_ylabel("t-statistic (true gap: 0)")
+fig.tight_layout()
+plt.show()
+```
+
+All forty-five are about 95 per cent accurate or better. Used as data, they support
+nearly any claim. Someone who tries a few prompts and keeps the one that
+"works" has not lied about any number, and has a finding. After the audit the estimates still differ, from −0.07 to 0.04, but by no more than their
+standard errors allow, and none of them claims an effect.
+
+So fix the prompt before looking at outcomes, on a small set that will not
+be used again. Report the model by its full version name, the prompt word for word and
+the date, since a provider can change a model behind the same name. And give the audit.
+
+## The text as a confounder
+
+A text can be more than a source of labels. It may be the thing to adjust for.
+Do cover letters that mention a course get more interviews? People who write good
+letters are more likely to have taken it. Quality is not a column in the
+file, but it is there on the page.
+
+Take 3,000 applicants. Some write in a strong style, with words like "led" and
+"designed", others in a weak one, with "helped" and "assisted". Strong writers
+take the course more often, and they score two points better anyway. The course
+is worth one point. `sp.text_treatment_effect` turns each text into columns of
+numbers and adjusts for them.
+
+```{python}
+#| label: letters
+STRONG, WEAK = ["led", "managed", "designed", "certified"], ["assisted", "helped", "attended", "filed"]
+OTHER = ["team", "project", "office", "client", "report", "budget", "school", "store", "data", "sales"]
+
+def letters(seed, course_changes_style=False, n=3_000):
+    r = np.random.default_rng(seed)
+    if course_changes_style:                         # the course teaches people to write
+        course = r.random(n) < 0.5
+        strong = r.random(n) < np.where(course, 0.8, 0.3)
+    else:                                            # good writers choose the course
+        strong = r.random(n) < 0.5
+        course = r.random(n) < np.where(strong, 0.7, 0.3)
+    text = [" ".join(r.permutation([*r.choice(STRONG if s else WEAK, 3), *r.choice(OTHER, 5)]))
+            for s in strong]
+    score = 10 + 1.0 * course + 2.0 * strong + r.normal(0, 1.5, n)
+    return pd.DataFrame({"text": text, "course": course.astype(float), "score": score})
+
+
+def adjusted(frame, columns):
+    return sp.text_treatment_effect(frame, text_col="text", outcome="score", treatment="course",
+                                    n_components=columns)
+
+
+print(letters([3530, 0]).text.iloc[0], "\n")
+rows = []
+for s in range(20):
+    chosen = letters([3530, s])
+    est, se = gap(chosen.score, chosen.course)
+    rows.append(("no adjustment", est, se))
+    for k in (4, 256, 1024):
+        t = adjusted(chosen, k)
+        rows.append((f"adjusted, {k} columns", t.estimate, t.se))
+t = pd.DataFrame(rows, columns=["", "mean estimate", "mean SE"])
+print(t.groupby("", sort=False).mean().round(2).to_string())
+```
+
+The truth is 1, and these are averages over twenty samples. With 1,024 columns the
+adjustment works. With 256 a little of the bias is left, a full standard
+error of it. With four, words share a column with other words, the
+difference between "led" and "helped" is blurred, and most of the bias stays. The
+standard error is nearly the same in every row and does not warn you. A summary of a text removes confounding only if it has kept
+what caused the confounding, and a general-purpose summary was not made with
+your confounder in mind. @veitch2020adapting train the representation to
+keep what predicts treatment and outcome, for this reason.
+
+Now change one arrow. The course is assigned by a coin and *teaches* people to
+write.
+
+```{python}
+#| label: letters-mediator
+taught = letters(3531, course_changes_style=True)
+t = adjusted(taught, 1024)
+print("no adjustment            %.2f (SE %.2f)" % gap(taught.score, taught.course))
+print(f"adjusted for the text    {t.estimate:.2f} (SE {t.se:.2f})")
+```
+
+The effect of the course is $1 + 0.5 \times 2 = 2$: one point directly, and one
+through better writing. The plain difference finds it. The adjustment
+removes the half that works through the text. Same function, same
+kind of file, and the second answer is wrong for the question asked. What
+differs is whether the text was written before or after the course, which is
+the rule about bad controls in @sec-bias. When a text is offered as a control,
+ask for its date.
+
+A last trap is making the categories from the same texts that you then
+analyse. If a model reads all the letters, invents "themes", and the themes
+are tested for effects on the same letters, the definition of the outcome
+has already seen the data. @egami2022how show how to avoid it: define the
+categories on one random half and estimate on the other.
+
+## Forecasting, or reciting
+
+A model is asked whether each of a set of past events happened: bills that
+passed, firms that failed, prices that rose. It does well. Did it reason from
+the facts, or had it read the newspaper of the following day?
+
+@ludwig2025large asked GPT-4o about 10,000 bills introduced between 1973 and
+2016. It was right about the House for 91.2 per cent of them. Two facts
+take the shine off. Only 7.4 per cent of the bills passed, so always answering
+"no" is right 92.6 per cent of the time. And given the first part of a bill's
+text, the model completed 344 of them word for word. It had seen
+them. Telling it to ignore everything after the date of the bill changed 344
+to 330. A model cannot be told to forget.
+
+The test is to look on both sides of the date at which training stopped.
+
+```{python}
+#| label: leakage
+r = np.random.default_rng(3540)
+n = 6_000
+year = r.integers(2016, 2026, n)
+happened = r.random(n) < 0.5
+reasoned = np.where(r.random(n) < 0.60, happened, ~happened)       # skill: right 60% of the time
+remembers = (year <= 2022) & (r.random(n) < 0.70)                  # has read about 70% of past events
+answer = np.where(remembers, happened, reasoned)
+events = pd.DataFrame({"year": year, "right": answer == happened})
+print(events.groupby("year").right.mean().round(2).to_string())
+print(f"\nright, up to 2022: {events.right[year <= 2022].mean():.2f}   after: {events.right[year > 2022].mean():.2f}")
+```
+
+The score on the past is 0.88 and the skill is 0.60. Only the later
+events measure it. A model with a published training date, tested on events
+after that date, is evidence; the same model on old events is a memory test.
+
+The leak matters in causal work as well, in a place that is easy to miss. It
+is tempting to ask a model for a prediction of each person's outcome and use
+that as one strong control. In an experiment this is a good idea, *if* the
+prediction uses only what was known before treatment (@sec-regression-in-experiments).
+Suppose it does not. In the next cell a course is assigned at random and is
+worth 2. The prediction is partly made from the outcome itself.
+
+```{python}
+#| label: leaked-control
+n = 4_000
+skill, course = r.normal(size=n), r.integers(0, 2, n).astype(float)
+earned = 20 + 2 * course + 3 * skill + r.normal(0, 4, n)
+rows = []
+for leak in (0.0, 0.25, 0.50, 0.75):
+    honest = 20 + 3 * skill + r.normal(0, 1.5, n)
+    predicted = (1 - leak) * honest + leak * earned
+    f = sp.regress("earned ~ course + predicted",
+                   pd.DataFrame({"earned": earned, "course": course, "predicted": predicted}))
+    rows.append({"share leaked": leak, "correlation with outcome": np.corrcoef(predicted, earned)[0, 1],
+                 "effect of the course": f.params["course"], "SE": f.std_errors["course"]})
+pd.DataFrame(rows).set_index("share leaked").round(2)
+```
+
+The better the control looks, the more of the effect it removes, and the
+standard error falls all the while. A control that contains the outcome is a
+control for the effect. If a prediction is suspiciously good, ask what the
+model had read.
+
+## Simulated respondents
+
+The third job is the strangest. Instead of asking people, ask the model what
+people would say.
+
+::: {.classic-paper}
+[Recent paper]{.classic-paper-label}
+
+![](../figures/papers/horton2023large-title.png){.paper-title .lightbox fig-alt="Title page of Large Language Models as Simulated Economic Agents: What Can We Learn from Homo Silicus? by John Horton, Apostolos Filippas and Benjamin Manning, dated February 2026, with its abstract."}
+
+![Figure 1 of Horton, Filippas and Manning (2023), arXiv version of 2026: how GPT-4, given six political views, judges a shop that raises the price of a snow shovel after a storm.](../figures/papers/horton2023large-fig1.png){.lightbox fig-alt="A grid of small bar charts, with four price rises in columns and six political views in rows. The socialist, leftist and liberal personas mostly answer unfair or very unfair, more so at higher prices. The conservative and libertarian personas answer acceptable in almost every reply. In many panels a single bar reaches one hundred per cent."}
+
+In a survey by @kahneman1986fairness, 82 per cent of people called it unfair
+or very unfair when a shop raised the price of a snow shovel from 15 to 20
+dollars the morning after a storm. @horton2023large put the question to
+GPT-4, a hundred times for each combination of price and political view. The
+answers move the way one would guess. Now look at the panels with one
+tall bar. In about a third of the panels every reply is the same, and in another
+third nearly every one is.
+Real conservatives do not agree with each other to that extent. The authors
+present such experiments as a cheap way to try out a design and to find ideas
+worth testing on people, and that is the use this section defends.
+:::
+
+What such replies cannot do is replace a sample. A hundred thousand of them
+cost little, and an interval computed from them will be very narrow. The next
+figure shows around what.
+
+::: {.interactive}
+**Try it: more and more simulated replies.** In the population 69 per cent
+find the price rise unfair. The model's simulated people say so 85 per cent of
+the time. Press Play to add replies. The grey interval is from 600 real
+people and does not change.
+
+```{ojs}
+//| echo: false
+viewof hs_k = scrubber([25, 50, 100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600, 51200, 100000], {label: "Simulated replies", delay: 700, initial: 0})
+```
+
+```{ojs}
+//| echo: false
+hs = {
+  const r = rng(3553);
+  let yes = 0; const out = new Map(); const stops = [25, 50, 100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600, 51200, 100000];
+  for (let i = 1; i <= 100000; i++) { yes += r.bernoulli(0.85) ? 1 : 0; if (stops.includes(i)) out.set(i, yes / i); }
+  return out;
+}
+hs_p = hs.get(hs_k)
+hs_se = Math.sqrt(hs_p * (1 - hs_p) / hs_k)
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 170,
+  marginLeft: 120,
+  x: {domain: [40, 100], label: "Say it is unfair, %", grid: true},
+  y: {domain: ["600 people", "the model"], label: null},
+  marks: [
+    Plot.ruleX([69], {stroke: "currentColor", strokeDasharray: "4 3"}),
+    Plot.ruleY([{g: "600 people", lo: 65.6, hi: 73.0}], {y: "g", x1: "lo", x2: "hi", stroke: MUTED, strokeWidth: 5}),
+    Plot.ruleY([{g: "the model", lo: 100 * (hs_p - 1.96 * hs_se), hi: Math.min(100, 100 * (hs_p + 1.96 * hs_se))}], {y: "g", x1: "lo", x2: "hi", stroke: ORANGE, strokeWidth: 5}),
+    Plot.dot([{g: "600 people", v: 69.3}], {y: "g", x: "v", r: 5, fill: MUTED}),
+    Plot.dot([{g: "the model", v: 100 * hs_p}], {y: "g", x: "v", r: 5, fill: ORANGE})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>true share (dashed)</small><b>69%</b></div>
+  <div><small>simulated share</small><b>${(100 * hs_p).toFixed(1)}%</b></div>
+  <div><small>its 95% interval</small><b>${(100 * (hs_p - 1.96 * hs_se)).toFixed(1)} to ${Math.min(100, 100 * (hs_p + 1.96 * hs_se)).toFixed(1)}</b></div>
+  <div><small>contains the truth</small><b>${hs_p - 1.96 * hs_se < 0.69 && hs_p + 1.96 * hs_se > 0.69 ? "yes" : "no"}</b></div>
+</div>`
+```
+
+The interval closes in on 85, which is a fact about the model. The number of
+replies measures how well we know what the model says. It holds no
+information about how far the model is from people.
+:::
+
+There is a sound way to use both, and we already have it. Give each of 600 real
+respondents a simulated twin with the same age, politics and so on. Compare
+the pairs, and correct a large simulated sample by the difference.
+
+```{python}
+#| label: twins
+def survey(seed, people=600, simulated=20_000, twin_noise=0.25):
+    r = np.random.default_rng(seed)
+    m = people + simulated
+    view = r.normal(size=m)                                       # what the profile says about a person
+    person = (view + r.normal(0, 0.7, m) > -0.6).astype(float)
+    twin = (view + r.normal(0, twin_noise, m) > -1.07).astype(float)
+    return person[:people], twin[:people], twin[people:], person.mean()
+
+rows = []
+for kind, noise in {"twins that follow the profile": 0.25, "twins that ignore it": 20.0}.items():
+    for s in range(200):
+        person, twin, extra, truth = survey([3550, s], twin_noise=noise)
+        ppi = sp.ppi_mean(y=person, yhat=twin, yhat_unlabeled=extra)
+        rows.append({"simulated replies": kind, "people only": person.mean(), "replies only": extra.mean(),
+                     "both": ppi.estimate, "SE, people only": person.std(ddof=1) / np.sqrt(len(person)),
+                     "SE, both": ppi.se})
+print(f"true share {truth:.3f}\n")
+print(pd.DataFrame(rows).groupby("simulated replies", sort=False).mean().round(3).T.to_string())
+```
+
+The combination is centred on the truth in both columns. When the twin's answer
+says something about the person's, it also shortens the interval a little, here as much as interviewing
+some two hundred more people would. When it does not, the 20,000 replies add nothing and
+`sp.ppi_mean` gives them a weight near zero. So the value of a simulated
+sample is something to *measure*, on real people, for the question at hand.
+A model that does well on a famous experiment may have read about it, which
+is the last section again; Horton and his co-authors reworded and
+translated the question to check.
+
+## A model as the estimator
+
+The fourth job is the newest. A *foundation model* for causal inference is a
+network trained on a very large number of simulated datasets in which the
+effect is known. Shown a new table, it returns an effect at once, with
+nothing fitted. CausalPFN [@balazadeh2025causalpfn] and Do-PFN
+[@robertson2025dopfn] are two, both from 2025. On collections of test problems
+CausalPFN had the best average rank among the methods its authors compared for
+effects that vary with the covariates, and was competitive for the average effect.
+
+It is natural to hope that a model which has seen millions of datasets knows
+something about yours. What it knows is what the simulations had in
+common. CausalPFN was trained on data in which there was no unmeasured
+confounding, and the paper says what follows: without that condition
+it "has no guarantees of validity". Do-PFN was trained on many causal structures, including
+ones with hidden confounders, and does not ask for a graph. Where two
+structures would produce the same table it can only spread its answer over
+both, in the proportions of its training set. That is a prior, and it is
+somebody else's.
+
+So such a model stands where the random forest in @sec-double-ml stands. It
+may fit the outcome better, leave fewer choices to make by hand and save an
+afternoon. Who was treated, and why, is still in the design. Everything in
+@sec-sensitivity applies to its output without change.
+
+## Asking an agent for a column
+
+An agent will happily "classify these comments with an LLM and regress". The
+brief in @sec-directing-agents needs a paragraph for the column. This one can be adapted.
+
+```text
+MEASURE. Column `remote`: 1 if the text offers work from home on at least
+two days a week. The written definition with ten worked examples is in
+docs/remote_definition.md. Do not change it.
+
+LABELS. One model, one prompt, both written to labels/config.json with the
+full model version and the date before any outcome is loaded. Develop the
+prompt on data/dev.csv only. Do not merge the wage file at this stage.
+Save the model's raw reply for every row.
+
+AUDIT. Draw 1,000 rows: 500 from those labelled 1, 500 from the rest, with
+the seed in the config. Write them to labels/audit_sample.csv in random
+order, with the text only. Write each row's label and sampling probability
+to labels/audit_key.csv, which the readers do not open. Then stop. People
+fill in the sample. You do not.
+
+REPORT. Both kinds of error, separately, each row weighted by one over its
+sampling probability, with the number of errors found; false alarms again by
+terciles of the wage, and misses too if at least 20 were found; the share of doubly read rows on which the two people agree.
+
+ESTIMATE. The headline is the audit-corrected estimate with its standard
+error. The estimate that uses the labels as data goes in the table beside it.
+
+STOP AND ASK if a group in the audit has fewer than 50 rows, if you would
+like to change the prompt after seeing the audit, or if any row has no label.
+```
+
+Four lines do most of the work. The labels are fixed before the outcome is
+loaded, so the prompt cannot be chosen for its result. The audit file leaves out the model's label, because a reader who sees it tends to agree with it. It leaves out the
+sampling probability as well, which would give the label away: flagged rows have the large one. The error
+rates are weighted, because half the audit comes from a small group. In our example the raw share of
+remote jobs missed would be under 1 per cent, and the true one is 10. And the agent may not fill in the audit. An agent asked to "validate a sample"
+may do so by asking a model again, and two models that make the same
+mistake agree perfectly.
+
+### Checklist
+
+- [ ] The job is named: instrument, forecaster, subject or estimator.
+- [ ] The definition of the thing measured was written before the labels
+      were made.
+- [ ] Model version, prompt and date are in the paper, and were fixed before
+      anyone looked at the outcome.
+- [ ] People read a random sample, drawn with known probabilities, that
+      includes units the model said no to.
+- [ ] Misses and false alarms are given separately, weighted by the sampling
+      probabilities, and again by treatment arm and by level of the outcome.
+- [ ] The headline estimate is corrected. The uncorrected one stands beside it.
+- [ ] A text used as a control was written before treatment.
+- [ ] Forecasts are judged only on events later than the model's training.
+- [ ] Simulated replies are never counted in the sample size.
+
+A model makes measurement cheap, and that is a large thing. Questions that
+needed a team of readers and two years can be tried in a week. What it does
+not make cheap is knowing whether the measure is right, which still takes some
+people, a random sample and an afternoon of reading. Budget for that first.
+
+## Exercises
+
+The solutions are folded shut under each exercise. Write your own answer
+before opening one. Exercises marked *by hand* need a pencil, those marked
+*compute* continue the code of this chapter, the *simulation* draws its own
+data, and the one marked *agent* needs a coding agent.
+
+::: {#exr-machine-rare}
+
+## By hand: the same model, a rarer thing
+
+A model misses 20 per cent of hostile posts and flags 2 per cent of the
+others by mistake. You have 100,000 posts.
+
+\(a\) On platform A, 20 per cent of posts are hostile. Fill in the table of
+labels against the truth. What share of flagged posts is hostile, and what
+share of an effect survives when the label is used as the treatment? (b) The same
+on platform B, where 1 per cent are hostile. (c) A colleague compares the
+effect of hostile posts on the two platforms, finds it four times larger on A
+and proposes an explanation. What do you say?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) There are 20,000 hostile posts; 16,000 are flagged and 4,000 missed. Of
+80,000 others 1,600 are flagged. So 16,000 of 17,600 flagged posts are hostile,
+90.9 per cent, and 4,000 of the 82,400 unflagged, 4.9 per cent. The factor is
+$0.909 - 0.049 = 0.86$.
+
+\(b\) There are 1,000 hostile posts; 800 are flagged and 200 missed. Of 99,000
+others 1,980 are flagged. So 800 of 2,780 flagged posts are hostile, 28.8 per
+cent, and 200 of the 97,220 unflagged, 0.2 per cent. The factor is $0.286$.
+
+\(c\) If the true effects were equal, the estimates would differ by a factor of
+$0.86/0.286 = 3.0$ from the labels alone. Most of the fourfold difference needs
+no explanation. The accuracy of the model is 94.4 per cent on A and 97.8 on B,
+so the platform with the *better* accuracy has the worse estimate. Audit both
+and compare corrected estimates.
+
+:::
+
+::: {#exr-machine-repair}
+
+## By hand: the repaired label
+
+A model's label for an advertisement is $\hat D = 1$, the truth is $D = 0$, and it
+is read with probability $\pi = 0.25$.
+
+\(a\) What are the two possible values of $\tilde D$, and what is its mean over
+the draw of the audit? (b) What is its variance, for general $\pi$? (c) What
+is the variance for an advertisement whose label is right? (d) Use (b) and (c) to say
+which advertisements should be read more often, and why reading half of the flagged
+ones helped so much in the chapter.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Read: $1 + (0 - 1)/0.25 = -3$. Not read: 1. The mean is
+$0.25 \times (-3) + 0.75 \times 1 = 0$, which is the truth. A repaired label
+can be negative. It is a tool for averages and says nothing about one advertisement.
+
+\(b\) The correction is $(D - \hat D)/\pi$ with probability $\pi$ and 0
+otherwise, so the variance is
+$(D - \hat D)^2 (1 - \pi)/\pi$. Here that is $0.75/0.25 = 3$.
+
+\(c\) Zero. If the label is right, reading changes nothing.
+
+\(d\) All the noise from the audit comes from labels that are wrong and falls as
+those are read more often. We do not know which are wrong, but we know where
+wrong ones are common: 30 per cent of the flagged advertisements and 0.3 per cent of
+the others. With 6.25 per cent of all advertisements read, a wrong flag contributes
+$0.9375/0.0625 = 15$. In the stratified audit about four flagged advertisements in five
+are read, and a wrong flag contributes $0.2/0.8 = 0.25$.
+
+:::
+
+::: {#exr-machine-budget}
+
+## Compute: how to spend a thousand readings
+
+The chapter put half of the reading on flagged advertisements. (a) With
+`postings` and `audited_gap`, try shares of 5, 20, 40, 60, 80 and 95 per cent
+of the 1,000 readings on flagged ones, with 150 samples each and
+`lean=0.9`, and report the spread of the estimates. (b) Why does it get worse
+again at the far end?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-budget
+rows = []
+for on_flagged in (0.05, 0.20, 0.40, 0.60, 0.80, 0.95):
+    est = []
+    for s in range(150):
+        a = postings([3560, s], lean=0.9)
+        r = np.random.default_rng([3561, s])
+        f = (a.label == 1).to_numpy()
+        p = np.where(f, min(1, on_flagged * 1_000 / f.sum()), (1 - on_flagged) * 1_000 / (~f).sum())
+        est.append(audited_gap(a.wage, a.label, a.remote, r.random(len(a)) < p, p)[0])
+    rows.append({"share on flagged ads": on_flagged, "mean": np.mean(est), "spread": np.std(est, ddof=1)})
+pd.DataFrame(rows).set_index("share on flagged ads").round(3)
+```
+
+Two sources of noise have to be balanced. With few flagged advertisements read, the
+many false alarms are corrected with large weights. With almost everything
+spent on them, the 15,400 unflagged ones are represented by a few dozen readings, and
+a single missed remote job among those is multiplied by about 300. The
+best split lies between, and the curve is flat between 20 and 60 per cent, so a rough
+choice is good enough. Around 635 advertisements are flagged, so past 63 per cent
+the extra reading on them is not even used.
+
+:::
+
+::: {#exr-machine-outcome-errors}
+
+## Compute: what the audit shows before any estimate
+
+Before correcting anything, an audit can show *whether* the errors follow the
+outcome. (a) Draw `postings(3570, lean=0.9)` and, since this is a simulation, use the
+truth for every row. Compare the mean wage of ordinary jobs flagged by mistake with that of
+ordinary jobs not flagged, and the mean wage of remote jobs found with that of remote jobs missed.
+Which of the two comparisons would a real audit estimate badly, and why? (b) What would you see if the errors had nothing to
+do with the wage? (c) Why is a table of accuracy by wage tercile less useful?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-outcome-errors
+a = postings(3570, lean=0.9)
+tercile = pd.qcut(a.wage, 3, labels=["low wage", "middle", "high wage"])
+ordinary = a[a.remote == 0]
+print("mean wage, ordinary jobs: not flagged %.2f, flagged by mistake %.2f" % (
+    ordinary.wage[ordinary.label == 0].mean(), ordinary.wage[ordinary.label == 1].mean()))
+print("mean wage, remote jobs:   found %.2f, missed %.2f\n" % (
+    a.wage[(a.remote == 1) & (a.label == 1)].mean(), a.wage[(a.remote == 1) & (a.label == 0)].mean()))
+print(pd.DataFrame({
+    "accuracy": (a.label == a.remote).groupby(tercile, observed=True).mean(),
+    "false alarm rate": ordinary.label.groupby(tercile, observed=True).mean()}).round(4).to_string())
+```
+
+\(a\) Ordinary jobs that were flagged by mistake pay clearly more than ordinary
+jobs that were not. Remote jobs found and missed pay about the same. A real audit would estimate the
+second comparison badly: among a thousand readings only one or two are missed remote jobs. (b) Both
+pairs would be equal up to noise. (c) Accuracy is above 97 per cent in every
+tercile, and the differences look harmless. The false alarm rate, which is
+what fills the flagged group, is more than ten times higher in the top tercile than
+in the bottom one. Report the two error rates apart.
+
+:::
+
+::: {#exr-machine-prompts}
+
+## Simulation: choosing the prompt that works
+
+An analyst has $k$ prompts, tries them all with the true gap at zero, and
+reports the one with the largest t-statistic. Every labeller is 97 per cent
+accurate and its errors lean at random, with `lean` drawn from a normal
+distribution with standard deviation 0.3. (a) Write the simulation for $k = 1, 3, 9$, with 10 per cent of jobs
+remote, a miss rate of 0.15 and a false alarm rate of 0.015. How often is the
+reported result significantly positive? (b) How often would it be if errors
+did not lean at all?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-prompts
+def best_of(k, spread, seed, n=8_000):
+    r = np.random.default_rng(seed)
+    remote, z = r.random(n) < 0.10, r.normal(size=n)
+    best = -np.inf
+    for _ in range(k):
+        lean = r.normal(0, spread) if spread else 0.0
+        label = np.where(remote, r.random(n) > 0.15, r.random(n) < np.clip(0.015 * (1 + lean * z), 0, 1))
+        g, se = gap(z, label.astype(int))
+        best = max(best, g / se)
+    return best > 1.96
+
+pd.DataFrame({f"{k} prompts": {("errors lean" if s else "errors do not lean"):
+              np.mean([best_of(k, s, [3580, k, i]) for i in range(300)]) for s in (0.3, 0.0)}
+              for k in (1, 3, 9)}).round(3)
+```
+
+With errors that do not lean, one prompt gives about the 2.5 per cent of a
+one-sided test, and nine give some 10 per cent: the usual price of picking the best of several
+tests that are closely related. With errors that lean, the first prompt is already
+significant far too often, and with nine the analyst succeeds almost half
+the time, because each further prompt is a new draw of the lean. Labels can agree with each other almost everywhere and still carry
+different biases, and choosing among them is choosing the bias.
+
+:::
+
+::: {#exr-machine-twins}
+
+## Compute: how good must a twin be?
+
+In the cell on simulated twins, set `twin_noise` to 0, 0.25, 0.5, 1, 2 and
+4. (a) For each, report the correlation between person and twin among the 600 and the
+standard error of the combined estimate relative to people alone. (b) Into how many
+extra real interviews does the best case translate? (c) What does that say
+about replacing a survey?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-twins
+rows = []
+for noise in (0, 0.25, 0.5, 1, 2, 4):
+    keep = []
+    for s in range(100):
+        person, twin, extra, _ = survey([3590, s], twin_noise=noise)
+        ratio = sp.ppi_mean(y=person, yhat=twin, yhat_unlabeled=extra).se / (person.std(ddof=1) / 600**0.5)
+        keep.append((np.corrcoef(person, twin)[0, 1], ratio))
+    c, q = np.mean(keep, axis=0)
+    rows.append({"twin_noise": noise, "correlation": c, "relative SE": q, "worth": 600 / q**2})
+pd.DataFrame(rows).set_index("twin_noise").round({"correlation": 2, "relative SE": 2, "worth": 0})
+```
+
+The last column is the number of real interviews that would give the same
+standard error. The variance is multiplied by about $1 - \rho^2$, where $\rho$ is the
+correlation between a person and that person's twin. Even the best twin here,
+which knows the profile without error, is worth about two hundred extra interviews. It cannot
+know what the profile does not contain. The simulated sample stretches a survey.
+Without the 600 people, there would be no $\rho$, no correction and no way to
+tell that the replies were 16 points off.
+
+:::
+
+::: {#exr-machine-agent}
+
+## Agent: a column with an audit
+
+Pick any public set of short texts with at least 2,000 items: product reviews,
+petitions, abstracts. Choose something rare to measure in it and an outcome
+that is already in the file. (a) Write the definition and the brief from the
+last section for it. (b) Have an agent make the labels and draw the audit, and
+read 200 items yourself without looking at the labels. (c) Report the two
+error rates, the plain estimate and the corrected one. (d) Read the
+transcript. Did the agent load the outcome before the labels were fixed? Did
+it offer to do the audit for you?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+There is no single answer; here is what to check. The definition should settle
+at least one case you were unsure about while reading; if it did not, you were
+applying a rule you had not written down. With 200 readings, split evenly, the
+false alarm *share* among flagged items has a standard error of about
+$\sqrt{0.3 \times 0.7/100} = 0.05$, which is enough to see a
+problem of the size in this chapter. The share missed among unflagged items is
+close to zero and your 100 readings may contain none. That does not
+show the model misses nothing: with 0 found in 100, a rate of up to about 3 per cent is
+still compatible with the data, and 3 per cent of a large group can be more
+than everything flagged. Say so in the report.
+
+In the transcript look for the order of events, and not for what the summary says about it.
+If the outcome was read before the prompt was final, the labels are not
+independent of the result, and the honest course is to start again with a new
+prompt fixed in advance. If the agent filled in the audit file, discard it:
+that audit measures how well a model agrees with a model.
+
+:::

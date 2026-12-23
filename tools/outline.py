@@ -633,6 +633,20 @@ PARTS = [
           "sp.dgp_observational"],
          "none",
          "AER-Skills, Free-Research-Crew, CausalAgentBench (in preparation)"),
+        ("machine-made-data",
+         "Machine-Made Data: Texts, Images and Language Models",
+         ["Four jobs for a model", "Measurement before language models",
+          "A label that is 98 per cent right",
+          "When the errors follow the outcome", "Which model, which prompt",
+          "The text as a confounder", "Forecasting, or reciting",
+          "Simulated respondents", "A model as the estimator",
+          "Asking an agent for a column"],
+         "simulated",
+         ["sp.llm_annotator_correct", "sp.ppi_mean",
+          "sp.text_treatment_effect"],
+         "none",
+         "Ludwig, Mullainathan and Rambachan (2025), Battaglia et al. (2025), "
+         "Egami et al. (2023)"),
      ]),
 ]
 

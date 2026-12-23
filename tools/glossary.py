@@ -62,6 +62,10 @@ def pages() -> dict[Path, str]:
     stems = {int(p.name[:2]): p.name for p in (ROOT / "chapters").glob("[0-9][0-9]-*.qmd")}
     data = rows()
 
+    def zh_page(name: str) -> str:
+        """The Chinese page, or the English one while a chapter has no translation."""
+        return name if (ROOT / "zh" / name).exists() else f"../chapters/{name}"
+
     en = [EN_HEAD]
     by_letter: dict[str, list] = {}
     for r in sorted(data, key=lambda r: re.sub(r"[^a-z0-9]", "", r[0].lower())):
@@ -80,7 +84,7 @@ def pages() -> dict[Path, str]:
         group = sorted((r for r in data if first <= r[4] < last), key=lambda r: r[4])
         zh.append(f"## {name} {{.unnumbered}}\n")
         zh.append("| 术语 | 说明 | English | 章 |\n|:-----|:----------|:---|--:|")
-        zh.append("\n".join(f"| **{z}** | {d} | {t} | [{ch}]({stems[ch]}) |"
+        zh.append("\n".join(f"| **{z}** | {d} | {t} | [{ch}]({zh_page(stems[ch])}) |"
                             for t, z, _, d, ch in group) + "\n")
         zh.append(': {tbl-colwidths="[20,50,24,6]"}\n')
     return {ROOT / "chapters" / "E-glossary.qmd": "\n".join(en),

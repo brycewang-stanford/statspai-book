@@ -1388,6 +1388,74 @@ its precision by assuming one effect. The interactive model divides by
 the estimated propensity score, so fitted probabilities near 0 or 1 hurt
 it more, as the last section will show.
 
+### What the kept variables do not say {#sec-lasso-unstable}
+
+A learner that predicts well invites a second question: *which* variables did
+it use? The temptation is to read the list as an explanation.
+
+::: {.classic-paper}
+[Classic paper]{.classic-paper-label}
+
+![](../figures/papers/mullainathan2017machine-title.png){.paper-title .lightbox fig-alt="The title 'Machine Learning: An Applied Econometric Approach' and the authors, Sendhil Mullainathan and Jann Spiess, as printed in the Journal of Economic Perspectives."}
+
+![Figure 2 of Mullainathan and Spiess (2017): which variables a lasso keeps when it is fitted to ten separate parts of one survey.](../figures/papers/mullainathan2017machine-fig2.png){.lightbox fig-alt="A grid with one row for each variable and ten columns, one for each part of the sample. A cell is black if the lasso gave that variable a coefficient other than zero. A few rows are black all the way across. Most are broken into black and white pieces with no clear pattern."}
+
+@mullainathan2017machine predict house values from the American Housing Survey.
+They cut the sample into ten parts of about 5,000 houses, fit the same lasso to
+each, and colour a cell black when a variable was kept. Few rows are black all the way across.
+The quality of the predictions, meanwhile, was about the same in all ten. When two
+variables carry the same information, such as the number of rooms and the
+floor area, either will do, and small accidents of the sample decide which one stays.
+:::
+
+The same thing in a dozen lines. Sixty variables come in twelve families of
+five. Within a family they are nearly copies of each other, with correlations
+of about 0.9. Two in each family matter, and three do not.
+
+```{python}
+#| label: lasso-lottery
+from sklearn.linear_model import Lasso
+
+g_lot = np.random.default_rng(1717)
+matters = np.arange(60) % 5 < 2
+
+def families(n):
+    """Sixty columns in twelve families of five close relatives, and an outcome."""
+    common = g_lot.normal(size=(n, 12))[:, np.repeat(np.arange(12), 5)]
+    cols = 0.95 * common + np.sqrt(1 - 0.95**2) * g_lot.normal(size=(n, 60))
+    return cols, cols @ (0.4 * matters) + g_lot.normal(0, 3, n)
+
+new_cols, new_out = families(20_000)
+kept, r2_new = [], []
+for part in range(10):
+    cols, out = families(1_000)
+    lasso = Lasso(alpha=0.1).fit(cols, out)
+    kept.append(lasso.coef_ != 0)
+    r2_new.append(1 - np.mean((new_out - lasso.predict(new_cols)) ** 2) / new_out.var())
+kept = np.array(kept)
+print(f"variables kept in each sample: {kept.sum(1).min()} to {kept.sum(1).max()} of 60")
+print(f"kept in all ten: {kept.all(0).sum()}   never kept: {(~kept.any(0)).sum()}")
+print(f"kept, of those that matter: {kept[:, matters].mean():.0%}   of those that do not: {kept[:, ~matters].mean():.0%}")
+print(f"R-squared on new data: {min(r2_new):.3f} to {max(r2_new):.3f}")
+```
+
+Ten samples from one population predict equally well, to within 0.02 of R-squared, and all ten
+agree on only three variables. More than a third of the
+variables with no effect are kept in a typical run. The list of
+kept variables describes one way to predict. It does not say what matters, and
+a coefficient of zero does not say that a variable is harmless to leave out.
+
+This is why the chapter never reads a nuisance model. DML asks a learner for
+one thing, a good prediction, and puts the treatment in an equation of its
+own. It is also a rule for reading an agent's report: "the lasso identified
+age and prior earnings as the key drivers" is a sentence about a lasso.
+
+There are decisions for which the prediction is all that is needed.
+@kleinberg2015prediction call them *prediction policy problems*. Whether to
+replace a hip depends on whether the patient will live long enough to
+benefit, and that is a forecast. Whether the operation helps is a causal question, and no
+forecast answers it. Many real decisions contain both.
+
 ### Lasso, with and without cross-fitting
 
 The first methods of this kind used the lasso and no sample splitting

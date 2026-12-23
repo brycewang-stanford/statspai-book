@@ -7,7 +7,7 @@
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25148345.svg)](https://doi.org/10.5281/zenodo.25148345)
 
 本仓库是这本在线书的源文件，使用 [Quarto](https://quarto.org/) 构建。
-全书 34 章和七个附录都已写完，仍在修订之中。在线阅读：<https://brycewang-stanford.github.io/statspai-book/>。
+全书 35 章和七个附录都已写完，仍在修订之中（第 35 章目前只有英文版）。在线阅读：<https://brycewang-stanford.github.io/statspai-book/>。
 中文版（`zh/`）已覆盖全书。
 
 - 三种语言的代码：每种方法都用 Python 和 StatsPAI 实际运行（默认标签页），
