@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c83de8f"
+zh-source: "f9992c6"
 ---
 
 # 第 22 章　面板数据与固定效应 {#sec-zh-panel-data .unnumbered}
@@ -766,6 +766,45 @@ plt.show()
 
 用掷硬币决定时，回归恢复出 1.00。时机由工人自己选择时，它报告 1.40（@fig-zh-fe-timing）。两个版本中的工人没有任何差别，两个回归中也都有工人效应。不同的是年份。一个在糟糕的一年之后报名的工人，即使不上任何课程，今年的收入也会比去年高，因为糟糕的一年主要是运气不好，而运气不会重复。回归把这种恢复归功于课程。@ashenfelter1978estimating 在受训者报名之前的收入中发现了这种下降，它是 @fig-zh-fe-dag 中那条反馈箭头最常见的形式。个人和政府都是在情况变糟时才采取行动的。
 
+### 把昨天的结果当作控制变量 {#sec-zh-nickell}
+
+既然人们会根据去年的结果采取行动，为什么不把去年的结果和单位效应一起放进回归呢？因为在短面板中，这两者不能并存。去均值要从每一年中减去该单位自己的平均值，而这个平均值含有它*所有*年份的冲击。于是去均值后的滞后项和去均值后的误差就共有这些冲击。@nickell1981biases 推导了后果：滞后项的系数偏小，当真实系数为 $\rho$、可用时期数为 $T$ 时，大约偏小 $(1 + \rho)/(T - 1)$。增加单位数没有帮助。
+
+```{python}
+#| label: nickell
+def with_lag(T, n_units=4_000, rho=0.5, seed=22):
+    """一个面板：每个值等于上一个值的一半，加上单位效应和一个冲击。"""
+    g = np.random.default_rng(seed)
+    unit_effect = g.normal(0, 1, n_units)
+    series = np.zeros((n_units, T + 51))
+    for t in range(1, T + 51):                                 # 丢弃最初的 50 期
+        series[:, t] = rho * series[:, t - 1] + unit_effect + g.normal(0, 1, n_units)
+    return series[:, -(T + 1):]
+
+rows = {}
+for T in (4, 8, 16, 32, 64):
+    panel_t = with_lag(T)
+    rows[T] = {"组内估计值": within(panel_t[:, :-1], panel_t[:, 1:]),
+               "真实值减去 (1 + rho)/(T - 1)": 0.5 - 1.5 / (T - 1)}
+table_lag = pd.DataFrame(rows).T
+table_lag.index.name = "时期数"
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(table_lag.round(3).to_string())
+
+short = with_lag(5, n_units=1_000)
+long_form = pd.DataFrame({"id": np.repeat(np.arange(1_000), 6), "t": np.tile(np.arange(6), 1_000),
+                          "y": short.ravel()})
+gmm = sp.xtabond(long_form, y="y", id="id", time="t")
+print(f"\n5 期，1,000 个单位：组内 {within(short[:, :-1], short[:, 1:]):.3f}，"
+      f"Arellano-Bond {gmm.params.iloc[0]:.3f}（标准误 {gmm.std_errors.iloc[0]:.3f}）")
+```
+
+真实系数是 0.5。只有四期时，回归用 4,000 个单位给出一个不到 0.1 的数，标准误还很小。到 32 期时，偏差约为系数的十分之一。大约从八期起，那个近似公式就相当好了。如果滞后项的系数是错的，那么凡是与它相关的变量，系数也都是错的，其中包括处理变量。
+
+@arellano1991some 给出了通常的补救办法。先取差分，去掉单位效应，再用两年或更早之前的结果作为差分后滞后项的工具变量。`sp.xtabond` 就是这样做的，与 Stata 的 `xtabond` 相同，在最后一行中它接近 0.5。它假定冲击在时间上互不相关；当序列变动缓慢时，它还会遇到弱工具变量的常见麻烦（[第 20 章](20-instrumental-variables.qmd)）。
+
+所以必须作出选择。单位效应适合这样的情形：单位之间存在永久的差别。滞后结果适合另一种情形：决定由去年的结果引起。在短面板中，把两者放进同一个 OLS 回归，哪一个也估计不出来。
+
 ### 这是谁的效应
 
 假设效应在不同单位之间不同。考虑 30,000 名患者，观测四期。三分之一从未接受处理。三分之一在四期中的一期接受处理，药物使他们在一个行动能力量表上的得分提高 3。另外三分之一在两期接受处理，药物使他们的得分提高 1。
@@ -1077,6 +1116,70 @@ RMSE: 0.209545     Adj. R2: 0.769281
 不加固定效应时，training 的系数为 0.076，是真值的七倍多。加入工人效应后降到 0.018；加入工人、企业和年份效应后降到 0.0099937，这正是我们的循环停下来的数值，也是 `reghdfe` 打印的数值。标准误在显示的最后一位上也一致，都是 0.0005103。在服务提供者面板上，`sp.feols` 带聚类标准误的结果与 `xtreg, fe` 的每一位数字都相同。Stata 的 `areg` 在同样的选项下给出同样的系数，但 `unsafe` 的标准误为 0.0346，而 `sp.feols` 和 `xtreg, fe` 给出的是 0.0299。`areg` 在小样本校正中把被吸收的 257 个均值算作估计参数；当固定效应嵌套在聚类之内时，其他命令则不这样算。每个单位的观测很少时，这一选择很重要，表格应当注明是哪个命令算出的结果。
 
 两个程序在估计之前都去掉了 969 行。**单例**（singleton）是只有一个观测的固定效应组：在这里，就是只在一年中出现的工人。该工人自己的效应恰好拟合那一行，其残差为零，对系数不携带任何信息。表格第四行表明，保留单例不会改变估计值。但它确实改变了聚类的个数，从 2,031 变为 3,000，进而改变标准误；在这里变化很小，当单例在数据中占比很大时变化更大。如果要求保留单例，`reghdfe` 会发出警告。应报告去掉单例之后的观测数，因为估计值来自的正是这个样本。
+
+### 换工作的人能告诉我们什么 {#sec-zh-movers}
+
+企业效应本身常常就是研究的对象。同一个人，是否有些企业给的工资更高？含有工人、企业和年份效应的模型出自 @abowd1999high，人们用他们姓氏的首字母称它为 AKM。它关于企业的全部信息都来自更换企业的人：从不换工作的人，看到的始终是同一个企业效应。它还假定，换工作并不是对某种本来就会改变工资的事情的反应。
+
+::: {.classic-paper}
+[经典论文]{.classic-paper-label}
+
+![](../figures/papers/card2013workplace-title.png){.paper-title .lightbox fig-alt="NBER 工作论文“Workplace Heterogeneity and the Rise of West German Wage Inequality”（工作场所的异质性与西德工资不平等的上升）的首页，作者 David Card、Jörg Heining 和 Patrick Kline，2012 年 11 月，附摘要。"}
+
+![Card、Heining 和 Kline（2013）的图 6b，取自工作论文版：西德换过工作的男性的平均工资，按换工作前后同事的工资水平分组。](../figures/papers/card2013workplace-fig6b.png){.lightbox fig-alt="八条平均对数工资的线，从换工作前两年到换工作后一年。从最低四分位换到最高四分位的工人，在换工作时工资大幅上升；从最高换到最低的则大幅下降。留在同一四分位的工人变化很小。换工作之前的年份，所有的线都几乎是平的。"}
+
+@card2013workplace 用一幅图检验这个假设。他们按同事的工资把工作场所分成四组，再跟踪换工作的男性。要看两点。第一，换工作之前线是平的，没有前文在报名参加培训的人身上看到的那种下沉。第二，向上和向下大致互为镜像；如果企业给每个人同样的溢价，就应当如此。两者并不完全对称：扣除趋势之后，作者报告这一时期从最低组换到最高组的人工资上升 36 个对数点，反方向的人下降 48 个对数点。他们还表明，自 20 世纪 80 年代以来，企业之间的差距扩大了，而高工资的工人越来越集中在高工资的企业。
+:::
+
+用我们的模拟面板很容易画出这幅图。在那里假设是成立的，因为它是我们放进去的。这里生成一个更大的样本。
+
+```{python}
+#| label: fig-zh-fe-movers
+#| fig-cap: "模拟面板中更换企业前后的平均对数工资。企业按同事的工资排序，分成四组；图中是在最低组与最高组之间流动的工人，以及在同一组内流动的工人。"
+#| fig-alt: "四条线，从换工作前两年到换工作后一年。最外面的两条线，即在最高组内和在最低组内流动的，几乎是平的。从最低组到最高组的线在换工作时上升约 0.4，从最高组到最低组的线下降约 0.4，两条线因此相交。换工作之前，所有的线都接近水平。"
+#| fig-height: 3.2
+big_jobs = make_jobs(n_workers=20_000, n_firms=400, seed=2213).sort_values(["worker", "year"])
+by_firm = big_jobs.groupby("firm").lwage
+others_pay = (by_firm.transform("sum") - big_jobs.lwage) / (by_firm.transform("size") - 1)
+big_jobs["quarter"] = pd.qcut(others_pay, 4, labels=False) + 1
+w = big_jobs.groupby("worker")
+moved_now = (w.firm.shift(1).notna() & (w.firm.shift(1) != big_jobs.firm)
+             & (w.firm.shift(2) == w.firm.shift(1)) & (w.firm.shift(-1) == big_jobs.firm))
+around = pd.DataFrame({"换之前": w.quarter.shift(1), "换之后": big_jobs.quarter,
+                       **{k: w.lwage.shift(-k) for k in (-2, -1, 0, 1)}})[moved_now]
+paths = around.groupby(["换之前", "换之后"]).mean()
+size = around.groupby(["换之前", "换之后"]).size()
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+for (a, b), colour in {(4, 4): MUTED, (4, 1): ORANGE, (1, 4): BLUE, (1, 1): MUTED}.items():
+    line = paths.loc[(a, b), [-2, -1, 0, 1]]
+    ax.plot([-2, -1, 0, 1], line, "o-", color=colour, lw=2, ms=5)
+    ax.text(1.06, line[1], f"{a} 到 {b}（n = {size[(a, b)]}）", va="center", fontsize=9, color=colour)
+ax.set_xticks([-2, -1, 0, 1])
+ax.set_xlim(-2.1, 1.75)
+ax.set_xlabel("距换工作的年数（0 = 在新企业的第一年）")
+ax.set_ylabel("平均对数工资")
+fig.tight_layout()
+plt.show()
+up, down = (paths.loc[k, 0] - paths.loc[k, -1] for k in ((1, 4), (4, 1)))
+print(f"换工作时的变化：最低到最高 {up:+.2f}，最高到最低 {down:+.2f}")
+```
+
+如果人们是因为刚过去的一年不顺而换工作，蓝线会先下沉再上升。如果他们换到适合*自己*的企业，那么两类换工作的人工资都会上升。这里两种情况都没有出现，而这正是可加模型所需要的。相交的两条线各自只依据不到二十个人，而面板中有 20,000 名工人：在这个经济中，大幅度的跳跃很少见，这也是应当报告换工作人数的又一个理由。
+
+`sp.akm` 估计这个模型，并把工资的方差分解成几个部分。
+
+```{python}
+#| label: akm
+split = sp.akm(big_jobs, "lwage", "worker", "firm", time="year", covariates="training", seed=1).decomposition
+parts = split.loc[["var_alpha", "var_psi", "cov"]].rename(
+    index={"var_alpha": "工人效应", "var_psi": "企业效应", "cov": "分选（2 × 协方差）"})
+parts.loc["分选（2 × 协方差）"] *= 2
+(parts / split.loc["var_y"])[["plugin", "kss"]].rename(
+    columns={"plugin": "直接估计", "kss": "扣除噪声后"}).round(3)
+```
+
+方差的约五分之一来自企业，三分之一以上来自这样一个事实：能力强的工人在工资高的企业工作。两列几乎一致，因为在这个模拟中，每家企业都通过许多换工作的人与其他企业相连。在真实的文件中，如果每家企业换工作的人很少，两列可能相差很大。由三个换工作的人估计出来的企业效应，大部分是噪声；噪声会增大企业效应的方差，并使它与工人效应的协方差看起来过低。请报告每家企业换工作的人数，并同时给出扣除噪声后的那一列。
 
 ## 面板中的聚类
 

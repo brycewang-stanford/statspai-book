@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c83de8f"
+zh-source: "f9992c6"
 ---
 
 # 第 17 章　双重/去偏机器学习 {#sec-zh-double-ml .unnumbered}
@@ -971,6 +971,55 @@ for score in ("ATE", "ATTE"):
 ```
 
 在这个小的模拟数据集上，两者分别给出 1.00 和 1.05，标准误都大于部分线性模型的 0.07。部分线性模型靠假设单一效应换来了它的精度。交互模型要除以估计的倾向得分，所以接近 0 或 1 的拟合概率对它的伤害更大，最后一节会说明这一点。
+
+### 不能从保留下来的变量中读出什么 {#sec-zh-lasso-unstable}
+
+一个预测得好的学习器会引出第二个问题：它用了*哪些*变量？人们很容易把这张清单当作解释来读。
+
+::: {.classic-paper}
+[经典论文]{.classic-paper-label}
+
+![](../figures/papers/mullainathan2017machine-title.png){.paper-title .lightbox fig-alt="《Journal of Economic Perspectives》上刊出的标题“Machine Learning: An Applied Econometric Approach”（机器学习：一种应用计量经济学的视角），以及作者 Sendhil Mullainathan 和 Jann Spiess。"}
+
+![Mullainathan 和 Spiess（2017）的图 2：把同一个 lasso 分别拟合到一项调查的十个部分上，各保留了哪些变量。](../figures/papers/mullainathan2017machine-fig2.png){.lightbox fig-alt="一个网格，每个变量一行，十列各对应样本的一个部分。如果 lasso 给某个变量的系数不为零，对应的格子就是黑色。少数几行从头到尾都是黑色，大多数行则黑白相间，看不出规律。"}
+
+@mullainathan2017machine 用美国住房调查（American Housing Survey）预测房屋价值。他们把样本切成十份，每份约 5,000 所房屋，对每一份拟合同样的 lasso，并把保留下来的变量所在的格子涂黑。从头到尾都是黑色的行很少，而十份样本中预测的质量却差不多。当两个变量携带同样的信息时，例如房间数和建筑面积，用哪一个都行，留下哪一个取决于样本中的小小偶然。
+:::
+
+十几行代码就能重现同样的事。六十个变量分属十二个家族，每个家族五个。同一家族的变量几乎是彼此的复制品，相关系数约为 0.9。每个家族中有两个起作用，三个不起作用。
+
+```{python}
+#| label: lasso-lottery
+from sklearn.linear_model import Lasso
+
+g_lot = np.random.default_rng(1717)
+matters = np.arange(60) % 5 < 2
+
+def families(n):
+    """六十列，分为十二个家族，每个家族五个近亲，外加一个结果变量。"""
+    common = g_lot.normal(size=(n, 12))[:, np.repeat(np.arange(12), 5)]
+    cols = 0.95 * common + np.sqrt(1 - 0.95**2) * g_lot.normal(size=(n, 60))
+    return cols, cols @ (0.4 * matters) + g_lot.normal(0, 3, n)
+
+new_cols, new_out = families(20_000)
+kept, r2_new = [], []
+for part in range(10):
+    cols, out = families(1_000)
+    lasso = Lasso(alpha=0.1).fit(cols, out)
+    kept.append(lasso.coef_ != 0)
+    r2_new.append(1 - np.mean((new_out - lasso.predict(new_cols)) ** 2) / new_out.var())
+kept = np.array(kept)
+print(f"每个样本保留的变量：60 个中的 {kept.sum(1).min()} 至 {kept.sum(1).max()} 个")
+print(f"十次都保留的：{kept.all(0).sum()}   从未保留的：{(~kept.any(0)).sum()}")
+print(f"被保留的比例，起作用的变量：{kept[:, matters].mean():.0%}   不起作用的变量：{kept[:, ~matters].mean():.0%}")
+print(f"新数据上的 R 方：{min(r2_new):.3f} 至 {max(r2_new):.3f}")
+```
+
+来自同一总体的十个样本，预测效果同样好，R 方相差不超过 0.02，而十个样本一致保留的变量只有三个。在一次典型的拟合中，没有效应的变量有超过三分之一被保留。保留变量的清单描述的是一种预测方式。它没有说明什么是重要的，而系数为零也不说明遗漏这个变量没有害处。
+
+正因为如此，本章从不解读冗余模型。DML 只向学习器要一样东西，即好的预测，并把处理变量放在它自己的方程中。这也是阅读智能体报告的一条规则：“lasso 识别出年龄和以往收入是关键驱动因素”，这是一句关于 lasso 的话。
+
+有些决策只需要预测就够了。@kleinberg2015prediction 称之为*预测型政策问题*（prediction policy problems）。是否给病人更换髋关节，取决于病人能否活得足够长、从中受益，而这是一个预测。手术是否有帮助则是一个因果问题，任何预测都回答不了。许多真实的决策两者兼有。
 
 ### Lasso：用与不用交叉拟合
 

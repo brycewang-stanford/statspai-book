@@ -732,7 +732,7 @@ ZH_PAGES = ["part-start.qmd", "01-causal-questions.qmd", "02-setup.qmd",
             "27-survival.qmd", "28-mediation.qmd", "part-beyond.qmd", "29-transport.qmd",
             "30-off-policy.qmd", "part-paper.qmd", "31-forking-paths.qmd",
             "32-tables-replication.qmd", "33-directing-agents.qmd",
-            "34-crews-evaluation.qmd", "A-translation-table.qmd", "B-datasets.qmd",
+            "34-crews-evaluation.qmd", "35-machine-made-data.qmd", "A-translation-table.qmd", "B-datasets.qmd",
             "C-templates.qmd", "D-mcp-reference.qmd", "E-glossary.qmd",
             "F-course-plans.qmd", "G-nobel-studies.qmd", "corrections.qmd"]
 

@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "8ea3cec"
+zh-source: "f9992c6"
 ---
 
 # 第 21 章　断点回归 {#sec-zh-regression-discontinuity .unnumbered}
@@ -1512,6 +1512,85 @@ placebo.round(3)
 | 在看到结果之前固定方案 | 按规则确定带宽；展示所有带宽 |
 
 实验有一样东西是这张表提供不了的：它的硬币已知是一枚硬币。在断点回归设计中，“断点处没有别的东西发生变化”这一主张，是关于一项制度的论证：谁设定驱动变量，他们知道什么，以及他们能多精确地采取行动。检验可以反驳这一论证，却无法证明它。
+
+## 两个近亲：拐点与边界 {#sec-zh-kink-border}
+
+### 一条会转弯的规则
+
+有些规则并不跳跃。失业救济金在一个下限和一个上限之间，按以往工资的一定比例发放。在下限处，救济金并没有跳跃，改变的是*斜率*：在它以下，以往工资每多一欧元，救济金增加得很少；在它以上，增加得较多。如果救济金影响人们失业多久，那么失业时长对以往工资的斜率也应当在同一处转折。**拐点回归设计**（regression kink design）比较这两个转折：
+
+$$
+\text{救济金的效应} = \frac{\text{结果的斜率变化}}{\text{救济金的斜率变化}} .
+$$
+
+::: {.classic-paper}
+[经典论文]{.classic-paper-label}
+
+![](../figures/papers/card2015inference-title.png){.paper-title .lightbox fig-alt="David Card、David Lee、Zhuan Pei 和 Andrea Weber 2012 年 11 月的 NBER 工作论文首页，用的是较早的标题“Nonlinear Policy Rules and the Identification and Estimation of Causal Effects in a Generalized Regression Kink Design”（非线性政策规则与广义拐点回归设计中因果效应的识别和估计），附摘要。"}
+
+![Card、Lee、Pei 和 Weber（2015）工作论文版的图 3：奥地利每日失业救济金与以往收入的关系，横轴以最低救济金结束的那一点为零。](../figures/papers/card2015inference-fig3.png){.lightbox fig-alt="点表示平均每日救济金，横轴是基准年收入，零处有一条竖线。零的左侧，点从约 22.2 缓缓上升到 22.8；右侧从 22.8 陡升到 24.3。拟合线在零处转折。"}
+
+![同一篇论文的图 5：同样这些人找到下一份工作所用时间的对数。](../figures/papers/card2015inference-fig5.png){.lightbox fig-alt="点表示时长的对数，横轴是基准年收入。拟合线在零的左侧从约 4.65 降到 4.54，在右侧下降得较慢，降到约 4.51。点在线的周围散布得很开。"}
+
+@card2015inference 使用奥地利的救济金规则。在第一幅图中，救济金在拐点处向上转折。在第二幅图中，以往工资较高的人找到工作较快，而在拐点右侧，这种下降变缓了：正是在救济金开始更快上升的地方，失业时长缩短得不那么快了。在工作论文中，两个转折合在一起，给出失业时长对救济金的弹性约为 1.7。请比较两幅图中点的散布。救济金紧跟着它的规则。行为则充满噪声，斜率的变化很难看出来。
+:::
+
+这种困难具有普遍性，在信任一个拐点之前，值得先在模拟中见识一下。取 200,000 名领取救济金的人。在第一个世界中，每日救济金每多一欧元，失业时长增加 0.10 个对数单位。在第二个世界中，救济金毫无作用，但以往工资与时长的关系是一条平缓的曲线。
+
+```{python}
+#| label: kink-two-worlds
+def claimants(effect, curve, seed=2101, n=200_000):
+    g = np.random.default_rng(seed)
+    pay = g.uniform(-2, 2, n)                                  # 以往工资，与拐点的距离，单位为千
+    benefit = 22.8 + 0.35 * pay + 0.50 * np.clip(pay, 0, None)  # 在零处斜率增加 0.50
+    spell = 4.55 - 0.10 * pay + curve * pay**2 + effect * (benefit - 22.8) + g.normal(0, 1, n)
+    return pd.DataFrame({"pay": pay, "benefit": benefit, "spell": spell})
+
+rows = []
+for story_k, (effect, curve) in {"效应 0.10，无弯曲": (0.10, 0.0), "无效应，平缓弯曲": (0.0, 0.02)}.items():
+    people = claimants(effect, curve)
+    for h in (0.5, 1.0, 2.0):
+        info = sp.rkd(people, y="spell", x="pay", c=0, treatment="benefit", h=h).model_info
+        rows.append({"世界": story_k, "带宽": h, "估计值": info["conventional"]["estimate"],
+                     "标准误": info["conventional"]["se"], "偏差纠正后": info["robust"]["estimate"],
+                     "稳健标准误": info["robust"]["se"]})
+kinks = pd.DataFrame(rows).set_index(["世界", "带宽"]).round(3)
+kinks
+```
+
+在最宽的带宽下，两个世界都报告了效应：第一个为 0.10，第二个为 0.13，标准误为 0.02。而第二个世界中并没有效应。在一条平滑曲线的两侧各画一条直线，两侧的斜率就会不同，这种设计把它读成了拐点。较窄的窗口可以保护我们，但请看标准误：窗口每缩小一半，它就增大到将近三倍，因为斜率的方差与带宽三次方的倒数成正比。在最窄的窗口中，连 200,000 人也说明不了什么。稳健的那两列承认了这一点，它们在每一处都不确定。
+
+断点问的是某一点上的水平，拐点问的是某一点上的导数，而导数很昂贵。所以，拐点设计需要非常大的数据文件、一条转折鲜明的规则、多个带宽下的估计值，以及最重要的*安慰剂拐点*：在规则并不转折的地方做同样的估计。如果曲线处处都在弯，那么拐点处的转折就说明不了什么。
+
+### 地图上的一条线
+
+驱动变量也可以是到边界的距离。边界一侧实施某项政策，另一侧没有，比较的是相隔一条街的人。
+
+::: {.classic-paper}
+[经典论文]{.classic-paper-label}
+
+![](../figures/papers/keele2015geographic-title.png){.paper-title .lightbox fig-alt="《Political Analysis》上的文章“Geographic Boundaries as Regression Discontinuities”（作为断点回归的地理边界）的开头，作者 Luke Keele 和 Rocío Titiunik，附摘要。"}
+
+![Keele 和 Titiunik（2015）的图 2：加利福尼亚州同一个县内两个电视市场之间的边界。](../figures/papers/keele2015geographic-fig2.png){.lightbox fig-alt="加利福尼亚州埃尔多拉多县的地图。一条虚线，即里诺与萨克拉门托媒体市场的边界，在塔霍湖附近穿过这个县。点表示登记选民的住户，大多聚成两群，一群在线以西很远处，另一群在线以东靠近湖的地方。"}
+
+@keele2015geographic 问的是，电视上的总统竞选广告是否会让人们出来投票。广播公司把全国划分成若干市场，2008 年，市场边界两侧的邻居看到的广告数量相差悬殊。难处在于，几种边界往往重合在一起。媒体市场的边界通常也是县界，还常常是州界或学区的边界。两侧之间的一切差别同时到来，这就是**复合处理**（compound treatment）。这张地图展示了一个少见的地方，市场边界*从县的内部穿过*。它也展示了下一个问题：住在边界附近的选民很少。在主要分析中，作者选择了新泽西州的一段边界，它从同一个学区内部穿过。但它仍然是一条县界，所以他们必须假定县本身没有影响。在那里，他们几乎没有发现广告影响投票率的迹象。
+:::
+
+估计的方法与本章一直所做的相同，只是以带符号的距离作为驱动变量。新的问题是这些同时改变、捆在一起的因素，而驱动变量的任何统计量都显示不出它们。
+
+```{python}
+#| label: border-bundle
+g_map = np.random.default_rng(2105)
+km = g_map.uniform(-15, 15, 20_000)                       # 到边界的带符号距离
+east = (km >= 0).astype(float)
+noise = g_map.normal(0, 10, len(km))
+for story, schools in {"只有广告不同": 0.0, "学校也在此处改变": -3.0}.items():
+    turnout = 55 + 0.10 * km + 2.0 * east + schools * east + noise     # 广告的效应为 +2
+    fit_map = sp.rdrobust(pd.DataFrame({"km": km, "turnout": turnout}), y="turnout", x="km", c=0)
+    print(f"{story}：{fit_map.estimate:5.2f}（{fit_map.ci[0]:.2f} 至 {fit_map.ci[1]:.2f}）")
+```
+
+对边界上发生的事情来说，两个估计值都是好的估计值。但只有第一个是广告的效应。补救的办法在这个地方的历史里，不在软件里：列出使用这条边界的每一项制度，寻找其他制度并不沿用它的一段，并检验政策开始之前的协变量和结果。还有三个好习惯。人们选择住在哪里，也知道边界在哪里，所以分选是常态，而不是例外。距离掩盖了方向：两户离边界都是五千米的人家，彼此可能相距五十千米，所以应当在边界上的几个点分别估计（`sp.geographic_rd` 接受两个坐标）。最后，邻居彼此相似，所以把他们当作相互独立的标准误太小。
 
 ## 检查清单
 
