@@ -389,6 +389,17 @@ def join(site: Path, edition: str, epub: bool) -> str:
 
 
 def print_pdf(html: Path, pdf: Path) -> None:
+    """Print the document; once more if Chrome goes away in the middle of it."""
+    import websocket
+
+    try:
+        print_once(html, pdf)
+    except (websocket.WebSocketConnectionClosedException, ConnectionError) as err:
+        print(f"downloads.py: {pdf.name}: {err} Printing it again.", flush=True)
+        print_once(html, pdf)
+
+
+def print_once(html: Path, pdf: Path) -> None:
     """Load the document in headless Chrome, wait for MathJax, print through DevTools."""
     import base64
     import json
@@ -450,6 +461,8 @@ def print_pdf(html: Path, pdf: Path) -> None:
             call("IO.close", handle=result["stream"])
             ws.close()
         finally:
+            if proc.poll() is not None:
+                print(f"downloads.py: Chrome ended by itself, return code {proc.returncode}", flush=True)
             proc.terminate()
             proc.wait(timeout=30)
     if not pdf.exists() or pdf.stat().st_size < 100_000:
