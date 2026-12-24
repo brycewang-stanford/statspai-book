@@ -982,6 +982,15 @@ give further reasons to avoid the practice, among them that a global fit puts
 large and erratic weights on observations far from the cutoff. A local line
 with a bandwidth chosen by a stated rule has none of these degrees of freedom.
 
+One published pair of numbers shows the stakes. North of the Huai River the Chinese government
+used to give away coal for winter heating, and south of it not. @chen2013evidence
+treated the river as a cutoff, fitted a cubic in the distance to it, and reported lives
+shorter by 5.5 years on the northern side, with a standard error of 2.4. @gelman2015evidence point out that
+the same paper gives 1.6 years, with a standard error of 1.7, when the curve is a straight line.
+They do not claim that the line is right. Their complaint is that the headline rests on a choice of curve,
+and that the fitted curve does odd things on its way to the river. A second study with newer data, by two of the same
+authors and three others, put its weight on local linear regression and found 3.1 years, with an interval from 1.3 to 4.9 [@ebenstein2017new].
+
 ## In StatsPAI, Stata and R: sp.rdrobust; rdrobust {#in-statspai-and-in-stata-sp.rdrobust-rdrobust}
 
 `sp.rdrobust` does the three steps of the last section in one call: it selects
@@ -1207,6 +1216,53 @@ or three bins on either side of zero and not at the curves. The curves are
 global fourth-order polynomials, the kind of fit the last section warned
 against, and the gap between them at zero is 9.41, not 7.41. They are there to
 guide the eye across the whole range. The estimate comes from `sp.rdrobust`.
+
+### A score with few values {#sec-discrete-score}
+
+Some running variables come in coarse steps: age in years, a grade in whole points.
+There are then no units just beside the cutoff. The nearest are a full step away, a bandwidth cannot
+shrink below a step or two, and the line has to be trusted across the gap. More
+people do not help, because they pile up on the same few values.
+
+For years the usual repair was to cluster the standard errors by the value of the score.
+@kolesar2018inference showed that this does not protect against a line of the wrong shape,
+and that the intervals cover too rarely. Watch it in a small world. Yearly medical costs bend with
+age, a benefit starts at 65, and it changes nothing.
+
+```{python}
+#| label: discrete-score
+#| warning: false
+def clinic(seed, n=4_000):
+    """Costs by age in whole years. The benefit at 65 has no effect."""
+    r = np.random.default_rng(seed)
+    age = r.integers(50, 81, n)
+    cost = 20 + np.where(age < 65, 0.03, 0.006) * (age - 65) ** 2 + r.normal(0, 10, n)
+    return pd.DataFrame({"cost": cost, "d": age - 65, "over": (age >= 65).astype(int)})
+
+def three_intervals(g):
+    near, line, out = g[g.d.abs() <= 4], "cost ~ over + d + over:d", {}
+    for name, how in [("robust", {"robust": "hc1"}), ("clustered by age", {"cluster": "d"})]:
+        out[name] = sp.regress(line, near, **how).conf_int().loc["over"].tolist()
+    out["honest"] = list(sp.rd_discrete(g, y="cost", x="d", c=0, M=0.06).ci)
+    return out
+
+clinic_runs = [three_intervals(clinic(seed)) for seed in range(400)]
+pd.DataFrame({name: {"covers the true zero": np.mean([lo <= 0 <= hi for lo, hi in v]),
+                     "mean width": np.mean([hi - lo for lo, hi in v])}
+              for name in clinic_runs[0] for v in [[run[name] for run in clinic_runs]]}).T.round(2)
+```
+
+The regression uses ages 61 to 69, nine values. Clustered by age, an interval that should
+cover the truth in 95 per cent of samples does so in 82, and it looks the best of the three because it is the
+shortest. There are only nine clusters, and what a straight line misses in a curved world is the same in every
+sample, not a random draw that a cluster could average out. The plain robust interval does well at this narrow
+bandwidth. It would not warn you if the line were wrong.
+
+The last row makes the assumption explicit. `sp.rd_discrete` asks for `M`, a limit on how
+sharply the true curve may bend (its second derivative), works out the largest error a line can then make, and
+widens the interval by it. Here 0.06 is the truth, since we wrote the curve. In real data it is a judgement:
+defend it from the shape far from the cutoff, and show the interval for a limit twice as large. Left out, `M` is
+guessed from a global polynomial. In R the authors' package is `RDHonest`.
 
 ### Fuzzy designs: an instrument at the cutoff
 
@@ -2182,7 +2238,8 @@ Before reporting a regression discontinuity estimate:
   cutoffs are shown in full.
 - [ ] If the running variable is discrete or there are few units near the
   cutoff, a local-randomization analysis (`sp.rdrandinf`) is given, with
-  the window chosen from covariates or shown for many windows.
+  the window chosen from covariates or shown for many windows. The standard
+  errors are not clustered by the running variable (@sec-discrete-score).
 - [ ] For a fuzzy design, the jump in treatment is reported and the
   estimate is described as an effect among compliers at the cutoff.
 - [ ] The conclusion is stated for units at the cutoff and nobody else.
