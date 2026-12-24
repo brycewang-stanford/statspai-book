@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -27,6 +28,8 @@ TITLE_LEAD, TITLE_TRACK = 170, -4      # baseline step and letter-spacing of the
 SUBTITLE = "Empirical Analysis in Python with StatsPAI"
 TAGLINE = ("One import, every design", "Checked against Stata and R")
 AUTHORS = ["Bryce Wang", "Scott Rozelle"]
+SHARE_TITLE = (66, 78)                 # the wide picture: size and lead of the title
+SHARE_LINES = ("A free online book. From the randomized", "experiment to natural experiments,", "in Python, Stata and R.")
 
 # Chinese cover: the same picture with these strings in place of the English ones
 ZH = dict(
@@ -34,6 +37,8 @@ ZH = dict(
     TITLE_LEAD=182, TITLE_TRACK=2,
     SUBTITLE="Python 实证分析与 StatsPAI 应用",
     TAGLINE=("一行导入，覆盖每种研究设计", "与 Stata 和 R 交叉核验"),
+    SHARE_TITLE=(80, 98),
+    SHARE_LINES=("免费在线教材，中英双语", "从随机实验到自然实验", "Python、Stata 和 R 代码"),
 )
 # (logo file in cover/logos, fill colour or None to keep the file's own, name)
 AGENTS = [("claude.svg", None, "Claude Code"), ("openai.svg", CREAM, "Codex")]
@@ -167,10 +172,46 @@ def draw(stem: str) -> None:
     print("wrote", svg, png)
 
 
+def share(stem: str) -> None:
+    """The 1200 x 630 picture a shared link shows: title on cream, plot on dark."""
+    w, h, split = 1200, 630, 690
+    size, lead = SHARE_TITLE
+    k = 64 / LOCKUP_MARK_H
+    src = (HERE / "logos" / LOCKUP).read_text(encoding="utf-8")
+    body = src[src.index(">", src.index("<svg")) + 1: src.rindex("</svg>")]
+    s = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">',
+         f'<rect width="{w}" height="{h}" fill="{CREAM}"/>',
+         f'<rect x="{split}" width="{w - split}" height="{h}" fill="{INK}"/>',
+         f'<svg x="{56 - LOCKUP_MARK_X0 * k:.1f}" y="{56 - LOCKUP_MARK_Y0 * k:.1f}" width="{LOCKUP_W * k:.1f}" '
+         f'height="{LOCKUP_H * k:.1f}" viewBox="0 0 {LOCKUP_W} {LOCKUP_H}">{body}</svg>']
+    for i, runs in enumerate(TITLE):
+        line = "".join(f'<tspan fill="{col}">{txt}</tspan>' for txt, col in runs)
+        s.append(f'<text x="54" y="{250 + i * lead}" font-family="{SANS}" font-size="{size}" '
+                 f'font-weight="800" letter-spacing="-1" xml:space="preserve">{line}</text>')
+    for i, line in enumerate(SHARE_LINES):
+        s.append(f'<text x="56" y="{416 + i * 40}" font-family="{SANS}" font-size="27" fill="{INK}">{line}</text>')
+    s.append(f'<text x="56" y="570" font-family="{SANS}" font-size="24" font-weight="600" '
+             f'fill="{INK}">{" · ".join(AUTHORS)}</text>')
+    inner: list[str] = []
+    plot(inner)
+    s.append(f'<svg x="{split + 20}" y="150" width="{w - split - 40}" height="330" '
+             f'viewBox="130 1320 1340 760">{"".join(inner)}</svg></svg>')
+    svg, png = HERE / f"{stem}.svg", HERE / f"{stem}.png"
+    svg.write_text("\n".join(s), encoding="utf-8")
+    subprocess.run(["rsvg-convert", "-w", str(w), str(svg), "-o", str(png)], check=True)
+    print("wrote", svg, png)
+
+
 def main() -> None:
-    draw("cover")
+    """`make_cover.py` draws everything; `make_cover.py share` only the pictures for shared links."""
+    covers = sys.argv[1:] != ["share"]
+    if covers:
+        draw("cover")
+    share("share")
     globals().update(ZH)
-    draw("cover-zh")
+    if covers:
+        draw("cover-zh")
+    share("share-zh")
 
 
 if __name__ == "__main__":

@@ -53,7 +53,7 @@ EDITIONS = {
         "stop": ". ",
         "note": ("This file was made from the online edition on {day}. The online "
                  "edition is the current one; its interactive figures are not in this file."),
-        "licence": "Text CC BY 4.0 · Code MIT",
+        "licence": "Text CC BY 4.0 · Code MIT · Pictures of papers belong to their owners",
     },
     "zh": {
         "lang": "zh-Hans",
@@ -66,7 +66,7 @@ EDITIONS = {
         "online": "交互图见在线版：",
         "stop": "。",
         "note": "本文件于 {day} 由在线版生成。在线版是最新版本；交互图只在在线版中。",
-        "licence": "正文 CC BY 4.0 · 代码 MIT",
+        "licence": "正文 CC BY 4.0 · 代码 MIT · 论文截图的权利归原作者和出版方",
     },
 }
 
@@ -479,7 +479,7 @@ def make_epub(html: Path, epub: Path, edition: str) -> None:
                       "--metadata", f"title={e['title']}", "--metadata", f"subtitle={e['subtitle']}",
                       "--metadata", f"author={e['authors']}", "--metadata", f"lang={e['lang']}",
                       "--metadata", f"date={date.today().isoformat()}",
-                      "--metadata", "rights=Text CC BY 4.0, code MIT"]
+                      "--metadata", "rights=Text CC BY 4.0, code MIT; pictures of papers belong to their owners"]
     subprocess.run(cmd, check=True, cwd=html.parent)
     css.unlink()
 

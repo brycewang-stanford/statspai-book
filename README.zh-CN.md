@@ -6,9 +6,31 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25148345.svg)](https://doi.org/10.5281/zenodo.25148345)
 
-本仓库是这本在线书的源文件，使用 [Quarto](https://quarto.org/) 构建。
-全书 35 章和七个附录都已写完，仍在修订之中。在线阅读：<https://brycewang-stanford.github.io/statspai-book/>。
-中文版（`zh/`）已覆盖全书。
+<a href="https://brycewang-stanford.github.io/statspai-book/zh/"><img src="cover/cover-zh.png" alt="本书中文封面" width="220" align="right"></a>
+
+一本免费的因果推断在线教材。本书从随机实验讲起，教你指挥 AI 智能体做实证分析，
+也教你检查它的工作。代码有 Python、Stata 和 R 三种。
+
+**[在线阅读中文版](https://brycewang-stanford.github.io/statspai-book/zh/)** ·
+[PDF](https://brycewang-stanford.github.io/statspai-book/downloads/causal-inference-with-ai-agents-zh.pdf) ·
+[EPUB](https://brycewang-stanford.github.io/statspai-book/downloads/causal-inference-with-ai-agents-zh.epub) ·
+[English edition](https://brycewang-stanford.github.io/statspai-book/)
+
+| 你想 | 从这里开始 |
+|:--|:--|
+| 学方法 | [第 1 章](https://brycewang-stanford.github.io/statspai-book/zh/01-causal-questions.html)，或按[序言](https://brycewang-stanford.github.io/statspai-book/zh/)里的阅读路线 |
+| 让智能体做分析 | [配置环境](https://brycewang-stanford.github.io/statspai-book/zh/02-setup.html)，再学怎样[指挥和审计它](https://brycewang-stanford.github.io/statspai-book/zh/33-directing-agents.html) |
+| 看看智能体有多可信 | [三个模型，40 道已知答案的题](https://brycewang-stanford.github.io/statspai-book/zh/34-crews-evaluation.html) |
+| 从 Stata 或 R 转到 Python | [命令对照表](https://brycewang-stanford.github.io/statspai-book/zh/A-translation-table.html) |
+| 教课 | [教学计划、每周幻灯片和作业](https://brycewang-stanford.github.io/statspai-book/zh/F-course-plans.html) |
+
+全书 35 章和七个附录都已写完，中英文齐全。文字和代码由 AI 智能体起草，
+作者负责规划，并逐一验证、运行和修改。本书尚未经过外部专家审阅，仍在修订之中。
+迄今发现的错误列在[更正](https://brycewang-stanford.github.io/statspai-book/zh/corrections.html)页上，发现新的错误请[提交 issue](https://github.com/brycewang-stanford/statspai-book/issues)。
+
+## 仓库内容
+
+本仓库是这本书的源文件，使用 [Quarto](https://quarto.org/) 构建。
 
 - 三种语言的代码：每种方法都用 Python 和 StatsPAI 实际运行（默认标签页），
   另外两个标签页给出 Stata 和 R 代码。`tools/r_blocks.py` 运行其中的 R 代码
@@ -39,12 +61,14 @@ quarto render        # 输出在 _book/
 
 ## 许可协议
 
-- 正文、图表与封面：[CC BY 4.0](LICENSE)
-  （知识共享 署名 4.0 国际许可协议）。
+- 正文、本书自制的图表与封面：[CC BY 4.0](LICENSE)
+  （知识共享 署名 4.0 国际许可协议）。封面上的标志归各自所有者。
 - 代码（各章中的代码单元、`tools/`、`cover/make_cover.py`）：[MIT](LICENSE-CODE)。
+- 他人论文和著作的截图（[`figures/papers/`](figures/papers/)）：**不在**上述两种许可范围内。
+  除已进入公有领域或采用开放许可的作品外，权利归原作者和出版方所有。
 
 ## StatsPAI 生态
 
 - **核心库。** [StatsPAI](https://github.com/brycewang-stanford/StatsPAI)（Python 因果推断与计量经济学库，结果与 R 和 Stata 交叉核验）
-- **工具与证据。** [stata-code](https://github.com/brycewang-stanford/stata-code)（让编程智能体、Jupyter 和 VS Code 驱动 Stata）· [statspai-book](https://github.com/brycewang-stanford/statspai-book)（在线书，写作中）· [awesome-econometric-books-with-code](https://github.com/brycewang-stanford/awesome-econometric-books-with-code)（十二本计量教材的 Python 复现，结果与 Stata 核对）· [p-hacking-skills](https://github.com/brycewang-stanford/p-hacking-skills)（度量编程智能体的模型设定搜索）
+- **工具与证据。** [stata-code](https://github.com/brycewang-stanford/stata-code)（让编程智能体、Jupyter 和 VS Code 驱动 Stata）· [statspai-book](https://github.com/brycewang-stanford/statspai-book)（《用 AI 智能体做因果推断》，中英双语免费在线书）· [awesome-econometric-books-with-code](https://github.com/brycewang-stanford/awesome-econometric-books-with-code)（计量教材的 Python 复现，逐个数字与 Stata 核对）· [p-hacking-lab](https://github.com/brycewang-stanford/p-hacking-lab)（度量编程智能体的模型设定搜索）
 - **技能与工作流。** [Auto-Empirical-Research-Skills](https://github.com/brycewang-stanford/Auto-Empirical-Research-Skills)（面向实证研究的智能体技能）· [Awesome-Journal-Skills](https://github.com/brycewang-stanford/Awesome-Journal-Skills)（按期刊定制的技能包）· [Free-Research-Crew](https://github.com/brycewang-stanford/Free-Research-Crew)（一支 RA 智能体团队，你仍是 PI）· [Paper-WorkFlow](https://github.com/brycewang-stanford/Paper-WorkFlow)（从选题到初稿的分阶段工作流）

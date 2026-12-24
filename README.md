@@ -6,10 +6,35 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25148345.svg)](https://doi.org/10.5281/zenodo.25148345)
 
-Source of the online book, built with [Quarto](https://quarto.org/).
-All 35 chapters and the seven appendices are written; the book is still being revised.
-Read it at <https://brycewang-stanford.github.io/statspai-book/>.
-The Chinese edition (`zh/`) covers the whole book.
+<a href="https://brycewang-stanford.github.io/statspai-book/"><img src="cover/cover.png" alt="Book cover" width="220" align="right"></a>
+
+A free online book on causal inference. It starts from the randomized
+experiment, and it teaches you to direct AI agents and to check their work.
+The code is in Python, Stata and R.
+
+**[Read it online](https://brycewang-stanford.github.io/statspai-book/)** ·
+[PDF](https://brycewang-stanford.github.io/statspai-book/downloads/causal-inference-with-ai-agents.pdf) ·
+[EPUB](https://brycewang-stanford.github.io/statspai-book/downloads/causal-inference-with-ai-agents.epub) ·
+[中文版](https://brycewang-stanford.github.io/statspai-book/zh/)
+
+| You want to | Start here |
+|:--|:--|
+| Learn the methods | [Chapter 1](https://brycewang-stanford.github.io/statspai-book/chapters/01-causal-questions.html), or a route from the [preface](https://brycewang-stanford.github.io/statspai-book/#where-to-start) |
+| Have an agent do the analysis | [Set it up](https://brycewang-stanford.github.io/statspai-book/chapters/02-setup.html), then [direct and audit it](https://brycewang-stanford.github.io/statspai-book/chapters/33-directing-agents.html) |
+| See how far agents can be trusted | [Three models, 40 tasks with known answers](https://brycewang-stanford.github.io/statspai-book/chapters/34-crews-evaluation.html#sec-crew-agents) |
+| Move from Stata or R to Python | [The translation table](https://brycewang-stanford.github.io/statspai-book/chapters/A-translation-table.html) |
+| Teach a course | [Course plans, weekly slides and homework](https://brycewang-stanford.github.io/statspai-book/chapters/F-course-plans.html) |
+
+All 35 chapters and the seven appendices are written, in English and in
+Chinese. AI agents drafted the text and wrote the code; the authors planned
+the book, and checked, ran and revised both. No outside expert has reviewed it
+yet, and it is still being revised. Mistakes found so far are on the page of
+[corrections](https://brycewang-stanford.github.io/statspai-book/corrections.html).
+If you find one, please [open an issue](https://github.com/brycewang-stanford/statspai-book/issues).
+
+## What is in this repository
+
+The source of the book, built with [Quarto](https://quarto.org/).
 
 - Code in three languages: every method is run in Python with StatsPAI, the
   default, and shown in Stata and in R in two further tabs. `tools/r_blocks.py`
@@ -41,9 +66,12 @@ can be published without re-running the code.
 
 ## License
 
-- Text, figures and the cover: [CC BY 4.0](LICENSE)
-  (Creative Commons Attribution 4.0 International).
+- Text, the book's own figures and the cover: [CC BY 4.0](LICENSE)
+  (Creative Commons Attribution 4.0 International). The logos on the cover belong to their owners.
 - Code (code cells in the chapters, `tools/`, `cover/make_cover.py`): [MIT](LICENSE-CODE).
+- Pictures of other people's papers and books, in [`figures/papers/`](figures/papers/):
+  **not covered** by either licence. Their rights stay with their authors and
+  publishers, except where a work is in the public domain or openly licensed.
 
 <!-- BEGIN statspai-ecosystem (generated from brycewang-stanford/ecosystem.json) -->
 
