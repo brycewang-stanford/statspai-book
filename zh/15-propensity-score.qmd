@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "8ea3cec"
+zh-source: "7cd9e92"
 ---
 
 # 第 15 章　倾向得分：匹配与加权 {#sec-zh-propensity-score .unnumbered}
@@ -936,6 +936,22 @@ for name, r in [("八个协变量", eb8), ("更丰富的协变量集", eb14)]:
 在 Stata 中，这种方法是社区命令 `ebalance` [@hainmueller2013ebalance]，运行方式为 `ebalance treat age educ ..., targets(1)`，随后做一次加权回归。构建本书的机器上没有安装它，所以这里不展示输出。
 
 均值上的完全平衡并不等于重叠。在这里实现这种平衡的权重同样是集中的，因为只有那同样的几名调查受访者能提供受训者的均值。而且均值不是分布：平衡某一年的平均收入，并不能平衡那一年没有收入的人所占的比例。
+
+完全平衡还有一个后果。后面几章会把权重与结果回归结合起来，只要两者之一正确，结果就正确。在这里试一试：对比较组男性拟合一个回归，再用权重纠正它；然后换上纯粹是噪声的系数，照样做一遍。
+
+```{python}
+#| label: balance-absorbs
+w_eb, on = eb8.model_info["weights_full"], obs.treat.to_numpy() == 1
+X8, pay = np.column_stack([np.ones(len(obs)), obs[x8].to_numpy(float)]), obs.re78.to_numpy()
+fitted_b = np.linalg.lstsq(X8[~on], pay[~on], rcond=None)[0]
+noise_b = np.random.default_rng(0).normal(0, 300, X8.shape[1])
+for name, b in [("最小二乘", fitted_b), ("随机数字", noise_b)]:
+    miss = pay - X8 @ b
+    print(f"{name}：只用回归 {miss[on].mean():6,.0f}   "
+          f"加上权重 {miss[on].mean() - np.average(miss[~on], weights=w_eb[~on]):6,.0f}")
+```
+
+只用回归，两者分别给出 791 和 4,760。加上权重，两者都是 2,058，也就是在做任何回归之前，熵平衡已经给出的估计值。原因一句话就能说清：加权后的比较组男性，协变量均值与受训者相同；所以，这些协变量的任何线性公式，对两组的平均预测都一样，相减就抵消了。@sloczynski2025covariate 对一族平衡权重证明了这一点，这里用的权重也在其中。所以，如果一份报告用同一组线性协变量分别给出了平衡权重、“双重稳健”和加权回归的结果，而且几个数字一美元不差，那只是把同一个估计值印了三遍，并不是稳健性检验。
 
 ### 不需要截断值的权重
 

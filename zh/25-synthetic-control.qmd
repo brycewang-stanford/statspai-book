@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "f9992c6"
+zh-source: "7cd9e92"
 ---
 
 # 第 25 章　合成控制 {#sec-zh-synthetic-control .unnumbered}
@@ -1453,6 +1453,30 @@ html`<div class="book-readout">
 </div>`
 ```
 :::
+
+### 平均效应的区间 {#sec-zh-sc-ttest}
+
+安慰剂检验给出一个 p 值。读者还会问，效应可能有多大。@chernozhukov2026debiasing 提出了一种区间，它不需要与其他州比较排名。把立法之前的最后 18 年切成三段，每段六年。依次留出其中一段，用其余年份求权重，看合成的州在留出的那一段里偏了多少，再从立法之后的差距中减去这个偏差。三段给出三个估计值，它们的离散程度给出一个自由度为 2 的 $t$ 区间。
+
+```{python}
+#| label: sc-ttest
+#| warning: false
+def average_effect(frame, state):
+    return sp.synth_ttest(frame, outcome="cigsale", unit="state", time="year",
+                          treated_unit=state, treatment_time=1989, n_folds=3)
+
+tt = average_effect(prop, "California")
+print(tt.detail[["holdout_start", "holdout_end", "post_gap", "bias", "tau"]].round(1).to_string(index=False))
+print(f"\n估计值 {tt.estimate:.1f}，区间 {tt.ci[0]:.1f} 到 {tt.ci[1]:.1f}，p = {tt.pvalue:.3f}")
+
+no_law = prop[prop.state != "California"]
+placebo_p_values = np.array([average_effect(no_law, s).pvalue for s in no_law.state.unique()])
+print(f"没有这项法律而 p < 0.05 的州：{len(placebo_p_values)} 个中有 {(placebo_p_values < 0.05).sum()} 个")
+```
+
+估计值为 $-18.0$ 包，区间从 $-24.7$ 到 $-11.3$。这看上去比安慰剂检验的 39 个里排第 3 有力得多。之所以要写这一节，原因在最后一行：把同一个检验用在 38 个没有通过这项法律的州上，它在 13 个州里发现了“效应”。它本应只在大约两个州里发现。
+
+这种区间本身没有错，是它的条件没有满足。各个序列可以漂移，只要各州一起漂移、相减后抵消就行。必须保持稳定的是*偏差*，这样 1989 年之前的一段才能显示 1989 年之后的偏差会是什么样子。作者提醒，某一年的偏差越是延续到下一年，区间覆盖真值的次数就越少。香烟销量正是如此：一个州一旦开始偏离它的合成对照，就会持续偏离，持续的时间比一段（六年）还长。加州自己的表也露出了苗头：前两段的偏差约为一包或更小，最后一段（1983 至 1988 年）接近四包。在自己的数据上相信这种区间之前，先在什么也没有发生的单位上运行一遍。
 
 ### 这一基准不能担保什么
 
