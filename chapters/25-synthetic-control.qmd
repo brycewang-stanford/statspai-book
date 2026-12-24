@@ -2000,6 +2000,44 @@ html`<div class="book-readout">
 ```
 :::
 
+### An interval for the average effect {#sec-sc-ttest}
+
+A placebo test gives a p-value. Readers also ask how large the effect could be.
+@chernozhukov2026debiasing propose an interval that uses no other state's
+ranking. Cut the years before the law into three blocks. Leave one block out, find the weights on the
+rest, and see how far the synthetic state misses in the block left out. Subtract that
+miss from the gap after the law. Three blocks give three estimates, and their spread gives a $t$ interval with
+two degrees of freedom.
+
+```{python}
+#| label: sc-ttest
+#| warning: false
+def average_effect(frame, state):
+    return sp.synth_ttest(frame, outcome="cigsale", unit="state", time="year",
+                          treated_unit=state, treatment_time=1989, n_folds=3)
+
+tt = average_effect(prop, "California")
+print(tt.detail[["holdout_start", "holdout_end", "post_gap", "bias", "tau"]].round(1).to_string(index=False))
+print(f"\nestimate {tt.estimate:.1f}, interval {tt.ci[0]:.1f} to {tt.ci[1]:.1f}, p = {tt.pvalue:.3f}")
+
+no_law = prop[prop.state != "California"]
+placebo_p_values = np.array([average_effect(no_law, s).pvalue for s in no_law.state.unique()])
+print(f"states without the law with p < 0.05: {(placebo_p_values < 0.05).sum()} of {len(placebo_p_values)}")
+```
+
+The estimate is $-18.0$ packs, and the interval runs from $-24.7$ to $-11.3$. That looks much stronger
+than the 3 in 39 of the placebo test. The last line is why this section stands
+here. The same test, run on the 38 states that passed no such law, finds an "effect" in 13. It should
+find about two.
+
+The interval is not wrong. Its condition fails. The series themselves may drift, as long as the states
+drift together and the difference cancels. What has to stay put is the *miss*, so that a block before 1989
+shows what a miss after 1989 would look like. The authors warn that the more a miss in one year carries over
+to the next, the less often the interval covers. Cigarette sales do that: a state that
+starts to leave its synthetic twin keeps leaving it for longer than a block of six years. California's own
+table hints at it: the first two blocks miss by about one pack or less, and the last, 1983 to 1988, by almost four.
+Before trusting the interval on your data, run it on the units where nothing happened.
+
 ### What the benchmark does not license
 
 In the target trial the placebo p-value is exact: the law was dealt at
