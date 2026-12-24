@@ -96,7 +96,23 @@ body { background: #fff; margin: 0; padding: 0; }
 .dl-page main { max-width: none !important; width: 100% !important; margin: 0 !important;
   padding: 0 !important; grid-column: 1 / -1 !important; }
 h1, h2, h3, h4 { break-after: avoid; }
-p { orphans: 3; widows: 3; }
+p, pre { orphans: 3; widows: 3; }
+.callout-header, .dl-tab { break-after: avoid; }
+.dl-long { break-inside: auto !important; }
+tr { break-inside: avoid; }
+thead { display: table-header-group; }
+figcaption, caption { break-inside: avoid; }
+.dl-long figcaption { break-after: avoid; }
+table code { white-space: normal !important; overflow-wrap: anywhere; }
+/* A classic paper: the label stays with the title strip, the frame is closed at
+   a page break, and the pictures are a little smaller than on screen, so that
+   fewer of them have to move to the next page and leave this one half empty. */
+.classic-paper { box-decoration-break: clone; -webkit-box-decoration-break: clone;
+  padding: .5rem .8rem .2rem; margin: 1rem 0; }
+.classic-paper p:has(> .classic-paper-label) { break-after: avoid; }
+.classic-paper p:has(img) { break-inside: avoid; }
+.classic-paper img.paper-title { max-height: 2.7in; }
+.classic-paper .quarto-figure img { max-height: 3.9in; }
 figure, .quarto-figure, .cell-output-display img, table, .callout-header, blockquote { break-inside: avoid; }
 img { max-width: 100% !important; height: auto; }
 pre, pre code, .sourceCode { white-space: pre-wrap !important; word-break: break-word;
@@ -306,6 +322,17 @@ def join(site: Path, edition: str, epub: bool) -> str:
                 cell.decompose()
         for el in main.select(".collapse"):
             el["class"] = [c for c in el["class"] if c != "collapse"]
+        # Quarto hides the reference list with an inline style; the site shows it
+        # again by its id (theme/local-refs.html), which is renamed below.
+        for refs in main.select("div.references"):
+            refs.attrs.pop("style", None)
+        # A long table may be cut between two rows. A short one stays whole.
+        for table in main.find_all("table"):
+            if len(table.find_all("tr")) > 9:
+                for el in [table, *table.find_parents(["figure", "div"])]:
+                    if el is main or "callout" in (el.get("class") or []):
+                        break
+                    el["class"] = [*(el.get("class") or []), "dl-long"]
         for el in main.find_all(id=True):
             el["id"] = anchor(k, el["id"])
         for img in main.find_all("img"):
