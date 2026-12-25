@@ -6,7 +6,7 @@ hold the code, the section headings and the exercises; the text, the figures
 and the interactive versions are in the [online book](https://brycewang-stanford.github.io/statspai-book/).
 Chinese notebooks (`zh/`) carry the Chinese edition's comments and labels.
 
-The book was built with Python 3.12 and StatsPAI 1.49.0
+The book was built with Python 3.12 and StatsPAI 1.63.0
 (`pip install -r ../requirements.txt`). In Colab, uncomment the
 `%pip install` line at the top of a notebook. Cells marked
 "Shown in the book but not run there" write data files for the Stata and R
