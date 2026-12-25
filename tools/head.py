@@ -28,7 +28,7 @@ TITLE = {"en": "Causal Inference with AI Agents", "zh": "用 AI 智能体做因�
 SUBTITLE = {"en": "Empirical Analysis in Python with StatsPAI", "zh": "Python 实证分析与 StatsPAI 应用"}
 LANG = {"en": "en", "zh": "zh-Hans"}
 CARD = {"en": "cover/share.png", "zh": "cover/share-zh.png"}
-TOP = ("index.html", "corrections.html", "references.html")
+TOP = ("index.html", "corrections.html", "credits.html", "references.html")
 LICENCE = "https://creativecommons.org/licenses/by/4.0/"
 AUTHORS = [
     {"@type": "Person", "name": "Bryce Wang", "@id": "https://orcid.org/0000-0002-1828-2208"},
@@ -99,7 +99,7 @@ def data(path: str, page: dict[str, str], name: str) -> dict:
         }
     return {
         "@context": "https://schema.org",
-        "@type": "Chapter" if path not in TOP and not path.endswith("corrections.html") else "WebPage",
+        "@type": "Chapter" if path not in TOP and not path.endswith(("corrections.html", "credits.html")) else "WebPage",
         "name": name,
         "description": page["text"],
         "url": address(path),
@@ -127,6 +127,8 @@ def rewrite(text: str, path: str, page: dict[str, str]) -> str:
             text = set_meta(text, f"og:{key}", value)
             text = set_meta(text, "twitter:" + re.sub(r":(height|width)$", r"-\1", key), value)
     lines = [BEGIN, f'<link rel="canonical" href="{address(path)}">']
+    if path == "index.html":    # proves to Google Search Console that the site is ours; keep it
+        lines.append('<meta name="google-site-verification" content="GO2lNykhbqaGRzkOxENS9Ixwv2vs41HMwSD4Jo9uvS4">')
     if page["zh"]:
         lines += [f'<link rel="alternate" hreflang="{code}" href="{address(page[ed])}">'
                   for code, ed in (("en", "en"), ("zh-Hans", "zh"), ("x-default", "en"))]

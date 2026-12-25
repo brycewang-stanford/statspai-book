@@ -7,6 +7,6 @@ work is in the public domain or carries an open licence of its own.
 
 The book shows them so that the text can comment on them.
 [`tools/paper_figures.tsv`](../../tools/paper_figures.tsv) gives the source, page and content
-of each. If you reuse a chapter, take them out or check their terms first. If
+of each, and [`credits.qmd`](../../credits.qmd) the terms of each work. If you reuse a chapter, take them out or check their terms first. If
 you hold the rights to one and want it changed or removed, please
 [open an issue](https://github.com/brycewang-stanford/statspai-book/issues).

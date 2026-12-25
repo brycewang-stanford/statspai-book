@@ -734,7 +734,7 @@ ZH_PAGES = ["part-start.qmd", "01-causal-questions.qmd", "02-setup.qmd",
             "32-tables-replication.qmd", "33-directing-agents.qmd",
             "34-crews-evaluation.qmd", "35-machine-made-data.qmd", "A-translation-table.qmd", "B-datasets.qmd",
             "C-templates.qmd", "D-mcp-reference.qmd", "E-glossary.qmd",
-            "F-course-plans.qmd", "G-nobel-studies.qmd", "corrections.qmd"]
+            "F-course-plans.qmd", "G-nobel-studies.qmd", "corrections.qmd", "credits.qmd"]
 
 
 def main() -> None:
@@ -776,6 +776,7 @@ def main() -> None:
     # Every work cited in the book; each chapter also lists its own at its end.
     yml_lines.append("    - references.qmd")
     yml_lines.append("    - corrections.qmd")
+    yml_lines.append("    - credits.qmd")
     yml_lines.append("  appendices:")
     outline += ["## Appendices", ""]
     for a_i, (stem, title, sections, data, funcs, stata, source) in enumerate(
