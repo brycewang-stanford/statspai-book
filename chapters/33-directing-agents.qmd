@@ -572,13 +572,19 @@ def attempt(label, treatment="treated", run=False, **changes):
 
 attempt("an estimand it does not know", estimand="effect")
 attempt("a design it does not know", design="natural")
-attempt("a column that is not in the data, at declaration", treatment="law_passed")
-attempt("the same column, at estimation", treatment="law_passed", run=True)
+attempt("a cohort column that is not in the data, at declaration", cohort="law_passed")
+attempt("the same column, at estimation", cohort="law_passed", run=True)
+attempt("a treatment column that is not in the data, at estimation", treatment="law_passed", run=True)
 ```
 
 It accepts six estimands and fifteen designs and rejects anything else.
 It does not look at the data until asked to estimate, so a misspelt
-column survives the declaration and stops the estimate.
+cohort column survives the declaration and stops the estimate. The last
+line is a gap. When a cohort column is named, the estimate is computed
+from it, and a wrong name for the treatment column passes without a word.
+A difference-in-differences question is equally silent about `covariates`:
+version 1.63.0 records them in the file and does not hand them to the
+estimator. If your brief has covariates, call the estimator yourself.
 
 ### What it stores
 
@@ -601,9 +607,12 @@ print("fields that differ after loading the file back:", changed,
 ```
 
 The file has no data in it and no estimate. Loaded back, it gives the
-same declaration, with the note of the save appended to `notes`. Its last
-line, `deviations`, is empty, and it is the reason to estimate through
-the question and not around it.
+same declaration, with the note of the save appended to `notes`. The
+line `deviations` is empty, and it is the reason to estimate through
+the question and not around it. The long block after it, `protocol`, writes the
+declared design out as steps: a main estimate, the checks that would stop
+it, and three other fits to set beside it. `sp.run_protocol` runs
+those steps from the file.
 
 ### What it prints, and what it records
 
@@ -1555,26 +1564,27 @@ for name, fit in [("Callaway-Sant'Anna, as briefed", cs), ("two-way fixed effect
                   ("state dummies and an absorbed treatment", dummies)]:
     graded = sp.assumption_audit(fit, data=castle, verbose=False)
     tests = "; ".join(line.strip() for line in graded.summary().splitlines()
-                      if "PASS" in line or "N/A" in line or "FAIL" in line)
+                      if any(word in line for word in ("PASS", "N/A", "FAIL ")))
     print(f"{name}\n   grade {graded.overall_grade}, passed_all() = {graded.passed_all()}"
           f"\n   {' '.join(tests.split())}")
 ```
 
-All three analyses receive the grade A. For the briefed estimate the one
-check run is that the sample is large enough, on the same result whose
-parallel trends `sp.audit` has just failed. For the regression with an
-absorbed treatment, one check passed and four could not be computed. The
-grade is computed from the checks that ran and did not fail, and
+The briefed estimate receives a C and the two regressions an A. The order is
+the reverse of what this book would give. The briefed estimate is marked
+down because its design can be tested, and the test of parallel trends
+rejects. The regression with an absorbed treatment is not marked down,
+because one check passed and four could not be computed. The
+grade is computed from the checks that ran, and
 `passed_all()` is true whenever nothing failed. A summary that says "the
-assumption audit returned grade A" is accurate. It reports the grade
-of a test of sample size.
+assumption audit returned grade A" is accurate. For that regression it
+reports the grade of a test of sample size.
 
 ### What each one reads
 
 ```{python}
 #| label: fig-dir-matrix
 #| fig-cap: "What four of the checks say about five analyses of the castle panel. Each cell is the output of the function named above it on the analysis named beside it. Blue cells are a clean bill and orange cells a flag. Grey means the result has no report block. Only the first row is the analysis the brief asks for."
-#| fig-alt: "A grid of five rows and four columns. The columns are sp.preflight, sp.audit, sp.assumption_audit and the report status. The preflight column reads PASS in all five rows. The audit column reads 1 failed, 2 failed, 1 failed, 2 failed and 3 failed. The assumption audit column reads grade A in every row. The report column reads caution for the briefed analysis and for the late adoption date, adjusted for Montana alone, and none for the two regressions."
+#| fig-alt: "A grid of five rows and four columns. The columns are sp.preflight, sp.audit, sp.assumption_audit and the report status. The preflight column reads PASS in all five rows. The audit column reads 1 failed, 2 failed, 1 failed, 2 failed and 3 failed. The assumption audit column reads grade C for the three Callaway-Sant'Anna rows and grade A for the two regressions. The report column reads caution for the briefed analysis and for the late adoption date, adjusted for Montana alone, and none for the two regressions."
 #| fig-height: 3.3
 late_cs = sp.callaway_santanna(castle, **{**cs_args, "g": "g_next"})
 montana_cs = sp.callaway_santanna(montana, **cs_args)
@@ -1626,9 +1636,10 @@ print(f"Montana alone: conventional {alone['conventional']['estimate']:.3f}; blo
 
 @fig-dir-matrix puts the functions side by side on five analyses, of
 which four are ones this book has warned against. Read it by columns.
-The pre-flight passes all five, and the assumption audit grades all five
-A. Those two columns do not separate the briefed analysis from the
-others. The audit flags every row, including the briefed one, so "one
+The pre-flight passes all five, so it separates nothing. The assumption
+audit does separate them, and in the wrong place: it prefers the two
+regressions to the briefed analysis, which gets the same C as the two
+misuses of its estimator. The audit flags every row, including the briefed one, so "one
 check failed" does not separate them either; what separates them is
 which check, and that is in the text of the audit and not in its count.
 Read by rows, the analysis with the late adoption date has the same four
@@ -2205,7 +2216,8 @@ A sixth kind has no row because it belongs to every design, and this
 chapter has shown each case on the castle panel: the software's own
 checks quoted as a verdict. "Pre-flight checks passed" described a
 well-formed call to a regression with an absorbed treatment. "The
-assumption audit returned grade A" described a test of sample size.
+assumption audit returned grade A" described, for the same regression, a
+test of sample size.
 "The sensitivity check passed" described an analysis whose finding was
 that the result survives nothing. And "the server's recommended report
 is $-0.03$" described a straight line through Montana.

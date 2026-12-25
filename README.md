@@ -56,7 +56,7 @@ The source of the book, built with [Quarto](https://quarto.org/).
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python "statspai==1.49.0" jupyter ipykernel matplotlib pyyaml
+uv pip install --python .venv/bin/python "statspai==1.63.0" jupyter ipykernel matplotlib pyyaml
 .venv/bin/python -m ipykernel install --user --name statspai-book
 quarto render        # output in _book/
 ```
@@ -71,7 +71,8 @@ can be published without re-running the code.
 - Code (code cells in the chapters, `tools/`, `cover/make_cover.py`): [MIT](LICENSE-CODE).
 - Pictures of other people's papers and books, in [`figures/papers/`](figures/papers/):
   **not covered** by either licence. Their rights stay with their authors and
-  publishers, except where a work is in the public domain or openly licensed.
+  publishers, except where a work is in the public domain or openly licensed;
+  [Picture Credits](https://brycewang-stanford.github.io/statspai-book/credits.html) lists the terms of each.
 
 <!-- BEGIN statspai-ecosystem (generated from brycewang-stanford/ecosystem.json) -->
 

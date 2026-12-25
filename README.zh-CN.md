@@ -51,7 +51,7 @@
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python "statspai==1.49.0" jupyter ipykernel matplotlib pyyaml
+uv pip install --python .venv/bin/python "statspai==1.63.0" jupyter ipykernel matplotlib pyyaml
 .venv/bin/python -m ipykernel install --user --name statspai-book
 quarto render        # 输出在 _book/
 ```
@@ -65,7 +65,8 @@ quarto render        # 输出在 _book/
   （知识共享 署名 4.0 国际许可协议）。封面上的标志归各自所有者。
 - 代码（各章中的代码单元、`tools/`、`cover/make_cover.py`）：[MIT](LICENSE-CODE)。
 - 他人论文和著作的截图（[`figures/papers/`](figures/papers/)）：**不在**上述两种许可范围内。
-  除已进入公有领域或采用开放许可的作品外，权利归原作者和出版方所有。
+  除已进入公有领域或采用开放许可的作品外，权利归原作者和出版方所有，
+  每部作品的条款见[图片出处与许可](https://brycewang-stanford.github.io/statspai-book/zh/credits.html)。
 
 ## StatsPAI 生态
 
