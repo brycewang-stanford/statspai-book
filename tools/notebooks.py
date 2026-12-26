@@ -44,9 +44,9 @@ TEXT = {
                  "figures and the interactive versions are in the online book: "
                  "[{title}]({url}).",
         "chapter": "chapter", "appendix": "appendix",
-        "install": "# Built with Python 3.12 and StatsPAI 1.63.0 (requirements.txt in the\n"
+        "install": "# Built with Python 3.12 and StatsPAI 1.64.0 (requirements.txt in the\n"
                    "# book's repository). In Colab or a fresh environment, uncomment:\n"
-                   "# %pip install statspai==1.63.0",
+                   "# %pip install statspai==1.64.0",
         "not_run": "# Shown in the book but not run there.",
         "chdir": "# Some cells read the book's own .qmd files, so this notebook runs inside a\n"
                  "# clone of the book's repository, from its {top}/ folder. In Colab, first run\n"
@@ -59,9 +59,9 @@ TEXT = {
         "intro": "《{book}》本{kind}的代码，按书中顺序排列。正文、图形和交互图见在线版："
                  "[{title}]({url})。",
         "chapter": "章", "appendix": "附录",
-        "install": "# 本书使用 Python 3.12 和 StatsPAI 1.63.0 构建（见本书仓库的 requirements.txt）。\n"
+        "install": "# 本书使用 Python 3.12 和 StatsPAI 1.64.0 构建（见本书仓库的 requirements.txt）。\n"
                    "# 在 Colab 或新环境中运行时，去掉下一行的注释：\n"
-                   "# %pip install statspai==1.63.0",
+                   "# %pip install statspai==1.64.0",
         "not_run": "# 书中展示但未运行的代码。",
         "chdir": "# 有些单元格会读取本书自己的 .qmd 文件，因此本笔记本需要在本书仓库的克隆中、\n"
                  "# 从其 {top}/ 文件夹运行。在 Colab 中请先运行\n"
@@ -358,7 +358,7 @@ def readme(heads: dict[str, str]) -> str:
         f"and the interactive versions are in the [online book]({SITE}).",
         "Chinese notebooks (`zh/`) carry the Chinese edition's comments and labels.",
         "",
-        "The book was built with Python 3.12 and StatsPAI 1.63.0",
+        "The book was built with Python 3.12 and StatsPAI 1.64.0",
         "(`pip install -r ../requirements.txt`). In Colab, uncomment the",
         "`%pip install` line at the top of a notebook. Cells marked",
         "\"Shown in the book but not run there\" write data files for the Stata and R",
