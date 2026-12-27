@@ -702,6 +702,61 @@ the estimated score also corrects the chance imbalance that the sample
 happens to have. One of the exercises at the end of this chapter checks
 this in an experiment, where the true score is known.
 
+### Add ten thousand dollars to everybody
+
+`ipw_att` divides by the sum of the weights, because that is what
+`np.average` does. The formula in most lecture notes divides by the number
+of trained men instead:
+
+$$
+\frac{1}{n_1}\sum_i \Big( A_i Y_i - (1 - A_i)\,\frac{e_i}{1 - e_i}\,Y_i \Big).
+$$
+
+Try it on ten people who all weigh 70 kilograms. A fair coin puts six of
+them in the treated group, so the four others have weight $0.5/0.5 = 1$.
+The treated mean is 70. The weighted total of the others is 280, and
+divided by six it is 46.7. The formula reports that treatment added 23
+kilograms to people who all weigh the same. The weights add up to 4 and
+were meant to add up to 6.
+
+With the true scores the weights add up to $n_1$ on average over many
+samples; in one sample they need not. The error is the shortfall, as a share of
+$n_1$, times the weighted mean outcome of the untreated. So it shows when a
+constant is added to every outcome, which cannot change an effect. Here
+everybody gets 10,000 dollars more.
+
+```{python}
+#| label: add-constant
+def raw_att(d, score, extra=0):
+    """The textbook formula: divide by the number of trained men, not by the sum of the weights."""
+    c = d[d.treat == 0]
+    odds = c[score] / (1 - c[score])
+    return (d.re78[d.treat == 1] + extra).mean() - (odds * (c.re78 + extra)).sum() / (d.treat == 1).sum()
+
+for name, score in [("eight covariates", "ps8"), ("richer model", "ps14")]:
+    plus = obs.assign(re78=obs.re78 + 10_000)
+    print(f"{name:<17}: weights add up to {ipw_att(obs, score)[2].sum():5.1f} (185 trained)   "
+          f"raw {raw_att(obs, score):6,.0f}, with 10,000 more {raw_att(obs, score, 10_000):6,.0f}   "
+          f"normalized {ipw_att(obs, score)[0]:6,.0f} and {ipw_att(plus, score)[0]:6,.0f}")
+```
+
+With the eight-covariate score the weights add up to 184 and little
+happens. With the richer score they add up to 269 where 185 were needed,
+the raw formula says 1,100 dollars where the normalized one says 2,745,
+and a gift of 10,000 dollars to everybody turns 1,100 into $-3,465$. The
+damage is greatest for outcomes that sit far from zero, such as log wages,
+body weight or test scores. `sp.ipw` normalizes unless told
+`normalize=False`. @ding2024first gives the same result for the average
+effect in the whole population.
+
+Two habits follow. Print the sum of the weights beside the effective
+sample size: a sum far from the number of trained men says that something is
+wrong with the score. A few values near 1 are carrying the estimate, as
+here, or the model does not fit. And run any code for an effect in
+differences, above all code an agent wrote for the occasion, a second time
+with a constant added to the outcome. The test needs no knowledge of the
+truth, and a correct estimator passes it to the last digit.
+
 ### Matching
 
 Matching uses the score to choose, for each trained man, the survey
@@ -897,6 +952,112 @@ This is the working loop of the method. Fit a score, check balance, change
 the score model, check again, and only then compute the estimate. The
 discipline that makes it legitimate is that the outcome plays no part in
 the loop.
+
+### Small imbalances add up
+
+The balance table is read one row at a time, and the 0.1 rule is applied to
+each row. Overlap depends on all the rows together, and on the gaps of the
+unadjusted column, before any weighting. The link can be worked
+out on paper for one covariate that is normal with variance 1 in both
+groups, with mean 0 in the comparison group and $\delta$ among the treated. The
+weight that turns the first group into the second is the ratio of the two
+densities, $w = \exp(\delta x - \delta^2/2)$. Its mean in the comparison group is 1
+and the mean of its square is $\exp(\delta^2)$, so the share of the comparison
+group that is left as effective sample size is $\exp(-\delta^2)$.
+
+For $\delta = 0.1$ the share is 0.99. A gap that just passes the rule costs one
+per cent of the comparison group. Independent covariates multiply: a
+hundred of them, each passing, leave $0.99^{100} = 0.37$. For
+correlated covariates the exponent is the squared Mahalanobis distance
+between the two groups,
+
+$$
+\frac{n_{\text{eff}}}{n_0} \approx \exp(-D^2), \qquad
+D^2 = g^{\top} S^{-1} g,
+$$
+
+with $g$ the vector of differences in means and $S$ the covariance matrix,
+averaged over the groups. @fig-ps-addup checks the formula on simulated
+files of 20,000 people, with weights from a fitted score.
+
+```{python}
+#| label: fig-ps-addup
+#| fig-cap: "What many small imbalances cost. Lines: the share of the comparison group left as effective sample size, exp(-D²), when every covariate differs between the groups by the same standardized gap and the covariates are independent. Points: the share in simulated files of 20,000 people after weighting by an estimated score."
+#| fig-alt: "Share of the comparison group left, from 0 to 1, against the number of covariates from 0 to 200, for three gaps. The green line, a gap of 0.05 in each covariate, falls slowly to about 0.6 at 200 covariates. The blue line, a gap of 0.1, falls to 0.61 at 50, 0.37 at 100 and 0.14 at 200. The orange line, a gap of 0.2, falls to 0.37 at 25 and is almost zero by 100. The simulated points lie on or close to their lines."
+#| fig-height: 3.4
+#| warning: false
+def group_distance(d, covariates):
+    """Squared Mahalanobis distance between the treated and the comparison group."""
+    t, c = d.loc[d.treat == 1, covariates], d.loc[d.treat == 0, covariates]
+    g = (t.mean() - c.mean()).to_numpy(float)
+    return g @ np.linalg.solve((t.astype(float).cov() + c.astype(float).cov()).to_numpy() / 2, g)
+
+def share_left(d, covariates):
+    """Effective sample size of the weighted comparison group, as a share of its size."""
+    e_fit = np.asarray(sp.propensity_score(d, treatment="treat", covariates=covariates))[(d.treat == 0).to_numpy()]
+    odds = e_fit / (1 - e_fit)
+    return odds.sum() ** 2 / (odds ** 2).sum() / len(odds)
+
+rng_add = np.random.default_rng(1503)
+fig, ax = plt.subplots(figsize=(8, 3.4))
+add_p = np.arange(0, 201)
+for add_gap, add_colour, add_at in [(0.05, GREEN, (128, 0.77)), (0.1, BLUE, (104, 0.40)), (0.2, ORANGE, (29, 0.36))]:
+    ax.plot(add_p, np.exp(-add_p * add_gap ** 2), color=add_colour, lw=2)
+    for add_k in [10, 25, 50, 100, 200]:
+        add_t = np.repeat([0, 1], 10_000)
+        add_x = rng_add.normal(size=(20_000, add_k)) + add_gap * add_t[:, None]
+        add_d = pd.DataFrame(add_x, columns=[f"x{j}" for j in range(add_k)]).assign(treat=add_t)
+        ax.scatter(add_k, share_left(add_d, list(add_d.columns[:-1])), color=add_colour, s=28, zorder=3)
+    ax.text(*add_at, f"every gap {add_gap:g}", color=add_colour, fontsize=9)
+ax.set_xlim(0, 204)
+ax.set_ylim(0, 1.02)
+ax.set_xlabel("number of covariates")
+ax.set_ylabel("share of the comparison group left")
+fig.tight_layout()
+plt.show()
+
+nhefs = sp.load_dataset("nhefs").dropna(subset=["wt82_71"]).rename(columns={"qsmk": "treat"})
+x_nhefs = ["sex", "race", "age", "education", "smokeintensity", "smokeyrs", "exercise", "active", "wt71"]
+for name, d, covs in [("smokers who quit", nhefs, x_nhefs), ("the NSW experiment", experiment_rows, x8),
+                      ("trained men and PSID", obs, x8)]:
+    print(f"{name:<21}: D2 {group_distance(d, covs):5.2f}   exp(-D2) {np.exp(-group_distance(d, covs)):.4f}   "
+          f"share left after weighting {share_left(d, covs):.4f}")
+
+rng_tail, tail_left = np.random.default_rng(1504), []
+for _ in range(200):
+    tail_t = np.repeat([0, 1], [2490, 185])
+    tail_x = rng_tail.normal(size=(2675, 8)) + np.sqrt(group_distance(obs, x8) / 8) * tail_t[:, None]
+    tail_d = pd.DataFrame(tail_x, columns=x8).assign(treat=tail_t)
+    tail_left.append(2490 * share_left(tail_d, x8))
+print(f"trained men and PSID : formula {2490 * np.exp(-group_distance(obs, x8)):.1f} men, weights {2490 * share_left(obs, x8):.0f}")
+print(f"200 files of normal covariates, same D2 and group sizes: median {np.median(tail_left):.0f} left, "
+      f"nine in ten between {np.quantile(tail_left, 0.05):.0f} and {np.quantile(tail_left, 0.95):.0f}")
+```
+
+On real files the formula is a guide for moderate distances. In the survey
+of smokers of @sec-doubly-robust, where 403 quit and 1,163 did not, nine
+covariates give $D^2 = 0.30$, a predicted share of 0.74 and an actual one of
+0.75. The experiment is not at zero either: with $p$ covariates chance alone
+gives about $p(1/n_1 + 1/n_0)$, here 0.07 of its 0.16.
+
+The men of this chapter have $D^2 = 8$. The formula would leave less than
+one PSID man and the weights left 43. The formula describes a very large
+file. At this distance the largest weights belong to people so rare that a
+sample of 2,490 seldom contains them, and without them the effective sample
+size looks better than it is. Simulated files with eight normal covariates,
+the same $D^2$ and the same group sizes leave 22 at the median, and nine in
+ten of them between 4 and 54, so 43 is nothing unusual. All these numbers say
+that the groups do not overlap.
+
+So a covariate added to make unconfoundedness more believable is paid for
+in overlap, and a table in which every unadjusted row passes does not show
+the bill. @damour2021overlap prove the general point: if the scores of everybody
+stay away from 0 and 1, the average imbalance has to shrink towards zero as
+covariates are added, unless most of the variation in them lies in a few
+dimensions. Put $D^2$ of the unadjusted groups, or the effective sample size
+after weighting, at the foot of the balance table, and spend the overlap on
+covariates that predict the outcome. After weighting $D^2$ is close to zero
+by construction and says nothing about overlap.
 
 ### The same data, six answers
 
@@ -1337,8 +1498,10 @@ ones.
 ## Asking the agent, and where agents go wrong: matching on post-treatment variables and ignoring overlap
 
 Propensity score analysis is a sequence of defensible-looking steps, and
-an agent will run all of them and return a tidy estimate. Two mistakes
-are common enough, and silent enough, to demonstrate.
+an agent will run all of them and return a tidy estimate. Four mistakes
+are common enough, and silent enough, to demonstrate. The first two are
+in the design. The last two are in the computing, where the code runs and
+nothing looks wrong.
 
 ### A covariate measured after treatment
 
@@ -1556,6 +1719,208 @@ html`<div class="book-readout">
 ```
 :::
 
+### Shuffle the rows
+
+Asked for one-to-one matching *without* replacement, a program serves the
+trained men in turn, and each takes the nearest comparison man still free.
+Say two trained men have scores of 0.80 and 0.84, two comparison men have
+0.82 and 0.70, and the caliper is 0.12. If 0.80 goes first he takes 0.82,
+and 0.84 finds nobody within reach and is dropped. If 0.84 goes first he
+takes 0.82, 0.80 takes 0.70, and both are kept. The turn decided who is
+matched to whom and who is in the study.
+
+The turn is an accident of the sort order of the file, a random draw, or a
+default: `matchit()` starts from the highest score. So shuffle it. The code
+matches the trained men within a caliper of 0.01 a thousand times. The data
+and the score never change, only the order in which the men are served.
+
+```{python}
+#| label: fig-ps-order
+#| fig-cap: "One data set, one score, one caliper of 0.01, matched without replacement in 1,000 random orders of the trained men. The dashed lines are two fixed orders that programs offer."
+#| fig-alt: "A histogram of 1,000 estimates of the effect of training in dollars, one broad hump centred just below zero and running from about minus 1,300 to 1,400. Two dashed vertical lines mark the estimates from serving the lowest score first, at minus 565, and the highest score first, at minus 359."
+#| fig-height: 3
+sh_t, sh_c = obs[obs.treat == 1], obs[obs.treat == 0]
+sh_gap = np.abs(sh_t.ps8.to_numpy()[:, None] - sh_c.ps8.to_numpy()[None, :])
+sh_yt, sh_yc = sh_t.re78.to_numpy(), sh_c.re78.to_numpy()
+
+def match_in_order(turn, caliper=0.01):
+    """Greedy one-to-one matching without replacement: estimate, pairs, paired standard error, men kept."""
+    free, diffs, kept = np.ones(len(sh_yc), dtype=bool), [], []
+    for i in turn:
+        reach = np.where(free, sh_gap[i], np.inf)
+        j = reach.argmin()
+        if reach[j] <= caliper:
+            free[j] = False
+            diffs.append(sh_yt[i] - sh_yc[j])
+            kept.append(i)
+    return np.mean(diffs), len(diffs), np.std(diffs, ddof=1) / np.sqrt(len(diffs)), frozenset(kept)
+
+rng_turn = np.random.default_rng(1515)
+sh_all = [match_in_order(rng_turn.permutation(185)) for _ in range(1000)]
+sh_runs, sh_groups = np.array([run[:3] for run in sh_all]), {run[3] for run in sh_all}
+sh_low = match_in_order(np.argsort(sh_t.ps8.to_numpy()))[0]
+sh_high = match_in_order(np.argsort(-sh_t.ps8.to_numpy()))[0]
+sh_free = np.array([match_in_order(rng_turn.permutation(185), caliper=1)[0] for _ in range(200)])
+
+fig, ax = plt.subplots(figsize=(8, 3))
+ax.hist(sh_runs[:, 0], bins=30, color=BLUE, alpha=0.8, edgecolor="white", linewidth=0.4)
+for sh_x, sh_label, sh_side in [(sh_low, "lowest score first", "right"), (sh_high, "highest score first", "left")]:
+    ax.axvline(sh_x, color=ORANGE, lw=1.6, ls="--")
+    ax.text(sh_x + (25 if sh_side == "left" else -25), 96, sh_label, color=ORANGE, fontsize=8.5, ha=sh_side)
+ax.set_ylim(0, 105)
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("estimated effect of training, dollars")
+fig.tight_layout()
+plt.show()
+print(f"1,000 orders: mean {sh_runs[:, 0].mean():,.0f}, standard deviation {sh_runs[:, 0].std():,.0f}, "
+      f"from {sh_runs[:, 0].min():,.0f} to {sh_runs[:, 0].max():,.0f}; "
+      f"pairs kept {sh_runs[:, 1].min():.0f} to {sh_runs[:, 1].max():.0f}; paired standard error about {sh_runs[:, 2].mean():,.0f}")
+print(f"different groups of trained men kept: {len(sh_groups):,}")
+print(f"highest score first {sh_high:,.0f}; lowest score first {sh_low:,.0f}")
+print(f"no caliper, 200 orders: from {sh_free.min():,.0f} to {sh_free.max():,.0f}; "
+      f"scores above 0.1: {(sh_t.ps8 > 0.1).sum()} trained men, {(sh_c.ps8 > 0.1).sum()} PSID men")
+```
+
+The estimate runs from $-1,312$ to 1,390 dollars. Each order keeps 80 or 81
+of the 185 trained men, where matching with replacement kept 138 at the same
+caliper, and no two of the thousand orders keep the same group. So the men
+whom the estimate describes change with the order as well. The standard
+deviation of the estimate over the orders, 501 dollars, is not a standard
+error, since the data are the same every time. It is the part of the answer
+that nothing in the study decided, and it comes on top of a paired standard
+error of about 1,100.
+
+The last line is a surprise worth a moment. Without a caliper all 200
+orders give $-113$. Every order ends up using the same 185 PSID men, only in other
+pairs, and the mean of the pair differences is the difference of the two
+group means however the pairs are made. That is particular to this file:
+above a score of 0.1 there are 175 trained men and 164 PSID men, so every
+order uses up all of these PSID men. Where comparison men are less scarce,
+the order can change who is selected without a caliper too. Pairing by
+itself does not move an estimate. Who is selected does, and in greedy
+matching without replacement the order can do the selecting, with a caliper
+or without.
+
+@austin2014comparison compared twelve matching algorithms by simulation and,
+finding no ordering clearly better, recommends a random one when a caliper is used.
+That is sound on average over many studies, and a single study then reports one
+draw from the histogram. Matching with replacement, as in the rest of this
+chapter, does not depend on the order, and neither does optimal matching
+[@rosenbaum1989optimal], which minimizes the total distance over all pairs
+at once. If greedy matching without replacement is what the protocol says,
+report the spread over a thousand orders. If it is not small beside the
+standard error, the comparison group is too thin for the method.
+
+### A score that was never finished
+
+Agents often fit the score with scikit-learn, since it is "only a
+prediction". The next cell gives `LogisticRegression` the fourteen covariates of the
+richer model with earnings in dollars, as they stand in the file, switches
+off the penalty and allows 10,000 iterations. A logit has one maximum, so
+every program should find the same scores.
+
+```{python}
+#| label: unfinished-score
+#| warning: false
+import warnings
+from sklearn.linear_model import LogisticRegression
+
+def fourteen(unit):
+    """The covariates of the richer model, with earnings divided by unit."""
+    d = obs[["age", "educ", "black", "hisp", "married", "nodegree", "u74", "u75"]].astype(float)
+    d["re74"], d["re75"] = obs.re74 / unit, obs.re75 / unit
+    return d.assign(**{v + "_sq": d[v] ** 2 for v in ["age", "educ", "re74", "re75"]})
+
+def distance_from_top(X, a, p):
+    """How far fitted probabilities p are from the maximum of the likelihood, in standard errors."""
+    Z = np.column_stack([np.ones(len(X)), (X - X.mean()) / X.std()])
+    g, H = Z.T @ (a - p), (Z * (p * (1 - p))[:, None]).T @ Z
+    return np.sqrt(g @ np.linalg.solve(H, g))
+
+fits, a_obs = {}, obs.treat.to_numpy()
+for name, unit, options in [("scikit-learn, dollars", 1, dict(C=np.inf, max_iter=10_000)),
+                            ("scikit-learn, thousands", 1000, dict(C=np.inf, max_iter=10_000)),
+                            ("scikit-learn, thousands, defaults", 1000, dict()),
+                            ("scikit-learn, standardized", None, dict(C=np.inf, max_iter=10_000)),
+                            ("the same, tol=1e-6", None, dict(C=np.inf, max_iter=10_000, tol=1e-6))]:
+    X = fourteen(unit or 1)
+    if unit is None:
+        X = (X - X.mean()) / X.std()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = LogisticRegression(**options).fit(X.to_numpy(), a_obs)
+    fits[name] = (X, model.predict_proba(X.to_numpy())[:, 1], model.n_iter_[0], len(caught))
+X = fourteen(1)
+fits["sp.propensity_score, dollars"] = (X, np.asarray(sp.propensity_score(
+    X.assign(treat=a_obs), treatment="treat", covariates=list(X.columns))), np.nan, 0)
+
+report = {}
+for name, (X, p, steps, n_warn) in fits.items():
+    estimate, n_eff, odds = ipw_att(obs.assign(p=p), "p")
+    report[name] = {"ATT": estimate, "effective PSID": n_eff, "iterations": steps, "warnings": n_warn,
+                    "sum of weights": odds.sum(), "sum of scores": p.sum(), "with u74 = 1": p[obs.u74 == 1].sum(),
+                    "distance from top": distance_from_top(X, a_obs, p)}
+print(pd.DataFrame(report).T.round(2).to_string())
+print(f"trained men {a_obs.sum()}, of whom with u74 = 1: {a_obs[obs.u74 == 1].sum()}")
+p_dollars = fits["scikit-learn, dollars"][1]
+print("married, standardized difference after weighting by the first row:",
+      round(smd(obs, np.where(obs.treat == 1, 1, p_dollars / (1 - p_dollars)), show)["married"], 2))
+
+rng_rows, X, again = np.random.default_rng(1516), fourteen(1).to_numpy(), []
+for _ in range(20):
+    rows = rng_rows.permutation(len(X))
+    model = LogisticRegression(C=np.inf, max_iter=10_000).fit(X[rows], a_obs[rows])
+    again.append((model.n_iter_[0], ipw_att(obs.assign(p=model.predict_proba(X)[:, 1]), "p")[0]))
+again = np.array(again)
+print(f"first row, 20 other orders of the rows: {again[:, 0].min():.0f} to {again[:, 0].max():.0f} iterations, "
+      f"ATT from {again[:, 1].min():,.0f} to {again[:, 1].max():,.0f}")
+```
+
+In dollars the program stops after 139 of its 10,000 iterations, says nothing, and
+2,745 dollars have become $-273$. The same model with earnings in thousands
+comes within 20 dollars. A general optimizer stops when a step hardly
+improves the fit. With a dummy in one column and squared dollars in
+another, the likelihood is a long, nearly flat ridge, and steps become tiny far
+from its top. The effective sample size makes matters worse by looking
+better: 368 men in place of 10. A score that has not
+finished separating the groups shows more overlap than there is. The
+balance table does catch it, with marriage still 1.43 standard
+deviations apart. The sum of the weights only hints at it: 108 is far from
+185, but so is the 269 of the finished score. Where the program stops is
+itself an accident. With the rows in another order it can report $-362$, so
+your figures may differ.
+
+Two checks need no theory of optimizers. At the maximum of a logit with a
+constant, the fitted probabilities add up to the number of treated, and so
+they do within every group that has a dummy in the model. There were 185
+trained men and 131 of them had no earnings in 1974; the first row
+has 142 and 86. The full check is the last column. With
+$g = \sum_i (A_i - e_i) L_i$ and $H = \sum_i e_i (1 - e_i) L_i L_i^{\top}$,
+
+$$
+\sqrt{g^{\top} H^{-1} g}
+$$
+
+is the distance to the maximum in standard errors: near the top, no
+coefficient or combination of coefficients is further from its
+maximum-likelihood value than this many of its own standard errors. It does not depend on the units of
+the covariates. Far from the top it is only rough, but 16 needs no
+precision. Stata [tests its square](https://www.stata.com/manuals/rmaximize.pdf)
+against 0.00001 before it declares convergence, so its users never had to
+ask, and `sp.propensity_score` reaches the top in dollars too.
+
+The third row is the function as it comes, with a penalty on the coefficients
+that nobody asked for and a limit of 100 iterations. It gives 1,051 dollars. It does
+warn. Its scores add up to 185, so the first sum passes, and the second does not:
+120 men without earnings in 1974 where there were 131. Whoever fits a score
+with a general optimizer should put the covariates on a common scale,
+switch off the penalty, tighten the tolerance and print the distance. The
+0.22 of the second row cost 20 dollars, and standardized covariates with the
+default tolerance still stop at 0.50 and cost 36. With `tol=1e-6` the
+distance is below 0.01, which leaves every coefficient within a hundredth of
+its standard error, and the estimate is 2,745.
+
 ### The other errors, and a request that prevents them
 
 - **Tuning the score for fit.** A score that predicts treatment almost
@@ -1583,8 +1948,11 @@ ATT), using the PSID respondents as the comparison group.
 
 Stage 1, without reading the re78 column: list every variable with the
 year it was measured, and use only those measured before 1976. Fit a
-propensity score, plot it for both groups, and report the effective sample
-size of the weighted comparison group and the ten largest weights. Report
+propensity score by a logit without a penalty and show that the fitted
+scores add up to the number of trained men, in total and for each
+indicator. Plot the
+score for both groups, and report the effective sample size of the
+weighted comparison group, the sum of its weights and the ten largest. Report
 standardized differences for every covariate before and after adjustment,
 including squares and the zero-earnings indicators. Save the score model
 and the matched or weighted sample to disk. Stop and show me.
@@ -1735,8 +2103,11 @@ Before reporting an effect from a propensity score analysis:
   population), and it is one the data can inform.
 - [ ] Every covariate in the score was measured before treatment, and the
   list was written down before the score was fitted.
+- [ ] If the score is a logit, it was fitted without a penalty and the
+  fitted scores add up to the number of treated, in total and for every
+  indicator in the model.
 - [ ] The score has been plotted for both groups, and the effective sample
-  size and largest weights are reported.
+  size, the sum of the weights and the largest weights are reported.
 - [ ] Balance is reported as standardized differences, for squares and
   key indicators as well as means, before and after adjustment.
 - [ ] The score model was settled on balance, with the outcome unread,
@@ -1745,6 +2116,8 @@ Before reporting an effect from a propensity score analysis:
   many, who they were, and that the estimand changed.
 - [ ] The standard error allows for the estimated score and, for
   matching, the reuse of matches.
+- [ ] The estimate does not move when a constant is added to the outcome
+  or the rows are shuffled.
 - [ ] A second, different method or score model has been run, and both
   answers are reported.
 - [ ] Where an untreated group is available, the method has been run on

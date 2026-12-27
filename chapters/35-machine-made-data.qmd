@@ -540,6 +540,110 @@ twice and report how often the readers agree. And everything above compares
 means. With controls the idea is the same, but the estimator needs more work;
 @egami2023using give it for regressions.
 
+### The probability instead of the label
+
+Many models will also say how sure they are. The usual advice is to keep that
+number and not round it to yes or no. But even an exact probability can give a biased
+gap. How large the bias is, and which way it goes, depends on how the probability is
+used and on why the outcome differs.
+
+Race is often missing from a file and guessed from name and address. Take two
+streets of equal size. Nine in ten people on the first are Black, one in ten
+on the second. The label calls everybody on the first street Black. The
+probability is 0.9 or 0.1, which is exactly right. It can be a *weight*, so
+that a person counts 0.9 in one group and 0.1 in the other, or a
+*regressor* in place of the label. Here are two ways in which rents might differ.
+
+| Gap in rent, Black minus other tenants | true | label | probability as weight | as regressor |
+|:--|--:|--:|--:|--:|
+| everybody on the first street pays 100 less | −80 | −100 | −80 | −125 |
+| Black tenants pay 100 more on either street | 100 | 80 | 64 | 100 |
+
+The weight is right when the outcome belongs to the street, the regressor when
+it belongs to the person. The weight cannot see a difference between neighbours,
+who have the same probability. In general, for an exact probability $p$,
+
+$$
+\text{gap by weights} = \text{true gap} - \frac{E[\operatorname{Cov}(D, Y \mid p)]}{P(D=1)\,P(D=0)} ,
+$$
+
+where $D = 1$ marks the group [@chen2019fairness; @elzayn2025measuring]. The regressor goes
+wrong if $p$ is related to the outcome among people of the same group. For an
+advertisement the street is its wording: the weight drops any wage gap between
+remote and ordinary jobs that read alike.
+
+The next file is a sample from Florida's voter register that comes with the textbook of
+@imai2017quantitative. Race is on record there, so the guess can be marked.
+
+```{python}
+#| label: probability-label
+QSS = ("https://raw.githubusercontent.com/kosukeimai/qss/"
+       "3d6144d4c6fa29ff1fb0a7edb681490b22340bbb/")
+voters = pd.read_csv(QSS + "PROBABILITY/FLVoters.csv").dropna(subset=["race", "surname", "age", "gender"])
+surnames = pd.read_csv(QSS + "PROBABILITY/names.csv").set_index("surname")
+precincts = pd.read_csv(QSS + "PROBABILITY/FLCensusVTD.csv")
+by_place = ["white", "black", "hispanic", "api", "others"]
+by_name = ["pctwhite", "pctblack", "pcthispanic", "pctapi", "pctothers"]
+in_state = np.average(precincts[by_place], axis=0, weights=precincts["total.pop"])
+voters = voters[voters.surname.isin(surnames.index)].merge(precincts, on=["county", "VTD"], validate="m:1")
+
+# Bayes' rule: share by surname, times share in the precinct, over share in the state
+chance = surnames.loc[voters.surname, by_name].to_numpy() * voters[by_place].to_numpy() / in_state
+chance /= chance.sum(axis=1, keepdims=True)
+black = (voters.race == "black").to_numpy(float)
+called, chance = (chance.argmax(axis=1) == 1).astype(float), chance[:, 1]
+
+def weighted_gap(y, w):
+    return np.average(y, weights=w) - np.average(y, weights=1 - w)
+
+traits = {"Black share of the precinct": voters["black"], "age": voters.age,
+          "woman": voters.gender == "f"}
+print(f"{len(voters):,} voters, label right for {(called == black).mean():.1%}; "
+      f"Black: {black.mean():.3f}, mean probability {chance.mean():.3f}\n")
+gaps = {name: {"true gap": weighted_gap(y, black), "label": weighted_gap(y, called),
+               "as weight": weighted_gap(y, chance),
+               "as regressor": np.polyfit(chance, y.astype(float), 1)[0]} for name, y in traits.items()}
+print(pd.DataFrame(gaps).T.round(3).to_string())
+
+sure = chance**3 / (chance**3 + (1 - chance)**3)      # the same guess, too sure of itself
+print("\nvoters by the probability they were given")
+for name, p in {"the guess": chance, "too sure": sure}.items():
+    band = pd.cut(p, [0, 0.2, 0.5, 0.8, 1], include_lowest=True, labels=["to 0.2", "to 0.5", "to 0.8", "to 1"])
+    shares = pd.DataFrame({"mean probability": p, "share Black": black}).groupby(band, observed=True).mean()
+    print(f"\n{name}: gap in age {weighted_gap(voters.age, p):.2f} as weight, "
+          f"{np.polyfit(p, voters.age, 1)[0]:.2f} as regressor\n" + shares.T.round(2).to_string())
+
+audits = []
+for s in range(200):                                  # 1,000 voters whose race is looked up
+    seen = np.random.default_rng([3515, s]).random(len(voters)) < 1_000 / len(voters)
+    audits.append([audited_gap(voters.age, guess, black, seen, 1_000 / len(voters))[0]
+                   for guess in (called, chance)] + [gap(voters.age[seen], black[seen])[0]])
+audits = pd.DataFrame(audits, columns=["label, repaired", "probability, repaired", "the 1,000 alone"])
+print("\ngap in age, 200 audits\n" + audits.agg(["mean", "std"]).T.round(2).to_string())
+```
+
+The precinct's share is an ingredient of the guess. There the weight comes close, and
+the label and the regressor exaggerate. Age is not an ingredient: the weight finds too
+small a gap and the regressor too large a one. @elzayn2025measuring turn this into bounds.
+Suppose that among people with the same probability the Black voters are younger, and
+that within each group a higher probability goes with lower age. If both signs agree in
+this way, the truth lies between the two gaps. Tax records hold no race. In
+the working-paper version of the study, audit rates are higher for Black taxpayers by 0.81
+percentage points with the weight and 1.34 with the regressor, and the authors
+checked the signs in a linked sample where race is known.
+
+All of this needs a probability that is *calibrated*: among the units given 0.3, three in ten
+must belong to the group. The guess from surname and precinct is close to that here:
+of the voters given 0.2 to 0.5, with a mean of 0.32, 35 per cent are Black. The second guess in the
+output is the first with its log-odds tripled, as from a model too sure of itself. Its gaps in age are
+−5.01 and −5.81, and the truth, −6.07, lies outside both.
+
+With an audit, put the probability where $\hat D_i$ stood. The formula never asked for a 0 or a 1,
+nor for calibration, and here the probability gives a smaller spread than the label. A language
+model's stated confidence need not be calibrated, and only units whose truth is known can show
+whether it is. So with a model's confidence, audit. Only where calibration has been shown on data
+like yours, report both gaps and argue for the signs.
+
 ## Which model, which prompt
 
 So far one model gave one column. In practice there are several models, and
@@ -901,6 +1005,75 @@ A model that does well on a famous experiment may have read about it, which
 is the last section again; Horton and his co-authors reworded and
 translated the question to check.
 
+### Rows that nobody collected
+
+So far the simulated replies were declared. A file from a survey firm, a
+co-author or an agent may hold rows that nobody collected, and the usual
+checks of ranges, means and duplicates will pass if the first wave was copied from a
+real survey. What is hard to invent is how the *waves* hang together.
+
+Ask what wave 3 owes to waves 1 and 2. In many real panels part of what changed between the
+first two interviews stays, and then the later one tells more. If a program
+asks one profile again and again, the waves are interchangeable and get
+equal weights, as they also would for people whose opinion never moves and is only
+measured with noise. If somebody took wave 1 and added fresh noise each time, wave 2 gets
+zero.
+
+The cell compares three panels. The first is real: hours worked by 545 men in 1980 to 1983,
+where the favourite answer is 2,080, or 52 weeks of 40 hours. The second is
+simulated here: 1,200 profiles, each asked four times. The third is the control group of
+the second study in the data posted for @lacour2014when, an article since retracted. Its
+outcome is a rating from 0 to 100, with a favourite at 50.
+
+```{python}
+#| label: waves
+def joints(panel, favourite):
+    """How the four waves of a panel hang together."""
+    w = panel.set_axis(["w1", "w2", "w3", "w4"], axis=1)
+    fit = sp.regress("w3 ~ w1 + w2", w[["w1", "w2", "w3"]].dropna())
+    same = w[w.w1 == favourite]
+    return {"at the favourite, wave 1": (w.w1 == favourite).mean(),
+            "at the favourite, wave 2": (w.w2.dropna() == favourite).mean(),
+            "gave it in wave 1, again in wave 2": (same.w2.dropna() == favourite).mean(),
+            "wave 3 on wave 1": fit.params["w1"], "wave 3 on wave 2": fit.params["w2"],
+            "  (SE)": fit.std_errors["w2"],
+            "waves 3 and 4, same first answer": same.w3.corr(same.w4)}
+
+
+men = pd.read_csv("https://vincentarelbundock.github.io/Rdatasets/csv/wooldridge/wagepan.csv")
+men = men.pivot(index="nr", columns="year", values="hours")[[1980, 1981, 1982, 1983]]
+r_waves = np.random.default_rng(3555)
+profile = r_waves.normal(55, 25, 1_200)
+asked = pd.DataFrame({k: np.where(r_waves.random(1_200) < 0.18, 50,
+                                  (profile + r_waves.normal(0, 12, 1_200)).clip(0, 100).round())
+                      for k in range(4)})
+posted = pd.read_csv(QSS + "MEASUREMENT/gayreshaped.csv")
+posted = posted[(posted.study == 2) & (posted.treatment == "No Contact")].filter(like="therm")
+print(pd.DataFrame({"real men": joints(men, 2080), "profiles, asked again": joints(asked, 50),
+                    "posted file": joints(posted, 50)}).round(2).to_string())
+
+from scipy.stats import ks_2samp
+older = pd.read_csv(QSS + "MEASUREMENT/ccap2012.csv").gaytherm
+print(f"\nfirst wave against an older national survey, its missing answers set to 50: "
+      f"p = {ks_2samp(posted.therm1, older.fillna(50)).pvalue:.2f}")
+print(f"the same, its missing answers left out: p = {ks_2samp(posted.therm1, older.dropna()).pvalue:.3f}")
+```
+
+In the first row all three look alike. In the posted file the favourite is nearly
+gone by wave 2. Once wave 1 is known, wave 2 says nothing more about wave 3, and among people
+with the same first answer waves 3 and 4 are unrelated. Its first wave cannot be told apart
+from an older national survey once that survey's missing answers are coded as 50.
+
+The checks on the posted file are from @broockman2015irregularities, who list eight irregularities.
+They write that no single one is definitive, and that together they suggest the data were
+not collected as described. *Science* retracted the article, citing false statements about
+payments and sponsors, the irregularities, and original data that had not been produced. The
+first author did not agree to the retraction [@mcnutt2015editorial].
+
+A careful forger would pass, and a real panel can fail a line, as the stable opinion
+above does. Hours of work are not opinions either. So a failure is a reason to ask for the raw records, from a firm or from an agent, before
+anything is estimated.
+
 ## A model as the estimator
 
 The fourth job is the newest. A *foundation model* for causal inference is a
@@ -978,9 +1151,14 @@ mistake agree perfectly.
 - [ ] Misses and false alarms are given separately, weighted by the sampling
       probabilities, and again by treatment arm and by level of the outcome.
 - [ ] The headline estimate is corrected. The uncorrected one stands beside it.
+- [ ] A probability used in place of a label is corrected by the audit. Without
+      one, its calibration is shown and the gap is given both ways, as weight
+      and as regressor.
 - [ ] A text used as a control was written before treatment.
 - [ ] Forecasts are judged only on events later than the model's training.
 - [ ] Simulated replies are never counted in the sample size.
+- [ ] A panel that somebody else delivered has been checked across waves, and
+      its raw records can be had.
 
 A model makes measurement cheap, and that is a large thing. Questions that
 needed a team of readers and two years can be tried in a week. What it does

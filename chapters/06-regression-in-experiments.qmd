@@ -1351,6 +1351,156 @@ freedom, and the guarantees above are for samples that are large relative
 to the number of covariates. With 40 units, adjust for one or two strong
 predictors, chosen in advance.
 
+### What the interval is worth once you have seen the balance table
+
+A balance table that puts a star on prior earnings says nothing against
+the lottery (@sec-randomized-experiments). It does say something about the
+interval printed beside it. "95 per cent" is an average over all the draws
+that could have come up, balanced and unbalanced, and by now we know which
+kind we hold. So we draw the constant-effect experiment 20,000 times, 500
+workers in each arm, and sort the draws by the $t$ statistic of the balance
+test on prior earnings.
+
+```{python}
+#| label: fig-coverage-given-balance
+#| fig-cap: "Share of 95 per cent intervals that contain the true effect, among draws with the same imbalance in prior earnings: 20,000 randomizations of the constant-effect population, 500 of 1,000 treated. The grey line is the pencil formula in the text."
+#| fig-alt: "Coverage on the vertical axis, 0 to 1, against the absolute t statistic of the balance test on prior earnings, 0 to 2.75. Blue points for the adjusted interval stay close to a dashed line at 0.95. Grey points for the difference in means start at 1, stay there up to a t of about 0.8, cross 0.95 near 1.4 and fall to 0.57 at 2.1 and 0.17 at 2.6, along a grey curve. A dotted vertical line at 1.96 marks where the balance table shows a star."
+#| fig-height: 3.4
+from scipy import stats
+
+rng_cv = np.random.default_rng(65)
+cv_x = constant[0] - constant[0].mean()
+cv_truth = np.mean(constant[2] - constant[1])
+cv = []
+for _ in range(40):                                      # 40 batches of 500 draws
+    cv_a = rng_cv.permuted(np.tile(np.repeat([0.5, -0.5], 500), (500, 1)), axis=1)
+    cv_y = np.where(cv_a > 0, constant[2], constant[1])
+    cv_y -= cv_y.mean(1, keepdims=True)
+    raw = (cv_a * cv_y).sum(1) / 250
+    lean = cv_a @ cv_x / (cv_x @ cv_x)
+    cv_left = cv_a - np.outer(lean, cv_x)                # treatment, prior earnings taken out
+    cv_ss = (cv_left**2).sum(1)
+    adj = (cv_left * cv_y).sum(1) / cv_ss
+    e_raw = cv_y - raw[:, None] * cv_a
+    e_adj = cv_y - adj[:, None] * cv_a
+    e_adj -= np.outer(e_adj @ cv_x / (cv_x @ cv_x), cv_x)
+    per_raw, per_adj = cv_a * e_raw / 250, cv_left * e_adj / cv_ss[:, None]
+    cv.append(np.column_stack([
+        cv_a @ cv_x / 250 / np.sqrt(cv_x.var(ddof=1) * (1 / 500 + 1 / 500)),
+        raw - cv_truth, adj - cv_truth,
+        *(np.sqrt((v**2).sum(1)) for v in (per_raw, per_adj, per_raw - per_adj))]))
+cv = pd.DataFrame(np.vstack(cv), columns=["t", "raw", "adj", "se raw", "se adj", "se change"])
+cv["raw covers"] = cv["raw"].abs() < 1.96 * cv["se raw"]
+cv["adj covers"] = cv["adj"].abs() < 1.96 * cv["se adj"]
+cv_R = np.corrcoef(cv["raw"], cv["t"])[0, 1]
+
+cv_bin = (cv["t"].abs() // 0.25) * 0.25 + 0.125
+cv_curve = cv[cv_bin < 2.75].groupby(cv_bin)[["raw covers", "adj covers"]].mean()
+cv_grid = np.linspace(0, 2.75, 100)
+cv_line = (stats.norm.cdf((1.96 - cv_R * cv_grid) / np.sqrt(1 - cv_R**2))
+           - stats.norm.cdf((-1.96 - cv_R * cv_grid) / np.sqrt(1 - cv_R**2)))
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.axhline(0.95, color=INK, lw=0.8, ls="--")
+ax.axvline(1.96, color=MUTED, lw=0.9, ls=":")
+ax.plot(cv_grid, cv_line, color=MUTED, lw=1.2)
+ax.plot(cv_curve.index, cv_curve["raw covers"], "o", color=MUTED, ms=5)
+ax.plot(cv_curve.index, cv_curve["adj covers"], "o", color=BLUE, ms=5)
+ax.text(1.42, 0.62, "difference\nin means", color=MUTED, ha="right", fontsize=9)
+ax.text(2.72, 0.86, "adjusted", color=BLUE, ha="right", fontsize=9)
+ax.text(1.99, 0.03, "starred in the table", color=MUTED, fontsize=9)
+ax.set_xlim(0, 2.8)
+ax.set_ylim(0, 1.05)
+ax.set_xlabel("|t| of the balance test on prior earnings")
+ax.set_ylabel("coverage")
+fig.tight_layout()
+plt.show()
+
+for name, keep in {"all draws": cv["t"].abs() >= 0, "|t| below 0.5": cv["t"].abs() < 0.5,
+                   "|t| above 1.96": cv["t"].abs() > 1.96}.items():
+    print(f"{name:15s} share {keep.mean():.3f}   coverage: difference in means "
+          f"{cv.loc[keep, 'raw covers'].mean():.3f}, adjusted {cv.loc[keep, 'adj covers'].mean():.3f}")
+print(f"R, correlation of the error of the difference in means with t: {cv_R:.2f}")
+print(f"standard deviations: difference in means {cv['raw'].std():.3f}, adjusted "
+      f"{cv['adj'].std():.3f}, change {(cv['raw'] - cv['adj']).std():.3f}")
+```
+
+Over all draws both intervals keep their promise. The unadjusted one keeps
+it by being too wide in the balanced draws, where it never misses, and off
+centre in the others. In the draws with a star it covers the truth 42 per
+cent of the time. The adjusted interval covers about 95 per cent of the time
+in every kind of draw.
+
+The grey line needs only a pencil. In units of its standard error, the error
+of the difference in means is about $R\,t + \sqrt{1-R^2}\,e$, where $R$ is the
+correlation of the covariate with the outcome within an arm and $e$ is a
+standard normal draw. This is for a constant effect, as here, where
+$R = 0.89$. At $t = 2$ the interval sits 1.78
+standard errors off centre, what is left of the noise has a standard
+deviation of 0.46, and the interval covers if $e$ is below
+$(1.96 - 1.78)/0.46 = 0.39$: 65 per cent of the time. Most draws with a star
+have a larger $t$ than that, which is why together they average 42. A
+covariate with $R = 0$ does no harm at any $t$: with a constant effect the star
+matters only through $R$.
+
+When the effect varies with the covariate, what counts is the best common
+slope $b^*$ of @fig-slope-choice, and the form of the adjustment counts too.
+We repeat the exercise on the varying-effect population and keep the draws
+with a star.
+
+```{python}
+#| label: coverage-varying
+def starred(population, n_treated, seed, draws=20_000):
+    """Coverage of three 95 per cent intervals in the draws with |t| above 1.96."""
+    rng_ = np.random.default_rng(seed)
+    x_, y0_, y1_ = population
+    n_, x_, truth_ = len(x_), x_ - x_.mean(), np.mean(y1_ - y0_)
+    se_gap = np.sqrt(x_.var(ddof=1) * (1 / n_treated + 1 / (n_ - n_treated)))
+    covers = []
+    for _ in range(draws):
+        d_ = rng_.permutation(np.arange(n_) < n_treated).astype(float)
+        if abs(d_ @ x_ / n_treated - (1 - d_) @ x_ / (n_ - n_treated)) < 1.96 * se_gap:
+            continue                                          # no star: next draw
+        y_, one_ = np.where(d_ == 1, y1_, y0_), np.ones(n_)
+        row = []
+        for columns in ([one_, d_], [one_, d_, x_], [one_, d_, x_, d_ * x_]):
+            b_ols, hc2_, _ = ols(np.column_stack(columns), y_)
+            row.append(abs(b_ols[1] - truth_) < 1.96 * hc2_[1])
+        covers.append(row)
+    return np.mean(covers, axis=0)
+
+
+pd.DataFrame([starred(varying, 500, 66), starred(varying, 200, 67)],
+             index=["500 of 1,000 treated", "200 of 1,000 treated"],
+             columns=["difference in means", "additive", "interacted (Lin)"]).round(2)
+```
+
+With equal arms $b^*$ is only 0.14, the robust standard error is about twice
+the true one, and a star does the difference in means no harm. With 200
+treated the additive interval is the one to avoid. It subtracts the wrong
+slope, 0.59 where $-0.31$ is best, so a large imbalance leaves it further off
+centre than no adjustment would, and it covers the truth in about two draws
+in three. The interacted interval holds up in both.
+
+@hernan2020causal (section 10.4) tell this as a quarrel among authors who
+find, after publication, that chance gave the treated more smokers. One
+would let the article stand: chance imbalances in things nobody measured may
+have cancelled this one. The other wants it corrected, and is right: over the
+draws that look like theirs the unadjusted estimate is biased, though over
+all draws it is not. So put the covariates that should predict the outcome
+into the plan, and when the two intervals disagree, read the adjusted one, in
+the interacted form unless the arms are equal.
+
+@fig-coverage-given-balance also gives the ruler for *how far* adjustment moved the
+estimate. The two estimates come from the same workers, so neither standard
+error measures the distance between them. The change is the slope times the
+imbalance. The adjusted estimate (with equal arms, or the interacted one) is
+unrelated to the imbalance, so the variances subtract, and the standard error
+of the change is about $\sqrt{0.43^2 - 0.20^2} = 0.38$. A change of more than
+twice that is a balance test that rejects, on the covariates that matter.
+Chance does it in one experiment in twenty. When the covariates predict
+little, the subtraction can come out negative; the solution of
+@exr-rie-agent-report has a version that cannot.
+
 ## In StatsPAI, Stata and R: sp.regress and sp.ancova; regress with vce(robust); feols and lm_lin {#in-statspai-and-in-stata-sp.regress-and-sp.ancova-regress-with-vcerobust}
 
 We go back to the Rumphi experiment of @sec-randomized-experiments and
@@ -1553,6 +1703,65 @@ print(f"three districts, interacted within district: {all_lin.estimate:.4f}   "
 The unadjusted blocked estimate in @sec-randomized-experiments was 0.441
 with a standard error of 0.022, on five more people, whose age is missing
 here. Again the covariates add nothing.
+
+### When a baseline covariate has gaps {#sec-baseline-gaps}
+
+In 1997 New York gave out private-school vouchers by lottery and tested the
+pupils in each of the next three springs. The kindergartners had not been
+tested at the start. The first analyses controlled for the baseline score,
+so all of them dropped out, with 11 per cent of the older pupils.
+@krueger2004another put them back. The effect of a voucher offer on the
+third-year scores of African American pupils fell from 5.2 percentile points
+(standard error 1.6) to 2.8 (1.7); the numbers are from the working paper of
+2002, Table 3a. The control itself was innocent: on the 519 pupils with a
+baseline score the estimate is 5.2 with it and 5.1 without.
+What moved the answer was *requiring* the score, which sent away 214 pupils
+who had been randomized and tested. (Most of the fall comes from the
+kindergartners: without them the estimate is 4.6. Whether the voucher did less
+for them or this is chance, the data do not settle. A test of equal effects in
+all grades has a p-value of 0.21, a test for a linear trend across grades one
+of 0.05.)
+
+There is no need to choose between the covariate and the people. Whether a
+value is missing was settled before the lot, so "missing" is itself a
+baseline covariate. Put any constant into the gaps, add an indicator for
+them, and interact both with treatment as usual. In Rumphi 74 people have no
+record of their years of schooling.
+
+```{python}
+#| label: thornton-gaps
+ru_gap = ru.assign(no_educ=ru["educ2004"].isna().astype(float))
+gap_rows = {"four covariates": sp.lm_lin(ru, "got", "any", covs),
+            "and schooling, as it is": sp.lm_lin(ru, "got", "any", covs + ["educ2004"])}
+for fill in (0, 99):
+    filled = ru_gap.assign(educ2004=ru_gap["educ2004"].fillna(fill))
+    gap_rows[f"and schooling, gaps = {fill}, with indicator"] = sp.lm_lin(
+        filled, "got", "any", covs + ["educ2004", "no_educ"])
+for name, fit in gap_rows.items():
+    print(f"{name:42s} n {fit.n_obs}   {fit.estimate:.4f} ({fit.se:.4f})")
+print("\nshare collecting, schooling known / missing:",
+      ru_gap.groupby("no_educ")["got"].mean().round(2).tolist())
+```
+
+In the second row `sp.lm_lin` has dropped the 74 without a word; only $n$
+gives it away. (`sp.regress` drops them too, with a warning.) They are not
+like the others: 43 per cent of them collected a result, against 60. The
+last two rows keep everybody and agree to the last digit, because the
+indicator absorbs whatever constant was used. Here little hangs on it, since
+schooling predicts almost nothing. @zhao2024adjust show that the method is
+consistent for the average effect whatever made the values missing, even the
+missing values themselves.
+
+This is the missing-indicator method that textbooks warn against, and for
+observational data the warning is right. There the people with gaps keep
+their confounding (@sec-bias). In an experiment they have none. The one
+condition is that treatment had no hand in the gaps, which fails if the
+question was asked after the lot. With gaps in many columns, one indicator
+for "any gap" saves degrees of freedom, but then the constant does matter
+[@zhao2024adjust]: fill with the column's mean, not with 0 or 99.
+
+So first run the regression with no covariates and note $n$. If adding a
+covariate lowers it, fill and flag.
 
 ## Asking the agent, and where agents go wrong: controlling for post-treatment variables
 
@@ -1954,6 +2163,7 @@ has changed:
 | If a covariate is left out | wider interval | biased estimate |
 | If the model is wrong | still consistent; interaction protects precision, robust SE the inference | biased |
 | Which covariates | strong predictors of the outcome, fixed in advance | all common causes of treatment and outcome |
+| If a baseline covariate has gaps | fill in a constant, add an indicator, keep everyone | depends on what made the gaps (@sec-bias) |
 | Post-treatment variables | never | never |
 
 @sec-outcome-regression starts from the right-hand column.
@@ -1976,9 +2186,13 @@ When analysing an experiment by regression:
   measurement of every covariate, and tell the agent which ones qualify.
 - **Do not interpret the covariates' coefficients.** The design identifies
   the effect of the treatment and nothing else.
-- **If adjustment changes the estimate a great deal**, look for a problem:
-  unequal assignment probabilities across strata, attrition, or a
-  post-treatment control.
+- **Keep everyone who was randomized.** If adding a covariate lowers the
+  number of observations, fill its gaps and add an indicator.
+- **If adjustment changes the estimate by more than twice the standard error
+  of the change**, look for a problem: unequal assignment probabilities
+  across strata, attrition, or a post-treatment control. The standard error
+  of either estimate is the wrong ruler. Unequal probabilities can also pass
+  this test, so tabulate the share treated in each stratum in any case.
 
 ## Exercises
 
@@ -2408,6 +2622,56 @@ agent the list, since an agent asked to "control for relevant variables"
 will run this search without being asked and report only where it ended.
 @sec-forking-paths takes the problem up at full scale.
 
+The design can help too. The 64 estimates differ because there is an
+imbalance to subtract, so remove the imbalance before the lot is final:
+redraw the arms until they are among the best balanced on the six covariates
+together, by the rule of @sec-cluster-block-power. We give 2,000 new
+experiments of the same kind to both analysts under three rules.
+
+```{python}
+#| label: ex-search-calm
+rng_calm = np.random.default_rng(609)
+calm_X = rng_calm.normal(size=(2000, s_n, s_k))
+calm_y = calm_X @ np.full(s_k, 0.4) + rng_calm.normal(size=(2000, s_n))   # no treatment here either
+calm_X -= calm_X.mean(1, keepdims=True)
+pool = (rng_calm.random((1500, s_n)).argsort(1) < s_n // 2).astype(float)   # candidate draws
+calm_gap = np.einsum("dn,rnk->rdk", (2 * pool - 1) / (s_n / 2), calm_X, optimize=True)
+calm_S = np.linalg.inv(np.einsum("rnj,rnk->rjk", calm_X, calm_X) / (s_n - 1))
+calm_M = s_n / 4 * ((calm_gap @ calm_S) * calm_gap).sum(2)                  # Mahalanobis distance
+
+calm = {}
+for rule, share_kept in (("every draw", 1), ("best 10 per cent", 0.10), ("best 1 per cent", 0.01)):
+    first = np.argmax(calm_M <= stats.chi2.ppf(share_kept, s_k), axis=1)    # first draw the rule keeps
+    full = np.concatenate([np.ones((2000, s_n, 1)), pool[first][..., None], calm_X], axis=2)
+    calm_est, calm_sig = [], []
+    for sub in subsets:                                                     # as ols(), in one batch
+        D = full[:, :, [0, 1, *(2 + c for c in sub)]]
+        W = D @ np.linalg.inv(D.transpose(0, 2, 1) @ D)
+        b_calm = (calm_y[:, None] @ W)[:, 0]
+        e_calm = calm_y - (D @ b_calm[..., None])[..., 0]
+        hc2_calm = np.sqrt((W[:, :, 1]**2 * e_calm**2 / (1 - (W * D).sum(2))).sum(1))
+        calm_est.append(b_calm[:, 1])
+        calm_sig.append(2 * stats.norm.sf(np.abs(b_calm[:, 1] / hc2_calm)) < 0.05)
+    calm[rule] = {"p < 0.05, chosen in advance": np.mean(calm_sig[-1]),
+                  "p < 0.05, best of 64": np.any(calm_sig, axis=0).mean(),
+                  "largest minus smallest estimate": np.ptp(calm_est, axis=0).mean()}
+
+calm_v = stats.chi2.ppf(0.01 * (np.arange(2000) + 0.5) / 2000, s_k)         # the best 1 per cent
+calm_bound = 2 * stats.norm.sf(np.sqrt(1.96**2 - calm_v)).mean()
+print(f"best 1 per cent of draws, {s_k} covariates: p < 0.05 in at most {calm_bound:.3f}")
+pd.DataFrame(calm).T.round(3)
+```
+
+With the strictest rule the 64 estimates lie 0.13 apart instead of 0.39, and
+the search finds something in 5 per cent of experiments instead of 22.
+Adjustment already delivers the precision that redrawing would buy, so this
+is a separate reason to redraw, and it is due to @lu2025rerandomization. They
+also bound the damage without asking how well the covariates predict: with
+six of them and the best 1 per cent of draws, their formula says that in large
+samples the search rejects at most about 7.4 per cent of true nulls. The
+protection covers the covariates in the rule. A search over outcomes,
+subgroups or samples is as free as before.
+
 :::
 
 ::: {#exr-rie-agent-report}
@@ -2478,18 +2742,93 @@ months, for all 1,500 workers.
 Covariates:
 - Baseline, may be adjusted for: prior (earnings in the year before), age, male
 - Post-treatment, never a control and never a sample filter: hours_6m, employed_6m
-Do not add, drop or transform covariates. Do not drop any worker.
+Do not drop any worker. Where a baseline covariate is missing, fill in 0 and
+add an indicator for the gap, one indicator per covariate. Apart from these
+indicators, do not add, drop or transform covariates.
 
 Report two estimates, in this order:
 1. Difference in means: sp.regress("earnings ~ course", data, robust="hc2")
-2. Adjusted: sp.lm_lin(data, "earnings", "course", ["prior", "age", "male"])
+2. Adjusted: sp.lm_lin(data, "earnings", "course", ["prior", "age", "male"]),
+   with the gap indicators, if there are any, added to the list
 For each: estimate, HC2 standard error, 95% interval, number of workers in
-each arm.
+each arm. Check that both use all 1,500 workers.
 
-If the two estimates differ by more than one standard error, do not explain
-it. Stop and show me the imbalance in each covariate. If earnings are missing
-for anyone, stop and report how many in each arm. Do not interpret the
-coefficients on the covariates.
+Then report the change, 1 minus 2, with its own standard error: resample the
+workers within each arm 2,000 times, compute both estimates in every resample,
+and take the standard deviation of their difference. If the change is more
+than twice that, do not explain it. Stop and show me the imbalance in each
+covariate. If earnings are missing for anyone, stop and report how many in
+each arm. If the lot was drawn within strata, report the share treated in each
+stratum; if the shares differ, stop. Do not interpret the coefficients on the
+covariates.
 ```
+
+The stop rule does not say "differ by more than one standard error". That
+is the natural thing to write, and it is wrong in both directions, because
+the standard error of an estimate does not measure the distance between two
+estimates from the same people. We try both rules on the 20,000 sound
+experiments of @fig-coverage-given-balance and on two regressions of this
+chapter. The change is a sum with one term per person, the person's part in
+the first estimate minus the part in the second, and the squares of those
+terms give its standard error without resampling. For the interacted estimate
+we resample, as the instruction says.
+
+```{python}
+#| label: ex-change-ruler
+def change(frame, extra):
+    """Unadjusted minus additive estimate, its standard error, and that of the unadjusted."""
+    y_, parts, coefs = frame["got"].to_numpy(float), [], []
+    for names_ in ([], extra):
+        X_ = np.column_stack([np.ones(len(frame)), frame[["any"] + names_]]).astype(float)
+        W_ = X_ @ np.linalg.inv(X_.T @ X_)
+        coefs.append((y_ @ W_)[1])
+        parts.append(W_[:, 1] * (y_ - X_ @ (y_ @ W_)))
+    return (coefs[0] - coefs[1], np.sqrt(np.sum((parts[0] - parts[1])**2)),
+            np.sqrt(np.sum(parts[0]**2)))
+
+
+moved = (cv["raw"] - cv["adj"]).abs()
+print("sound experiments stopped by each rule")
+print(f"  more than one standard error of the unadjusted estimate: {(moved > cv['se raw']).mean():.3f}")
+print(f"  more than two standard errors of the change            : {(moved > 2 * cv['se change']).mean():.3f}")
+for name, (gap_, se_, se_raw_) in {"Rumphi, four demographic covariates": change(ru, covs),
+                                   "three districts, district indicators": change(df, dummies)}.items():
+    print(f"{name:37s} change {gap_:.4f}, its se {se_:.4f}, ratio {gap_ / se_:.1f}; "
+          f"se of the estimate {se_raw_:.4f}")
+
+
+def lin_change(y_, d_, x_):
+    """Unadjusted minus interacted estimate, as in the instruction."""
+    x_ = x_ - x_.mean(0)
+    full_ = np.column_stack([np.ones(len(y_)), d_, x_, d_[:, None] * x_])
+    return y_[d_ == 1].mean() - y_[d_ == 0].mean() - np.linalg.lstsq(full_, y_, rcond=None)[0][1]
+
+
+rng_ch = np.random.default_rng(610)
+ch_y, ch_d, ch_x = (df[c].to_numpy(float) for c in ("got", "any", dummies))
+ch_arms = [np.flatnonzero(ch_d == k) for k in (0, 1)]
+ch_boot = []
+for _ in range(2000):
+    pick = np.concatenate([rng_ch.choice(arm_, len(arm_)) for arm_ in ch_arms])
+    ch_boot.append(lin_change(ch_y[pick], ch_d[pick], ch_x[pick]))
+ch_gap, ch_se = lin_change(ch_y, ch_d, ch_x), np.std(ch_boot)
+print(f"three districts, interacted, resampled: change {ch_gap:.4f}, its se {ch_se:.4f}, "
+      f"ratio {ch_gap / ch_se:.1f}")
+```
+
+One standard error stops 26 per cent of experiments in which nothing is
+wrong. And it lets the districts of @exr-rie-districts through, the one case
+in this chapter's real data where something *was* wrong: an assignment
+probability that differs across strata. There the additive estimate moved by
+0.015, less than one standard error of its own, and by 2.6 standard errors of
+the change.
+
+The better ruler is no guarantee either. The instruction asks for the
+interacted estimate, and that one moved by 0.009, about 0.9 standard errors of
+the change, so our rule would have let the districts through as well. It asks
+whether a change is larger than a fair lot would make it, and a small bias can
+hide below that. Unequal assignment probabilities are found by tabulating the
+share treated in each stratum, which takes one line and needs no outcome.
+That is why the instruction asks for it separately.
 
 :::

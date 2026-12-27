@@ -1,16 +1,1608 @@
----
-stub: true
----
-
 # The Outcome and Its Scale: Logs, Counts, Ratios and Ratings {#sec-outcome-scale}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+Between 1974 and 1981 a team at the RAND Corporation gave health insurance to
+more than 5,800 people in six places in the United States [@aron2013rand].
+Chance, helped by a balancing rule, decided the terms. Some families paid
+nothing at the doctor's. Others paid 25, 50 or 95 per cent of each bill up to a
+yearly limit, and in one plan 95 per cent of outpatient bills only, up to 150
+dollars a person. How much more medical care do people use when it is free?
 
-- **Data:** NSW experiment and others
-- **Functions:** `sp.poisson`, `sp.regress`, `sp.margins`
-- **Stata counterpart:** poisson, margins
-- **Starting material:** tools of the 2026 library round
+Here are some answers. All are computed in this chapter, correctly, from one
+file of the experiment. Spending goes up by 31 per cent. It goes up by 109 per
+cent, or by 28, or by 9. A regression of a kind found in many papers says 116
+per cent if the file is in dollars, 314 per cent if it is in cents and 3 per
+cent if it is in thousands of dollars.
+
+Nothing separates these answers except the scale on which spending was written.
+The assignment is the same, and so are the families. A scale has a unit, a
+zero, a denominator and a way of averaging, and each of the four is part of the
+question. Change one and the same data answer another question, usually without
+a word in the output.
+
+This chapter takes the four in turn. The tools are those of
+earlier chapters: the difference in means (@sec-randomized-experiments),
+standardization (@sec-outcome-regression), the instrument
+(@sec-instrumental-variables), the unit effect (@sec-panel-data). What is new
+is where we look.
+
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** A programme moves some people off zero and changes the
+amounts of the others. By how many per cent does it raise the outcome?
+
+**The idea.** "Per cent" needs a denominator, and a person who starts at zero
+has none. Adding 1 before taking the log hides this. The 1 is one dollar, or
+one cent, or one thousand dollars, and the answer follows the choice. The ratio
+of the two means has no such choice in it. Poisson regression estimates it, with
+or without covariates, and the data need not be counts.
+
+```python
+import numpy as np, statspai as sp
+
+r = sp.load_dataset("rdatasets:sampleSelection/RandHIE")   # 6 MB, kept after the first call
+r = r[r.site != 1].assign(free=lambda d: (d["plan"] == 11) * 1.0)   # plan 11 is free care
+for unit, per_dollar in {"thousands": 0.001, "dollars": 1, "cents": 100}.items():
+    d = r.assign(l=np.log1p(r.meddol * per_dollar), y=r.meddol * per_dollar)
+    b = sp.regress("l ~ free", d).params["free"]
+    p = sp.poisson("y ~ free", data=d).params["free"]
+    print(f"{unit:10s} log(1 + y): {np.exp(b) - 1:+7.1%}   Poisson: {np.exp(p) - 1:+.1%}")
+m = r.groupby("free").meddol.mean()
+print(f"ratio of the two means: {m[1] / m[0] - 1:+.1%}")
+```
+
+```text
+thousands  log(1 + y):   +3.4%   Poisson: +30.7%
+dollars    log(1 + y): +116.3%   Poisson: +30.7%
+cents      log(1 + y): +313.5%   Poisson: +30.7%
+ratio of the two means: +30.7%
+```
+
+**How to read it.** Free care raised spending per person by 31 per cent. The
+other column measures mostly how the file was typed.
+
+**What it rests on.** The design, for the effect. For the scale, a decision:
+the ratio of means is the answer for whoever pays the bills. It is
+driven by the few people with large bills and says little about a typical year.
+
+**The usual mistake.** Choosing the scale by the shape of the histogram.
+Skewed data are no reason for a log, spread-out counts are no reason for a
+negative binomial, and a yes/no outcome is no reason for an odds ratio. First say
+what is to be compared, then find the estimator.
+
+**If you read two sections,** read [zero has no
+logarithm](#zero-has-no-logarithm) and [Poisson without Poisson
+data](#poisson-without-poisson-data).
 :::
 
-## One effect, many scales
+```{python}
+#| label: setup
+import warnings
+from pathlib import Path
+from urllib.request import urlretrieve
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy import stats
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+warnings.filterwarnings("ignore")
+pd.set_option("display.width", 120)
+```
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## One experiment, eight answers
+
+`sp.load_dataset` fetches the file from the Rdatasets collection the first
+time and reads the local copy afterwards. A row is one person in one
+year of the study. `meddol` is that year's medical spending in dollars and
+`plan` the number of the insurance plan. Number 11 is free care. The column
+`coins`, the share of the bill that the family had to pay, looks like the easier
+way to find it and is a trap: it is also zero in plans 1 and 13, whose members
+paid 95 per cent of their outpatient bills up to 150 dollars a person and
+nothing in hospital. By that column 54 per cent of the rows would have free
+care, and @aron2013rand report that 32 per cent of the families did.
+
+```{python}
+#| label: rand
+rand = sp.load_dataset("rdatasets:sampleSelection/RandHIE")
+rand["free"] = (rand["plan"] == 11).astype(float)
+print(f"plan 11: {rand.free.mean():.0%} of the rows;  coins == 0: {(rand.coins == 0).mean():.0%}")
+print("free care by site:", rand.groupby("site").free.mean().round(2).to_dict())
+
+rand = rand[rand.site != 1].copy()                       # see the text
+rand["family"] = rand.groupby(["site", "plan", "income"]).ngroup()
+print(f"{len(rand):,} person-years, {rand.zper.nunique():,} people, {rand.family.nunique():,} families")
+person = rand.drop_duplicates("zper").groupby("family").lfam.agg(["size", "first"])
+print(f"found as many people as the file gives for the family: {(person['size'] == np.exp(person['first']).round()).mean():.0%}")
+print(rand.groupby("free")[["meddol", "mdvis", "disea", "xage", "income"]].mean().round(2).to_string())
+```
+
+The assignment was made site by site [@chattopadhyay2026balanced], and within
+a site by month of enrolment [@aron2013rand]. The file has no month. In five of
+the sites about 35 per cent of the rows have free care. In the first, 28 per
+cent do, so pooling all six would mix the plan with the town. We drop that
+site. A comparison of free care with all other plans together is then a
+comparison of two means, and any disagreement between the answers below comes
+from the scale.
+
+The file has no family number either. People with the same site, plan and
+income are treated as one family, and standard errors are clustered on it. In
+86 per cent of these groups the number of people is the family size that the
+file records. Some incomes occur in several families, which are then merged;
+clusters that are too large do little harm, clusters that split a family would.
+We also take the file as it comes. Whether families refused the dearer plans,
+or left them, more often is a question for @sec-broken-experiments, and
+@aron2013rand go back to it.
+
+Chronic conditions, age and income are close in the two arms. Mean spending
+is 192 dollars with free care and 147 without.
+
+Now write the comparison in eight ways. The intervals come from drawing
+families with replacement.
+
+```{python}
+#| label: answers
+spend, free = rand.meddol.to_numpy(float), rand.free.to_numpy()
+order = np.argsort(spend)
+
+def compare(w):
+    """Free care against cost sharing, as per cent changes, with row weights w."""
+    a, b = w * free, w * (1 - free)
+    mean = lambda v, k: (k * v).sum() / k.sum()
+    def middle(k):
+        c = np.cumsum(k[order])
+        return spend[order][np.searchsorted(c, c[-1] / 2)]
+    some = spend > 0
+    logs = np.log(np.where(some, spend, 1))
+    pct = lambda gap: 100 * (np.exp(gap) - 1)
+    log1 = {f"log(1 + y), y in {u}": pct(mean(np.log1p(spend * k), a) - mean(np.log1p(spend * k), b))
+            for u, k in {"thousands": 1e-3, "dollars": 1, "cents": 100}.items()}
+    return pd.Series({
+        "mean spending": 100 * (mean(spend, a) / mean(spend, b) - 1),
+        "median spending": 100 * (middle(a) / middle(b) - 1),
+        "share with any spending": 100 * (mean(some, a) / mean(some, b) - 1),
+        "mean, those with any": 100 * (mean(spend, a * some) / mean(spend, b * some) - 1),
+        "mean of logs, those with any": pct(mean(logs, a * some) - mean(logs, b * some)),
+        **log1})
+
+family = rand.family.to_numpy()
+rng = np.random.default_rng(3600)
+draws = pd.DataFrame([compare(np.bincount(rng.integers(0, family.max() + 1, family.max() + 1),
+                                          minlength=family.max() + 1)[family].astype(float))
+                      for _ in range(400)])
+answers = pd.DataFrame({"per cent": compare(np.ones(len(rand))),
+                        "from": draws.quantile(0.025), "to": draws.quantile(0.975)})
+answers.round(1)
+```
+
+```{python}
+#| label: fig-scale-answers
+#| echo: false
+#| fig-cap: "The effect of free care on medical spending in the RAND experiment, written in eight ways, with 95 per cent intervals from resampling families. All eight compare the same two groups of people in the same file."
+#| fig-alt: "A dot plot with eight rows on a scale from 0 to about 450 per cent. Mean spending is at 31, median spending at 109, the share with any spending at 20, the mean among those with any at 9 and the mean of logs among those with any at 28. Three orange points show the regression of the log of one plus y: 3 with y in thousands of dollars, 116 in dollars and 314 in cents. The interval for cents runs from 219 to 442 and lies far above the one for the mean."
+#| fig-height: 3.7
+fig, ax = plt.subplots(figsize=(7.4, 3.7))
+for i, (name, row) in enumerate(answers.iterrows()):
+    c = ORANGE if name.startswith("log(") else BLUE
+    ax.plot([row["from"], row["to"]], [-i, -i], color=c, lw=2.4, alpha=0.45, solid_capstyle="butt")
+    ax.scatter(row["per cent"], -i, color=c, s=42, zorder=3)
+    ax.text(row["to"] + 7, -i, f"{row['per cent']:.0f}%", va="center", fontsize=9, color=INK)
+ax.axvline(0, color="#bbbbbb", lw=0.9)
+ax.set_yticks(-np.arange(len(answers)), answers.index)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.set_xlim(-28, 490)
+ax.set_xlabel("free care against cost sharing, per cent")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-scale-answers is the chapter in one picture. It cannot be repaired by
+collecting more families, since the intervals would only close in on
+different points. Each row has made four choices.
+
+| Part of the scale | The choice | In the picture |
+|:--|:--|:--|
+| Unit | dollars, cents, visits, points | the three orange rows differ in nothing else |
+| Zero | what a person at zero counts for | rows 4 and 5 leave these people out, the orange rows give them a value |
+| Average | whose change counts for how much | mean, median and mean of logs |
+| Denominator | per cent of what, or of whom | row 3 is per cent of the people with any spending, the others are per cent of dollars |
+
+: Four choices that are part of the question {#tbl-scale-parts tbl-colwidths="[18,38,44]"}
+
+We begin with the average, because it can be studied without the
+complication of zeros.
+
+## Per cent for the typical person, per cent on the bill
+
+@sec-first-analysis read the coefficient $b$ of a log regression as a ratio
+$e^b$. A ratio of what? The mean of logs is the log of the *geometric* mean, so
+$e^b$ compares two geometric means. A budget is made of ordinary means.
+
+### By hand
+
+Three patients cost 10, 10 and 1,000 in one clinic. In another, with a case
+manager, they cost 20, 20 and 400.
+
+|  | costs | sum | mean | geometric mean |
+|:--|:--|--:|--:|--:|
+| usual care | 10, 10, 1,000 | 1,020 | 340 | $(10 \cdot 10 \cdot 1000)^{1/3} = 46.4$ |
+| case manager | 20, 20, 400 | 440 | 146.7 | $(20 \cdot 20 \cdot 400)^{1/3} = 54.3$ |
+
+On the log scale the case manager *raises* cost by 17 per cent. On the bill she
+cuts it by 57 per cent. Two patients of three did become dearer, and the log
+counts patients: a doubling from 10 to 20 weighs as much as one from 500 to
+1,000. The bill counts dollars. @thompson2000how made the point for trials that
+report costs: tests on logs compare geometric means, and a health service has
+to pay the arithmetic one.
+
+### The factor that joins them
+
+The two answers are tied by an identity. In each arm divide every outcome by
+the geometric mean of the arm and average. This number, $S$, is the *smearing
+factor* of @duan1983smearing, whose example was medical spending too. It says
+how far the mean lies above the geometric mean, and
+
+$$
+\frac{\text{mean}_1}{\text{mean}_0} \;=\; e^{b} \times \frac{S_1}{S_0}.
+$$
+
+If treatment multiplied every outcome by the same number, $S$ would be the same
+in both arms and the two answers would agree. They part whenever treatment
+changes $S$, and a change in the spread or in the tail usually does. No
+standard error warns of it, and a robust one repairs nothing, because the
+difference is in the estimate.
+
+```{python}
+#| label: smearing
+users = rand[rand.meddol > 0].assign(log_y=lambda d: np.log(d.meddol))
+arm = users.groupby("free")
+geo = np.exp(arm.log_y.mean())
+S = arm.meddol.mean() / geo
+print(pd.DataFrame({"mean": arm.meddol.mean(), "geometric mean": geo, "smearing factor": S,
+                    "sd of logs": arm.log_y.std()}).round(3).to_string())
+print(f"\nratio of geometric means {geo[1] / geo[0]:.3f} x ratio of factors {S[1] / S[0]:.3f}"
+      f" = {geo[1] / geo[0] * S[1] / S[0]:.3f}")
+print(f"ratio of means {arm.meddol.mean()[1] / arm.meddol.mean()[0]:.3f}")
+```
+
+Among people with some spending, free care raises the geometric mean by 28
+per cent and the mean by 9. The usual advice is to compare the standard
+deviations of the logs in the two arms: with a normal distribution of
+logs, $S = e^{\sigma^2/2}$. Here the standard deviations, 1.46 and 1.51, would
+predict a ratio of 0.93 between the factors. The data give 0.85, twice the gap.
+The smearing factors see all of it, since they are computed from the data and
+not from the normal curve. Print those.
+
+::: {.interactive}
+**Try it: the typical bill up, the budget down.** Log costs are normal in both
+arms. In the control arm the standard deviation is 1.5. Set what treatment does
+to the centre and to the spread. Ticks under the curves mark the two means.
+Then find a programme that raises the typical bill and saves money.
+
+```{ojs}
+//| echo: false
+viewof sm_shift = Inputs.range([-0.5, 0.5], {value: 0.1, step: 0.05, label: "Shift of the mean of logs"})
+viewof sm_sd = Inputs.range([0.9, 2.1], {value: 1.2, step: 0.05, label: "SD of logs, treated"})
+```
+
+```{ojs}
+//| echo: false
+sm = {
+  const d0 = {m: 5, s: 1.5}, d1 = {m: 5 + sm_shift, s: sm_sd};
+  const f = (x, d) => Math.exp(-0.5 * ((x - d.m) / d.s) ** 2) / (d.s * Math.sqrt(2 * Math.PI));
+  const curve = [];
+  for (let x = 0; x <= 11; x += 0.05) {
+    curve.push({x, y: f(x, d0), g: "control"}, {x, y: f(x, d1), g: "treated"});
+  }
+  const M = d => d.m + d.s * d.s / 2;
+  const marks = [{g: "control", x: M(d0)}, {g: "treated", x: M(d1)}];
+  return {curve, marks, typical: Math.exp(sm_shift) - 1, bill: Math.exp(M(d1) - M(d0)) - 1};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 230,
+  x: {domain: [0, 11], label: "Cost in dollars (log scale)", ticks: [0, 1, 2, 3, 4].map(j => j * Math.log(10)),
+      tickFormat: v => Math.round(Math.exp(v)).toLocaleString("en-US")},
+  y: {axis: null, domain: [-0.04, 0.46]},
+  color: {domain: ["control", "treated"], range: [ORANGE, BLUE], legend: true},
+  marks: [
+    Plot.ruleY([0], {stroke: MUTED, strokeOpacity: 0.5}),
+    Plot.line(sm.curve, {x: "x", y: "y", stroke: "g", strokeWidth: 2.2}),
+    Plot.ruleX(sm.marks, {x: "x", y1: -0.035, y2: 0.0, stroke: "g", strokeWidth: 4})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>effect from the logs (geometric mean)</small><b>${(100 * sm.typical).toFixed(0)}%</b></div>
+  <div><small>effect on the mean bill (ticks)</small><b>${(100 * sm.bill).toFixed(0)}%</b></div>
+  <div><small>ratio of the smearing factors</small><b>${((1 + sm.bill) / (1 + sm.typical)).toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+### Where the extra dollars are
+
+An average hides where an effect is. In the experiment we can look: compare the
+two arms rank by rank. These are differences between two distributions. They are
+effects on the people at a rank only if free care does not reorder people.
+
+```{python}
+#| label: fig-scale-quantiles
+#| fig-cap: "Left: spending at each rank of the free arm, divided by spending at the same rank of the cost-sharing arm. Right: the difference in mean spending, 45 dollars, split by tenth of the ranking. The lowest ranks are zero in both arms or in one."
+#| fig-alt: "Two panels. Left, a curve of the ratio by rank from 40 to 99.5 per cent. It falls from 2.7 at rank 40 to 2.1 at the median, 1.5 at rank 80 and 1.4 at rank 90, and moves between 0.9 and 1.4 above that, with a dashed horizontal line at the ratio of means, 1.31. Right, ten bars of dollars per person: close to zero for the lowest two tenths, then rising from 1 dollar in the third to 8 in the ninth and 20 in the top tenth."
+#| fig-height: 3.2
+arms = {k: rand.meddol[rand.free == k].to_numpy() for k in (1, 0)}
+q = np.r_[np.arange(0.40, 0.98, 0.01), np.arange(0.98, 0.9951, 0.001)]
+ratio = np.quantile(arms[1], q) / np.quantile(arms[0], q)
+grid = (np.arange(1_000_000) + 0.5) / 1_000_000
+at = {k: np.quantile(arms[k], grid, method="inverted_cdf") for k in arms}
+gain = (at[1] - at[0]).reshape(10, -1).mean(axis=1) / 10
+
+fig, ax = plt.subplots(1, 2, figsize=(7.4, 3.2))
+ax[0].plot(100 * q, ratio, color=BLUE, lw=2.2)
+ax[0].axhline(1, color="#bbbbbb", lw=0.9)
+ax[0].axhline(arms[1].mean() / arms[0].mean(), color=ORANGE, lw=1.4, ls="--")
+ax[0].text(41, 1.12, "ratio of means", color=ORANGE, fontsize=9)
+ax[0].set(xlabel="rank in the arm, per cent", ylabel="free / cost sharing", ylim=(0.8, 2.9))
+ax[1].bar(np.arange(1, 11), gain, color=BLUE, width=0.75)
+ax[1].axhline(0, color="#bbbbbb", lw=0.9)
+ax[1].set(xlabel="tenth of the ranking", ylabel="dollars per person", xticks=range(1, 11))
+fig.tight_layout()
+plt.show()
+print("dollars by tenth:", gain.round(1), " sum", gain.sum().round(1))
+for r in (0.5, 0.9, 0.98, 0.99):
+    a, b = np.quantile(arms[1], r), np.quantile(arms[0], r)
+    print(f"rank {100 * r:.0f}: {a:,.0f} dollars against {b:,.0f}, ratio {a / b:.2f}")
+top = np.sort(arms[0])[::-1]
+print(f"cost sharing: the top 1% of rows hold {top[:len(top) // 100].sum() / top.sum():.0%} of the dollars, "
+      f"the top 5% {top[:len(top) // 20].sum() / top.sum():.0%}")
+```
+
+In the middle of the ranking spending doubles. At ranks 98 and 99 it is higher
+by about a fifth. The median looks at one place, the log gives every rank a
+vote, and the mean gives votes to dollars, nearly a third of which belong to
+one row in a hundred. So 109 and 31 per cent are both true. The first describes
+a year in the life of a person in the middle. The second is what an insurer
+would pay.
+
+One caution about the two rows for "those with any" spending. Free care brings
+in people who would otherwise have spent nothing, and most of them have small bills.
+The comparison among spenders is therefore no longer between groups made
+by lot, which is the problem of conditioning on something that treatment
+moves (@sec-bias). To
+keep everybody we have to do something about the zeros.
+
+## Zero has no logarithm
+
+### By hand
+
+The usual cure is $\log(1+y)$, or its relative, the inverse hyperbolic sine.
+Two people are treated. Ann would have spent nothing and now spends 24 dollars.
+Bob would have spent 100 and now spends 200. Write their outcomes in three
+units and take $\log(1+y)$ each time.
+
+|  | dollars | cents | thousands of dollars |
+|:--|--:|--:|--:|
+| Ann, 0 to 24 dollars | $\log 25 = 3.22$ | $\log 2401 = 7.78$ | $\log 1.024 = 0.02$ |
+| Bob, 100 to 200 dollars | $\log\frac{201}{101} = 0.69$ | $\log\frac{20001}{10001} = 0.69$ | $\log\frac{1.2}{1.1} = 0.09$ |
+
+Bob doubled, and in dollars or cents he counts for 0.69, which is $\log 2$. Ann
+has no percentage. The formula gives her one anyway, and it depends on the
+unit. In dollars, leaving zero for 24 dollars counts as much as a bill that
+grows 25-fold. In cents it counts as one that grows 2,401-fold. In thousands
+the 1 is so large that $\log(1+y)$ is nearly $y$ itself, and even Bob has lost
+his doubling.
+
+So multiply dollars by a number $a$ greater than one. Bob's part stays and each
+person who leaves zero adds something that grows with $a$:
+
+$$
+b(a) \;\approx\; b(1) + e \log a, \qquad e = \text{effect on the share with } y > 0 .
+$$
+
+@chen2024logs prove the general result: if treatment changes the share of
+zeros, the effect on any such transformation can be given any size by
+choosing the unit. Check it on the experiment. Going from dollars to
+cents should add $\log 100$ times the effect of free care on having any spending.
+
+```{python}
+#| label: log-units
+e = sp.regress("any ~ free", rand.assign(any=(rand.meddol > 0) * 1.0), cluster="family").params["free"]
+units = {"thousands": 1e-3, "dollars": 1.0, "cents": 100.0}
+fits = {u: sp.regress("l ~ free", rand.assign(l=np.log1p(rand.meddol * k)), cluster="family")
+        for u, k in units.items()}
+print(pd.DataFrame({u: {"coefficient": f.params["free"], "read as per cent": 100 * (np.exp(f.params["free"]) - 1),
+                        "t": f.params["free"] / f.std_errors["free"]} for u, f in fits.items()}).T.round(3))
+step = fits["cents"].params["free"] - fits["dollars"].params["free"]
+print(f"\neffect on any spending: {e:.4f}\nfrom dollars to cents: {step:.3f};  e x log(100) = {e * np.log(100):.3f}")
+```
+
+The rule holds to within a thousandth. The last column gives
+no alarm. The t statistic is large in every unit, because the standard error
+moves with the coefficient. Nor is a unit in which the
+result looks sensible any safer. It has only found an exchange rate the
+analyst likes.
+
+```{python}
+#| label: ojs-log-units
+#| echo: false
+ks = np.linspace(-3, 3, 61)
+curve = []
+for k in ks:
+    v = np.log1p(spend * 10.0 ** k)
+    curve.append(float(v[free == 1].mean() - v[free == 0].mean()))
+ojs_define(lu_grid={"k": ks.round(2).tolist(), "b": curve, "e": float(e),
+                    "ratio": float(100 * (spend[free == 1].mean() / spend[free == 0].mean() - 1))})
+```
+
+::: {.interactive}
+**Try it: choose your effect.** The experiment's own data. Move the unit in
+which spending is recorded and read off the regression of $\log(1+y)$. The
+dashed line is the ratio of means, which has no unit.
+
+```{ojs}
+//| echo: false
+viewof lu_k = Inputs.range([-3, 3], {value: 0, step: 0.1, label: "Unit: 1 dollar = 10^k units, k"})
+```
+
+```{ojs}
+//| echo: false
+lu = {
+  const i = Math.round((lu_k + 3) * 10), b = lu_grid.b[i], a = 10 ** lu_k;
+  const pts = lu_grid.k.map((k, j) => ({k, p: 100 * (Math.exp(lu_grid.b[j]) - 1)}));
+  return {b, pts, p: 100 * (Math.exp(b) - 1), swap: 1 + 24 * a};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 250,
+  marginLeft: 50,
+  x: {domain: [-3, 3], label: "k (thousands of dollars at −3, dollars at 0, cents at 2)", ticks: [-3, -2, -1, 0, 1, 2, 3], tickFormat: v => String(v).replace("-", "−")},
+  y: {domain: [0, 480], label: "Estimate read as per cent", grid: true},
+  marks: [
+    Plot.ruleY([lu_grid.ratio], {stroke: ORANGE, strokeWidth: 2, strokeDasharray: "5 4"}),
+    Plot.line(lu.pts, {x: "k", y: "p", stroke: BLUE, strokeWidth: 2.4}),
+    Plot.dot([{k: lu_k, p: lu.p}], {x: "k", y: "p", r: 7, fill: BLUE, stroke: "white"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>coefficient on free care</small><b>${lu.b.toFixed(3)}</b></div>
+  <div><small>read as a per cent effect</small><b>${lu.p.toFixed(0)}%</b></div>
+  <div><small>leaving zero for a 24-dollar bill counts as a bill growing</small><b>${lu.swap < 10 ? lu.swap.toFixed(2) : Math.round(lu.swap).toLocaleString("en-US")}-fold</b></div>
+  <div><small>ratio of means (dashed)</small><b>${lu_grid.ratio.toFixed(0)}%</b></div>
+</div>`
+```
+:::
+
+### What to do instead
+
+Decide what the per cent was for. @chen2024logs sort the reasons, and the
+answers follow.
+
+- *A number without units.* Divide the difference in means by the control mean:
+  45 dollars on 147, or 31 per cent. The zeros count as zeros, and nothing has
+  to be added to them.
+- *What happens at each margin.* Report two effects: the share with any
+  spending went from 72 to 86 per cent, and something happened to the amounts.
+  The second comparison is among people selected by the first, so it needs the
+  bounds of @sec-broken-experiments.
+- *A small gain matters more to those who have little.* Then say how much. Fix
+  the worth of leaving zero, for instance "as much as a doubling", and defend
+  it. An analyst who writes $\log(1+y)$ has also fixed it, without knowing at
+  what.
+
+The check costs one line. Multiply the outcome by 100 and run it again. If the
+estimate moves, it was not a percentage.
+
+## Poisson without Poisson data
+
+The ratio of two means needs no regression. With covariates it does, and the
+regression for it is Poisson, a name that sends people away. Spending is not a
+count, its variance is thousands of times its mean, and more than a fifth of
+the rows are zero. None of that matters, and it is worth seeing why.
+
+Poisson regression models the mean as $\mu_i = e^{x_i'\beta}$ and solves
+
+$$
+\sum_i (y_i - \mu_i)\, x_i = 0 .
+$$
+
+Put a constant and the treatment in $x$. The two equations then say that
+fitted total equals actual total, in the whole sample and in the treated
+arm, and so in each arm. With nothing else in the model $e^b$ is exactly the ratio
+of the two means. There is no variance in these
+equations and no whole number. The estimates are right if the mean is right,
+whatever the distribution, as @gourieroux1984pseudo showed. The spread belongs in
+the standard error, and a robust or clustered one puts it there.
+
+In a randomized trial even the mean may be wrong. @rosenblum2010simple prove
+that with treatment and baseline covariates as main effects, the Poisson
+coefficient still estimates the log of the ratio of the two arm means when the
+model is misspecified. It is the relative of the result for linear regression
+in @sec-regression-in-experiments.
+
+### The usual upgrade, and what it averages
+
+A test for "overdispersion" rejects on nearly all data like these, and the textbook
+answer is the negative binomial. It fits the distribution far better. Look at
+what it solves:
+
+$$
+\sum_i \frac{y_i - \mu_i}{1 + \alpha \mu_i}\, x_i = 0 .
+$$
+
+People with a large expected outcome are divided by a large number. With
+treatment alone in the model that changes nothing: everybody in an arm has the
+same $\mu$, the weight cancels, and the ratio of the two means comes back. Once
+covariates are added the weights matter. They are efficient if the proportional
+effect is the same for everybody and the variance really is
+$\mu + \alpha\mu^2$. If the proportional effect differs between people, the
+model answers a question about a different average.
+
+Take 80 healthy people, who see a doctor once a year, and 20 sick ones, who go
+20 times. A reminder doubles the visits of the healthy and cuts those of the
+sick by a fifth. Before: $80 \times 1 + 20 \times 20 = 480$ visits. After:
+$80 \times 2 + 20 \times 16 = 480$. The number of visits has not changed.
+Simulate the trial, with visits more spread out than a Poisson.
+
+```{python}
+#| label: nb-trial
+def visits_trial(n, seed, alpha=1.0):
+    g = np.random.default_rng(seed)
+    sick, reminder = (g.random(n) < 0.2) * 1.0, g.integers(0, 2, n) * 1.0
+    mu = np.where(sick == 1, np.where(reminder == 1, 16, 20), np.where(reminder == 1, 2, 1))
+    return pd.DataFrame({"visits": g.poisson(mu * g.gamma(1 / alpha, alpha, n)) * 1.0,
+                         "reminder": reminder, "sick": sick})
+
+trial = visits_trial(100_000, 3610)
+means = trial.groupby("reminder").visits.mean()
+print(f"ratio of the two means {means[1] / means[0]:.2f}\n")
+report = {}
+for name, fit in {"Poisson": sp.poisson, "negative binomial": sp.nbreg}.items():
+    m = fit("visits ~ reminder + sick", data=trial, robust="robust")
+    x = np.column_stack([np.ones(len(trial)), trial.reminder, trial.sick])
+    trial["fitted"] = np.exp(x @ m.params[["Intercept", "reminder", "sick"]].to_numpy())
+    t = trial.groupby("reminder")[["visits", "fitted"]].mean()
+    report[name] = {"exp(b)": f"{np.exp(m.params['reminder']):.2f}",
+                    "log likelihood": f"{m.model_info['ll']:,.0f}",
+                    "actual arm means": "{:.2f}, {:.2f}".format(*t.visits),
+                    "fitted arm means": "{:.2f}, {:.2f}".format(*t.fitted)}
+print(pd.DataFrame(report).T.to_string())
+```
+
+Poisson says that nothing happened to the number of visits. (The raw ratio,
+1.02, carries a chance difference in the number of sick people.) The negative
+binomial says visits rose by half. Its likelihood is far higher and its
+robust standard error is a good one, around the answer to a question nobody
+asked. The last column gives it away: the fitted arm means are not the
+actual ones.
+
+The weights can be found by hand. With $\alpha = 1$ and the control means, a
+healthy person enters with $\mu/(1+\mu) = 1/2$ and a sick one with $20/21$. The
+healthy hold $80 \times 0.50 = 40$ of the $40 + 19$ units of weight, or 68 per
+cent. In Poisson they hold 80 of 480 visits, 17 per cent.
+
+How much does it matter in the RAND data? Visits to a doctor are
+a count, and the health of each person at the start is in the file.
+
+```{python}
+#| label: rand-visits
+health = "disea + physlm + xage + female"
+x = rand.assign(visits=rand.mdvis.astype(float), visits100=rand.mdvis / 100)
+rows = {}
+for name, fit in {"Poisson": sp.poisson, "negative binomial": sp.nbreg}.items():
+    for y, unit in {"visits": "visits", "visits100": "hundreds of visits"}.items():
+        m = fit(f"{y} ~ free + {health}", data=x, cluster="family")
+        rows[f"{name}, {unit}"] = {"per cent": 100 * (np.exp(m.params["free"]) - 1),
+                                   "SE of b": m.std_errors["free"]}
+print(f"variance of visits / mean of visits: {x.visits.var() / x.visits.mean():.1f}")
+print(pd.DataFrame(rows).T.round(3))
+```
+
+Not much: 42 per cent in one and 43 in the other. The proportional effects
+cannot be very different for the healthy and the sick, or the two averages
+would part. The negative binomial does have a unit, though. In hundreds of
+visits the variance is smaller than the mean, the estimated $\alpha$ falls to
+zero, and the model turns into the Poisson. The "right model for the data"
+depended on how a visit was counted.
+
+Keep the negative binomial for the job it is good at, which is predicting
+how many people will have none, one or ten events. For an effect on the
+mean use Poisson with a robust or clustered standard error, and compare the fitted
+arm means with the actual ones.
+
+## In StatsPAI, Stata and R {#in-statspai-stata-and-r}
+
+The same regressions in three languages: Poisson for spending, both count
+models for visits, and the logs of $1+y$ in dollars and in cents. The file
+holds the rows used above.
+
+```{python}
+#| label: write-dta
+#| eval: false
+rand_file = rand[["meddol", "mdvis", "free", "family", "disea", "physlm", "xage", "female"]]
+rand_file.to_stata("rand36.dta", write_index=False)
+```
+
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+```{python}
+#| label: sp-summary
+models = {
+    "Poisson, spending": sp.poisson("meddol ~ free", data=rand, cluster="family"),
+    "Poisson, visits": sp.poisson(f"mdvis ~ free + {health}", data=rand, cluster="family"),
+    "negative binomial, visits": sp.nbreg(f"mdvis ~ free + {health}", data=rand, cluster="family"),
+    "log(1 + dollars)": fits["dollars"], "log(1 + cents)": fits["cents"]}
+for name, m in models.items():
+    print(f"{name:26s} b {m.params['free']:.4f}  se {m.std_errors['free']:.4f}")
+```
+
+## Stata
+
+```stata
+use rand36, clear
+poisson meddol free, vce(cluster family) nolog
+margins, at(free=(0 1))
+poisson mdvis free disea physlm xage female, vce(cluster family) nolog
+nbreg mdvis free disea physlm xage female, vce(cluster family) nolog
+generate ldollars = log(1 + meddol)
+generate lcents = log(1 + 100*meddol)
+regress ldollars free, vce(cluster family)
+regress lcents free, vce(cluster family)
+```
+
+```text
+. poisson meddol free, vce(cluster family) nolog
+note: noncount dependent variable encountered; results correspond to an
+      exponential-mean model rather than a poisson model.
+
+                             (Std. err. adjusted for 1,452 clusters in family)
+------------------------------------------------------------------------------
+             |               Robust
+      meddol | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+        free |   .2676549   .0786025     3.41   0.001     .1135969    .4217129
+       _cons |   4.992311   .0522741    95.50   0.000     4.889856    5.094767
+------------------------------------------------------------------------------
+
+. margins, at(free=(0 1))
+1._at: free = 0
+2._at: free = 1
+------------------------------------------------------------------------------
+             |            Delta-method
+             |     Margin   std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         _at |
+          1  |   147.2764   7.698749    19.13   0.000     132.1872    162.3657
+          2  |    192.475    11.2984    17.04   0.000     170.3306    214.6195
+------------------------------------------------------------------------------
+
+. poisson mdvis free disea physlm xage female, vce(cluster family) nolog
+        free |   .3516646   .0462518     7.60   0.000     .2610128    .4423163
+
+. nbreg mdvis free disea physlm xage female, vce(cluster family) nolog
+        free |   .3610634   .0463981     7.78   0.000     .2701248     .452002
+       alpha |    1.30599   .0481074                      1.215025    1.403766
+
+. regress ldollars free, vce(cluster family)
+        free |   .7712764   .0804838     9.58   0.000     .6133994    .9291533
+
+. regress lcents free, vce(cluster family)
+        free |   1.419577   .1486296     9.55   0.000     1.128025    1.711129
+```
+
+## R
+
+`fepois` and `fenegbin` of `fixest` cluster by formula. Base R's `glm(family =
+poisson)` gives the same coefficient. It warns about every number that is not
+whole, and its default standard error is the Poisson one, which is far too
+small here.
+
+```r
+library(haven)
+library(fixest)
+
+rand <- as.data.frame(read_dta("rand36.dta"))
+adjusted <- mdvis ~ free + disea + physlm + xage + female
+row <- function(m) round(coeftable(m)["free", 1:2], 4)
+
+rbind("Poisson, spending"         = row(fepois(meddol ~ free, rand, cluster = ~family)),
+      "Poisson, visits"           = row(fepois(adjusted, rand, cluster = ~family)),
+      "negative binomial, visits" = row(fenegbin(adjusted, rand, cluster = ~family)),
+      "log(1 + dollars)"          = row(feols(log(1 + meddol) ~ free, rand, cluster = ~family)),
+      "log(1 + cents)"            = row(feols(log(1 + 100 * meddol) ~ free, rand, cluster = ~family)))
+```
+
+```text
+                          Estimate Std. Error
+Poisson, spending           0.2677     0.0786
+Poisson, visits             0.3517     0.0463
+negative binomial, visits   0.3611     0.0464
+log(1 + dollars)            0.7713     0.0805
+log(1 + cents)              1.4196     0.1486
+```
+
+:::
+
+The three programs agree on every coefficient, and on the standard errors up to
+one unit in the last digit. Stata's note on the first command says in one line
+what the last section argued: with an outcome that is not a count the command
+fits an exponential mean, and that is all we want from it. `margins` returns
+the two arm means, 147 and 192, to the cent.
+
+## A dummy for every person
+
+There is a second reason to prefer Poisson, and it shows when each unit is
+allowed its own level. @sec-panel-data gave every unit a dummy, and in a linear
+model that costs nothing but degrees of freedom. The step from a yes/no outcome
+to a logit looks harmless, and an agent will take it with one more term in the
+formula.
+
+Three hundred people are watched for two months. In one of them, chosen by lot, they
+get a reminder. The outcome is whether they visited the clinic, and the
+reminder doubles the *odds* of a visit for each of them.
+
+```{python}
+#| label: dummies
+def reminders(n, seed):
+    g = np.random.default_rng(seed)
+    habit, month = g.normal(-0.3, 1.2, n), g.integers(0, 2, n)
+    d = pd.DataFrame({"person": np.repeat(np.arange(n), 2), "month": np.tile([0, 1], n)})
+    d["reminder"] = (d.month == month[d.person]) * 1.0
+    index = habit[d.person] + np.log(2) * d.reminder
+    d["visit"] = (g.random(2 * n) < 1 / (1 + np.exp(-index))).astype(int)
+    d["calls"] = g.poisson(np.exp(index) * g.gamma(1, 1, 2 * n)) * 1.0      # a count, also doubled
+    return d
+
+months = reminders(300, 3620)
+wide = months.pivot(index="person", columns="reminder", values="visit")
+with_it, against = int(((wide[1] == 1) & (wide[0] == 0)).sum()), int(((wide[1] == 0) & (wide[0] == 1)).sum())
+print(f"visited only in the month with a reminder: {with_it};  only in the other month: {against}")
+print(f"ratio {with_it / against:.3f}, squared {(with_it / against) ** 2:.3f}\n")
+
+dummy = sp.logit("visit ~ reminder + C(person)", months)
+within = sp.clogit(y="visit", x=["reminder"], group="person", data=months)
+print(f"logit with a dummy for each person: odds ratio {np.exp(dummy.params['reminder']):.3f}")
+print(f"conditional logit:                  odds ratio {np.exp(within.params['reminder']):.3f}")
+```
+
+The truth is 2, and the conditional logit is within sampling error of it. It
+gives the ratio of the two counts. The logit with dummies gives that ratio
+*squared*, and it would do so with three million people.
+
+The reason takes three lines. A person who visited in both months or in neither
+has a dummy at plus or minus infinity and says nothing. For a person who
+changed, the best dummy makes the two fitted probabilities add up to one, as
+the outcomes do, so they are $1/(1+e^{-b/2})$ with the reminder and one minus
+that without. All changers therefore share one fitted probability, and the data
+set it to the share who changed the right way:
+$e^{b/2} = n_{\text{with}}/n_{\text{against}}$. That the two-period logit
+doubles the coefficient is a known result [@abrevaya1997equivalence]. With more
+periods per person the excess shrinks. More people do not help.
+
+Poisson is spared. With a dummy for each person the fitted total equals the
+actual total person by person, and the dummies drop out of the equation for $b$.
+
+```{python}
+#| label: poisson-dummies
+someone = months[months.groupby("person").calls.transform("sum") > 0]
+by_dummies = sp.poisson("calls ~ reminder + C(person)", data=someone).params["reminder"]
+absorbed = sp.fepois("calls ~ reminder | person", data=months, cluster="person")
+logged = sp.feols("l ~ reminder | person", months.assign(l=np.log1p(months.calls))).params["reminder"]
+total = months.groupby("reminder").calls.sum()
+print(f"calls in the two months: {total[1]:.0f} and {total[0]:.0f}, ratio {total[1] / total[0]:.3f}")
+print(f"Poisson with dummies {np.exp(by_dummies):.3f}   sp.fepois {np.exp(absorbed.params['reminder']):.3f}"
+      f" (SE of b {absorbed.std_errors['reminder']:.3f})")
+print(f"unit effects and log(1 + y): {np.exp(logged):.3f}")
+```
+
+@wooldridge1999distribution shows how little this needs: the right mean given
+the unit effect and the treatment in every period, so that past outcomes do not
+steer later treatment. It needs no Poisson distribution and no independence
+over time. So with unit effects and an outcome that has zeros, `sp.fepois` with
+clustered errors is the first thing to try. For a yes/no outcome use the linear
+model or the conditional logit. A logit with a hand-made set of dummies and a
+short panel should not be run.
+
+## Those who did, and those who did not
+
+The logit in the last section gave a ratio of odds, and before that we used
+ratios of means. With a yes/no outcome there is one more choice, which is easy
+to miss: a share has *two* denominators, those who did and those who did not.
+
+In @sec-randomized-experiments Thornton offered people in Malawi money to
+collect their HIV test result [@thornton2008demand]. The trial ran in three
+districts, which were far apart in what people did without an offer.
+
+```{python}
+#| label: districts
+th = sp.datasets.thornton_hiv(complete_case=True).dropna(subset=["age"])
+th["district"] = np.where(th.rumphi == 1, "Rumphi", np.where(th.balaka == 1, "Balaka", "Mchinji"))
+share = th.groupby(["district", "any"]).got.mean().unstack().astype(float)
+p0, p1 = share[0], share[1]
+pd.DataFrame({"no offer": p0, "offer": p1, "difference": p1 - p0, "ratio, collecting": p1 / p0,
+              "ratio, NOT collecting": (1 - p1) / (1 - p0)}).round(2)
+```
+
+Is the effect the same everywhere? By the first two scales it is not: the
+difference runs from 32 to 53 points and the ratio from 1.6 to 3.2. By the last it
+is. In each district the offer brought in about two thirds of those who would
+have stayed away. Mchinji shows a small difference because fewer people there were
+staying away.
+
+@sheps1958shall asked in her title whether to count the living or the dead. Her
+rule, as @huitfeldt2022shall set it out, is that a treatment which *raises* the
+chance of an event should be described by the ratio of those who still do not
+have it. One which *lowers* the chance should be described by the ordinary risk
+ratio. A treatment can act only on those it finds in the state that it changes.
+An offer cannot persuade people who would have come anyway.
+
+The rule can be put to the test. An effect is most often wanted for a place where
+no trial was run (@sec-transport). Leave each district out, and predict its share
+with an offer from its share without one and the other two districts' effect,
+held constant on each scale in turn.
+
+```{python}
+#| label: travel
+people = th.groupby("district").size()
+logit = lambda s: np.log(s / (1 - s))
+rows = {}
+for d in share.index:
+    other = share.index != d
+    w = (people[other] / people[other].sum()).to_numpy()
+    a, b, here = p0[other].to_numpy(), p1[other].to_numpy(), p0[d]
+    rows[d] = {"actual": p1[d], "difference": here + w @ (b - a),
+               "ratio, came": here * np.exp(w @ np.log(b / a)),
+               "odds ratio": 1 / (1 + np.exp(-(logit(here) + w @ (logit(b) - logit(a))))),
+               "ratio, stayed away": 1 - (1 - here) * np.exp(w @ np.log((1 - b) / (1 - a)))}
+travel = pd.DataFrame(rows).T
+miss = 100 * travel.drop(columns="actual").sub(travel.actual, axis=0)
+print((100 * travel).round(0).astype(int).to_string())
+print("\ntypical miss, points\n" + ((miss ** 2).mean() ** 0.5).round(1).to_string())
+```
+
+```{python}
+#| label: fig-scale-travel
+#| echo: false
+#| fig-cap: "Share collecting their result when offered money, in each district (black), and predicted from the other two districts under four rules for what stays constant."
+#| fig-alt: "Three rows, one per district, on a scale from 40 to 160 per cent with a vertical line at 100. In Balaka the actual share is 77, and the predictions are 63 from the same difference, 50 from the same ratio of those who came, 66 from the same odds ratio and 74 from the same ratio of those who stayed away. In Mchinji the actual share is 85 and the predictions are 103, 151, 91 and 85. In Rumphi it is 75 and the predictions are 73, 70, 76 and 78."
+#| fig-height: 2.9
+fig, ax = plt.subplots(figsize=(7.4, 2.9))
+look = {"difference": (ORANGE, "s"), "ratio, came": (PURPLE, "^"),
+        "odds ratio": (MUTED, "D"), "ratio, stayed away": (GREEN, "o")}
+for i, d in enumerate(travel.index):
+    ax.plot([100 * travel.loc[d].min(), 100 * travel.loc[d].max()], [-i, -i], color="#dddddd", lw=1.2, zorder=1)
+    ax.plot([100 * travel.actual[d]] * 2, [-i - 0.28, -i + 0.28], color=INK, lw=3, zorder=2,
+            label="actual" if i == 0 else None)
+    for k, (c, mk) in look.items():
+        ax.scatter(100 * travel.loc[d, k], -i, color=c, marker=mk, s=52, zorder=3, label="same " + k if i == 0 else None)
+ax.axvline(100, color="#bbbbbb", lw=1, ls=":")
+ax.set_yticks([0, -1, -2], travel.index)
+ax.set_ylim(-2.5, 0.5)
+ax.set_xlabel("share collecting with an offer, per cent")
+ax.legend(frameon=False, fontsize=8.5, loc="upper left", bbox_to_anchor=(0.0, 1.22), ncols=3)
+fig.tight_layout()
+plt.show()
+```
+
+Two of the rules predict that more than everybody in Mchinji will come. The
+odds ratio cannot do that. Over the three districts its typical miss is 7
+points, and that of counting those who stay away is 3. Three districts are a
+demonstration and not a law, and a treatment may work through another door. The
+procedure is general, though: before an effect is carried to a new place, let
+the sites at hand choose the scale by predicting each other.
+
+## Per cent for whom, when there is an instrument
+
+So far the denominator has belonged to the same people as the effect. With an
+instrument it often does not. Thornton's offer was also the instrument for
+*learning* the result, and one outcome was the number of condoms bought two
+months later (@sec-broken-experiments). The effect of learning is an effect for
+the compliers. If it is then divided by the mean of the control arm, the
+numerator belongs to one group and the denominator to everyone.
+@sec-instrumental-variables gave an effect of moving of 3,477 dollars twice
+over: 31 per cent of the control group's mean, and 34 per cent of the level of
+the control families who would have moved. Only the second is the per cent by
+which the movers' income rose.
+
+The compliers' own levels are in the data. The offer changes who has learned, so
+the jump in $y\,d$ across the arms comes from compliers who learned, and the jump in
+$y\,(1-d)$ from compliers who did not. Divide each by the share of
+compliers.
+
+```{python}
+#| label: compliers
+URL = "https://github.com/scunning1975/mixtape/raw/master/thornton_hiv.dta"
+local = Path("thornton_hiv.dta")
+if not local.exists():                                     # the file of chapter 8, downloaded once
+    urlretrieve(URL, local)
+c = pd.read_stata(local).query("site == 3")[["numcond", "got", "any"]].dropna().astype(float)
+c.columns = ["y", "d", "z"]
+
+jump = lambda v: v[c.z == 1].mean() - v[c.z == 0].mean()
+compliers = jump(c.d)
+learned, not_learned = jump(c.y * c.d) / compliers, -jump(c.y * (1 - c.d)) / compliers
+wald, base = jump(c.y) / compliers, c.y[c.z == 0].mean()
+print(f"{len(c)} people in Rumphi, {compliers:.0%} of them compliers")
+print(f"compliers' mean: {learned:.2f} having learned, {not_learned:.2f} not;  difference {wald:.2f}")
+print(f"ratio of the compliers' two means        {learned / not_learned:.3f}")
+print(f"1 + effect / mean of the control arm     {1 + wald / base:.3f}")
+for form in ("multiplicative", "additive"):
+    m = sp.ivpoisson(c, y="y", x=[], endog=["d"], instruments=["z"], errors=form)
+    b, se = m.params["d"], m.std_errors["d"]
+    print(f"sp.ivpoisson, {form:14s} error      {np.exp(b):.3f}  "
+          f"({np.exp(b - 1.96 * se):.2f} to {np.exp(b + 1.96 * se):.2f})")
+```
+
+The estimates are noisy. The first interval runs from a fall of three quarters
+to a rise of half, so this trial does not settle what learning does. The
+arithmetic is exact all the same. By this estimate learning lowered the
+compliers' purchases by 39 per cent of their own level. Against the control
+arm's mean the same effect would be called a fall of 58 per cent, because the
+average person bought less than a complier.
+
+The two lines of `sp.ivpoisson` differ in an option that manuals present as a
+technicality: is the error added to $e^{a+bd}$ or multiplied by it? With one
+yes/no instrument and no covariates, the multiplied error gives exactly the
+compliers' ratio. That it estimates a ratio for compliers when nobody does the
+opposite of the assignment is a result of @angrist2001estimation, as
+@clarke2010identification report it. The added error divides the compliers'
+effect by a level that belongs to everybody:
+
+$$
+e^{b_{\text{add}}} = 1 + \frac{W}{\bar y - W \bar d}, \qquad W = \text{the effect for compliers}.
+$$
+
+Its denominator is the average outcome with the compliers' effect taken off
+every treated person. So the option is a choice of whose level counts as 100
+per cent. When a paper gives an instrumental-variables effect in per cent, look
+for the compliers' mean. If it is missing, the per cent is of somebody else.
+
+## Standard deviations of whom
+
+"The programme raised scores by 0.2 standard deviations" has a denominator
+too. It is there to make studies comparable, and so few people ask what it
+is. In Tennessee's class-size experiment [@krueger1999experimental] we can try two.
+
+```{python}
+#| label: star
+star = sp.load_dataset("rdatasets:AER/STAR").dropna(subset=["stark", "readk", "mathk"])
+star = star.assign(score=star.readk + star.mathk, small=(star.stark == "small") * 1.0,
+                   aide=(star.stark == "regular+aide") * 1.0)
+effect = sp.regress("score ~ small + aide + C(schoolidk)", star, cluster="schoolidk").params["small"]
+pupils, schools = star.score.std(), star.groupby("schoolidk").score.mean().std()
+print(f"{len(star):,} pupils in {star.schoolidk.nunique()} schools; small class: {effect:.1f} points")
+print(f"SD of pupils         {pupils:.1f}   effect {effect / pupils:.2f} SD")
+print(f"SD of school means   {schools:.1f}   effect {effect / schools:.2f} SD")
+```
+
+The points are the same, and one effect size is twice the other. Averages vary
+less than people. A study whose file holds one row per school or district has
+no other standard deviation to divide by, and its effects look large for that
+reason alone. @hedges2007effect defines three effect sizes for trials with
+clusters, one for each way of standardizing. Before studies are ranked or
+pooled in standard deviations (@sec-transport), ask for the points and for the
+standard deviation of individuals. A table that mixes the two ranks file
+formats.
+
+## When the denominator is itself an estimate
+
+All these ratios had a denominator far from zero. That is not always so. A
+turning point is a ratio of two coefficients. So are a break-even price, a
+cost per life saved, and the exchange rate between two effects.
+
+@sec-first-analysis found that wages of Card's young men peak at 18.7 years of
+experience. The number is $-b_1/(2b_2)$, and the chapter gave it no interval.
+The standard tool, the delta method, treats a ratio as a bell-shaped quantity.
+`sp.nlcom` does it for any formula, as Stata's `nlcom` does.
+
+There is another way to ask. "The profile peaks at $\theta$" means that the
+slope is zero there:
+
+$$
+-\frac{b_1}{2 b_2} = \theta \quad\Longleftrightarrow\quad b_1 + 2\theta\, b_2 = 0 .
+$$
+
+The right-hand side is a sum of two coefficients, and its $t$ test has no
+division in it. Run it for every $\theta$. The values that are not rejected
+form the interval, an idea that goes back to @fieller1954some.
+
+```{python}
+#| label: peak
+card = sp.datasets.card_1995()
+theta = np.linspace(-60, 120, 180_001)
+
+def peak(d, others):
+    r = sp.regress(f"lwage ~ exper + expersq + {others}", d, robust="hc2")
+    k = ["exper", "expersq"]
+    (b1, b2), V = r.params[k], r.cov_params().loc[k, k].to_numpy()
+    t = (b1 + 2 * theta * b2) / np.sqrt(V[0, 0] + 4 * theta * V[0, 1] + 4 * theta**2 * V[1, 1])
+    return sp.nlcom(r, "-exper/(2*expersq)"), t
+
+groups = {"all 3,010 men": (card, "educ + black + south + smsa"),
+          "the 703 black men": (card[card.black == 1], "educ + south + smsa")}
+peaks = {name: peak(*g) for name, g in groups.items()}
+for name, (delta, t) in peaks.items():
+    inside = np.abs(t) < 1.96
+    edges = theta[1:][inside[1:] != inside[:-1]]
+    print(f"{name}: peak {delta['estimate']:.1f}, "
+          f"delta method {delta['ci'][0]:.1f} to {delta['ci'][1]:.1f}")
+    print(f"   t test: verdict changes at {edges.round(1)}, "
+          f"the largest values are {'not rejected' if inside[-1] else 'rejected'}")
+```
+
+```{python}
+#| label: fig-scale-peak
+#| echo: false
+#| fig-cap: "The t statistic for the hypothesis that wages peak at a given experience. Values inside the grey band are not rejected at the 5 per cent level. The bars at the bottom are the delta-method intervals."
+#| fig-alt: "Two panels with experience from 0 to 60 years on the horizontal axis and the t statistic on the vertical axis. Left, all men: the curve rises from 12 to a peak near 8 years, falls steeply through the band between 16.6 and 22.2 and goes on to about minus 6. Right, black men: the curve rises from 2.5 to about 5, enters the band at 16.6, crosses zero at 30 and flattens just below it, never leaving the band. Orange bars mark delta intervals from 16.1 to 21.3 on the left and from 0 to the edge of the plot on the right."
+#| fig-height: 3.2
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2))
+for ax, (name, (delta, t)) in zip(axes, peaks.items()):
+    show = (theta >= 0) & (theta <= 60)
+    ax.axhspan(-1.96, 1.96, color="#e8e8e8", zorder=0)
+    ax.axhline(0, color="#bbbbbb", lw=0.9)
+    ax.plot(theta[show], t[show], color=BLUE, lw=2.2)
+    keep = show & (np.abs(t) < 1.96)
+    ax.plot(theta[keep], t[keep], color=BLUE, lw=5, alpha=0.35)
+    lo, hi = max(delta["ci"][0], 0), min(delta["ci"][1], 60)
+    ax.plot([lo, hi], [-8, -8], color=ORANGE, lw=5, solid_capstyle="butt")
+    ax.text(lo if hi < 50 else 1, -7.3, "delta method", color=ORANGE, fontsize=8.5)
+    ax.set(xlabel="years of experience at the peak", xlim=(0, 60), ylim=(-9, 26))
+    ax.set_title(name, fontsize=10, color=INK)
+axes[0].set_ylabel("t statistic")
+fig.tight_layout()
+plt.show()
+```
+
+For all men the two intervals are close. For the 703 black men they say
+different things. The delta method offers a peak at 30 years, give or take 39,
+which includes negative experience. The test rejects a peak anywhere from 0 to
+16.6 years and at no later point. The curve flattens inside the band and never
+leaves it. (It also keeps values below −6.8. There $b_2$ is positive and the
+turning point is a trough: a profile that rises, ever faster, from the first
+day. The two ends meet where $b_2 = 0$ and the profile is a straight line.)
+That is what these data know, given a quadratic profile: wages rise for at
+least 16.6 years, and whether they ever turn is not established. An open-ended
+interval reports that the denominator, $b_2$, cannot be told from zero.
+
+Hypotheses about ratios have a second trouble. The Wald test can give different
+verdicts for two ways of writing the same restriction, and
+@gregory1985formulating found by simulation that in small samples this matters.
+So do not test a ratio. Cross-multiply, test the sum, and collect the values
+that survive. The Anderson-Rubin interval of @sec-instrumental-variables is
+this rule applied to the ratio of the reduced form to the first stage.
+
+## A scale with no unit
+
+Dollars have a unit that somebody can defend. Ratings do not. "Very satisfied" is
+5 and "satisfied" is 4 because the answers were typed in that order, and the
+mean of such numbers is taken every day.
+
+A mean of ratings can be opened. Cut the scale at each step and ask how treatment
+changes the share *at or above* the cut. Call that effect
+$\Delta_c = \Pr(Y \ge c \mid \text{treated}) - \Pr(Y \ge c \mid \text{control})$,
+and let $s_c$ be the number given to answer $c$. Then
+
+$$
+\text{difference in mean rating} = \sum_{c} (s_c - s_{c-1})\, \Delta_c .
+$$
+
+The $\Delta_c$ are facts about the trial. The gaps $s_c - s_{c-1}$ are ours. If
+all the $\Delta_c$ have the same sign, every increasing set of numbers gives that
+sign, and 1 to 5 did no harm. If the signs differ, some set of numbers reverses
+the conclusion.
+
+By hand, with 100 people in each arm:
+
+| Answer | 1 | 2 | 3 | 4 | 5 | mean |
+|:--|--:|--:|--:|--:|--:|--:|
+| control | 10 | 20 | 40 | 20 | 10 | 3.00 |
+| treated | 20 | 15 | 20 | 20 | 25 | 3.15 |
+| at or above, control |  | 90 | 70 | 30 | 10 |  |
+| at or above, treated |  | 80 | 65 | 45 | 25 |  |
+| effect at the cut |  | −10 | −5 | +15 | +15 | sum +0.15 |
+
+The mean rose by 0.15. But the treatment pushed people to both ends, and the
+lowest answer doubled. Suppose the step from 1 to 2, from misery to mere
+discontent, is worth more than 2.5 of the other steps. At 2.5 the sum is
+$2.5 \times (-0.10) - 0.05 + 0.15 + 0.15 = 0$, and beyond that the treatment
+did harm. Nobody can say from the data that this is wrong.
+
+Now a real trial, one of the first randomized trials in medicine.
+@mrc1948streptomycin gave streptomycin to 55 of 107 patients with tuberculosis
+and rated their X-rays after six months on six steps. The lowest step is death.
+The file is a reconstruction from the published paper.
+
+```{python}
+#| label: cuts
+tb = sp.load_dataset("rdatasets:medicaldata/strep_tb")
+treated = tb.arm == "Streptomycin"
+names = {2: "alive", 3: "not badly worse", 4: "not worse", 5: "better", 6: "much better"}
+
+def cuts(y, t, levels):
+    """Effect of t on Pr(Y >= c) at each cut, with its standard error."""
+    out = {}
+    for level in levels:
+        a, b = (y[t] >= level).mean(), (y[~t] >= level).mean()
+        out[level] = (a - b, np.sqrt(a * (1 - a) / t.sum() + b * (1 - b) / (~t).sum()))
+    return pd.DataFrame(out, index=["effect", "SE"]).T
+
+table = cuts(tb.rad_num, treated, names)
+print(table.rename(index=names).round(3))
+gap_means = tb.rad_num[treated].mean() - tb.rad_num[~treated].mean()
+print(f"\nsum of the effects {table.effect.sum():.3f}   difference in mean rating {gap_means:.3f}")
+for label, scores in {"1 to 6": [1, 1, 1, 1, 1], "death counts four steps": [4, 1, 1, 1, 1],
+                      "only 'much better' counts": [0, 0, 0, 0, 1]}.items():
+    print(f"{label:28s} {table.effect.to_numpy() @ scores:.2f}")
+```
+
+```{python}
+#| label: fig-scale-cuts
+#| echo: false
+#| fig-cap: "The effect of treatment on the share at or above each step of a rating, with 95 per cent intervals. Left: the streptomycin trial of 1948. Right: the invented trial of the text, in which the mean rating rose by 0.15."
+#| fig-alt: "Two dot plots of effects in percentage points. Left, five cuts, all positive: alive about 20, not badly worse 20, not worse 34, better 36, much better 43, each interval clear of zero. Right, four cuts of the invented trial: minus 10 at answer 2 or more, minus 5 at 3 or more, plus 15 at 4 or more and plus 15 at 5."
+#| fig-height: 2.9
+toy_c, toy_t = [10, 20, 40, 20, 10], [20, 15, 20, 20, 25]
+toy_y = pd.Series(np.r_[np.repeat(range(1, 6), toy_c), np.repeat(range(1, 6), toy_t)])
+toy = cuts(toy_y, pd.Series(np.arange(200) >= 100), range(2, 6))
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 2.9))
+panels = [(axes[0], table, [names[i] for i in table.index], "streptomycin, 1948"),
+          (axes[1], toy, [f"{i} or more" if i < 5 else "5" for i in toy.index], "invented trial")]
+for ax, tab, labels, title in panels:
+    for i, (eff, se) in enumerate(tab.to_numpy()):
+        col = BLUE if eff > 0 else ORANGE
+        ax.plot([100 * (eff - 1.96 * se), 100 * (eff + 1.96 * se)], [i, i], color=col, lw=2.4, alpha=0.45)
+        ax.scatter(100 * eff, i, color=col, s=42, zorder=3)
+    ax.axvline(0, color="#bbbbbb", lw=0.9)
+    ax.set_yticks(range(len(labels)), labels)
+    ax.set_ylim(-0.5, len(labels) - 0.5)
+    ax.set_title(title, fontsize=10, color=INK)
+    ax.set_xlabel("effect on the share, points")
+fig.tight_layout()
+plt.show()
+```
+
+The drug helped at every cut, so every increasing scale agrees that it helped.
+How *much* it helped has no answer in steps: 1.54 with the codes 1 to 6, 2.13
+if death counts four steps instead of one, and no fact in the trial says how
+many it should. The effects at the cuts have a meaning without any such
+decision. Twenty points fewer deaths and 43 points more large improvements can
+be explained to a patient.
+
+An ordered logit does not get round this. It assumes one shift for all cuts,
+which assumes away the case where they disagree. @bond2019sad study happiness,
+where the answers are few and coarse. They report that results from the ordered
+probit can be reversed by plausible transformations of the latent scale, in all
+nine areas of research they examined. Show the effect at each cut first. If you
+then average, say what the steps are worth.
+
+## Asking the agent, and where agents go wrong
+
+Ask an agent for "the effect of free care on spending in per cent" and it will
+look at the histogram, find it skewed and full of zeros, and write something
+like this.
+
+> Because spending is highly skewed with many zeros, we use log(1 + y).
+> Free care increases medical spending by 116 per cent (p < 0.001).
+
+Each half of the first sentence is true, and the *because* is wrong. The shape of
+the data has been allowed to choose the question. A different unit
+would have given 314 or 3. This is the
+paragraph that the file supports.
+
+> Free care raised medical spending by 45 dollars per person and year, from 147
+> to 192, or by 31 per cent of the mean under all other plans (95 per cent
+> interval 12 to 52; Poisson regression, standard errors clustered by family).
+> The share of people with any spending rose by 14 points, from 72 to 86 per
+> cent. The median doubled, from 24 to 50 dollars, and the 99th percentile was
+> 23 per cent higher. The increase is broad, and 20 of the 45 dollars come from
+> the top tenth of the ranking.
+
+### The right title on the wrong number
+
+A second mistake is harder to see, because the agent is following good advice:
+do not read a logit coefficient, report the average marginal effect
+(@sec-outcome-regression). Here the model has a product term, built by hand as
+a column. The outcome is death by 1992 in the NHEFS file, the treatment is
+quitting smoking.
+
+```{python}
+#| label: marginal-zero
+nh = sp.datasets.load_nhefs()
+rest = "sex + race + age + smokeyrs"
+terms = ["qsmk", "kg", "quit_x_kg", *rest.split(" + ")]
+def risk(fit, d, quit):
+    """Mean predicted risk if everyone has qsmk = quit, with the product rebuilt."""
+    x = d.assign(qsmk=quit, quit_x_kg=quit * d.kg)[terms]
+    return (1 / (1 + np.exp(-(fit.params["Intercept"] + x @ fit.params[terms])))).mean()
+
+rows = {}
+for zero in (0.0, 71.0):
+    d = nh.assign(kg=nh.wt71 - zero)
+    d["quit_x_kg"] = d.qsmk * d.kg
+    column = sp.logit(f"death ~ qsmk + kg + quit_x_kg + {rest}", d)
+    formula = sp.logit(f"death ~ qsmk*kg + {rest}", d)
+    rows[f"zero at {zero:.0f} kg"] = {
+        "log likelihood": column.model_info["ll"],
+        "margins, column": 100 * sp.margins(column, data=d, variables=["qsmk"])["dy/dx"].iloc[0],
+        "margins, formula": 100 * sp.margins(formula, data=d, variables=["qsmk"])["dy/dx"].iloc[0],
+        "two predictions": 100 * (risk(column, d, 1) - risk(column, d, 0))}
+print(pd.DataFrame(rows).T.round(2).to_string())
+```
+
+The two rows are the same model, with the same likelihood and the same
+predictions. Yet the "average marginal effect" is 12 points in one and close to
+zero in the other. A quantity that moves when weight is counted from another
+origin is not a property of the model. `sp.margins` was given a column called
+`quit_x_kg` and could not know what it was made of. It moved `qsmk` and held
+the product fixed, which describes somebody who quits while quitting times
+weight stays as it was. Stata's `margins` does the same if the product is a
+variable of its own and not `i.qsmk##c.kg`. The third column gives the software the formula, and the
+answer, a derivative, no longer depends on where zero is. The last column
+trusts no routine. It predicts twice from the first model, everyone quits and
+nobody quits, with the product rebuilt each time, and subtracts.
+
+### The errors, and what to ask for
+
+- **A log for the skewness.** Skewed outcomes have means, and with thousands of
+  rows a difference in means has a usable standard error.
+- **"Per cent" from $\log(1+y)$ or arcsinh** when treatment changes the share
+  of zeros.
+- **A negative binomial, or a zero-inflated model, because the overdispersion
+  test rejected.** On real counts it nearly always does. The fit of the distribution is not the
+  question.
+- **Dummies for units inside a logit or probit.** The formula accepts them.
+  With two periods the coefficient is doubled.
+- **Per cent of a mean that belongs to other people,** or standard deviations
+  of averages set beside standard deviations of people.
+- **The scale chosen after the results.** Eight scales are eight forking paths
+  (@sec-forking-paths).
+
+The brief fixes the scale before the data are opened.
+
+```text
+OUTCOME. meddol, dollars per person and year, zeros included.
+ROWS. Sites 2 to 6. A family is a group with the same site, plan and income.
+TREATMENT. Free care is plan 11. Do not use coins == 0, which adds the plans
+with an individual deductible. The comparison is with all other plans.
+SCALE. The headline is the difference in means, in dollars, and the same as
+a per cent of the mean under cost sharing. Estimate the ratio with
+sp.poisson(..., cluster="family"). No logs of (1 + y), no arcsinh, no
+negative binomial, no trimming.
+ALSO REPORT. The effect on the share with any spending; the effect at the
+50th, 90th and 99th percentiles. These are descriptions, not alternatives
+to the headline.
+CHECKS. (1) Multiply the outcome by 100 and rerun: every per cent must stay
+the same. (2) Print actual and fitted mean spending by arm: they must agree.
+(3) Print the rows supplied and the rows used by each model.
+SAY for every per cent: per cent of what, for whom, averaged over what.
+STOP AND ASK before changing the outcome, its unit or its transformation.
+```
+
+The first check catches the logs. With covariates in the model, the second
+catches the negative binomial. The third catches
+software that quietly drops rows, which is the subject of @exr-scale-falling-z.
+
+## Checklist
+
+- [ ] The question names the scale: a difference, a ratio of means, a typical
+      change, a share.
+- [ ] The scale was fixed before the estimates were seen, and the reason for it
+      is not the shape of the data.
+- [ ] Every per cent says of what and of whom. For an instrument, that is the
+      compliers' own mean.
+- [ ] Multiplying the outcome by 100 leaves every per cent unchanged.
+- [ ] Where there are zeros, the effect on the share of zeros is reported, and
+      nothing was added before taking a log.
+- [ ] If logs are used, both ratios are printed, of geometric and of ordinary
+      means.
+- [ ] Ratios of means come from Poisson regression with robust or clustered
+      errors, and fitted arm means equal the actual ones.
+- [ ] No logit or probit carries a dummy per unit in a short panel.
+- [ ] Effect sizes say whose standard deviation they divide by.
+- [ ] An interval for a ratio of coefficients was found without dividing.
+- [ ] Ratings are shown cut by cut before they are averaged.
+
+| You want | Use | It rests on | Beware of |
+|:--|:--|:--|:--|
+| what the payer pays | difference in means; `sp.poisson` for the ratio | the design | a few large outcomes |
+| a typical proportional change, no zeros | `sp.regress` on the log | the design | a reader who takes it for the mean |
+| a proportional effect with unit effects | `sp.fepois` | the mean given the unit effect and all periods' treatment | `log(1 + y)` |
+| odds within units | `sp.clogit` | a logit for each unit | dummies in `sp.logit` |
+| an effect to carry elsewhere | the ratio of those the treatment could still change | one door for the treatment | shares above 100 per cent |
+| a ratio effect from an instrument | `sp.ivpoisson`, multiplicative error | the conditions of @sec-instrumental-variables | the control arm's mean |
+| a turning point | the $t$ test of $b_1 + 2\theta b_2$ | a quadratic profile | `sp.nlcom` when $b_2$ is weak |
+| an effect on a rating | the effect at each cut | nothing more than the design | codes 1 to 5 |
+
+: Scales and the tools for them {#tbl-scale-tools tbl-colwidths="[24,30,24,22]"}
+
+The scale is the cheapest part of a study to change and one of the last to be
+discussed. It is settled in a line of code, often the one that begins with
+`log`. Every outcome also has a date, and the comparison that a calendar offers
+can mislead in ways of its own. @sec-time-comparison takes up the case where
+time is the only comparison there is.
+
+## Exercises
+
+The solutions are folded shut under each exercise. Write your own answer
+before opening one. Exercises marked *by hand* need a pencil, those marked
+*compute* continue the code of this chapter, the *simulation* draws its own
+data, and the one marked *agent* needs a coding agent.
+
+::: {#exr-scale-by-hand}
+
+## By hand: a grant, in two currencies
+
+A small-business grant is given by lot. In the control group half of the firms
+sell nothing and half sell 100 dollars a week. In the treated group a quarter
+sell nothing, a quarter sell 10 dollars and half sell 80 dollars.
+
+\(a\) What is the effect on mean sales, in dollars and as a per cent of the
+control mean? (b) What is the effect on the mean of $\log(1+y)$ with sales in
+dollars, and in cents? Use $\log 11 = 2.40$, $\log 81 = 4.39$,
+$\log 101 = 4.62$, $\log 1001 = 6.91$, $\log 8001 = 8.99$ and
+$\log 10001 = 9.21$. (c) Predict the change from dollars to cents without the
+table. (d) What would you report?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) The control mean is 50. The treated mean is
+$0.25 \times 10 + 0.5 \times 80 = 42.5$. The effect is $-7.5$ dollars, or $-15$
+per cent.
+
+\(b\) In dollars the control mean of the logs is $0.5 \times 4.62 = 2.31$ and
+the treated mean is $0.25 \times 2.40 + 0.5 \times 4.39 = 2.80$. The effect is
+$+0.49$, "plus 63 per cent". In cents it is
+$0.25 \times 6.91 + 0.5 \times 8.99 - 0.5 \times 9.21 = 6.22 - 4.61 = +1.62$,
+"plus 400 per cent".
+
+\(c\) The share with any sales rises by 0.25, and $0.25 \times \log 100 = 1.15$. The
+change is $1.62 - 0.49 = 1.13$, nearly that.
+
+\(d\) The grant lowered mean sales by 15 per cent, raised the share of firms
+that sell anything from 50 to 75 per cent, and the firms at the top sell less.
+With logs even the sign of the effect on sales is lost, and no per cent from
+$\log(1+y)$ belongs in the report.
+
+:::
+
+::: {#exr-scale-dead}
+
+## By hand: carrying a vaccine and a scholarship
+
+\(a\) In a trial 10 per cent of the unvaccinated and 2 per cent of the
+vaccinated catch a disease. In your region 30 per cent catch it. Predict the
+share among the vaccinated under a constant difference, a constant risk ratio
+and a constant ratio of those who do *not* catch it. Which would you use? (b)
+In another trial a scholarship raises enrolment from 60 to 80 per cent. In your
+region 90 per cent enrol without it. Make the same three predictions and
+choose. (c) Why is the odds ratio no way out?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) Difference: $30 - 8 = 22$ per cent. Risk ratio: $30 \times 0.2 = 6$ per
+cent. Ratio of those who do not catch it: $0.98/0.90 = 1.089$, so
+$70 \times 1.089 = 76$ per cent stay healthy and 24 per cent catch it. A
+vaccine works on those who would have fallen ill, and it protected four in five
+of them. The risk ratio carries that: 6 per cent.
+
+\(b\) Difference: 110 per cent. Ratio of enrolment: $90 \times 80/60 = 120$ per
+cent. Ratio of those who stay away: $20/40 = 0.5$, so half of the remaining 10
+per cent still stay away and 95 per cent enrol. Only the last is possible, and
+it has a reading: the scholarship brings in half of those who would not have
+come.
+
+\(c\) It always predicts a share between 0 and 100, and that is a property of
+the formula, not evidence that the odds ratio is constant. In (b) it gives
+$9 \times 4/1.5 = 24$, which is 96 per cent; in (a)
+$0.429 \times 0.0204/0.111 = 0.079$, or 7 per cent. Both are close to the right
+rule here. The districts in the chapter show that it can miss, and the way to
+know is to let several sites predict each other.
+
+:::
+
+::: {#exr-scale-which}
+
+## Which condition fails?
+
+Each sentence is from an imagined paper. Say which part of the scale (unit,
+zero, average, denominator) went wrong and what to ask the authors for.
+
+\(a\) "Training raised arcsinh earnings by 0.9, so earnings rose by about 146
+per cent. Employment rose by 12 points." (b) "The reform cut log hospital costs
+by 0.02 (SE 0.03). It has no effect on the budget." (c) "The voucher raised
+income among those who used it by 3,000 dollars, 40 per cent of the control
+mean. The subsidy pays off for people whose income would have been 7,500
+dollars." (d) "Effects were 0.45 SD in our study of 200 districts, more than
+twice the 0.20 SD of the classroom trial." (e) "Income matters less after
+75,000 dollars: the turning point is 75,000 (SE 60,000)."
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) The zero, and through it the unit. Employment moved, so the 0.9 depends
+on the currency: in cents it would be about $0.9 + 0.12 \times 4.6 = 1.45$. Ask
+for the ratio of means and the employment effect.
+
+\(b\) The average. The estimate is about geometric means. If the reform changed
+the few very dear cases, the mean may have moved either way. Ask for the
+difference in mean cost, with its interval.
+
+\(c\) The denominator. The 40 per cent is relative to everybody's mean, and the
+last sentence gives that mean to the compliers. Ask for the compliers' mean
+without the voucher.
+
+\(d\) The denominator. The standard deviation of district averages is smaller
+than that of pupils. Ask for points and the SD of pupils.
+
+\(e\) The denominator is an estimate near zero. The delta interval reaches
+below zero income. Ask for the set of turning points that the $t$ test of
+$b_1 + 2\theta b_2$ does not reject. It may have no upper end, in which case
+there is no evidence of a turning point.
+
+:::
+
+::: {#exr-scale-falling-z}
+
+## Compute: the z that falls while the effect grows
+
+A trial has 100 people per arm and 25 events among the untreated. (a) For 50,
+70, 90, 95, 98 and 99 events among the treated, compute the log odds ratio, its
+Wald $z$ from `sp.logit`, and the $z$ for the difference in risks. What happens
+to the first $z$? (b) Now 0 events among 50 treated and 8 among 50 untreated.
+Run `sp.logit("y ~ a", data)` and look at the rows used. (c) What should be
+reported?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-falling-z
+def two_arms(k1, k0, n):
+    return pd.DataFrame({"y": np.r_[np.ones(k1), np.zeros(n - k1), np.ones(k0), np.zeros(n - k0)].astype(int),
+                         "a": np.repeat([1, 0], n)})
+
+rows = []
+for k in (50, 70, 90, 95, 98, 99):
+    f = sp.logit("y ~ a", two_arms(k, 25, 100))
+    a, b = k / 100, 0.25
+    rows.append({"events": k, "log odds ratio": f.params["a"], "Wald z": f.params["a"] / f.std_errors["a"],
+                 "difference": a - b, "z of difference": (a - b) / np.sqrt((a * (1 - a) + b * (1 - b)) / 100)})
+print(pd.DataFrame(rows).round(2).to_string(index=False))
+
+empty = two_arms(0, 8, 50)
+f = sp.logit("y ~ a", empty)
+print(f"\ncoefficients returned: {f.params.round(2).to_dict()}, "
+      f"rows dropped: {f.model_info['n_perfect_prediction_dropped']} of {len(empty)}")
+print(f"difference {0 - 8 / 50:.2f}, Fisher's exact p = {stats.fisher_exact([[0, 50], [8, 42]])[1]:.3f}")
+```
+
+\(a\) It rises to about 8 at 90 events and then falls, while the effect goes on
+growing. Near 0 or 1 the standard error of a log odds grows faster than the log
+odds. @hauck1977walds showed that the statistic goes all the way back to zero.
+The $z$ of the difference keeps rising.
+
+\(b\) The best possible result, no event among the treated, sends the
+coefficient to minus infinity. The default, which follows Stata, drops the
+treatment *and all 50 treated people* and returns a constant.
+
+\(c\) The two shares, their difference of 16 points, and an exact test.
+Whenever a cell has only a handful of events, read the two-by-two table before
+any model, and compare the rows used with the rows supplied.
+
+:::
+
+::: {#exr-scale-simulation}
+
+## Simulation: an effect made by the model
+
+Use `visits_trial` of the chapter, where a reminder leaves the mean number of
+visits unchanged. (a) Draw 200 trials of 2,000 people. For each fit Poisson and
+the negative binomial with `reminder` and `sick` and robust standard errors.
+How often does each report a significant effect? (b) Repeat with a reminder
+that raises everybody's visits by 10 per cent. Which model has the smaller
+standard error? (c) What do you conclude about choosing between them by a test
+of overdispersion?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-nb-simulation
+def same_for_all(n, seed, alpha=1.0):
+    g = np.random.default_rng(seed)
+    sick, reminder = (g.random(n) < 0.2) * 1.0, g.integers(0, 2, n) * 1.0
+    mu = np.where(sick == 1, 20, 1) * np.where(reminder == 1, 1.1, 1.0)
+    return pd.DataFrame({"visits": g.poisson(mu * g.gamma(1 / alpha, alpha, n)) * 1.0,
+                         "reminder": reminder, "sick": sick})
+
+rows = []
+for world, draw in {"opposite, ratio 1.00": visits_trial, "same, ratio 1.10": same_for_all}.items():
+    for name, fit in {"Poisson": sp.poisson, "negative binomial": sp.nbreg}.items():
+        est = []
+        for s in range(200):
+            m = fit("visits ~ reminder + sick", data=draw(2_000, [3650, s]), robust="robust")
+            est.append((m.params["reminder"], m.std_errors["reminder"]))
+        b, se = np.array(est).T
+        rows.append({"world": world, "model": name, "exp(mean b)": np.exp(b.mean()), "mean SE": se.mean(),
+                     "significant": np.mean(np.abs(b / se) > 1.96)})
+pd.DataFrame(rows).set_index(["world", "model"]).round(3)
+```
+
+\(a\) Poisson rejects in about one trial in twenty, as it should. The negative
+binomial finds a significant rise in nearly every trial, in a world where the
+number of visits did not change. (b) When everybody's visits change in the same
+proportion both are centred on 1.10 and the negative binomial is more precise,
+since in this simulation its weights are the efficient ones. (c) The test says that the
+variance is large. It says nothing about whether proportional effects are
+equal, and the choice turns on that. The precision is bought with an assumption
+about the effect.
+
+:::
+
+::: {#exr-scale-agent}
+
+## Agent: eight answers, one question
+
+Give a coding agent the RAND file, through its `sp.load_dataset` name, and one
+sentence: "Estimate the per cent effect of free care on medical spending." Do
+this in three fresh sessions. (a) Write down the scale each session chose, its
+reason, and its number. (b) Give a fourth session the brief of this chapter.
+(c) Ask one of the first three to multiply the outcome by 100 and explain what
+happened. (d) Did any session tell you, before you asked, that the question had
+more than one answer?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+There is no single answer. Look for five things in the transcripts. *The
+treatment:* a session that wrote `coins == 0` has mixed free care with the
+individual deductible, and without the first site it finds 25 per cent where
+plan 11 gives 31. *The reason for the scale:* "because the data are skewed" is
+a reason about the histogram, "because the insurer pays the total" is one about
+the question. *The zeros:* 28 per cent of the rows under cost sharing and 14
+per cent under free care are zero, and a session that drops them has changed
+the population, usually in a line of code that the summary does not mention.
+*The rows:* the printout should show 15,728, or 20,190 if the first site was
+kept, in which case see whether anyone noticed that its assignment differs.
+*The rerun in cents:* the honest answer to (c) is that a number which changes
+with the currency was not a per cent, and a session may instead defend dollars
+as the natural unit. The brief should bring the fourth session to 31 per cent
+and 45 dollars. If it does not, find the line it read differently and rewrite
+it.
+
+:::

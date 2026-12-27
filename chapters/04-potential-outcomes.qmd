@@ -595,6 +595,111 @@ the ATE, this book reports risk differences. When a model is fitted on
 another scale, we convert its result to a risk difference by averaging
 predictions, which @sec-outcome-regression shows.
 
+### What the odds ratio is for: a sample drawn on the outcome
+
+The odds ratio can do one thing that the other measures cannot. Suppose a
+drug may cause a rare harm. A hospital knows which of its 200,000 patients
+suffered it. Who took the drug, and how frail each patient was, is written in
+paper charts that take half an hour each to read. So we read the charts of
+every patient who was harmed and, for each of them, of four others drawn at
+random. The numbers are from a register of our own making.
+
+| | harmed | not harmed, all | not harmed, sampled |
+|---|---|---|---|
+| took the drug | 704 | 57,635 | 1,485 |
+| did not | 557 | 141,104 | 3,559 |
+
+The sample keeps about one in forty of each cell in the "not harmed" column.
+The odds ratio has one of these cells above the line and one below, so the
+fraction cancels: it is 3.09 in the register and 3.03 in the sample. The risk
+ratio adds harmed to unharmed before it divides, and nothing cancels: 3.07 in
+the register, 2.38 in the sample.
+
+The same holds at every value of a covariate. If a fraction $f$ of the
+unharmed is kept, all odds are multiplied by $1/f$, which adds $-\ln f$ to
+every log odds. If the logit is the right model, it absorbs that in its
+constant and estimates its slopes as if it had seen everyone. Adding $\ln f$ to
+the constant repairs it. Epidemiologists usually credit this result to
+@prentice1979logistic and econometricians to @manski1977estimation, who in turn
+credit a comment by Daniel McFadden [@king2001logistic]. If the model leaves out
+a curve or a product term, its slopes depend on how many of the unharmed were
+kept. A logit that weights each of them by $1/f$ then aims at the fit to the
+full register.
+
+```{python}
+#| label: sampling-on-outcome
+rng_reg = np.random.default_rng(408)
+frailty = rng_reg.normal(size=200_000)
+drug = rng_reg.binomial(1, 1 / (1 + np.exp(1 - 0.8 * frailty)))
+
+def harm_risk(taken):                    # the drug doubles the odds of harm
+    return 1 / (1 + np.exp(5.6 - np.log(2) * taken - 0.7 * frailty))
+
+register = pd.DataFrame({"harm": rng_reg.binomial(1, harm_risk(drug)),
+                         "drug": drug, "frailty": frailty})
+harmed, unharmed = register[register["harm"] == 1], register[register["harm"] == 0]
+
+def read_charts(charts, kept=1):
+    """Fit a logit; report the extra harm per 1,000 patients, as fitted and repaired."""
+    fit = sp.logit("harm ~ drug + frailty", charts)
+    stands_for = np.where(charts["harm"] == 1, 1, 1 / kept)
+
+    def extra(shift, weights):
+        index = (fit.params["Intercept"] + shift
+                 + fit.params["frailty"] * charts["frailty"])
+        gap = (1 / (1 + np.exp(-index - fit.params["drug"]))
+               - 1 / (1 + np.exp(-index)))
+        return 1000 * np.average(gap, weights=weights)
+
+    return {"charts": len(charts), "harmed": charts["harm"].sum(),
+            "log odds ratio": fit.params["drug"], "s.e.": fit.std_errors["drug"],
+            "extra harm, as fitted": extra(0, None),
+            "extra harm, repaired": extra(np.log(kept), stands_for)}
+
+studies = {"everyone": read_charts(register)}
+for others in (10, 4, 1):
+    kept = others * len(harmed) / len(unharmed)
+    drawn = unharmed.sample(frac=kept, random_state=1)
+    studies[f"harmed + {others} each"] = read_charts(pd.concat([harmed, drawn]), kept)
+studies["random sample"] = read_charts(register.sample(5 * len(harmed), random_state=2))
+
+print(f"truth: log odds ratio {np.log(2):.3f}, "
+      f"extra harm {1000 * (harm_risk(1) - harm_risk(0)).mean():.2f} per 1,000")
+pd.DataFrame(studies).T.round(3).astype({"charts": int, "harmed": int})
+```
+
+With four others for each patient harmed, 6,305 charts give a log odds ratio
+of 0.616 with a standard error of 0.071. All 200,000 give 0.635 and 0.061. A
+random sample of 6,305 charts contains 40 harmed patients, and its standard
+error is 0.362. More charts of the unharmed soon stop helping. The variance
+of the log odds ratio in a 2x2 table is the sum of one over each cell. If the
+drug did nothing, $m$ others for each case would give $1 + 1/m$ times the
+variance that unlimited others would: 2 with one, 1.25 with four, 1.1 with
+ten. @king2001logistic advise that more than two to five will not often be
+worth collecting.
+
+Absolute risks do not survive the sampling. The logit as fitted puts the
+extra harm at 92 patients in a thousand. With the constant repaired, and each
+unharmed patient counted as the 39 they stand for, it is 4.0, against 4.1 in
+the full register. Both fall short of the true 4.6 because chance gave this
+register a weaker drug effect than the one we built in, and a sample of its
+charts can only aim at what the register holds. A probit or a linear regression has no constant that
+absorbs the sampling, and needs those weights in the fit itself. Without $f$
+only the odds ratio is left, which for a rare harm is close to the risk ratio.
+
+The others must come from the same patients as the cases, by lot, without a
+look at who took the drug. Confounding is untouched by the sampling: the odds
+ratio of 3 in the table owes much to frailty. With frailty in the logit it is
+$e^{0.616} = 1.85$, near the 2 we built in. This change is confounding and not
+the non-collapsibility of the last section. Harm is so rare that the true
+average risks with and without the drug give an odds ratio of 1.99 for the whole
+register, almost the 2 that holds at each value of frailty.
+
+The same arithmetic applies when a coding agent "balances the classes" of a
+rare outcome by dropping most of the zeros. Ask what fraction it kept. The
+slopes of a correctly specified logit survive the step, and every predicted
+risk is wrong until $f$ is put back.
+
 ## The assignment mechanism
 
 So far nothing has been said about who takes the course. The potential
@@ -1393,7 +1498,8 @@ Before estimating anything, write down:
 - **The population** the effect refers to.
 - **The estimand**: the ATE, the ATT, or an effect in a named subgroup.
 - **The scale**, for a binary outcome: risk difference unless there is a
-  reason for another.
+  reason for another. If the sample was drawn on the outcome, only the odds
+  ratio survives without the sampling fraction.
 - **The assignment mechanism**: who decided who was treated, and on what
   basis. If the answer is "a coin", say what the probabilities were and
   whether they varied across groups.

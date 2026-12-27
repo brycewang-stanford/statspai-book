@@ -1050,6 +1050,127 @@ have had the same problem. A regression
 would return a tidy number here as well, by extending a line fitted to men
 who earned 2,000 dollars a year to men who earned 19,000.
 
+### When there is no trial to transport
+
+Everything so far needed a trial somewhere. Suppose a ministry plans to pay
+families for each child who stays in school, and nobody has tried it. For a
+programme that works through a family's budget, untreated families can
+sometimes stand in for the treated.
+
+Take a family with an income of 10 whose child could earn 3, and a payment of
+1 for school. Under the programme the family has 11 to spend if the child is
+in school and 13 if the child works. Now take a family with an income of 11
+whose child could earn 2, and no programme. It has 11 with the child in
+school and 13 with the child at work. The two face the same choice, and the
+second family is in today's data.
+
+For any income $y$, child's wage $w$ and payment $s$, school leaves $y + s$
+and work leaves $y + w = (y + s) + (w - s)$. If families with different
+incomes and wages have the same mix of tastes, the effect is
+
+$$
+E[\text{school} \mid y + s,\ w - s] - E[\text{school} \mid y,\ w].
+$$
+
+Read aloud: the enrolment of untreated families who are richer by the payment
+and whose child earns less by the payment, minus the enrolment of untreated
+families as they are. This is the argument of @todd2008ante. It is matching on
+shifted values, and the budget says how far to shift. Nothing is assumed
+about the form of preferences. We simulate 40,000 families, in thousand
+dollars a year, and predict from the untreated outcomes alone.
+
+```{python}
+#| label: ex-ante
+from sklearn.neighbors import KNeighborsRegressor
+
+
+def families(pay=1.0, persuasion=0.0, wage_follows_taste=0.0, n=40_000):
+    """School choice without and with a payment for attendance; taste is never observed."""
+    r = np.random.default_rng(2941)
+    income, taste = r.gamma(4, 2, n), r.normal(0, 1, n)
+    wage = (3 + 0.2 * (income - 8) + wage_follows_taste * taste + r.normal(0, 0.9, n)).clip(0.5)
+    goes = lambda y, w, extra=0.0: (1 + taste + extra + 4 * np.log(y) - 4 * np.log(y + w) > 0).astype(int)
+    return pd.DataFrame({"income": income, "wage": wage, "school": goes(income, wage),
+                         "school_paid": goes(income + pay, wage - pay, persuasion)})
+
+
+def ex_ante(d, d_income, d_wage):
+    """Enrolment of the 50 nearest untreated families at the shifted point, minus enrolment now."""
+    spread = d[["income", "wage"]].std().to_numpy()
+    here = d[["income", "wage"]].to_numpy()
+    shifted_to = (here + [d_income, d_wage]) / spread
+    nearest = KNeighborsRegressor(50).fit(here / spread, d.school)
+    matched = nearest.kneighbors(shifted_to)[0].max(axis=1) < 0.25      # neighbours really are near
+    return {"predicted": nearest.predict(shifted_to[matched]).mean() - d.school[matched].mean(),
+            "true, same families": (d.school_paid - d.school)[matched].mean(), "share matched": matched.mean()}
+
+
+ex_ante_table = pd.DataFrame({
+    "payment of 1": ex_ante(families(), 1, -1),
+    "payment of 2": ex_ante(families(pay=2), 2, -2),
+    "payment of 3": ex_ante(families(pay=3), 3, -3),
+    "payment of 1 that also persuades": ex_ante(families(persuasion=0.4), 1, -1),
+    "payment of 1, keen children earn more": ex_ante(families(wage_follows_taste=0.5), 1, -1),
+}).T
+print((ex_ante_table.round(2) + 0.0).to_string())
+print(f"\nthe same money with no condition attached, predicted: {ex_ante(families(), 1, 0)['predicted']:.2f}")
+everyone = [(d.school_paid - d.school).mean() for d in (families(pay=p) for p in (1, 2, 3))]
+print("true effect over all families, payments of 1, 2 and 3:", " ".join(f"{e:.2f}" for e in everyone))
+```
+
+```{python}
+#| label: fig-tr-ex-ante
+#| fig-cap: "Predicting a programme from families who never saw it. Shading is the share of untreated families whose child is in school, by income and by what the child could earn, where the simulated data have families. A payment for school moves a family right by the payment and down by the same amount. Its predicted behaviour is read off where the arrow ends. Black: a payment of 1. Orange: a payment of 3."
+#| fig-alt: "A map with family income from 2 to 18 on the horizontal axis and the child's possible wage from 0 to 6 on the vertical axis. Shading runs from pale at low incomes and high wages, where few children are in school, to dark blue at high incomes and low wages, where most are. Four families have short black arrows pointing down and to the right that end inside the shaded area. Long orange arrows from the same families end below it, in the empty part of the map."
+#| fig-height: 3.3
+fam = families()
+inc_edges, wage_edges = np.arange(2, 18.1, 0.8), np.arange(0, 6.5, 0.4)
+n_cell = np.histogram2d(fam.income, fam.wage, [inc_edges, wage_edges])[0]
+in_school = np.histogram2d(fam.income, fam.wage, [inc_edges, wage_edges], weights=fam.school)[0]
+fig, ax = plt.subplots(figsize=(7, 3.3))
+shade = ax.pcolormesh(inc_edges, wage_edges, np.where(n_cell >= 20, in_school / np.maximum(n_cell, 1), np.nan).T,
+                      cmap="Blues", vmin=0, vmax=1, alpha=0.75, lw=0)
+for at in [(4, 2.6), (7, 3.2), (10, 3.0), (13, 4.0)]:
+    for pay, colour, width in [(3, ORANGE, 1.4), (1, INK, 2)]:
+        ax.annotate("", (at[0] + pay, at[1] - pay), xytext=at,
+                    arrowprops=dict(arrowstyle="-|>", color=colour, lw=width, shrinkA=0, shrinkB=0))
+    ax.scatter(*at, s=22, color=INK, zorder=4)
+ax.set_xlim(2, 18)
+ax.set_ylim(-0.6, 6.6)
+ax.set_xlabel("family income, thousand dollars")
+ax.set_ylabel("what the child could earn")
+fig.colorbar(shade, ax=ax, pad=0.02).set_label("share in school", color=INK)
+fig.tight_layout()
+plt.show()
+```
+
+For a payment of 1 the prediction is 21 points and the truth is 20. The same
+method prices other designs. Hand over the money with no condition, and the
+family to match has income $y + s$ and an unchanged wage: enrolment is
+predicted to rise by 5 points.
+
+The argument needs school and work to be the child's only uses of time. Three
+other things break it, and the table has all three. A programme that also
+persuades parents that school matters changes what they want as well as what
+they can afford. The truth is then 35 points and the prediction still 21. If
+the children who like school also earn more, a family whose child earns less is
+a family less keen on school, and the method predicts nothing where the
+truth is 24. And nothing is extrapolated. In @fig-tr-ex-ante the arrows for a
+payment of 3 end where there are no families, and only 7 per cent of families
+keep a match. The table's 54 points are the truth for those few. For all
+families it is 47.
+
+The method has been tested. PROGRESA, the Mexican payment for schooling, began
+as a randomized experiment, and Todd and Wolpin predicted its effect from the
+control group alone. For girls of 12 to 15 their working paper of 2006
+predicts a rise in enrolment of 8.9 points, where the experiment found 11.3.
+At one and a half times the payment, 38 per cent of the girls had no match.
+The abstract of the published paper calls the predictions for girls fairly
+similar to the experiment and says that those for boys tend to be too high.
+
+Before concluding that a programme cannot be judged until someone tries it,
+write down the budget it would create and ask who faces that budget already.
+
 ## Do trials and observational studies agree? sp.rwd_rct_concordance
 
 @sec-experimental-benchmark compared observational estimates with a trial
@@ -1580,6 +1701,216 @@ differences between the studies' estimates to be sampling variation.
 What remains, the true heterogeneity, is moderate: the results carry over
 between sites better than the spread of the headline numbers suggests.
 
+### What to say about the sites already in the table
+
+The mean and the prediction interval are about the distribution and about a
+new site. Someone will also ask about site A. Its own estimate, 0.96, is
+unbiased and noisy. The random-effects model has a better guess, which pulls
+each estimate towards the mean by its noise:
+
+$$
+\tilde\theta_i = \hat\mu + B_i\,(y_i - \hat\mu), \qquad
+B_i = \frac{\hat\tau^2}{\hat\tau^2 + s_i^2}.
+$$
+
+Read aloud: keep the fraction $B_i$ of a site's distance from the mean, the
+share of the variance that is real. For site A, $B = 0.093/(0.093 +
+0.0625) = 0.60$, and 0.96 becomes $1.48 - 0.60 \times 0.52 = 1.17$. These are
+**shrunken** or empirical Bayes estimates.
+
+The next question is usually a count: in how many sites does the programme
+fail to cover its cost? Neither list may be counted. The raw estimates have a
+variance of about $\tau^2 + s^2$, too much, and the shrunken ones of about
+$B\tau^2$, too little. To see it with the truth in hand, run the programme of our
+simulated world in 80 offices, with a trial of 300 people in each, and let a
+place cost 1.25 thousand dollars.
+
+```{python}
+#| label: site-lists
+def offices(rng, n_sites=80, n=300):
+    """Trials in many offices that differ in case mix: true effect, estimate and standard error of each."""
+    out = []
+    for _ in range(n_sites):
+        d = world(n, rng, rng.uniform(0.05, 0.95), rng.uniform(34, 46))
+        d["a"] = rng.binomial(1, 0.5, n)
+        d["y"] = np.where(d.a == 1, d.y1, d.y0)
+        out.append((d.tau.mean(), *diff_means(d)))
+    return np.array(out).T
+
+
+def site_lists(true, raw, se):
+    m = sp.meta_analysis(raw, se, method="DL")
+    keep = m.tau2 / (m.tau2 + se**2)
+    pull = lambda f: m.random_estimate + f * (raw - m.random_estimate)
+    return {"true effects": true, "raw estimates": raw, "shrunken, by B": pull(keep),
+            "shrunken, by √B": pull(np.sqrt(keep))}, stats.norm.cdf((1.25 - m.random_estimate) / np.sqrt(m.tau2))
+
+
+office_rng, office_rows, from_curve = np.random.default_rng(2931), [], []
+for draw in range(100):
+    true, *measured = offices(office_rng)
+    lists, below = site_lists(true, *measured)
+    if draw == 0:
+        first_lists = lists
+    best = np.argsort(lists["raw estimates"])[-8:]
+    from_curve.append(below)
+    office_rows.append(pd.DataFrame({name: {
+        "spread (sd)": v.std(), "share below 1.25": (v < 1.25).mean(),
+        "error per site": np.sqrt(np.mean((v - true) ** 2)), "mean of the 8 best by raw rank": v[best].mean()}
+        for name, v in lists.items()}).T)
+print((sum(office_rows) / len(office_rows)).round(2).to_string())
+print(f"\nshare below 1.25 from a normal curve with the estimated mean and tau: {np.mean(from_curve):.2f}")
+```
+
+```{python}
+#| label: fig-tr-shrink
+#| fig-cap: "Eighty offices, four lists of their effects, in the first of the 100 simulated draws. Orange: below the cost of a place, 1.25 thousand dollars. The raw list is too wide and the fully shrunken one too narrow. Shrinking by the square root of B gives about the right spread."
+#| fig-alt: "Four rows of 80 dots on a horizontal axis from 0 to 3.5 thousand dollars, with a dotted vertical line at 1.25. The true effects run from about 0.9 to 2.5, with 8 orange dots below the line. The raw estimates run from 0 to 2.7, with 14 below. The estimates shrunken by B are bunched between 0.8 and 2.3, with 3 below. Those shrunken by the square root of B run from 0.5 to 2.5, with 6 below."
+#| fig-height: 2.7
+jitter = np.random.default_rng(2932).uniform(-0.2, 0.2, 80)
+fig, ax = plt.subplots(figsize=(7, 2.7))
+ax.axvline(1.25, color=MUTED, lw=1, ls=":")
+for row, (name, v) in enumerate(first_lists.items()):
+    ax.scatter(v, row + jitter, s=15, lw=0, alpha=0.75, c=np.where(v < 1.25, ORANGE, BLUE))
+    ax.text(3.75, row, f"{(v < 1.25).sum()} below", va="center", color=ORANGE, fontsize=9)
+ax.set_yticks(range(4), list(first_lists))
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(3.5, -0.6)
+ax.set_xlim(-0.1, 4.3)
+ax.set_xticks([0, 1, 2, 3])
+ax.set_xlabel("effect, thousand dollars")
+fig.tight_layout()
+plt.show()
+```
+
+The figure is one draw and the table averages 100. In truth 14 per cent of the
+offices do not cover the cost. The raw list says 20 per cent and the shrunken
+list 7. For a single office the shrunken value is still the best of the
+three, with an error of 0.28 against 0.37. For the histogram and the count,
+keep the fraction $\sqrt{B_i}$ of the distance instead. That list has variance
+$B(\tau^2 + s^2) = \tau^2$, as it should, and gives 13 per cent, at a small price
+in error. A normal curve with the estimated mean and $\hat\tau$, which needs
+no list at all, gives 12. Weights of about this size were proposed by @louis1984estimating. No
+single list serves one site, the histogram and the ranking equally well
+[@shen1998triple]. The last column is for whoever plans to copy the eight
+best offices: they look like 2.72, are truly 2.29, and the shrunken list says
+2.32.
+
+Real sites can have less to say than that. In the trial of
+@thornton2008demand from @sec-potential-outcomes, some people in each village
+were offered money to collect an HIV test result.
+
+```{python}
+#| label: village-spread
+hiv = sp.datasets.thornton_hiv(complete_case=True)
+hiv = hiv.groupby(["villnum", "any"])["got"].agg(["mean", "var", "size"]).unstack("any")
+hiv = hiv[(hiv["size"] >= 5).all(axis=1)]                       # at least five people in each arm
+raw_village = hiv["mean"][1] - hiv["mean"][0]
+se2_village = (hiv["var"] / hiv["size"]).sum(axis=1)            # squared standard error of each village
+from_sampling = se2_village.mean()
+by_chance = stats.norm.cdf((0.2 - raw_village.mean()) / np.sqrt(se2_village)).sum()
+print(f"{len(hiv)} villages, mean effect {raw_village.mean():.2f}, {(raw_village.round(6) < 0.2).sum()} below 0.20; "
+      f"expected below 0.20 if all had the mean effect: {by_chance:.1f}")
+print(f"spread of the raw effects {raw_village.std():.3f}; from sampling alone {np.sqrt(from_sampling):.3f}; "
+      f"left for the villages {np.sqrt(raw_village.var() - from_sampling):.3f}")
+picks = np.random.default_rng(2934).integers(0, len(hiv), (4000, len(hiv)))       # resample whole villages
+left = raw_village.to_numpy()[picks].var(axis=1, ddof=1) - se2_village.to_numpy()[picks].mean(axis=1)
+left_low, left_high = np.sqrt(np.quantile(left, [0.025, 0.975]).clip(0))
+print(f"95 per cent range of what is left, resampling villages: {left_low:.2f} to {left_high:.2f}")
+arm_share = (hiv["mean"] * hiv["size"]).sum() / hiv["size"].sum()                 # all villages together, by arm
+for name, se2 in {"each village's own shares": se2_village,
+                  "the shares of all villages": (arm_share * (1 - arm_share) / hiv["size"]).sum(axis=1)}.items():
+    m = sp.meta_analysis(raw_village, np.sqrt(se2), method="DL")
+    print(f"sp.meta_analysis, standard errors from {name}: tau {np.sqrt(m.tau2):.2f}, Q {m.q:.0f} on {len(hiv) - 1}")
+```
+
+Four of the 47 villages seem to gain less than 20 points from the offer. If
+the effect were 45 points everywhere, samples of these sizes would put about
+four villages there anyway. The spread says the same: the raw effects have a
+standard deviation of 19 points, and sampling alone would give 18. What is
+left is 6 points around a mean of 45. That figure is itself rough, and
+resampling the villages gives anything from 0 to 15. The list of four is
+probably a list of unlucky samples.
+
+Do not hand such villages to `sp.meta_analysis` with their own standard
+errors. It then reports a $\hat\tau$ of 18 points. In a village of five or ten
+people per arm where nearly everyone gives the same answer, the estimated
+standard error is tiny, and the village gets a large weight by luck. With
+standard errors computed from the shares of all villages together, $\hat\tau$ is
+3 points and $Q$ is about what chance would give.
+
+Shrink to talk about one site. Use $\hat\tau$, or the list shrunken by
+$\sqrt{B}$, to say how many. Do not count from the raw list. With five sites
+neither count is worth much: $\hat\tau$ is then a rough number and can come out
+as zero when the sites do differ, which puts every site at the mean. Report the
+prediction interval.
+
+### Ten identical trials that seem to differ
+
+Some heterogeneity is made by the papers. Take a trial with two groups of
+equal size. In the first, treatment raises the share who find work from 10 to
+25 per cent, and in the second from 75 to 90. The odds go from 1/9 to 1/3 and
+from 3 to 9, so the odds ratio is 3 in both groups. Now put the groups
+together. The share goes from 42.5 to 57.5 per cent, and the odds ratio is
+1.83. A paper that adjusts for the group prints 3 and a paper that does not
+prints 1.83, for the same people and with no confounding in either. The
+difference in shares is 15 points in each group and 15 overall.
+
+This is the non-collapsibility of @sec-outcome-regression. A logit
+coefficient is an effect divided by the spread of everything the model leaves
+out, so in a randomized trial it moves away from zero with every good
+predictor that is added. Within one study that is a matter of reading the number correctly. A meta-analysis of adjusted
+odds ratios collects papers with different covariate lists, and reports the
+lists as differences among sites.
+
+```{python}
+#| label: odds-pooling
+or_rng, papers = np.random.default_rng(2933), []
+for i in range(10):                                       # one treatment, one population, ten trials of 4,000
+    x1, x2 = or_rng.normal(0, 1.5, (2, 4000))
+    d = pd.DataFrame({"a": or_rng.binomial(1, 0.5, 4000), "x1": x1, "x2": x2})
+    d["y"] = or_rng.binomial(1, 1 / (1 + np.exp(-(d.a + d.x1 + d.x2))))
+    adjusts = ["nothing", "x1", "x1 + x2"][i % 3]          # each paper has its own covariate list
+    formula = "y ~ a" if adjusts == "nothing" else f"y ~ a + {adjusts}"
+    logit, linear, table = sp.logit(formula, d), sp.regress(formula, d, robust="hc2"), sp.logit("y ~ a", d)
+    papers.append({"adjusts for": adjusts, "adjusted log odds ratio": logit.params["a"], "se1": logit.std_errors["a"],
+                   "risk difference": linear.params["a"], "se2": linear.std_errors["a"],
+                   "raw log odds ratio": table.params["a"], "se3": table.std_errors["a"]})
+papers = pd.DataFrame(papers)
+measures = {"adjusted log odds ratio": "se1", "raw log odds ratio": "se3", "risk difference": "se2"}
+print(papers.groupby("adjusts for")[list(measures)].mean().round(2).to_string(), "\n")
+for measure, se_col in measures.items():
+    m = sp.meta_analysis(papers[measure], papers[se_col])
+    lo, hi = m.prediction_interval
+    print(f"{measure:<24} Q {m.q:5.1f} on 9   I-squared {m.i2:4.0%}   prediction interval {lo:.2f} to {hi:.2f}")
+```
+
+These are ten samples from one population with one treatment. The adjusted log
+odds ratio climbs from 0.57 to 1.06 as the list lengthens, $Q$ is 68.8 where 9
+was expected, and $I^2$ is 87 per cent. A reader would go looking for what
+differs among the sites. The raw two-by-two tables and the risk differences
+show no heterogeneity.
+
+Different lists are not even needed. The textbook of @train2009discrete has an
+example in which the same travel model is fitted in two cities. All
+coefficients are about half as large again in Boston as in Chicago, while the
+ratio of time to cost is the same. What differs is how much of people's
+choices the model leaves unexplained.
+
+So bring every study to a marginal measure before pooling: a risk difference,
+a risk ratio or a marginal odds ratio. In a trial that gave everyone the same
+chance of treatment, the raw two-by-two table yields all three. In an
+observational study the raw table is confounded, and the marginal measure has
+to come from the adjusted model, by standardization. @daniel2021making describe
+how to turn a conditional odds ratio into a marginal one when the individual
+data are at hand. If a paper prints only an adjusted odds ratio, record its
+covariate list as a feature of the study.
+
+Marginal measures can still vary across sites, risk differences because
+baseline risks do and marginal odds ratios because the mix of people does. That
+variation is about people, and the next section tries to explain it.
+
 ### Meta-regression: transport at the level of studies
 
 A random-effects model treats the differences among sites as noise with a
@@ -1845,9 +2176,59 @@ made worse by small samples, and most of the rest to differences in the nudges t
 meta-analysis of the published trials alone would have been precise and six times too
 large for a government planning its next letter.
 
+### Where the studies are lost
+
+We picture this filter at the journal, where the papers can be counted. To see
+where studies vanish one needs a list of every study that was run.
+@franco2014publication had one, of 249 survey experiments whose interviews were
+granted by a single programme after peer review. They left out seven that
+became book chapters and 21 whose result or fate they could not establish. For
+the other 221, the way into print has two steps,
+
+$$
+P(\text{published}) = P(\text{written up}) \times P(\text{published} \mid \text{written up}),
+$$
+
+and the table below takes them apart. The counts are those of the paper's Table 3.
+
+```{python}
+#| label: file-drawer
+drawer = pd.DataFrame({"not written": [31, 10, 4], "written, not published": [7, 32, 31], "published": [10, 40, 56]},
+                      index=["null", "mixed", "strong"])
+n_run, n_written = drawer.sum(axis=1), drawer.sum(axis=1) - drawer["not written"]
+steps = pd.DataFrame({"studies": n_run, "written up": n_written / n_run,
+                      "published if written": drawer.published / n_written, "published": drawer.published / n_run})
+print(steps.round(2).to_string())
+gap_log = np.log(steps.loc["strong"] / steps.loc["null"])
+print(f"\nstrong against null: {np.exp(gap_log['published']):.1f} times as likely to be in print; "
+      f"share of that gap (in logs) from writing up: {gap_log['written up'] / gap_log['published']:.0%}")
+```
+
+A strong result is three times as likely as a null to be in print. About nine
+tenths of that gap opens before a journal has seen anything. Authors wrote up
+35 per cent of the null results and 96 per cent of the strong ones, a
+difference far too large to be chance. Once written, 59 per cent of the null
+results and 64 per cent of the strong ones were published. Only 17 null results
+were ever written up, so the first of these rates is rough. Journals are not
+acquitted by it. Of 26 authors who explained why they had dropped a null
+result, 15 said that it had no prospect of publication. The strength of a
+result is the authors' own description, and the experiments had been vetted
+for power, so other fields may look different.
+
+There is a filter inside the paper too. The same authors compared the
+questionnaires of published experiments with the articles, and roughly 60 per
+cent of the articles reported fewer outcomes than had been asked
+[@franco2015underreporting].
+
+A search for studies should therefore start from lists of studies begun, in
+registries and at funders, and ask what became of each. A search of journals and
+submissions starts after most of the loss. In your own work, write the null
+result up when it is found: two pages with the design, the estimate and its
+standard error are enough for someone else to pool.
+
 Selection of whole studies is one of two filters. The other works inside
-a study, where the analyst tries specifications until one is significant,
-and it produces the same funnel. @sec-forking-paths runs that search on
+a study, where outcomes are left out or the analyst tries specifications
+until one is significant, and it produces the same funnel. @sec-forking-paths runs that search on
 purpose and measures it. The defence against both is a record made before
 the results exist: a trial registry for the first, a protocol for the
 second.
@@ -2222,8 +2603,13 @@ Before carrying an estimate to people who were not in the study:
   estimand and one population, with both standard errors.
 - [ ] A meta-analysis reports $\tau^2$ and the prediction interval beside
   the pooled mean, and says which of the two the conclusion uses.
-- [ ] The search for studies is described. A symmetric funnel plot is not
-  offered as proof that none is missing.
+- [ ] Odds ratios adjusted for different covariates are not pooled as they
+  stand. Each study is first brought to a marginal measure.
+- [ ] A count of sites with small or negative effects comes from the
+  estimated distribution, not from the raw estimates.
+- [ ] The search for studies is described, and starts from lists of studies
+  begun where they exist. A symmetric funnel plot is not offered as proof
+  that none is missing.
 
 The next chapter keeps the weights and changes what is carried. In place
 of moving an effect to a new population, it moves the data to a new

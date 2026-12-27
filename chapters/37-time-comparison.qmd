@@ -1,16 +1,1637 @@
----
-stub: true
----
-
 # When Time Is the Only Comparison {#sec-time-comparison}
 
-::: {.callout-note appearance="simple"}
-## Planned for this chapter
+A law comes into force in one place on one day. There is no second place that
+looks right, no waiting list, no cutoff. What the file holds is the outcome in
+that place, year after year, before the law and after it. So the past is used
+as the comparison group: draw the line that the old years followed, extend it,
+and call the distance from it the effect.
 
-- **Data:** california_prop99, castle_doctrine, simulated
-- **Functions:** `sp.regress`, `sp.feols`
-- **Stata counterpart:** itsa, newey
-- **Starting material:** tools of the 2026 library round
+Newspapers make this claim, ministries make it, and an agent makes it whenever
+it is handed one series and a date. It goes under the names before-and-after
+study, interrupted time series and regression discontinuity in time. A
+comparison group should differ from the treated group in the treatment only.
+The past differs from the present in everything that has happened since.
+
+One thought runs through the chapter. A series can have a memory, a trend, or
+a habit of answering what it sees, and each of the three can look like an
+effect of whatever happened on the date we are asking about. Within the series there is
+often no way to tell. The remedies are borrowed: places where the law was
+not passed, dates when nothing happened, a window so short that nothing else had
+time to happen. Where nothing can be borrowed, what remains is a smaller claim.
+
+Most of the data are the cigarette sales of
+@sec-synthetic-control. There California was compared with a weighted average of other
+states. Here we pretend that California is all we have, and use the
+other 38 states to see how such an analysis behaves where there was no law.
+
+::: {.callout-note collapse="false" title="The short version"}
+**The question.** California taxed cigarettes and paid for a campaign against
+them from 1989. Sales fell. Can California's own past say how much of the fall
+was the law?
+
+**The idea.** Fit a line to the years before, another to the years after, and
+read the jump between them. Then do exactly the same to places where no law was
+passed. If they jump too, the method finds jumps, and the jump in the treated
+place is no evidence by itself.
+
+```python
+import statspai as sp
+
+panel = sp.load_dataset("california_prop99")
+Y = panel.pivot(index="year", columns="state", values="cigsale")
+
+def jump_1989(state):
+    """Level change in 1989 from a segmented regression, and its Newey-West p-value."""
+    fit = sp.its(Y[[state]].reset_index(), y=state, time="year",
+                 intervention=19, hac_lag=2, hac_small_sample=True)
+    return fit.level_change, fit.pvalue_level
+
+jumps = {state: jump_1989(state) for state in Y}
+size, p = jumps.pop("California")
+print(f"California: {size:.1f} packs, p = {p:.4f}")
+print(f"no law, p < 0.05: {sum(q < 0.05 for _, q in jumps.values())} of {len(jumps)} states")
+print(f"no law, a larger fall: {sum(j < size for j, _ in jumps.values())} states")
+```
+
+```text
+California: -20.1 packs, p = 0.0009
+no law, p < 0.05: 27 of 38 states
+no law, a larger fall: 10 states
+```
+
+**How to read it.** The p-value of 0.0009 says that California left its old
+line. Most states did. Eleventh of 39 is what the jump is worth.
+
+**What it rests on.** That without the law the old line would have continued.
+In nearly all states sales held up through most of the 1970s and then fell, and a straight line through both halves does not continue.
+
+**The usual mistake.** Taking robust standard errors for the cure. They repair the
+noise around the line. They do not ask whether the line was right.
+
+**If you read two sections,** read [why more years do not
+help](#memory-why-more-years-can-make-it-worse) and [what happens when the policy
+answers the problem](#when-the-policy-answers-the-problem).
 :::
 
+```{python}
+#| label: setup
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy import stats
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN = "#2a9d6f"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+warnings.filterwarnings("ignore")
+pd.set_option("display.width", 120)
+```
+
+```{ojs}
+//| echo: false
+import { rng, mean, sd, BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
 ## One series, before and after
+
+The standard tool is a **segmented regression**. It has four coefficients: the
+level and slope of a line before the date, the jump at the date, and the change
+of slope after it. With $t$ counted from the year of the law and $D_t = 1$ from
+that year on,
+
+$$
+y_t = a + b\,t + \tau D_t + c\,t D_t + u_t .
+$$
+
+The jump $\tau$ is the distance at $t = 0$ between where the new line starts
+and where the old line would have been. `sp.its` fits it, with the standard
+errors of @newey1987simple, which allow the errors of neighbouring years to be
+related.
+
+```{python}
+#| label: one-series
+panel = sp.load_dataset("california_prop99")
+Y = panel.pivot(index="year", columns="state", values="cigsale")   # packs per person
+years = Y.index.to_numpy().astype(int)
+no_law = [s for s in Y if s != "California"]
+post = years >= 1989
+
+one = sp.its(Y[["California"]].reset_index(), y="California", time="year",
+             intervention=int(np.argmax(post)), hac_lag=2, hac_small_sample=True)
+b = one.coefficients.set_index("variable")["coef"]
+old = b["(Intercept)"] + b["time"] * 1989
+print(f"the old line, extended to 1989   {old:6.1f}")
+print(f"the new line in 1989             {old + one.level_change:6.1f}")
+print(f"jump {one.level_change:.1f} (SE {one.se_level:.1f}), p = {one.pvalue_level:.4f}; "
+      f"slope change {one.slope_change:.2f} a year, p = {one.pvalue_slope:.3f}")
+```
+
+A jump of 20 packs from a base of 98, with a p-value below one in a
+thousand. That describes California. To describe the *law* it needs a sentence that no
+output prints: without the law, the line fitted to 1970–1988 would have gone on.
+
+We happen to have 38 states in which there was no such law. Give each the same
+regression and the same date.
+
+```{python}
+#| label: everybody
+def segmented(y, k=19):
+    """Jump at row k from a segmented regression, and its Newey-West p-value."""
+    fit = sp.its(pd.DataFrame({"y": np.asarray(y, float), "year": years}), y="y", time="year",
+                 intervention=int(k), hac_lag=2, hac_small_sample=True)
+    return fit.level_change, fit.pvalue_level
+
+alone = pd.DataFrame({s: segmented(Y[s]) for s in Y}, index=["jump", "p"]).T
+placebo = alone.loc[no_law]
+print(f"states without the law            {len(placebo)}")
+print(f"  jump with p < 0.05              {(placebo.p < 0.05).sum()}")
+print(f"  jump downwards                  {(placebo.jump < 0).sum()}")
+print(f"  larger fall than California     {(placebo.jump < alone.jump['California']).sum()}")
+print(f"  median jump                     {placebo.jump.median():.1f}")
+```
+
+```{python}
+#| label: fig-time-california
+#| fig-cap: "Left: cigarette sales in California with the two lines of the segmented regression; the dashed part extends the old line. Right: the jump in 1989 from the same regression in each of the 39 states, sorted. Filled points have p < 0.05."
+#| fig-alt: "Two panels. On the left California's sales stay near 125 packs until 1977, fall to 90 in 1988 and about 42 in 2000; the old line extended lies above the later points, and the new line starts about 20 packs below it. On the right 39 points sorted by size, all below zero, from about minus 41 to minus 7. California, in orange, is the eleventh from the bottom. Most points are filled."
+#| fig-height: 3.4
+fig, (ax, bx) = plt.subplots(1, 2, figsize=(7.4, 3.4), width_ratios=[1.15, 1])
+ca = Y["California"]
+t = years - 1989
+line_old = old + b["time"] * t
+line_new = line_old + one.level_change + one.slope_change * t
+ax.plot(years, ca, "o", color=BLUE, ms=3.5)
+ax.plot(years[~post], line_old[~post], color=INK, lw=1.6)
+ax.plot(years[post], line_old[post], color=INK, lw=1.4, ls="--")
+ax.plot(years[post], line_new[post], color=ORANGE, lw=1.8)
+ax.axvline(1988.5, color=MUTED, lw=0.8, ls=":")
+ax.set_ylabel("packs per person")
+ax.set_title("California alone", fontsize=10, color=INK, loc="left")
+
+s = alone.sort_values("jump")
+rank = np.arange(1, 40)
+sig = (s.p < 0.05).to_numpy()
+is_ca = s.index == "California"
+colour = np.where(is_ca, ORANGE, MUTED)
+bx.scatter(s.jump, rank, s=24, facecolors=np.where(sig, colour, "white"), edgecolors=colour, linewidths=1)
+bx.axvline(0, color=INK, lw=0.8)
+bx.annotate("California", (s.jump["California"], rank[is_ca][0]), xytext=(8, -3),
+            textcoords="offset points", fontsize=8.5, color=ORANGE)
+bx.set_yticks([])
+bx.set_xlabel("jump in 1989, packs")
+bx.set_title("The same regression, 39 states", fontsize=10, color=INK, loc="left")
+fig.tight_layout()
+plt.show()
+```
+
+Every state jumps down, and 27 of the 38 jumps are significant. Ten states
+without the law fell further from their old line than California did. The median
+state fell by 15 packs, so three quarters of California's jump is what an
+ordinary state shows.
+
+What the other states share is the shape. Sales rose or stood still in the
+1970s and fell in the 1980s, and a straight line through both halves runs too high by
+1989. Part of the 27 is that bend, part is whatever happened to smoking in the
+whole country, and part is a standard error that is too small. For the reader of the
+California regression it does not matter which: any of the three would have given
+California its p-value without a law. The 38 are not separate witnesses either, because
+they share the national part, so 27 of 38 is a count and not an error rate. 
+
+@sec-difference-in-differences and @sec-synthetic-control ran such **placebo** laws across
+units. The check is needed *most* where people think it is unavailable, in a study of
+one series. The series from the neighbouring places are nearly always in the
+same file from the same statistical office.
+
+### In StatsPAI, Stata and R {#in-statspai-stata-and-r}
+
+The regression is one line in each language. The loop is what matters.
+
+:::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+```python
+sp.its(Y[["California"]].reset_index(), y="California", time="year",
+       intervention=19, hac_lag=2, hac_small_sample=True)
+sum(segmented(Y[s])[1] < 0.05 for s in no_law)      # segmented() is defined above
+```
+
+`hac_small_sample=True` scales the variance by $n/(n-k)$ and uses the t
+distribution, as Stata does. `sp.regress` with `vce="newey", hac_lags=2` gives the same numbers.
+
+## Stata
+
+`newey` with an interaction is the segmented regression, and the community command
+`itsa` puts the three columns together for you. Neither runs the placebos. The file
+`prop99.dta` is the panel above.
+
+```stata
+use prop99, clear
+generate byte law = year >= 1989
+generate t = year - 1989
+encode state, generate(sid)
+tsset sid year
+newey cigsale i.law##c.t if state == "California", lag(2)
+
+quietly {
+    local hits = 0
+    local others = 0
+    levelsof sid if state != "California", local(ids)
+    foreach s of local ids {
+        newey cigsale i.law##c.t if sid == `s', lag(2)
+        test 1.law
+        local hits = `hits' + (r(p) < 0.05)
+        local ++others
+    }
+}
+display "no law, yet p < 0.05: `hits' of `others' states"
+```
+
+```text
+Regression with Newey–West standard errors      Number of obs     =         31
+Maximum lag = 2                                 F(  3,        27) =     289.83
+                                                Prob > F          =     0.0000
+
+------------------------------------------------------------------------------
+             |             Newey–West
+     cigsale | Coefficient  std. err.      t    P>|t|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+       1.law |   -20.0581   5.388253    -3.72   0.001    -31.11388   -9.002315
+           t |  -1.779474   .4274985    -4.16   0.000    -2.656628   -.9023192
+             |
+     law#c.t |
+          1  |  -1.494652   .4400833    -3.40   0.002    -2.397629    -.591676
+             |
+       _cons |   98.41579   4.427553    22.23   0.000      89.3312    107.5004
+------------------------------------------------------------------------------
+
+no law, yet p < 0.05: 27 of 38 states
+```
+
+## R
+
+`lm()` and `NeweyWest()` from `sandwich`. Set all three arguments: left alone, the
+function filters the series first ("prewhitening") and chooses the
+number of lags itself.
+
+```r
+library(haven)
+library(sandwich)
+
+prop <- as.data.frame(read_dta("prop99.dta"))
+prop$law <- as.integer(prop$year >= 1989)
+prop$t <- prop$year - 1989
+
+jump <- function(s, ...) {
+  fit <- lm(cigsale ~ law * t, data = prop[prop$state == s, ])
+  se <- sqrt(NeweyWest(fit, ...)["law", "law"])
+  b <- coef(fit)[["law"]]
+  c(jump = b, se = se, p = 2 * pt(-abs(b / se), df.residual(fit)))
+}
+others <- setdiff(unique(prop$state), "California")
+
+rbind(as_stata = jump("California", lag = 2, prewhite = FALSE, adjust = TRUE),
+      default = jump("California"))
+c(as_stata = sum(sapply(others, function(s)
+    jump(s, lag = 2, prewhite = FALSE, adjust = TRUE)[["p"]]) < 0.05),
+  default = sum(sapply(others, function(s) jump(s)[["p"]]) < 0.05))
+```
+
+```text
+             jump       se            p
+as_stata -20.0581 5.388253 0.0009176448
+default  -20.0581 7.002445 0.0079886932
+as_stata  default
+      27       13
+```
+
+The default takes the memory more seriously, and its standard error is 30 per cent larger. The count of false alarms halves. A third of the states without a law still
+"respond" to it, and the estimate for California has not moved at all.
+
+::::
+
+## Memory: why more years can make it worse
+
+In most of this book more data help. In a before-and-after comparison of one series they can do
+harm.
+
+### By hand
+
+Suppose nothing ever happens except small shocks, and that each shock *stays*: this
+year's level is last year's plus a random step of variance 1. This is a
+**random walk**, and prices, populations, crime rates and the habits of smokers
+all resemble it more than they resemble independent draws. Invent a law, take two
+years on each side, and compare the means.
+
+Let the first year be the starting level $y_1$, and call the next three steps
+$e_2, e_3, e_4$. The years before the law are $y_1$ and $y_1 + e_2$. The years after are
+$y_1 + e_2 + e_3$ and $y_1 + e_2 + e_3 + e_4$. The difference in means is
+
+$$
+\bigl(e_2 + e_3 + \tfrac12 e_4\bigr) - \tfrac12 e_2 = \tfrac12 e_2 + e_3 + \tfrac12 e_4 ,
+$$
+
+with variance $\tfrac14 + 1 + \tfrac14 = 1.5$. With one year on each side it was 1. The
+extra years made the comparison *worse*. The step at the date of the law counts in full,
+and the weights fall away on both sides. More years mean more steps with weights near
+one. For $n$ years on each side the weights are $1/n, 2/n, \dots, 1, \dots, 2/n, 1/n$
+and their squares add up to
+
+$$
+\operatorname{Var}(\bar y_{\text{after}} - \bar y_{\text{before}})
+= \frac{2n^2 + 1}{3n} \approx \frac{2n}{3} .
+$$
+
+If the shocks were forgotten at once, the variance would be $2/n$. One formula
+grows with $n$ and the other falls.
+
+```{python}
+#| label: fig-time-memory
+#| fig-cap: "Left: four random walks in which nothing happens in year 0, with their means before and after. Right: the standard deviation of the difference in means against the number of years on each side, when a shock of size 1 is forgotten at once, partly kept, or kept for good. The dots are simulated random walks."
+#| fig-alt: "Two panels. On the left four wandering lines over 40 years, each with a horizontal bar for the mean before and the mean after year 0; the bars differ in most lines. On the right four curves against years on each side from 1 to 40. With no memory the curve falls from 1.4 towards 0.2. With memory 0.5 it falls slowly, with memory 0.9 it rises to about 2 and then declines, and for the random walk it climbs steadily past 5."
+#| fig-height: 3.3
+def spread_of_gap(rho, n):
+    """SD of (mean after - mean before), n years each side, AR(1) with unit shocks."""
+    c = np.r_[-np.ones(n), np.ones(n)] / n
+    lag = np.abs(np.subtract.outer(np.arange(2 * n), np.arange(2 * n)))
+    if rho < 1:
+        cov = rho ** lag / (1 - rho ** 2)
+    else:
+        cov = np.minimum.outer(np.arange(1, 2 * n + 1), np.arange(1, 2 * n + 1)).astype(float)
+    return np.sqrt(c @ cov @ c)
+
+g = np.random.default_rng(3712)
+fig, (ax, bx) = plt.subplots(1, 2, figsize=(7.4, 3.3))
+walks = g.normal(size=(4, 40)).cumsum(axis=1) + np.array([[0], [9], [18], [27]])
+x = np.arange(-20, 20)
+for w, c in zip(walks, (BLUE, ORANGE, GREEN, MUTED)):
+    ax.plot(x, w, color=c, lw=1.2)
+    ax.hlines([w[:20].mean(), w[20:].mean()], [-20, 0], [-0.5, 19], color=c, lw=2.6, alpha=0.55)
+ax.axvline(-0.25, color=INK, lw=0.8, ls=":")
+ax.set_yticks([])
+ax.set_xlabel("year, with an invented law in year 0")
+ax.set_title("Nothing happened here", fontsize=10, color=INK, loc="left")
+
+n_grid = np.arange(1, 41)
+for rho, c, name in ((0, MUTED, "forgotten"), (0.5, GREEN, "half kept"), (0.9, BLUE, "0.9 kept"), (1, ORANGE, "kept for good")):
+    v = [spread_of_gap(rho, n) for n in n_grid]
+    bx.plot(n_grid, v, color=c, lw=1.8)
+    bx.text(41, v[-1] + (0.1 if rho == 0.5 else -0.1 if rho == 0 else 0), name, color=c, fontsize=8.5, va="center")
+for n in (5, 10, 20, 30, 40):
+    w = g.normal(size=(4000, 2 * n)).cumsum(axis=1)
+    bx.plot(n, (w[:, n:].mean(1) - w[:, :n].mean(1)).std(), "o", color=ORANGE, ms=4)
+bx.set_xlim(0, 56)
+bx.set_xticks([1, 10, 20, 30, 40])
+bx.set_ylim(0)
+bx.set_xlabel("years on each side")
+bx.set_ylabel("SD of the difference")
+bx.set_title("Spread when nothing happens", fontsize=10, color=INK, loc="left")
+fig.tight_layout()
+plt.show()
+print("random walk, SD with 1, 2, 5, 20 and 40 years each side:",
+      [round(float(spread_of_gap(1, n)), 2) for n in (1, 2, 5, 20, 40)])
+```
+
+The curve for a memory of 0.9 is the instructive one. A series that keeps nine tenths of
+each shock is not a random walk, and in the very long run its comparison improves. The long run
+starts when there are some eighteen years on each side. Until then every added year does harm.
+
+### What the usual standard error makes of it
+
+Would the software notice? The Newey-West correction is meant for errors with memory. So
+let nothing happen in 4,000 series, for several memories and lengths, and count how
+often the jump is called significant at the 5 per cent level.
+
+```{python}
+#| label: false-alarms
+def null_rates(rho, n, reps=4000, lags=3):
+    """Share of null series with a 'significant' jump: classical and Newey-West errors."""
+    r = np.random.default_rng([3702, int(100 * rho), n])
+    burn = 0 if rho == 1 else 150
+    u = r.normal(size=(reps, 2 * n + burn))
+    for s in range(1, u.shape[1]):
+        u[:, s] += rho * u[:, s - 1]
+    y, k = u[:, burn:], np.arange(2 * n) - n
+    D = (k >= 0) * 1.0
+    X = np.column_stack([np.ones(2 * n), D, k, k * D])
+    A = np.linalg.inv(X.T @ X)
+    beta = y @ X @ A
+    e = y - beta @ X.T
+    classical = np.sqrt((e ** 2).sum(1) / (2 * n - 4) * A[1, 1])
+    score = e * (X @ A[1])
+    V = (score ** 2).sum(1)
+    for l in range(1, lags + 1):
+        V += 2 * (1 - l / (lags + 1)) * (score[:, l:] * score[:, :-l]).sum(1)
+    newey = np.sqrt(V * 2 * n / (2 * n - 4))
+    crit = stats.t.ppf(0.975, 2 * n - 4)
+    return [(np.abs(beta[:, 1] / se) > crit).mean() for se in (classical, newey)]
+
+rows = {(f"memory {rho}", kind): [null_rates(rho, n)[i] for n in (12, 24, 48)]
+        for rho in (0, 0.5, 0.9, 1) for i, kind in enumerate(("classical", "Newey-West"))}
+pd.DataFrame(rows, index=[f"{n} each side" for n in (12, 24, 48)]).T.round(2)
+```
+
+With memory of 0.9 the test with Newey-West errors finds a
+law that does not exist about four times in ten, at every length. For a random walk
+more years make it worse. The correction
+estimates the memory from the residuals, and the four coefficients have
+already bent the lines towards the wandering. What is left in the residuals looks calmer than
+the series is. When there is no memory at all, the correction does harm
+of its own: with 12 years on each side it raises the false alarms from 5 to 19 per cent.
+
+@turner2021evaluation ran a much larger study of this kind for the designs
+used in public health. Every method underestimated the
+memory, and the coverage of Newey-West intervals was often below 90 per cent. For
+series longer than about a dozen points they prefer restricted
+maximum likelihood, and they warn that intervals will generally be too
+narrow whichever method is used.
+
+::: {.interactive}
+**Try it: a law that does nothing.** Set how much of each year's shock is kept
+and how many years are on each side of the invented law. The bars are the two means. The last number is the share of 400 such histories in which an ordinary t-test calls the difference significant. Start with a memory
+of 0 and pull the second slider to the right. Then do the same with a memory of 0.9.
+
+```{ojs}
+//| echo: false
+viewof tw_rho = Inputs.range([0, 1], {value: 0.9, step: 0.05, label: "Share of a shock that is kept"})
+viewof tw_n = Inputs.range([5, 40], {value: 15, step: 1, label: "Years on each side"})
+viewof tw_seed = Inputs.range([1, 30], {value: 4, step: 1, label: "History number"})
+```
+
+```{ojs}
+//| echo: false
+tw = {
+  const n = tw_n, rho = tw_rho, df = 2 * n - 2;
+  const crit = 1.96 + 2.37 / df + 2.8 / (df * df);
+  const history = (seed) => {
+    const r = rng(seed), y = [];
+    let u = rho < 1 ? r.normal(0, 1 / Math.sqrt(1 - rho * rho)) : 0;
+    for (let i = 0; i < 2 * n; i++) { if (i > 0) u = rho * u + r.normal(); y.push(u); }
+    const a = y.slice(0, n), b = y.slice(n);
+    const gap = mean(b) - mean(a);
+    return {y, before: mean(a), after: mean(b), gap, t: gap / Math.sqrt((sd(a) ** 2 + sd(b) ** 2) / n)};
+  };
+  const all = Array.from({length: 400}, (_, i) => history(1000 + 7 * i));
+  const one = history(50 + 13 * tw_seed);
+  return {one, points: one.y.map((v, i) => ({year: i - n, v})),
+          rate: all.filter(d => Math.abs(d.t) > crit).length / 400, spread: sd(all.map(d => d.gap))};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 230,
+  x: {label: "Year, with an invented law in year 0"},
+  y: {label: "Outcome", grid: true, domain: [Math.min(-4, ...tw.one.y), Math.max(4, ...tw.one.y)]},
+  marks: [
+    Plot.ruleX([-0.5], {stroke: MUTED, strokeDasharray: "2,3"}),
+    Plot.line(tw.points, {x: "year", y: "v", stroke: BLUE, strokeWidth: 1.4}),
+    Plot.dot(tw.points, {x: "year", y: "v", fill: BLUE, r: 2}),
+    Plot.ruleY([{y: tw.one.before, x1: -tw_n, x2: -1}, {y: tw.one.after, x1: 0, x2: tw_n - 1}],
+               {x1: "x1", x2: "x2", y: "y", stroke: ORANGE, strokeWidth: 3})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>difference in this history</small><b>${tw.one.gap.toFixed(2)}</b></div>
+  <div><small>its t-statistic</small><b>${tw.one.t.toFixed(1)}</b></div>
+  <div><small>typical size of the difference</small><b>${tw.spread.toFixed(2)}</b></div>
+  <div><small>called significant, of 400</small><b>${(100 * tw.rate).toFixed(0)}%</b></div>
+</div>`
+```
+:::
+
+All this is noise and not bias: the average jump over many histories is zero. But a
+study has one history, and a long series of a quantity that remembers is closer to one
+observation than to forty.
+
+## A counterfactual whose error grows
+
+The comparison needs a forecast: what would sales have been? The segmented regression makes one by extending a line. The random walk suggests another. Start from the last value
+before the law, add the average yearly change of the past, and let the
+uncertainty pile up. This is the **drift method**, a benchmark that
+textbooks of forecasting ask any cleverer model to beat [@hyndman2026forecasting, section 5.2].
+If the yearly changes have standard deviation $s$ and the past holds $T$ of them,
+the error $h$ years ahead has standard deviation
+
+$$
+s \sqrt{h\,(1 + h/T)} ,
+$$
+
+which is $h$ new shocks, plus $h$ times the error in the average change. At one
+year this is about $s$. At twelve years with $T = 18$ it is $4.5\,s$.
+
+```{python}
+#| label: drift
+def drift(y, k=19):
+    """Forecast from row k on: last value plus mean past change. Returns path, 95% half-width,
+    average gap, its standard error and p-value."""
+    y = np.asarray(y, float)
+    change = np.diff(y[:k])
+    T, s = len(change), change.std(ddof=1)
+    h = np.arange(1, len(y) - k + 1)
+    path = y[k - 1] + h * change.mean()
+    half = stats.t.ppf(0.975, T - 1) * s * np.sqrt(h * (1 + h / T))
+    gap = (y[k:] - path).mean()
+    weight = h[::-1] / len(h)                          # share of the average gap each new shock enters
+    se = s * np.sqrt((weight ** 2).sum() + h.mean() ** 2 / T)
+    return path, half, gap, se, 2 * stats.t.sf(abs(gap / se), T - 1)
+
+def straight(y, k=19):
+    """Forecast from row k on by extending the least-squares line, with its 95% half-width."""
+    y, x = np.asarray(y, float), years - 1989.0
+    X = np.column_stack([np.ones(len(x)), x])
+    A = np.linalg.inv(X[:k].T @ X[:k])
+    beta = A @ X[:k].T @ y[:k]
+    s2 = ((y[:k] - X[:k] @ beta) ** 2).sum() / (k - 2)
+    lever = np.einsum("ij,jk,ik->i", X[k:], A, X[k:])
+    return X[k:] @ beta, stats.t.ppf(0.975, k - 2) * np.sqrt(s2 * (1 + lever))
+
+inside = {"straight line": [], "last value plus drift": []}
+for s in no_law:
+    actual = Y[s].to_numpy()[post]
+    for name, f in (("straight line", straight), ("last value plus drift", drift)):
+        path, half = f(Y[s])[:2]
+        inside[name].append(np.abs(actual - path) <= half)
+for name, v in inside.items():
+    print(f"95% intervals that hold what happened, {name:22s} {np.mean(v):.2f}")
+
+test = pd.DataFrame({s: drift(Y[s])[2:] for s in Y}, index=["gap", "se", "p"]).T
+print(f"\naverage gap 1989-2000 with p < 0.05: {(test.loc[no_law].p < 0.05).sum()} of 38 states without the law")
+c = test.loc["California"]
+print(f"California: {c.gap:.1f} (SE {c.se:.1f}), p = {c.p:.3f}; "
+      f"{(test.loc[no_law].gap < c.gap).sum()} states without the law fell further")
+```
+
+```{python}
+#| label: fig-time-fan
+#| fig-cap: "Two forecasts of California's sales made with data to 1988, and what happened. Left: the least-squares line with its 95 per cent prediction interval. Right: the last value plus the average past change, with an interval that widens as shocks accumulate."
+#| fig-alt: "Two panels with the same blue dots for actual sales, falling from about 125 in the 1970s to 90 in 1988 and 42 in 2000. In the left panel the forecast starts at 98, above the 1988 value, inside a band of nearly constant width of about 15 packs either way, and the dots are below the band from the first year. In the right panel the forecast starts from the 1988 value and its band widens from 6 to 25 packs; the dots run just below the lower edge of the band until 1996 and along it afterwards."
+#| fig-height: 3.2
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2), sharey=True)
+for ax, f, name in zip(axes, (straight, drift), ("A straight line", "Last value plus drift")):
+    path, half = f(Y["California"])[:2]
+    ax.fill_between(years[post], path - half, path + half, color=ORANGE, alpha=0.18, lw=0)
+    ax.plot(years[post], path, color=ORANGE, lw=1.8)
+    ax.plot(years, Y["California"], "o", color=BLUE, ms=3.2)
+    ax.axvline(1988.5, color=MUTED, lw=0.8, ls=":")
+    ax.set_title(name, fontsize=10, color=INK, loc="left")
+axes[0].set_ylabel("packs per person")
+fig.tight_layout()
+plt.show()
+```
+
+In the states without a law the straight line claims 95 per cent and
+delivers 56. The drift forecast delivers 90, and its test calls 3 of the 38 states significant.
+
+California's average gap under it is −17.9 packs, with a standard error of 7.1 and a
+p-value of 0.02. That is close to the synthetic control's −19.5 in
+@sec-synthetic-control, reached with no other state. The agreement proves little. Six
+states without the law fell further below their own drift forecast. And 1989 was a kind
+year for the method. Pretend the law came in 1982, when the national turn from rising to
+falling sales was still fresh, and the drift test calls 28 of the 38 states significant
+(@exr-time-dates). The interval says how far a series wanders on its own. It does not
+know about news that reaches every state at once. For that, there is only comparison.
+
+### Put the law in before you test for memory
+
+A cautious analyst would now test the series for a **unit root**, the property that makes a random walk, and work with yearly changes if the test does not reject. The trap in this routine is the effect itself.
+
+A lasting effect is a shift in the level that never comes back, and to a unit-root test
+a series that does not come back is a random walk. In the simulation below the series
+forgets half of every shock. The policy raises it for good halfway through, by zero to
+five of its standard deviations.
+
+```{python}
+#| label: unit-root
+g = np.random.default_rng(3703)
+T, after = 100, np.arange(100) >= 50
+rows = []
+for step in (0, 1, 2, 3, 5):
+    calm, level, change = [], [], []
+    for _ in range(300):
+        u = g.normal(size=T + 50)
+        for s in range(1, T + 50):
+            u[s] += 0.5 * u[s - 1]
+        y = u[50:] * np.sqrt(0.75) + step * after          # unit variance, plus the policy
+        calm.append(sp.unitroot(y, test="adf", trend="c", lags=1).reject)
+        level.append(y[after].mean() - y[~after].mean())
+        d = np.diff(y)
+        change.append(d[49] - np.delete(d, 49).mean())
+    rows.append({"effect": step, "test says: no unit root": np.mean(calm),
+                 "SD, levels": np.std(level), "SD, first differences": np.std(change)})
+pd.DataFrame(rows).set_index("effect").round(2)
+```
+
+With no effect the test gives the right answer every time. With an effect of three
+standard deviations it is right one time in eight, and with five, never. So the larger
+the effect, the more surely the routine says "difference the series". In first
+differences a lasting shift is a single observation, the change from period 49 to period
+50. Both estimates are right on average, and the one in differences has three times the
+standard deviation. The evidence is thrown away in the cases where there is most of it.
+
+@perron1989great made the point about the crash of 1929. Tests that ignore a one-time
+break cannot reject a unit root even in long series that merely fluctuate around a
+broken trend. In an evaluation the break is the thing we came for, and we know its date.
+So put the law in the model first, and ask about memory in what is left. And a test that
+does not reject a unit root has not found one.
+
+### One "AR(1) with a policy dummy", two effects
+
+Two regressions both go by the name in the heading:
+
+$$
+y_t = a + \tau D_t + u_t, \quad u_t = \rho u_{t-1} + e_t
+\qquad\text{and}\qquad
+y_t = a + \rho y_{t-1} + c D_t + e_t .
+$$
+
+In the first the *errors* remember. The effect $\tau$ is there in full from the first
+period. In the second the *outcome* remembers. The effect is $c$ in the first period, $c
++ \rho c$ in the second, and $c/(1-\rho)$ in the end. With $\rho = 0.8$ the coefficient
+on the law is a fifth of the effect. Stata's `arima y law, ar(1)` is the first and
+`regress y L.y law` is the second. A table that calls the second coefficient "the
+effect" is wrong by a factor of five.
+
+Which of the two is true? Put both lags in, $y_{t-1}$ and $D_{t-1}$, and
+look. If the effect came at once, the coefficient on the lagged law undoes the
+memory, $-\rho$ times the first. If the effect builds up, it is zero.
+
+```{python}
+#| label: two-ar
+g = np.random.default_rng(3704)
+n, rho = 240, 0.8
+D = (np.arange(n) >= 120) * 1.0
+rows = {}
+for world in ("whole effect at once", "effect builds up"):
+    keep = []
+    for _ in range(1000):
+        e, u, y = g.normal(0, 0.3, n), np.zeros(n), np.zeros(n)
+        for s in range(1, n):
+            u[s] = rho * u[s - 1] + e[s]
+            y[s] = rho * y[s - 1] + (1 - rho) * D[s] + e[s]
+        if world == "whole effect at once":
+            y = D + u
+        X = np.column_stack([np.ones(n - 1), y[:-1], D[1:], D[:-1]])
+        short = np.linalg.lstsq(X[:, :3], y[1:], rcond=None)[0]
+        both = np.linalg.lstsq(X, y[1:], rcond=None)[0]
+        keep.append([short[2], short[2] / (1 - short[1]), both[2], both[3],
+                     (both[2] + both[3]) / (1 - both[1])])
+    rows[world] = np.median(keep, axis=0)
+pd.DataFrame(rows, index=["lagged outcome only: law", "  its long run", "both lags: law",
+                          "  last period's law", "  long run"]).T.round(2)
+```
+
+The full effect is 1 in both worlds. The coefficient on the law beside a lagged outcome
+is a bit over 0.2 in both, so it cannot tell them apart, and it is not the full effect in
+either. The regression with both lags can: the coefficient on last period's law is −0.76
+in one world and 0.03 in the other. The same holds in a panel, where a lagged outcome is
+often added as a control (@sec-nickell): once it is in, the coefficient on the treatment
+is the first instalment if the effect builds up. If the effect came at once, it is the
+effect of no period at all.
+
+## Hide the date
+
+Every regression so far was asked about 1989, and none asked whether there is anything special about that year. Try the
+same break at every possible year, and let the series
+say which it prefers. The F statistic compares one line through all the years with two
+lines that break in year $k$.
+
+```{python}
+#| label: fig-time-profile
+#| fig-cap: "The F statistic for a break in level and slope, for every possible year. Left: California alone. Right: California minus the average of the 38 other states. The dotted line marks the year of the law; the grey line on each is the value that the best of all dates exceeds in 5 per cent of series with no break and no memory."
+#| fig-alt: "Two panels with the year of a pretended break from 1975 to 1996 on the horizontal axis. On the left the curve rises to 93 in 1979 and has fallen to about 27 by 1989, where nothing special happens. On the right the curve is near zero in the 1970s and has two peaks of about 21, in 1984 and in 1991, with a dip to about 13 around 1988 and 1989."
+#| fig-height: 3.2
+def profile(y):
+    """F statistic of 'new level and slope from row k on', for every k that leaves five points each side."""
+    y = np.asarray(y, float)
+    k_all, x = range(5, len(y) - 4), np.arange(len(y))
+    X0 = np.column_stack([np.ones(len(y)), x])
+    ssr = lambda X: ((y - X @ np.linalg.lstsq(X, y, rcond=None)[0]) ** 2).sum()
+    s0, out = ssr(X0), []
+    for k in k_all:
+        d = (x >= k) * 1.0
+        s1 = ssr(np.column_stack([X0, d, d * (x - k)]))
+        out.append((s0 - s1) / 2 / (s1 / (len(y) - 4)))
+    return pd.Series(out, index=[int(years[k]) for k in k_all])
+
+g = np.random.default_rng(3705)
+top = np.array([profile(g.normal(size=31)).max() for _ in range(1000)])
+own = profile(Y["California"])
+gap = profile(Y["California"] - Y[no_law].mean(axis=1))
+
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2))
+for ax, v, name in zip(axes, (own, gap), ("California alone", "California minus the other states")):
+    ax.plot(v.index, v, color=BLUE, lw=1.8, marker="o", ms=3.5)
+    ax.axvline(1989, color=ORANGE, lw=1.2, ls=":")
+    ax.axhline(np.quantile(top, 0.95), color=MUTED, lw=0.9)
+    ax.set_xlabel("year of the pretended break")
+    ax.set_ylim(0)
+    ax.set_title(name, fontsize=10, color=INK, loc="left")
+axes[0].set_ylabel("F statistic")
+fig.tight_layout()
+plt.show()
+
+print(f"California alone: best year {own.idxmax()} (F {own.max():.0f}); 1989 has {own[1989]:.0f}")
+print(f"minus the others: best years {gap.nlargest(2).round(0).astype(int).to_dict()}; 1989 has {gap[1989]:.0f}")
+best = pd.Series({s: profile(Y[s]).idxmax() for s in Y})
+print(f"states whose best year is 1989: {(best == 1989).sum()} of 39")
+fixed = stats.f.ppf(0.95, 2, 27)
+print(f"no break, no memory: best date beats the cut-off for a known date ({fixed:.1f}) in {(top > fixed).mean():.0%} "
+      f"of series;\n  the cut-off for the best date is {np.quantile(top, 0.95):.1f}")
+fallen = pd.Series({s: profile(Y[s] - 10 * post).idxmax() for s in no_law})
+print(f"38 states with 10 packs taken off from 1989 on: best year 1984 or earlier in {(fallen <= 1984).sum()}, "
+      f"1989 in {(fallen == 1989).sum()}")
+```
+
+California's sales, asked in this way, name 1979. That is the bend at the end of the seventies, and it explains the first section: almost *any* break would have been an improvement on one line. The
+second panel takes out the national movement. There are two peaks, one before the law,
+in 1984, and one after it, in 1991, and a dip between them. A Californian divergence was
+under way before the law, and another came after. The backdated synthetic control in
+@sec-synthetic-control found the same early divergence by another route.
+
+This is a test of the *story* and not of the coefficient. Two cautions. The best of many
+dates has its own critical value: with no break at all the best date passes the ordinary
+cut-off in more than a third of the series, and @andrews1993tests is the reference for
+tests with an unknown date. Memory raises the bar again. And a law that works slowly
+moves the peak to the right, so a peak in 1991 is no argument against a law of 1989. A
+peak ten years before it says that the largest departure from a straight line has another
+cause. It does not say that the law did nothing. Take 10 packs off the sales of each of the
+38 other states from 1989 on, and the best year is still 1984 or earlier in 28 of them. It is
+1989 in six.
+
+## A window short enough
+
+If more time means more trouble, look at a stretch so short that nothing else has had time to happen.
+
+How short is that? The 38 states can say. Stand in each year from 1980 on, forecast sales $h$
+years ahead from what was known, and compare with what happened. There was no law, so all
+of it is error.
+
+```{python}
+#| label: fig-time-horizon
+#| fig-cap: "Root mean square errors of three forecasts in the 38 states without the law, by how far ahead they look. Every year from 1980 on serves as a starting point. The dashed line is the average distance between the two forecasts that start from the last value."
+#| fig-alt: "Line chart with years ahead from 1 to 12 on the horizontal axis and packs per person on the vertical axis. The typical error of the last value rises from 5 to 31, of the last value plus drift from 6 to 41, and of the straight line from 14 to 49. A dashed line for the disagreement between the first two rises from 1 to 14."
+#| fig-height: 3.3
+W = Y[no_law].to_numpy()
+rows = []
+for o in range(10, 30):                                   # last year seen: 1980 ... 1999
+    x = np.arange(o + 1)
+    slope, level = np.polyfit(x, W[:o + 1], 1)
+    for h in range(1, min(12, 30 - o) + 1):
+        last = W[o]
+        rows.append(pd.DataFrame({"ahead": h, "last value": W[o + h] - last,
+                                  "last value plus drift": W[o + h] - last - h * (W[o] - W[0]) / o,
+                                  "straight line": W[o + h] - level - slope * (o + h),
+                                  "apart": np.abs(h * (W[o] - W[0]) / o)}))
+errors = pd.concat(rows)
+names = ["last value", "last value plus drift", "straight line"]
+rmse = errors.groupby("ahead")[names].agg(lambda v: np.sqrt((v ** 2).mean()))
+rmse["first two apart"] = errors.groupby("ahead")["apart"].mean()
+
+fig, ax = plt.subplots(figsize=(6.6, 3.3))
+for name, c in zip(names, (BLUE, GREEN, ORANGE)):
+    ax.plot(rmse.index, rmse[name], color=c, lw=2)
+    ax.text(12.2, rmse[name].iloc[-1], name, color=c, fontsize=8.5, va="center")
+ax.plot(rmse.index, rmse["first two apart"], color=MUTED, lw=1.4, ls="--")
+ax.text(12.2, rmse["first two apart"].iloc[-1], "disagreement of\nthe first two", color=MUTED, fontsize=8.5, va="center")
+ax.set_xlim(0.7, 15.5)
+ax.set_xticks([1, 3, 6, 9, 12])
+ax.set_ylim(0)
+ax.set_xlabel("years ahead")
+ax.set_ylabel("typical error, packs")
+fig.tight_layout()
+plt.show()
+print(rmse.loc[[1, 3, 6, 12]].round(1).to_string())
+one_ahead = errors.loc[errors.ahead == 1, "last value plus drift"]
+first_year = pd.Series({s: Y.loc[1989, s] - drift(Y[s])[0][0] for s in Y})
+print(f"\nlast value plus drift, one year ahead: median absolute error {one_ahead.abs().median():.1f}")
+print(f"1989: California {first_year['California']:.1f}, its 95% interval ±{drift(Y['California'])[1][0]:.1f}; "
+      f"{(first_year[no_law] < first_year['California']).sum()} of 38 states without the law fell further short")
+```
+
+The error one year ahead is about 5 packs, and
+twelve years ahead 30 to 50. The *choice* of forecast hardly matters
+at one year, if the forecast starts from the last value: the two differ by one pack. At twelve
+years they differ by 14. The plain last value was the closer of the two at every horizon,
+mostly because in the early eighties the past still pointed upwards. And a line that ignores where the series stands today starts with an
+error of 14, which the last value needs four years to reach.
+
+So there is a horizon over which the counterfactual is nearly given, and beyond it the
+study is a study of the forecast. A causal claim from one series reaches as far as that
+horizon. For cigarettes it is a year or two, and in its first year California's sales came
+in at 82.4 packs against a drift forecast of 88.3. That shortfall of 5.9 packs is
+about the root mean square error of the 38 states, but twice their median error, and it lies
+just outside California's own 95 per cent interval. Seven of the states without the law fell
+further short that year.
+
+This is the logic of the event study in finance as it is run today with daily prices. A
+price takes in news fast, and over two days the normal return of a share is close to
+nothing, so any model of it will do. The short window does the identifying. The study
+that founded the design had no such window. @fama1969adjustment used monthly returns and
+followed them for some thirty months on each side of a stock split, so they had to lean on
+their model of the normal return. The event study of @sec-difference-in-differences has kept the name and
+replaced the window with a comparison group. The speed cannot be borrowed. Most outcomes
+in this book respond over years, and for them a window short enough to be clean is too
+short to contain the effect.
+
+@hausman2018regression note that many applications of regression discontinuity in time
+use observations far from the date, which is hard to square with the reasoning of
+@sec-regression-discontinuity, where the window shrinks as the sample grows. More people
+near a cutoff can be sampled. More years next to 1989 cannot.
+
+### The jump measures the surprise
+
+A short window has a price of its own. It measures what became known in it, and
+people may have known before. If an event is worth $E$ and was given a probability of $p$ the
+evening before, prices already contain $pE$. When it happens they move by
+
+$$
+E\,(1 - p),
+$$
+
+and when it fails to happen, by $-E\,p$. A reform worth 10, which everyone thought 90
+per cent sure, moves the price by 1 on the day of the vote. A small jump can be a small
+effect or a well-predicted one.
+
+@snowberg2011prediction show how to undo this when someone took bets. On election day in
+2004, leaked exit polls cut the betting odds of a Bush victory by about 30 points and
+the S&P 500 fell by about 0.7 per cent. That evening the count raised the odds by 65
+points and the index rose by 1.3 per cent. Divide each move by its surprise:
+$-0.7/{-0.30} = 2.3$ per cent for a certain victory in the afternoon, and $1.3/0.65 =
+2.0$ in the evening. Two movements in opposite directions give nearly the same effect.
+The paper also takes all American presidential elections from 1928 to 1996. If every
+race is given even odds, a Republican victory moves the market by 1.3 per cent (SE 0.9).
+With the odds of the betting markets of the day it is 3.0 (SE 1.2).
+
+The arithmetic is that of an instrument whose first stage is smaller than one
+(@sec-instrumental-variables): the change in the outcome over the change in the odds. It
+assumes that the news changed the odds of this event and nothing else. Few policies come
+with a betting market, but the point survives without one. The law came into force on
+the day people *had* to act. Whatever could look ahead, such as prices, investment,
+hiring or enrolment, moved when the odds moved, and that is where to look when arguing
+for the no-anticipation assumption of @sec-difference-in-differences.
+
+## The date inside the average
+
+Sometimes a series gives the wrong date because someone smoothed it. Rates for small places are
+published as averages of several years. A cleaning script takes a rolling mean. A survey
+is pooled over three waves and labelled with the middle one.
+
+Take a law that lowers the outcome by 10 in year 0, at once and for good. Average over five
+years, two before and two after, and label each average with its middle year. The
+average for year $-2$ covers the years $-4$ to 0, so it already contains a year of
+the law and a fifth of the effect. The average for year $-1$ contains two fifths, and an event
+study that measures from year $-1$ has thrown these away.
+
+```{python}
+#| label: fig-time-smooth
+#| fig-cap: "A sudden effect of minus 10 in year 0, measured from the last year before, when the outcome is a yearly value, an average of the last five years, or a five-year average dated by its middle year. No noise and no pre-trend was put in."
+#| fig-alt: "Three step-like lines over years minus 6 to 6. The yearly line is zero before year 0 and minus 10 from year 0 on. The line for the average of the last five years is zero before and falls in steps of 2 to minus 10 in year 4. The line for the centred average is plus 4 until year minus 3, plus 2 in year minus 2, zero in year minus 1, and falls to minus 6 in year 2, where it stays."
+#| fig-height: 3.2
+t = np.arange(-12, 13)
+clean = np.where(t >= 0, -10.0, 0.0)
+def window(y, back, ahead):
+    """Mean of the values from `back` periods earlier to `ahead` periods later."""
+    out = np.full(len(y), np.nan)
+    for j in range(back, len(y) - ahead):
+        out[j] = y[j - back:j + ahead + 1].mean()
+    return out
+versions = {"yearly value": clean, "average of the last five": window(clean, 4, 0),
+            "five years, dated by the middle": window(clean, 2, 2)}
+table = pd.DataFrame({k: v - v[t == -1] for k, v in versions.items()}, index=t).loc[-6:6]
+
+fig, ax = plt.subplots(figsize=(6.8, 3.2))
+for (name, v), c, m in zip(table.items(), (INK, GREEN, ORANGE), ("o", "s", "D")):
+    ax.plot(v.index, v, color=c, lw=1.8, marker=m, ms=4)
+    ax.text(6.25, v.iloc[-1] + (0.5 if c == GREEN else -0.5 if c == INK else 0), name, color=c, fontsize=8.5, va="center")
+ax.axhline(0, color=MUTED, lw=0.8)
+ax.axvline(-0.5, color=MUTED, lw=0.8, ls=":")
+ax.set_xlim(-6.4, 11.5)
+ax.set_ylim(-11.4, 4.8)
+ax.set_xticks(range(-6, 7, 2))
+ax.set_yticks(range(-10, 5, 2))
+ax.set_xlabel("years since the law")
+ax.set_ylabel("measured from year −1")
+fig.tight_layout()
+plt.show()
+print(table.T.round(0).astype(int).to_string())
+```
+
+The average of the *last* five years keeps the years before the law clean and turns a
+sudden effect into a gradual one. A story of slow adjustment would be a story about the
+arithmetic. The *centred* average does more. It shows a decline that seems to begin
+before the law, which any test of pre-trends (@sec-difference-in-differences) will
+reject, and it settles at −6. Four tenths of the effect are in the baseline. Averages are also less noisy, so the false pattern comes with short intervals.
+
+The remedy is to find out how each series was made, and to ask the office for the
+yearly values. If only averages exist, date them by their last year and
+drop the years in which the window straddles the law.
+
+The same fault hides in controls. "The state of the economy" usually enters a regression
+as the deviation from a smooth trend, and the common filters, that of Hodrick and
+Prescott among them, draw the trend with the later observations as well as the earlier
+ones. The deviation then helps to predict the future because it was computed from the
+future, which is one of the reasons @hamilton2018never gives for never using that
+filter. In an evaluation such a variable is a control measured after treatment
+(@sec-bias) with an innocent name. Look for the word "two-sided" in the documentation.
+
+## One shock, many units
+
+One series is one observation, more or less. The natural escape is to find
+more units: all states, all firms, all counties. It works only if the extra units
+add something about *time*.
+
+### One event and a cross-section
+
+A popular design takes an event that hit everyone on the same day and asks whether the
+more exposed units reacted more. Pretend that something happened in 1989 to states where
+people used to smoke a lot. Regress the change in sales from 1988 to 1989 on sales in
+1970, across the 38 states.
+
+```{python}
+#| label: fig-time-slopes
+#| fig-cap: "The slope of the yearly change in cigarette sales on sales in 1970, across 38 states without the law, one regression for each year, with robust 95 per cent intervals. Orange: 1989, the year we were asked about. Blue: other years whose interval excludes zero."
+#| fig-alt: "Thirty vertical intervals, one for each year from 1971 to 2000. The estimates run from about minus 0.09 to plus 0.09. Many of the intervals from 1977 to 1984 lie below zero. The orange interval for 1989 is short and lies just below zero."
+#| fig-height: 3.2
+start = Y.loc[1970, no_law]
+start = start - start.mean()
+rows = []
+for yr in range(1971, 2001):
+    d = pd.DataFrame({"change": Y.loc[yr, no_law] - Y.loc[yr - 1, no_law], "start": start})
+    fit = sp.regress("change ~ start", d, robust="hc1")
+    rows.append((yr, fit.params["start"], fit.std_errors["start"]))
+each = pd.DataFrame(rows, columns=["year", "slope", "se"]).set_index("year")
+crit = stats.t.ppf(0.975, 36)
+each["sig"] = np.abs(each.slope / each.se) > crit
+
+fig, ax = plt.subplots(figsize=(7.0, 3.2))
+for yr, r in each.iterrows():
+    c = ORANGE if yr == 1989 else BLUE if r.sig else "#aab2bd"
+    ax.plot([yr, yr], [r.slope - crit * r.se, r.slope + crit * r.se], color=c, lw=2)
+    ax.plot(yr, r.slope, "o", color=c, ms=4.5)
+ax.axhline(0, color=INK, lw=0.8)
+ax.set_ylabel("slope on sales in 1970")
+fig.tight_layout()
+plt.show()
+
+e = each.loc[1989]
+print(f"1989: slope {e.slope:.3f} (SE {e.se:.3f}), t = {e.slope / e.se:.1f}")
+print(f"years with |t| beyond {crit:.2f}: {each.sig.mean():.0%} of {len(each)}")
+print(f"typical robust SE {each.se.mean():.3f}; spread of the slope over the years {each.slope.std(ddof=1):.3f}")
+print(f"years with a slope at least as large as that of 1989: {(each.slope.abs() >= abs(e.slope)).mean():.0%}")
+```
+
+The regression for 1989 gives a t-statistic of −2.9. "Heavy-smoking states cut back more
+in the year of the event", with 38 observations and robust errors. The same regression
+is significant in four years of ten, and nearly two thirds of the years have a slope at
+least as large. The printed standard error answers this question: what if we had drawn
+other *states* in the same year? The question about an event is: what if it had been
+another *year*? In every year something moves the heavy-smoking states together, and any
+characteristic related to it gets a slope.
+
+In finance, where the design is common, @cohn2026past measured the damage. In their version of June 2024 the relation between a firm's investment and its
+return is significant at the 5 per cent level on 49 per cent of all trading days in
+2019, among them the day of a "Blood Moon" eclipse. Clustering by industry does not
+repair it. The loop above does: rank the slope of the event among the slopes of the days before it. Of the papers they collected in three top finance journals, 13 per
+cent did so.
+
+### One national series and a panel
+
+A panel looks safer. Follow all the states for thirty years, and let the shock be a
+national series: an interest rate, a world price, a budget. The regressor is exposure
+times the series, with state and year effects. The software reports 1,140 observations.
+
+In a balanced panel the coefficient is exactly the slope in a regression with thirty
+points: the yearly slopes of the outcome on exposure, against the national series. That
+is all the panel has to say about it. If the yearly slopes wander and the series
+wanders, this is the classic spurious regression of two unrelated random walks
+[@granger1974spurious], and thirty-eight states with clustered errors do not change it.
+So invent the series. Draw 1,000 random walks with no meaning at all and give each the
+full treatment.
+
+```{python}
+#| label: invented-series
+E = start.to_numpy()                                                  # exposure
+P = Y.loc[1971:, no_law].to_numpy().T                                 # 38 states, 30 years
+N, T = P.shape
+PP = P - P.mean(1, keepdims=True) - P.mean(0) + P.mean()              # state and year effects removed
+b_t = E @ P / (E @ E)                                                 # one slope of sales on exposure a year
+g = np.random.default_rng(3708)
+hits, off = np.zeros(3), 0.0
+for _ in range(1000):
+    z = g.normal(size=T).cumsum()                                     # an invented national series
+    X = np.outer(E, z - z.mean())
+    b_panel = (X * PP).sum() / (X ** 2).sum()
+    se = np.sqrt((((PP - b_panel * X) * X).sum(1) ** 2).sum() * N / (N - 1)) / (X ** 2).sum()
+    off = max(off, abs(b_panel - np.polyfit(z, b_t, 1)[0]))
+    hits += [abs(b_panel / se) > stats.t.ppf(0.975, N - 1),
+             stats.pearsonr(z, b_t)[1] < 0.05,
+             stats.pearsonr(np.diff(z), np.diff(b_t))[1] < 0.05]
+print(f"largest difference between the panel coefficient and the 30-point slope: {off:.0e}")
+for name, h in zip(("panel, clustered by state", "30 yearly slopes, levels", "30 yearly slopes, changes"), hits / 1000):
+    print(f"{name:28s} invented series 'significant': {h:.0%}")
+```
+
+More than nine invented series in ten have a significant effect on American smoking. In
+levels, even the honest count of 30 points does not help, because both sides have a
+memory. In yearly changes the rate is back at five per cent, give or take, and that is
+the regression to report.
+
+@christian2024spurious found this pattern in a study that linked American food aid to
+civil conflict. Its instrument was US wheat production in the previous year, times how
+regularly a country had received aid. They replaced wheat with world sales of audio
+cassettes, and the relation with conflict was as strong, positive and significant as
+before. Cassettes, wheat and conflict had all risen and then fallen.
+
+The rule is a question: *how many times was the shock drawn?* It is the
+question of @sec-cluster-block-power about the level of randomization, asked about time, and
+no choice of cluster among the units answers it.
+
+## When the policy answers the problem
+
+Memory and trend make effects out of nothing. Reaction does the reverse, and is the
+least familiar of the three.
+
+A thermostat burns more fuel on cold days and keeps the room at 20 degrees. Look at its
+records. Fuel goes up and down, the temperature of the room does not, and the
+correlation between them is zero. An analyst would conclude that heating has no effect
+on temperature.
+
+Take a town with trouble that comes and goes, $w_t$, and a police force that sees some
+of it coming. One patrol always prevents one crime. The force offsets a share $k$ of the
+trouble, and now and then a patrol goes missing, or an extra one turns up, for reasons unrelated to crime: illness, a broken car, a training day.
+
+$$
+\text{patrols}_t = k\,w_t + v_t, \qquad
+\text{crime}_t = w_t - \text{patrols}_t + \varepsilon_t .
+$$
+
+The slope of crime on patrols in the town's records is not $-1$ but
+
+$$
+-1 + \frac{k \operatorname{var}(w)}{k^2 \operatorname{var}(w) + \operatorname{var}(v)} .
+$$
+
+```{python}
+#| label: thermostat
+def town(k, rng, n=500, slips=0.3):
+    """Trouble is persistent and seen by the police; one patrol always prevents one crime."""
+    w = rng.normal(size=n)
+    for s in range(1, n):
+        w[s] += 0.8 * w[s - 1]
+    v = slips * rng.normal(size=n)
+    patrols = k * w + v
+    return w, v, patrols, w - patrols + 0.5 * rng.normal(size=n)
+
+g = np.random.default_rng(3709)
+rows = {}
+for k in (0, 0.25, 0.5, 0.75, 1.0):
+    keep = []
+    for _ in range(100):
+        w, v, patrols, crime = town(k, g)
+        d = pd.DataFrame({"crime": crime, "patrols": patrols, "trouble": w})
+        granger = sp.granger_causality(data=d[["patrols", "crime"]], caused="crime", causing="patrols", lags=2)
+        keep.append([crime.std(), np.polyfit(patrols, crime, 1)[0], granger["p_value"] < 0.05,
+                     np.polyfit(v, crime, 1)[0], v.var() / patrols.var()])
+    rows[k] = np.mean(keep, axis=0)
+pd.DataFrame(rows, index=["SD of crime", "slope on patrols", "patrols 'predict' crime",
+                          "slope on the slips", "slips, share of patrols"]).T.rename_axis("offset k").round(2)
+```
+
+The truth is $-1$ in every row. If nobody reacts, the records show it. If the police
+meet a quarter of the trouble, patrols and crime go up together, and patrols look as if
+they caused crime. Follow the column down. As the
+force gets *better*, the harmful-looking slope shrinks, and when it offsets all the
+trouble the slope is about zero. Crime is at its steadiest. The past of patrols does not
+even help to predict crime, though without patrols the trouble would be back the next
+day. The slope mixes what a patrol does with how the force decides, and the records
+alone cannot separate the two. If patrols did nothing and were sent out by the same rule,
+every slope in the table would be higher by one: about 1 at full offset, where a working
+patrol shows about 0. The zero is what success looks like here, but only someone who knows
+the rule can say so.
+
+::: {.interactive}
+**Try it: improve the police.** Each dot is a day. One patrol prevents one crime,
+always. Move the first slider from 0 to 1 and watch the cloud turn over, flatten and
+shrink while the effect stays where it is. Then add slips.
+
+```{ojs}
+//| echo: false
+viewof th_k = Inputs.range([0, 1.2], {value: 0.5, step: 0.05, label: "Share of trouble offset"})
+viewof th_s = Inputs.range([0.1, 1.5], {value: 0.3, step: 0.1, label: "Slips: patrols nobody planned"})
+```
+
+```{ojs}
+//| echo: false
+th = {
+  const r = rng(37), n = 350, days = [];
+  let w = 0;
+  for (let i = -30; i < n; i++) {
+    w = 0.8 * w + r.normal();
+    const v = th_s * r.normal(), e = 0.5 * r.normal();
+    if (i >= 0) { const p = th_k * w + v; days.push({w, v, patrols: p, crime: w - p + e}); }
+  }
+  const slope = (x, y) => {
+    const mx = d3.mean(days, d => d[x]), my = d3.mean(days, d => d[y]);
+    return d3.sum(days, d => (d[x] - mx) * (d[y] - my)) / d3.sum(days, d => (d[x] - mx) ** 2);
+  };
+  const b = slope("patrols", "crime"), mp = d3.mean(days, d => d.patrols), mc = d3.mean(days, d => d.crime);
+  const c = slope("w", "patrols"), mw = d3.mean(days, d => d.w);
+  const left = d3.variance(days, d => d.patrols - c * d.w) / d3.variance(days, d => d.patrols);
+  return {days, b, mp, mc, left, slips: slope("v", "crime"), sdc: d3.deviation(days, d => d.crime)};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 290,
+  x: {domain: [-6, 6], label: "Patrols, from the usual level", grid: true},
+  y: {domain: [-6, 6], label: "Crime, from the usual level", grid: true},
+  marks: [
+    Plot.dot(th.days, {x: "patrols", y: "crime", fill: BLUE, fillOpacity: 0.35, r: 2.5, clip: true}),
+    Plot.line([-6, 6].map(x => ({x, y: th.mc + th.b * (x - th.mp)})), {x: "x", y: "y", stroke: ORANGE, strokeWidth: 2.5, clip: true}),
+    Plot.line([-6, 6].map(x => ({x, y: -x})), {x: "x", y: "y", stroke: GREEN, strokeWidth: 1.6, strokeDasharray: "5,4", clip: true})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>slope in the records (orange)</small><b>${th.b.toFixed(2)}</b></div>
+  <div><small>true effect (green)</small><b>−1</b></div>
+  <div><small>slope on the slips alone</small><b>${th.slips.toFixed(2)}</b></div>
+  <div><small>share of patrols the trouble does not explain</small><b>${(100 * th.left).toFixed(0)}%</b></div>
+  <div><small>spread of crime</small><b>${th.sdc.toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+The idea is old in macroeconomics, where the thermostat is a central bank.
+@goldfeld1972some showed that when two authorities steer an economy and their
+forecasting errors are unrelated, the estimated effects of both are biased towards zero,
+and that the one who forecasts better gets the more serious bias. It applies as well to
+doctors who adjust a dose, teachers who help the pupil who is falling behind, and
+ministries that send money where trouble is expected.
+
+Controlling for what the decision maker saw gives $-1$ again, if it is in the file. But
+look at the last column of the table. A good force leaves three per cent of the
+variation in patrols unexplained by the trouble, and that is all the regression has to
+work with. The positivity assumption (@sec-g-methods) fails *because* the policy is well
+run. So look for the slips. A rota, a strike, a late delivery, a budget that ran out in
+March: what the policymaker did not intend is what identifies the effect. And a zero in
+the records of a competent organization is not evidence that its work is useless. In the
+language of @sec-causal-graphs, two paths cancel, which discovery algorithms assume
+never happens. Here somebody is paid to make it happen.
+
+### Coming first is not causing
+
+Perhaps the order in time gives the direction away. In the test of
+@granger1969investigating patrols "cause" crime if their past helps to
+predict it, given its own. The table has shown a real
+cause that fails the test. The opposite is as easy. A force that reads the forecast
+sends patrols the day before trouble, and they seem to bring it.
+And no foresight is needed. Two offices record the *same* events. One of them files three
+days in ten late.
+
+```{python}
+#| label: filing
+g = np.random.default_rng(3710)
+n, verdict = 300, []
+for _ in range(200):
+    events = g.normal(size=n + 1).cumsum()                            # one thing happens
+    seen = g.random(n + 1) < 0.7
+    seen[0] = True
+    late = events[np.maximum.accumulate(np.where(seen, np.arange(n + 1), 0))]   # last figure filed so far
+    d = pd.DataFrame({"prompt": np.diff(events), "late": np.diff(late)})
+    verdict.append([sp.granger_causality(data=d, caused=y, causing=x, lags=2)["p_value"] < 0.05
+                    for x, y in (("prompt", "late"), ("late", "prompt"))])
+a, b = np.mean(verdict, axis=0)
+print(f"the prompt office 'causes' the late one in {a:.0%} of samples, the late one the prompt one in {b:.0%}")
+```
+
+A one-way arrow from one office to the other, made by the post. Administrative files,
+survey waves and platform logs all have such delays. Before asking which series moves
+first, ask of each number when the thing happened, when it was seen and when it was
+entered.
+
+## What one series can support
+
+Put the answers for California side by side, with its place among the 39 states under each method.
+
+```{python}
+#| label: side-by-side
+minus = {s: Y[s] - Y[[o for o in no_law if o != s]].mean(axis=1) for s in Y}
+versus = pd.DataFrame({s: segmented(minus[s]) for s in Y}, index=["jump", "p"]).T
+def place(v):
+    return int((v <= v["California"]).sum())
+pd.DataFrame([
+    ["its own line", alone.jump["California"], alone.p["California"], (alone.loc[no_law].p < 0.05).sum(), place(alone.jump)],
+    ["its own drift", test.gap["California"], test.p["California"], (test.loc[no_law].p < 0.05).sum(), place(test.gap)],
+    ["line, minus the other states", versus.jump["California"], versus.p["California"], (versus.loc[no_law].p < 0.05).sum(), place(versus.jump)],
+], columns=["comparison", "California", "p printed", "of 38 without a law, p < 0.05", "rank of California's fall"]).round(3).set_index("comparison")
+```
+
+Subtracting the average of the other states takes the jump from −20 to −3. That is the
+national movement leaving. It is not the end: 14 of 38 states without a law still jump
+"significantly" against the average of the rest, since an average state is not a good
+comparison for any particular one. There @sec-synthetic-control takes over, with weights
+chosen for California and a rank among placebos in place of a p-value from a formula.
+Its average gap is −19.5, and California ranks third of 39 there by a different yardstick:
+how many times larger the miss became after 1989. The −3 does not contradict the −19.5. One is the jump of the first year, the other a mean over twelve.
+
+The chapter in one table:
+
+| The series | looks like | borrow |
+|:--|:--|:--|
+| remembers its shocks | a jump at any date | units where nothing happened; a forecast whose error grows |
+| bends | a jump at the date you tested | the profile over all dates |
+| is an average of years | a pre-trend, or a slow effect | the yearly values, or the window's length |
+| knew what was coming | a small effect | the odds of the day before; the date of the announcement |
+| meets one shock in many units | a small standard error | the same regression on ordinary dates |
+| is steered | no effect, or harm | what nobody intended |
+| is filed late | an effect of the prompt series | the date of the event, not of the entry |
+
+: What time can do to one series, and where to look for help {#tbl-time-remedies tbl-colwidths="[28,30,42]"}
+
+When there is nothing to borrow, the claim has to shrink. Three sentences can be
+defended for California. *Sales fell faster after 1989 than before* is
+description. *In the first year sales were 6 packs below the forecast, a shortfall that 7
+of 38 states without the law exceeded* stays inside the horizon. *A break in 1989 is not what the series would have
+chosen* reports a check, though one that a true fall of 10 packs would seldom pass. "The law reduced sales by 20
+packs" is a fourth sentence, and it needs a second state.
+
+## Asking the agent, and where agents go wrong
+
+Give an agent the California series, the year 1989 and the request to "estimate the
+effect of the law". It will probably run an interrupted time series and come back with
+Newey-West errors and a small p-value. Everything it did can be correct. What the report
+will not mention is how many reports there could have been.
+
+```{python}
+#| label: specs
+rows = []
+for first in (1970, 1975, 1980):
+    for last in (1992, 1996, 2000):
+        use = (years >= first) & (years <= last)
+        x = years[use] - 1989.0
+        for degree, shape in enumerate(("level only", "line", "curve")):
+            d = pd.DataFrame({"y": Y["California"].to_numpy()[use], "law": (x >= 0) * 1.0, "t": x, "t2": x ** 2})
+            d["law_t"] = d.law * d.t
+            rhs = ["law", "law + t + law_t", "law + t + t2 + law_t"][degree]
+            f = sp.regress("y ~ " + rhs, d, vce="newey", hac_lags=2)
+            rows.append((shape, first, last, f.params["law"], f.pvalues["law"]))
+specs = pd.DataFrame(rows, columns=["shape", "from", "to", "jump", "p"])
+print(specs.pivot_table(index=["shape", "from"], columns="to", values="jump", sort=False).round(1).to_string())
+print(f"\n{len(specs)} regressions, from {specs.jump.min():.0f} to {specs.jump.max():.0f} packs; "
+      f"p < 0.05 in {(specs.p < 0.05).sum()}")
+```
+
+Three first years, three last years and three shapes of trend make twenty-seven
+regressions. The effect lies between 2 and 56 packs, and twenty-six of the twenty-seven
+are significant. An agent that reported the clearest of them would not have told a lie (@sec-forking-paths). With one series the trend *is* the counterfactual, so
+choosing it is choosing the answer.
+
+### The clock starts in 1960
+
+A second failure is mechanical. Dates are stored as days since 1960 or 1970. A daily
+series with a cubic trend then has columns like $17{,}800$, $17{,}800^2$ and
+$17{,}800^3$, which are almost the same column over four years. On paper the origin of a
+clock cannot matter. Here is a law that does nothing, estimated twice.
+
+```{python}
+#| label: clock
+import statsmodels.formula.api as smf
+
+g = np.random.default_rng(3)
+day = np.arange(17_000, 18_461)                                       # days since 1 January 1960
+d = pd.DataFrame({"day": day, "since_law": (day - 17_800) / 365, "law": (day >= 17_800) * 1.0})
+d["y"] = 5 + 1.5 * d.since_law - 0.8 * d.since_law**2 + 0.3 * d.since_law**3 + g.normal(0, 0.5, len(d))
+for clock in ("day", "since_law"):
+    f = f"y ~ law + {clock} + I({clock}**2.0) + I({clock}**3.0)"
+    with warnings.catch_warnings(record=True) as heard:
+        warnings.simplefilter("always")
+        a, s = smf.ols(f, d).fit(), sp.regress(f, d)
+    print(f"{clock:10s} statsmodels {a.params['law']:6.3f} (SE {a.bse['law']:.3f})    "
+          f"sp.regress {s.params['law']:6.3f} (SE {s.std_errors['law']:.3f})    "
+          f"{', '.join({w.category.__name__ for w in heard}) or 'no warning'}")
+
+print("\nCalifornia, the segmented regression of the first section")
+for origin in (1989, 1960):
+    since = years - origin
+    X = np.column_stack([np.ones(len(years)), since, post, since * post])
+    print(f"  t counted from {origin}: coefficient on D {np.linalg.lstsq(X, Y['California'], rcond=None)[0][2]:6.1f}")
+```
+
+In raw days `statsmodels` finds an effect of −1 with a t-statistic of 16. Measured in
+years from the law the same regression finds nothing. The first matrix is singular to
+the precision of the machine, the program drops a direction without saying which, and
+the law picks up the trend that is no longer followed. `sp.regress` solves the same
+problem in another way and is right both times. The version of `statsmodels` used here
+gives a warning, which many scripts silence. The free test is to move the origin of the
+clock. In a model like this one, where the law is not multiplied by time, its coefficient
+must not move. If it does, it was never estimated.
+
+In the segmented regression of the first section it does move, and nothing is wrong. There
+$\tau$ is the jump at $t = 0$. Counted from 1960, California's "jump" is +23.3 packs, the
+distance between the two lines in 1960, 29 years before the law. Only an origin at the date of the law gives the jump at the law. For that model
+compare the fitted values, which the origin cannot change.
+
+### What to ask for
+
+```text
+DATA. One series, [outcome] in [place], and the same series for every
+other place in the file. Before any regression, write down for each: how
+it was measured, whether a value is a single period or an average, whether
+it was smoothed or seasonally adjusted, and when it was recorded.
+
+COUNTERFACTUAL. The forecast starts from the last value, with or without
+the mean past change. Use the one with the smaller error in the placebo
+places in the years before [date], and let the errors accumulate. Fix it
+before you see the years after [date]. Any other trend goes in an
+appendix, all of them in one table.
+
+PLACEBOS. Run the identical code (1) on every other place at the same
+date, (2) on this place at every other date. Report the rank of the
+estimate in each, before the p-value.
+
+HORIZON. From the placebo places, the typical forecast error at each
+number of periods ahead. Mark the horizon at which it exceeds [the
+smallest effect that matters]. No claim beyond it.
+
+WHO DECIDED. Say who set the policy and whether they were reacting to
+the outcome. If they were, stop and tell me which part nobody planned.
+
+Measure time in years from [date]. Do not silence warnings.
+```
+
+The placebo paragraph does most of the work, and running the same code
+forty times takes seconds. The last question cannot be answered from
+the data at all. A good agent says so.
+
+## Checklist
+
+- [ ] The same analysis was run on units without the policy, and the treated
+      unit's rank is reported.
+- [ ] The same analysis was run on other dates, and the profile is shown.
+- [ ] The counterfactual starts from the last value, and its error grows with the horizon.
+- [ ] The sample period and the shape of the trend were fixed in advance, or all versions are shown.
+- [ ] The policy date was in the model before any test for a unit root, and beside a lagged outcome the long-run effect is reported.
+- [ ] It is known how each series was made (averages, filters, filing dates) and when the policy was announced.
+- [ ] For a common shock, the number of times it was drawn is stated beside the number of rows.
+- [ ] Someone asked whether the policy reacts to the outcome, and a zero is read in that light.
+- [ ] The claim stops at the horizon where the placebo errors reach the size of the effect.
+
+Time is a comparison group that never refuses to take part. It is always in the file, it
+is free, and it has an answer to every question. Most of the other designs in this book
+exist because somebody wanted a second opinion.
+
+## Exercises
+
+The solutions are folded shut under each exercise. Write your own answer
+before opening one. Exercises marked *by hand* need a pencil, the one marked
+*compute* continues the code of this chapter, the *simulation* draws its own
+data, and the one marked *agent* needs a coding agent.
+
+::: {#exr-time-walk}
+
+## By hand: three years on each side
+
+An outcome is a random walk with steps of variance 1. A law with no effect is passed, and you
+compare the mean of three years after it with the mean of three years before.
+
+\(a\) Write the difference as a weighted sum of the five steps between the first and the
+last year. (b) Find its variance and check it against the formula of the chapter. (c)
+What would the variance be if the yearly values were independent with variance 1? (d) A
+colleague proposes using only the last year before and the first year after. When is
+that good advice?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) With years 1 to 6 and steps $e_2, \dots, e_6$, the mean before is
+$y_1 + \tfrac23 e_2 + \tfrac13 e_3$ and the mean after is
+$y_1 + e_2 + e_3 + e_4 + \tfrac23 e_5 + \tfrac13 e_6$. The difference is
+$\tfrac13 e_2 + \tfrac23 e_3 + e_4 + \tfrac23 e_5 + \tfrac13 e_6$.
+
+\(b\) The variance is $\tfrac19 + \tfrac49 + 1 + \tfrac49 + \tfrac19 = \tfrac{19}{9} =
+2.11$. The formula gives $(2 \cdot 9 + 1)/9 = 2.11$.
+
+\(c\) $\tfrac13 + \tfrac13 = \tfrac23$. The memory has more than tripled the variance.
+
+\(d\) For a random walk: the variance is then 1, the smallest there is. For
+independent years it would be 2 instead of 2/3. It also gives up
+every effect that takes more than a year to appear, and it leans on a single baseline
+year, which may be the bad year that led to the law.
+
+:::
+
+::: {#exr-time-surprise}
+
+## By hand: a small jump and a slow effect
+
+\(a\) On the day a tax on sugar is voted, the shares of a drinks company fall by 1.2 per
+cent. Betting odds had put the vote at 70 per cent. What is the tax worth to the
+shareholders? What would the shares have done if the vote had failed? (b) The company
+argues that the fall of 1.2 per cent proves that the tax is harmless. Reply in a
+sentence. (c) A health office publishes hospital admissions as three-year averages,
+dated by the middle year. A ban lowers admissions by 9 at once in year 0. Give the
+event-study coefficients for years −3 to 2, measured from year −1. (d) What will the
+report say about pre-trends, about the size and about the timing, and what is true?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+\(a\) $-1.2/(1 - 0.7) = -4$ per cent. If the vote had failed, the shares would have gained
+$4 \times 0.7 = 2.8$ per cent. This assumes that the vote changed only the odds of the tax.
+
+\(b\) Seven tenths of the harm were in the price the evening before.
+
+\(c\) The averages of the effect are 0 up to year −2, $-3$ in year −1 (which contains
+year 0), $-6$ in year 0 and $-9$ from year 1. Measured from year −1 they are $+3, +3, 0,
+-3, -6, -6$ for years −3 to 2.
+
+\(d\) It will say that admissions were already falling before the ban, that the ban
+lowered them by 6 and that it took a year to work. In truth there was no fall before it,
+the effect is 9, and it came at once.
+
+:::
+
+::: {#exr-time-which}
+
+## Which feature of time is at work?
+
+For each study name the feature of the series or the design that could produce the
+finding without the claimed effect (or hide a real one), and the comparison you would borrow.
+
+1. After a city lowered its speed limit, fatal accidents fell by a third against the average of the three years before. The limit was lowered after a year with
+   a record number of deaths.
+2. Across 300 counties, those with more factory workers lost more jobs in the month a trade agreement was announced ($t = 6$, robust
+   errors).
+3. Over ten years, clinics that ordered more vaccine had no fewer cases of influenza than clinics that ordered
+   less. The orders follow a regional forecast.
+4. A daily series of web searches for a disease "Granger-causes" the official count of cases, and not the other
+   way round.
+5. The effect of oil prices on conflict in 80 countries over 40 years: price times whether a country exports oil, country and year
+   effects, clustered by country.
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+1. The policy answered a bad year. The next years would have been better without it, and the baseline contains the
+   record. Borrow cities that had equally bad years and did nothing, or show the years before the
+   three.
+2. One shock, many units. The month was drawn once. Run the same regression for every other month and
+   rank the slope.
+3. A thermostat. Clinics that expect more influenza order more vaccine, so good forecasting hides the effect. Look for deliveries
+   that failed or came late for reasons unrelated to the forecast.
+4. Filing. People search when they fall ill, and the case is reported after the visit, the test
+   and the paperwork. Borrow the date of the first symptoms.
+5. One national series and a panel. There are 40 draws of the price and not 3,200 observations, and prices have a memory. Compute
+   the yearly slopes, regress them on the price in changes, and try the regression with an invented series. The
+   exports of a country may also react to its conflicts.
+
+:::
+
+::: {#exr-time-dates}
+
+## Compute: every date, every state
+
+The chapter ran the segmented regression on 38 states at one date. (a) Run it at every
+date from 1978 to 1994, in the 38 states without the law, and report the share with p <
+0.05 for each date. (b) Do the same with the drift test. (c) Which date would have been
+the best for a consultant who wanted to show that some national programme worked? (d)
+The rate of the drift test is not 5 per cent at every date either. Why not?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-dates
+rows = []
+for k in range(8, 25):
+    rows.append({"pretended year": int(years[k]),
+                 "segmented regression": np.mean([segmented(Y[s], k)[1] < 0.05 for s in no_law]),
+                 "drift test": np.mean([drift(Y[s], k)[4] < 0.05 for s in no_law])})
+pd.DataFrame(rows).set_index("pretended year").round(2)
+```
+
+\(a\), (b) The segmented regression is significant in between 16 and 95 per cent of the
+states, depending on the date. The drift test goes from 74 per cent in 1981 and 1982 to
+between 0 and 11 per cent from 1990 on.
+
+\(c\) 1983, when 95 per cent of the states "respond". A programme started that year
+would have been a national success.
+
+\(d\) The drift forecast allows for shocks that stay, not for a turn that all states
+take together. Around 1980 the past changes came from years in which sales rose, so
+state after state fell short of its forecast for the same reason. By 1990 the past
+contained the decline, and the test behaves. No model of one series can promise that the
+future will resemble the past.
+
+:::
+
+::: {#exr-time-instrument}
+
+## Simulation: an instrument with a memory
+
+A shift-share instrument (@sec-instrumental-variables) predicts how hard a place is hit
+in this decade, and the same places tend to be hit in every decade. Suppose this
+decade's shock changes the outcome by −1, and last decade's, from which places are still
+recovering, by +0.8.
+
+\(a\) Simulate 700 places. Let the instrument for this decade have correlation $r$ with
+its own value a decade ago, and estimate the effect with this decade's shock and
+instrument only, for $r = 0, 0.3, 0.6, 0.9$. (b) Explain the pattern with one formula.
+(c) Add last decade's shock and instrument. What happens to the estimate and to its
+spread? (d) Which of the two regressions would show a warning in its first stage?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+```{python}
+#| label: ex-instrument
+g = np.random.default_rng(3711)
+def tsls(y, X, Z):
+    """Just-identified two-stage least squares; returns the coefficients without the constant."""
+    one_ = np.ones(len(y))
+    X, Z = np.column_stack([X, one_]), np.column_stack([Z, one_])
+    return np.linalg.solve(Z.T @ X, Z.T @ y)[:-1]
+
+rows = []
+for r in (0, 0.3, 0.6, 0.9):
+    keep = []
+    for _ in range(400):
+        z0, e, u0, u1, v = g.normal(size=(5, 700))
+        z1 = r * z0 + np.sqrt(1 - r ** 2) * e                # this decade's instrument
+        x0, x1 = z0 + 0.5 * u0, z1 + 0.5 * u1                # shocks, last decade's and this one's
+        y = -1.0 * x1 + 0.8 * x0 + u1 + v
+        first = tsls(y, x1, z1)
+        two_ = tsls(y, np.column_stack([x1, x0]), np.column_stack([z1, z0]))
+        keep.append([first[0], two_[0], two_[1]])
+    m, s_ = np.mean(keep, 0), np.std(keep, 0)
+    rows.append({"r": r, "one instrument": m[0], "SD": s_[0], "both: this decade": m[1], "SD ": s_[1], "both: last decade": m[2]})
+pd.DataFrame(rows).set_index("r").round(2)
+```
+
+\(b\) The estimate is $-1 + 0.8\,r$. The instrument brings along the part of last
+decade's shock that it predicts, and with it the recovery. At $r = 0.9$ seven tenths of
+the damage have disappeared.
+
+\(c\) Both effects are recovered, and the spread of the first grows with $r$, because
+two instruments that are nearly the same cannot separate two decades. With fewer places it soon becomes too large to be useful, and the honest finding is that the data cannot say which decade did it.
+
+\(d\) Neither, if you read the usual F statistic: each instrument is strong at every $r$. The strength comes from places being hit again and again, which is the problem. What falls with $r$ is the strength of each instrument given the other. @jaeger2018shift
+make this argument for immigration, where the same cities receive the new arrivals
+decade after decade. An instrument has to be news. Regress it on its own past before you
+use it.
+
+:::
+
+::: {#exr-time-agent}
+
+## Agent: a claim from the newspaper
+
+Find a news report or a press release that says a policy changed something, with one
+number for before and one for after. (a) Have an agent find the full public series
+behind it, and the same series for at least ten other places. (b) Give it the brief of
+the last section. (c) Write the three sentences that the series can support, and compare
+them with the claim. (d) Read the transcript. When did the agent first look at the years
+after the policy? Did it change the trend or the period afterwards? Did it find out how
+the series was made?
+
+:::
+
+::: {.callout-tip collapse="true" title="Solution"}
+
+There is no single answer; here is what to check. First the rank among other places.
+With ten others the best possible is one in eleven, so no finding can be "significant at
+5 per cent", and the report should say so instead of quoting the p-value of the
+regression. Then the profile of dates. If the newspaper chose the two years, they are
+probably the highest and the lowest.
+
+In the transcript look for the order of events. A trend chosen after the later years
+were plotted is part of the finding. An agent that writes "three-year averages, dated by
+the last year, see the note under table 2" has read the documentation; one that writes
+"the data are annual" has read the column name. If nobody can say who decided on the
+policy and what they were looking at, the report should leave that paragraph empty.
+
+:::

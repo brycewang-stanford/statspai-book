@@ -1317,6 +1317,63 @@ the effect being estimated. Against the CPS subset the regression does
 well, and that comparison group was itself picked to look like the
 trained.
 
+### Two comparison groups that agree
+
+An analyst without the experiment would have had one comfort. The PSID
+regression gives 752 dollars and the CPS regression 699: two national
+surveys, 53 dollars apart. With standard errors of 785 and 618 the
+closeness is partly luck. The placebo table shows that the comfort would have
+been false. Both regressions are about 1,100 dollars too low, because the
+respondents of both surveys differ from NSW applicants in ways that the
+regression does not catch.
+
+@rosenbaum1987role asked what a second control group adds. It is a test: if
+the two groups give answers that differ by more than sampling error, at least
+one of them is biased. How much agreement is worth depends on what is known
+about the suspected bias. At best the two groups bound the effect, at worst the
+second is of little value. The older advice of
+Donald Campbell, as @rosenbaum2006differential reports it, is to choose two
+groups known to differ on the very thing that was not measured.
+
+We can rehearse that by hiding a variable. Suppose earnings before the
+programme could not be put in the regression, but we knew which respondents
+had earned nothing in both 1974 and 1975. The average respondent had earned
+far more than the trained, whose mean in 1974 was about 2,100 dollars, so a
+comparison with everyone should understate the programme. Those with no
+earnings had earned less than the trained, so a comparison with them should
+overstate it. Both directions are written down before any estimate is seen.
+
+```{python}
+#| label: two-groups
+demographics = steps["+ race, marriage"]          # age, schooling, race, marriage; no earnings
+two_groups = {}
+with sp.silence("specification_search"):
+    for name, g in (("PSID", psid), ("CPS", cps)):
+        for who, rows_ in (("everyone", g), ("no earnings 1974-75", g[(g.re74 == 0) & (g.re75 == 0)])):
+            (b_t, se_t), (b_p, se_p) = compare(rows_, demographics), placebo(rows_, demographics)
+            two_groups[(who, name)] = {"people": len(rows_), "earnings 1974": rows_.re74.mean(),
+                                       "trained": b_t, "se": se_t, "placebo": b_p, "se ": se_p}
+print(pd.DataFrame(two_groups).T.sort_index().round(0).astype(int).to_string())
+```
+
+Read down the column for the trained. Against everyone the two surveys agree
+that training did harm, and both are wrong. Against the people without
+earnings they agree that it helped, by more than it did. The comparison that
+says something is the one between the groups chosen to disagree. By the CPS the
+effect should lie between $-2{,}973$ and 2,648 dollars, by the PSID
+between $-5{,}928$ and 5,479. The experimental 1,794 does, and in the placebo
+column so does the true zero. Each end has a sampling error of its own, and
+the bracket holds only if nothing else unmeasured pushes harder than earlier
+earnings do. It is wide because the hidden variable matters a great deal,
+which an analyst would want to know. Had the two ends come out close together,
+that would have been evidence that it did little.
+
+So before adding a second comparison group, write down in which unmeasured
+respect it differs from the first, and which way that moves the estimate. If
+there is no answer, agreement says only that the two groups share whatever bias
+they have. "The result is the same with another survey" is a check that this
+chapter's regressions pass while both are about 1,100 dollars off.
+
 ### The benchmark is an estimate, and "inside the interval" is a weak test
 
 `sp.rwd_rct_concordance` asks whether the observational estimate lies
@@ -1512,6 +1569,87 @@ certificate for 100 kilograms, or for a different floor. And if the
 a few kilograms, a scale that reads 8 has not been shown to be wrong.
 :::
 
+### A small effect needs almost perfect controls
+
+How good would the controls have to be? The answer depends on the size of
+the effect, and a first version of it can be worked out before any data
+arrive. The argument is that of @lewis2015unfavorable, who make it for a highly
+profitable campaign: it adds 35 cents to sales that average 7 dollars per
+person, with a standard deviation of 75. They warn that a minimal level of
+targeting can give a bias many times as large as that. Here is a case of our
+own. Suppose the ads do nothing at all. Half the people are
+regular shoppers, who spend 7.24 dollars more than the others, and the
+auction shows the ad to 52.4 per cent of the regulars and 47.6 per cent of the
+rest. Regulars are then 52.4 per cent of those who saw the ad and 47.6 per cent
+of those who did not. The gap of 4.8 points times 7.24 dollars is 35 cents.
+That is the whole effect of a very good campaign, from a difference in
+targeting that nobody would notice.
+
+In general, let a trait account for a share $R^2$ of the variation in
+treatment and the same share of the variation in the outcome. Its
+correlation with each is $R$, so by itself it creates a correlation of $R^2$
+between them. With half the people treated, that is a difference in means
+of $2\sigma R^2$, where $\sigma$ is the standard deviation of the outcome.
+Setting it equal to an effect $\delta$ gives
+
+$$
+R^2 = \frac{1}{2}\,\frac{\delta}{\sigma} .
+$$
+
+A trait that explains half the standardized effect, read as a share, is enough
+to invent the effect.
+
+The one half is the standard deviation of a treatment that half the people
+get. With a share $p$ treated it becomes $\sqrt{p(1-p)}$, so where few are
+treated less confounding is enough. With covariates in the regression the same
+holds for the variation they leave over. If $s_D$ and $s_Y$ are the standard
+deviations of treatment and outcome once the covariates are partialled out,
+and $R^2$ is the trait's share of what remains of each, the condition is
+
+$$
+R^2 = \delta\,\frac{s_D}{s_Y} .
+$$
+
+```{python}
+#| label: share-needed
+def left_over(frame, column):
+    """Standard deviation of a column once the eight covariates are partialled out."""
+    x = np.column_stack([np.ones(len(frame)), frame[covs]])
+    y = frame[column].to_numpy(float)
+    return (y - x @ np.linalg.lstsq(x, y, rcond=None)[0]).std()
+
+
+cases = {"advertising campaign": (0.35, 0.5, 75), "an effect of 0.2 sd": (0.2, 0.5, 1)}
+for name, g in (("PSID", psid), ("CPS", cps)):
+    file_ = pd.concat([trained.assign(treat=1), g.assign(treat=0)])
+    print(f"{name}: {file_.treat.mean():.1%} treated")
+    cases[f"{name} regression"] = (benchmark, left_over(file_, "treat"), left_over(file_, "re78"))
+for name, (effect, s_d, s_y) in cases.items():
+    print(f"{name:21s} s_D {s_d:.2f}   s_Y {s_y:8,.0f}   share that suffices {effect * s_d / s_y:.2%}")
+print(f"t statistic of the campaign in a trial of 2 million: {0.35 / 75 * np.sqrt(2e6) / 2:.1f}")
+```
+
+For the campaign the share is 0.23 per cent. (Lewis and Rao quote 0.0000054,
+the share of the variation in sales that the ads themselves explain, which is
+the square of this one.) For an effect of 0.2 standard deviations it is 10 per
+cent. In the PSID and CPS regressions of this chapter, where 6.9 and 1.1 per cent
+of the people were trained, a trait that explains 3.8 or 2.6 per cent of what
+the eight covariates leave over is enough to produce 1,794 dollars. The sample
+size does not appear in the formula. Two million people, their example, make a
+randomized campaign detectable, with a t statistic of 3.3, and do nothing for
+the bias of a regression.
+
+So divide the effect you expect by the standard deviation of the outcome,
+multiply by that of the treatment, both as the covariates leave them, and ask
+whether anyone could promise that the list of controls misses nothing of that
+strength. At 10 per cent the promise can be defended or attacked with evidence.
+At a quarter of one per cent nobody can make it, however long the list. The
+estimate then has to come from an experiment, or from a design in which a known
+rule or a lottery decides who is treated, and the assumptions of such a design
+have to be good to the same few thousandths of a standard deviation.
+@sec-sensitivity develops the calculation for a finished regression, as the
+*robustness value*.
+
 ### The same test in other settings {#sec-within-study}
 
 LaLonde's survey comparisons and the Facebook advertisements both went
@@ -1595,6 +1733,101 @@ of programme, one country and one very rich file. The study has not been
 peer reviewed, and one author leads an organization that uses the method to
 invest in training programmes.
 
+### How large a trial is an endless file worth?
+
+Knowing the usual size of the bias puts an observational study and a trial on
+one scale. Measure the outcome in standard deviations. A trial with $n$ people
+in two equal arms has a variance of $4/n$. A regression on $N$ people, half of
+them treated, has $4/N$ from sampling, and on top of it the variance of our
+ignorance about its bias, $s_B^2$. They are equally informative when
+
+$$
+\frac{4}{n} = \frac{4}{N} + s_B^2, \qquad\text{so}\qquad
+n = \frac{4}{4/N + s_B^2} \;\longrightarrow\; \frac{4}{s_B^2}
+\quad\text{as } N \to \infty .
+$$
+
+More rows shrink the first term and leave the second. If a typical bias is 0.24
+standard deviations, the gap in the table above for a regression on one
+cross-section, an endless file is worth a trial of $4/0.24^2 = 69$ people.
+
+A discontinuity pays more for its sampling. When a straight line is fitted to
+people spread evenly over a range, its height at the end of the range has four
+times the variance of their mean, and the design compares two such ends. Its
+first term is therefore $16/N$, and more with a narrow bandwidth.
+
+```{python}
+#| label: fig-file-worth
+#| fig-cap: "The size of the randomized trial that is as informative as an observational file of a given size, for four sizes of the typical bias in standard deviations of the outcome. The sampling variance is 4/N, and 16/N for the discontinuity. Both axes are on a log scale."
+#| fig-alt: "Four curves from 100 to 10 million people on the horizontal axis. The grey dashed line for no bias is the diagonal. The purple curve for a discontinuity with a typical bias of 0.05 starts lowest, at about 25, crosses the orange curve near 200 people and the green one near 1,000, and flattens at 1,600 beyond 100,000. The green curve for a bias of 0.12 flattens at 278 and the orange curve for 0.24 at 69, both by about 10,000 people."
+#| fig-height: 3.4
+def trial_worth(file_size, bias_sd, sampling=4):
+    """People in a two-arm trial as informative as an observational file, outcome sd 1."""
+    return 4 / (sampling / file_size + bias_sd ** 2)
+
+
+file_sizes = np.logspace(2, 7, 200)
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.plot(file_sizes, file_sizes, color=MUTED, lw=1.2, ls="--")
+ax.text(11000, 21000, "no bias", color=MUTED, fontsize=9, ha="right")
+for bias_sd, design, colour in ((0.05, "discontinuity", PURPLE), (0.12, "matching on the lagged outcome", GREEN),
+                                (0.24, "regression, one cross-section", ORANGE)):
+    sampling = 16 if design == "discontinuity" else 4
+    ax.plot(file_sizes, trial_worth(file_sizes, bias_sd, sampling), color=colour, lw=1.8)
+    ax.text(9e6, 1.18 * 4 / bias_sd ** 2, f"{design}, bias {bias_sd}: at most {4 / bias_sd ** 2:,.0f}",
+            color=colour, fontsize=9, ha="right")
+ax.set_xscale("log")
+ax.set_yscale("log")
+ax.set_ylim(20, 60000)
+ax.set_xticks([100, 1000, 10000, 100000, 1e6, 1e7], ["100", "1,000", "10,000", "100,000", "1 million", "10 million"])
+ax.set_yticks([100, 1000, 10000], ["100", "1,000", "10,000"])
+ax.minorticks_off()
+ax.set_xlabel("people in the observational file")
+ax.set_ylabel("people in the equivalent trial")
+fig.tight_layout()
+plt.show()
+```
+
+In @fig-file-worth all the curves but the dashed one go flat, and the worse
+design does so sooner. The discontinuity has the highest ceiling and the
+slowest climb: below about 1,000 people it is worth less than matching. It
+also speaks only for people at the cutoff. The heights are rough. The gaps in
+the table contain the sampling error of both studies, which makes them too
+large as measures of bias, and they are mean absolute gaps, which are smaller
+than a standard deviation. The calculation also takes the bias to be as likely
+up as down.
+
+The argument is that of @gerber2004illusion. If an unbiased trial with
+standard error $s_E$ is averaged with an observational estimate whose
+sampling error is $s_O$, the best weight on the latter is
+
+$$
+\frac{1/(s_O^2 + s_B^2)}{1/(s_O^2 + s_B^2) + 1/s_E^2} .
+$$
+
+If nothing is known about the bias, $s_B$ is infinite and the weight is zero at
+any sample size. They call the contrary impression the illusion of learning
+from observational research. Nor can the trial at hand supply the missing
+knowledge: subtract from the regression its distance to the trial, and what
+comes back is the trial. The size of the bias has to be learned from other studies,
+which is what the collections of this section are for.
+
+The formula can also favour the observational study. The observational
+estimates that @chetty2026experimentally set beside 37 trials have a typical
+bias of 1,700 dollars. Divided by five or by three, for prices, that is 340 to
+570 dollars of this chapter, and the NSW experiment has a standard error of
+671. If that figure held here, an estimate from a file as rich as theirs, with enough trainees to
+make its sampling error small, would deserve more weight than the NSW lottery.
+That says nothing for a regression on eight survey columns, which our placebo
+puts about 1,100 dollars off.
+
+So report a second number beside the standard error of a large observational
+study: the bias you would expect from this design, in standard deviations of
+the outcome, and the comparisons with experiments that the figure comes from.
+Four divided by its square is the largest trial the study can replace. If there
+is no such figure, the study may still be the only evidence there is, but its
+standard error does not say how far it is from the truth.
+
 ### Asking the agent, and where agents go wrong
 
 Asked to "replicate LaLonde with StatsPAI", an agent meets every hazard of
@@ -1650,6 +1883,9 @@ either result; if you think it should change, say why and ask.
   group, is reported with its own standard error.
 - [ ] Agreement is described as "not distinguishable from the experiment
   at this sample size", with the size of gap the experiment could detect.
+- [ ] A second comparison group comes with a statement of how it differs
+  from the first in what was not measured, and in which direction that
+  moves the estimate.
 - [ ] No claim is made that the method is validated for other data.
 
 ## Known-truth simulation when no experiment exists

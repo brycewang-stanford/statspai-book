@@ -1486,6 +1486,96 @@ compare. If workers who earned more than 30 thousand dollars never enrolled,
 there would be no trained worker to set against the untrained workers above
 30, and no amount of data would say what the course does for them.
 
+### When the question begins with why
+
+All three languages answer questions of one form: what would happen if. The
+people who ask for an analysis often start elsewhere: why did sales fall, why
+do these workers earn less than those? @gelman2013why argue that a why points
+at a misfit between the data and a model the asker had in mind, sometimes an
+unstated one. It generally has no single answer, and its use is to suggest
+what-if questions, which can have one. (They call it a reverse causal
+question. The *reverse causality* of @sec-insider-words is something else.)
+
+Take a why with real data, on 3,010 American men aged 24 to 34 in 1976
+[@card1995using]. The mean log hourly wage of the Black men is 0.318 lower
+than that of the other men, which is about 27 per cent. Why? The model behind
+the question is that men who are alike in what employers pay for are paid
+alike. A common reply adds candidate reasons to a regression one at a time
+and credits each with the fall in the gap when it enters. Four candidates can
+enter in 24 orders.
+
+```{python}
+#| label: why-shares
+from itertools import combinations, permutations
+
+men76 = sp.datasets.card_1995()
+reasons = {"educ": "schooling", "exper": "potential experience",
+           "smsa": "metropolitan area", "south": "the South"}
+
+with sp.silence("specification_search"):               # 16 regressions, on purpose
+    gap_left = {frozenset(c): sp.regress("lwage ~ " + " + ".join(["black", *c]),
+                                         men76).params["black"]
+                for k in range(5) for c in combinations(reasons, k)}
+raw_gap = gap_left[frozenset()]
+
+def credit(order):
+    """Per cent of the raw gap that goes when each reason enters in turn."""
+    return {v: 100 * (gap_left[frozenset(order[:i])]
+                      - gap_left[frozenset(order[:i + 1])]) / raw_gap
+            for i, v in enumerate(order)}
+
+by_order = pd.DataFrame([credit(o) for o in permutations(reasons)])
+no_order = sp.gelbach(men76, y="lwage", base_x=["black"], added_x=list(reasons))
+aged76 = men76.assign(age=men76["educ"] + men76["exper"] + 6)
+with_age = sp.gelbach(aged76, y="lwage", base_x=["black"],
+                      added_x=["educ", "age", "smsa", "south"])
+age_share = 100 * with_age.decomposition.set_index("variable")["delta"] / raw_gap
+
+print(f"gap: {raw_gap:.3f}; with all four reasons held fixed: "
+      f"{gap_left[frozenset(reasons)]:.3f}")
+print(f"explained by the four together, in any order: {by_order.sum(axis=1).min():.1f}"
+      f" to {by_order.sum(axis=1).max():.1f} per cent")
+print(f"with age in place of experience: gap left {with_age.full_coef:.3f}, "
+      f"schooling (Gelbach) {age_share['educ']:.1f} per cent")
+pd.DataFrame({
+    "smallest of 24": by_order.min(), "largest of 24": by_order.max(),
+    "Gelbach": 100 * no_order.decomposition.set_index("variable")["delta"] / raw_gap,
+}).rename(index=reasons).round(1)
+```
+
+Together the four account for 41 per cent of the gap. How the 41 is shared out
+is another matter. Schooling "explains" anything from 15.5 to 29.6 per cent,
+depending on when it enters, and the shares of experience and of living in a
+metropolitan area change sign. @gelbach2016covariates proposed a split that
+needs no order, by the formula for omitted variables that @sec-first-analysis
+works through. It gives schooling 40 per cent, more than any of the 24 orders
+does. The arithmetic is short: the Black men have 1.70 years less schooling, a year goes with 0.074
+in log wages when all four are held fixed, and $1.70 \times 0.074 = 0.126$ is
+40 per cent of 0.318.
+
+The same formula gives experience $-17$ per cent. The file has no record of
+work: experience here is age minus schooling minus six, so of two men of the
+same age the one with less schooling has more of it. Does that share belong to
+schooling too? Put age in place of experience, which is the same regression
+written another way (@sec-first-analysis). The gap left over stays at 0.188,
+and schooling's share drops from 40 per cent to 18.5. None of these
+percentages is the effect of anything, and the part left over is not a measure
+of discrimination either (@sec-decomposition).
+
+A what-if has to say what is changed and what changes with it. "What would
+these men have earned in 1976 with one more year of school, and so one year
+less since leaving it?" has a treatment and a comparison.
+@sec-instrumental-variables looks for a design for the effect of schooling, but
+holds experience fixed instead of age, and that is another what-if. "Would an
+employer call back the same résumé under another name?" is a different
+treatment, and @sec-potential-outcomes describes the experiment that assigned
+it. All of them came out of the same why.
+
+So answer a why with a list of what-ifs, each with its treatment, its
+comparison and the data that would tell it from the others. Ask an agent for
+that list, and send back a reply that names one cause or hands out
+percentages.
+
 ## The rule of this book: compare every estimate with an experiment
 
 The simulation gives us something that real observational studies lack: the
@@ -1630,6 +1720,8 @@ The ones in this chapter follow the summary.
   bias. Randomization sets selection bias to zero on average.
 - Potential outcomes, causal graphs and the target trial are three ways of
   writing the same assumption about how treatment was assigned.
+- A question that begins with why is answered with a list of what-if
+  questions, not with one cause or with shares of a gap.
 - Adjustment recovers the effect only if the adjustment variables account for
   every reason the treated and the untreated differ. Data cannot confirm
   that.

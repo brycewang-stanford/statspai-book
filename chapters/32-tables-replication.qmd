@@ -19,8 +19,9 @@ never from the agent's prose.
 The chapter follows one small study from estimate to archive. It makes a
 publication table, draws figures from result objects, runs the same models
 in Stata, looks at what "validated against Stata" means for this book's
-library, works through two cases where the programs appear to disagree, and
-ends with a replication package that verifies itself.
+library, works through cases where the programs disagree, shows how to test
+a script when there is no second program, and ends with a replication
+package that verifies itself.
 
 ::: {.callout-note collapse="false" title="The short version"}
 **The question.** You have an estimate. How does it reach a reader so that
@@ -768,7 +769,69 @@ the cheapest check to the most expensive.
    seeds, bootstrap draws.
 6. **A defect.** Only after the first five.
 
-The chapter's data provide a clean example of the third and the fourth.
+The chapter's data provide clean examples of the first, the third, the
+fourth and the fifth.
+
+### Same line, different file
+
+Montana adopted its law in 2009, the last state to do so in these data, and
+has one full year under it. Suppose a reader asks for column 1 without
+Montana. In Stata that is `drop if effyear > 2008`, and an agent translates
+it into the other two languages.
+
+| | Line | States in the regression | Estimate (s.e.) |
+|---|---|---|---|
+| pandas | `castle[~(castle.effyear > 2008)]` | 49 | 0.0734 (0.0568) |
+| Stata | `drop if effyear > 2008` | 20 | 0.0136 (0.0790) |
+| R | `castle[!(castle$effyear > 2008), ]` | 20 | 0.0136 (0.0790) |
+
+The 29 states that never adopted have a missing `effyear`, and the programs
+do not agree on what missing means in a comparison. Stata stores it as a
+number larger than all others, so `effyear > 2008` is true and the control
+group is deleted with Montana. In R the comparison is itself missing: the
+filter returns 319 empty rows, `nrow()` still says 539, and `feols` drops
+them with a note. In pandas the comparison is false, so its negation keeps
+the 29 states. That is luck and not a better rule: written as
+`effyear <= 2008`, the same filter in pandas gives 0.0136 as well.
+
+```{python}
+#| label: same-line
+for line in ("~(effyear > 2008)", "effyear <= 2008"):
+    kept = castle[castle.eval(line)]
+    fit_kept = sp.feols("l_homicide ~ post | sid + year", data=kept, vcov=by_state)
+    print(f"{line:18s} {len(kept)} rows, {kept.sid.nunique()} states:  {fit_kept.params['post']:.4f} ({fit_kept.std_errors['post']:.4f})")
+
+single = pd.DataFrame({"share": np.array([0.1, 0.5, 0.1], dtype="float32")})      # a column in single precision
+print(f"\nrows at 0.1:  == {(single.share == 0.1).sum()},  isin {single.share.isin([0.1]).sum()},  "
+      f"join {len(single.merge(pd.DataFrame({'share': [0.1]}), on='share'))}")
+
+by_sid = castle[["sid", "effyear"]]                                               # one row per state was meant, not eleven
+joined = castle.drop(columns="effyear").merge(by_sid, on="sid")
+for name_j, frame_j in {"before the join": castle, "after the join": joined}.items():
+    s_iid, s_cl = (sp.feols("l_homicide ~ post | sid + year", data=frame_j, vcov=v).std_errors["post"] for v in ("iid", by_state))
+    print(f"{name_j:15s} {len(frame_j):5d} rows:  s.e. {s_iid:.4f} if rows are independent, {s_cl:.4f} clustered")
+try:
+    castle.drop(columns="effyear").merge(by_sid, on="sid", validate="m:1")
+except pd.errors.MergeError as err:
+    print("validate='m:1':", str(err).splitlines()[0])
+```
+
+Two more lines of this kind are in the output. A decimal such as 0.1 has no
+exact binary form, and its single-precision copy is another number than its
+double-precision copy. Stata's `generate` makes single precision unless told
+otherwise, so after `generate x = 0.1` the command `count if x == 0.1` finds
+nobody. pandas finds both rows with `==` and neither with `isin` or in a
+join. And a join on a key that is not unique repeats rows: here each
+state-year appears eleven times, the estimate does not move at all, and a
+standard error that treats rows as independent falls from 0.033 to 0.010.
+Stata's `merge m:1` refuses such a file. `merge` in pandas and in R accepts
+it, unless pandas is given `validate`.
+
+Exporting one analysis file to both programs, as advised above, cannot
+find any of this, because the mistake is already in the file. The remedy is
+to write beside every filter and join what it must give, as a line that
+stops the script: `assert kept.sid.nunique() == 49`. Whoever writes the
+number down has to ask first what happens to the states without a date.
 
 ### Same estimator, different coding: 0.110 or 0.019
 
@@ -1131,6 +1194,128 @@ per cent at 50 periods. With few clusters a gap that large could also be
 the factor $G/(G-1)$. The choice of $t$ or normal changes the width of the
 interval and not the standard error.
 
+### A gap that accuses the model
+
+One kind of gap is evidence about the model. The Boston HMDA file has 2,380 mortgage
+applications, and a textbook exercise is a probit of denial on the ratio of
+debt payments to income. The free
+[*Introduction to Econometrics with R*](https://www.econometrics-with-r.org/11.2-palr.html)
+prints a slope of 2.968 with a robust standard error of 0.537. Stata's
+`probit, vce(robust)` prints the same slope with 0.465.
+
+Both use the sandwich $A^{-1} M A^{-1}$. They differ in $A$, the information
+in the likelihood. Stata takes the observed second derivatives. R's
+`sandwich` takes from `glm` their expected value, computed as if the probit
+were true. For observation $i$ with index $z_i$, predicted probability
+$p_i$ and score $u_i = \phi(z_i)(y_i - p_i) / [p_i(1 - p_i)]$, the
+observed weight is $u_i^2 + u_i z_i$. Its mean is the expected weight if
+$p_i$ is right at every value of the ratio, since $u_i$ then averages to
+zero. If $p_i$ is wrong in places, the two part. So a gap of 15 per cent
+is a statement about the probit, and we can ask how often a true probit
+would produce it.
+
+```{python}
+#| label: probit-gap
+hmda = pd.read_csv("https://vincentarelbundock.github.io/Rdatasets/csv/AER/HMDA.csv")
+hmda["denied"] = (hmda.deny == "yes").astype(int)
+hmda["high"] = (hmda.pirat >= 0.41).astype(int)
+hmda["capped"] = hmda.pirat.clip(upper=0.6)
+hmda["capped_sq"] = hmda.capped**2
+
+def se_row(fit, formula, **kw):
+    return fit(formula, data=hmda, **kw).std_errors["pirat"]
+print(pd.DataFrame({name: {
+    "slope": sp.probit(rhs, data=hmda).params["pirat"], "classical": se_row(sp.probit, rhs),
+    "robust, expected": se_row(sp.probit, rhs, robust="hc0", information="expected"),
+    "robust, observed": se_row(sp.probit, rhs, robust="hc0")}
+    for name, rhs in {"probit": "denied ~ pirat", "probit with a step at 0.41": "denied ~ pirat + high"}.items()}).T.round(3).to_string())
+print(f"logit: classical {se_row(sp.logit, 'denied ~ pirat'):.3f}, robust {se_row(sp.logit, 'denied ~ pirat', robust='hc0'):.3f}")
+curve = [sp.probit("denied ~ capped + capped_sq", data=hmda, robust="hc0", information=i).std_errors for i in ("expected", "observed")]
+print(f"expected / observed with the ratio, capped at 0.6, and its square: {curve[0]['capped'] / curve[1]['capped']:.3f}, "
+      f"{curve[0]['capped_sq'] / curve[1]['capped_sq']:.3f}\n")
+
+def two_sandwiches(y, x):
+    """Slope of a probit of y on x, and its robust s.e. with the expected and with the observed information."""
+    Z, coef = np.column_stack([np.ones(len(x)), x]), np.zeros(2)
+    for _ in range(10):
+        z = Z @ coef
+        p, f = sps.norm.cdf(z).clip(1e-12, 1 - 1e-12), sps.norm.pdf(z)
+        u = f * (y - p) / (p * (1 - p))
+        expected, observed = ((Z * w[:, None]).T @ Z for w in (f**2 / (p * (1 - p)), u**2 + u * z))
+        coef = coef + np.linalg.solve(expected, Z.T @ u)
+    half = [np.linalg.solve(A, (Z * u[:, None]).T) for A in (expected, observed)]
+    return coef, *(np.sqrt((h[1] ** 2).sum()) for h in half)
+
+ratio, denied = hmda.pirat.to_numpy(), hmda.denied.to_numpy()
+coef_h, se_exp, se_obs = two_sandwiches(denied, ratio)
+rng_probit = np.random.default_rng(32)
+p_fitted = sps.norm.cdf(coef_h[0] + coef_h[1] * ratio)
+sim = [two_sandwiches((rng_probit.uniform(size=len(ratio)) < p_fitted).astype(int), ratio) for _ in range(500)]
+gap_true = np.array([e / o for _, e, o in sim])
+print(f"expected / observed in the data: {se_exp / se_obs:.3f}")
+print(f"in 500 samples from the fitted probit: 95% between {np.quantile(gap_true, 0.025):.3f} and {np.quantile(gap_true, 0.975):.3f}; "
+      f"as large as in the data: {(gap_true >= se_exp / se_obs).sum()}")
+```
+
+None of the 500 samples from a true probit has a gap as large. The next
+figure shows what is wrong with this one.
+
+```{python}
+#| label: fig-tab-step
+#| fig-cap: "Share of mortgage applications denied, by debt payments as a share of income, with the fitted probit and a probit that has a step at 0.41. The grey numbers along the axis count the applications in each bin. The 24 applications with a ratio of 0.6 or more are not drawn; both fits use them."
+#| fig-alt: "Eight dots and two curves against debt payments as a share of income from 0.12 to 0.6. The share denied is 11 per cent below a ratio of 0.2, falls to 7 per cent near 0.28, is 11 per cent between 0.35 and 0.41, and then jumps to 31, 34 and 48 per cent in the next three bins. The blue probit curve rises smoothly from about 3 to 34 per cent, above the dot just before 0.41 and well below the three after it. The orange curve with a step at 0.41 rises slowly from 6 to 11 per cent, jumps to 34 per cent and reaches 41 per cent at 0.6. It is closer to the dots than the blue curve on both sides of the step."
+bins = pd.cut(hmda.pirat, [0, 0.2, 0.25, 0.3, 0.35, 0.41, 0.45, 0.5, 0.6], right=False)
+shares = hmda.groupby(bins, observed=True).agg(x=("pirat", "mean"), share=("denied", "mean"), n=("denied", "size"))
+step_fit = sp.probit("denied ~ pirat + high", data=hmda).params
+line = np.linspace(0.12, 0.6, 400)
+stepped = sps.norm.cdf(step_fit["Intercept"] + step_fit["pirat"] * line + step_fit["high"] * (line >= 0.41))
+stepped[np.argmax(line >= 0.41)] = np.nan
+fig, ax = plt.subplots(figsize=(6.8, 3.3))
+ax.plot(line, 100 * sps.norm.cdf(coef_h[0] + coef_h[1] * line), color=BLUE, lw=2, label="probit")
+ax.plot(line, 100 * stepped, color=ORANGE, lw=2, label="probit with a step at 0.41")
+ax.scatter(shares.x, 100 * shares.share, color=INK, zorder=3, label="share denied")
+for x_s, _, n_s in shares.itertuples(index=False):
+    ax.text(x_s, 0.6, f"{n_s:.0f}", ha="center", fontsize=8, color=MUTED)
+ax.set_xlabel("debt payments as a share of income"); ax.set_ylabel("applications denied, per cent")
+ax.set_ylim(0, 58)
+ax.legend(frameon=False, fontsize=8.5, loc="upper left")
+fig.tight_layout()
+plt.show()
+print((100 * shares.share).round(1).to_string())
+between = hmda[(hmda.pirat >= 0.40) & (hmda.pirat < 0.41)]
+print(f"\nfrom 0.40 to 0.41: {len(between)} applications, {100 * between.denied.mean():.1f} per cent denied")
+```
+
+Below a ratio of 0.41 between 7 and 11 per cent of applications are
+denied, with no clear trend. In the next bin it is 31 per cent. That looks
+like a rule with a threshold, and an index that is a straight line in the
+ratio cannot follow it: the probit denies too many just below 0.41 and too
+few above. The edge of a bin can hide where the jump is. The 59 applications
+from 0.40 to 0.41 are denied in 12 per cent of cases, like those below them,
+and a bin that began at 0.40 would have put them on the wrong side. With a
+step at 0.41 the slope falls from 2.97 to 1.08 and the two robust standard
+errors are 1 per cent apart. (We found the step by looking, so its own
+standard error is too optimistic.)
+
+A small gap does not prove the step. A probit in the ratio, capped at 0.6,
+and its square nearly closes the gap as well. The gap says that the straight
+line is wrong, and leaves open what should replace it.
+
+Which program was right? The expected information was computed by assuming
+the probit, so for a probit that may be wrong the choice is the observed
+one, 0.465. But that is an honest standard error for the slope of the wrong
+curve.
+
+For a logit the two versions of $A$ are identical, and the programs would
+have agreed. A second sign works there too. The variance of a yes/no outcome
+is fixed by its mean, so with independent observations a robust standard
+error has nothing to repair except a wrong curve, and the logit's goes from
+0.734 to 1.000. @white1982maximum uses the information matrix to build tests
+of the model, and @king2015robust propose one from the gap between classical
+and robust standard errors. The rule: when two numbers differ that would agree
+if the model were true, plot the data against the fit before choosing
+between them.
+
 ### The usual suspects
 
 When the estimate itself differs, the cause is almost always in this list.
@@ -1197,6 +1382,131 @@ investigate: it will say that "small differences across packages are
 normal" for a gap of 5 per cent, which is not small and not normal. Ask it
 instead to work down the list above and report, for each step, the two
 values it compared.
+
+### When the answer is the top of a hill
+
+R's `glm` gives the slope of the denial probit as 2.967867, Stata and
+StatsPAI as 2.96791. The relative gap is about $10^{-5}$: too large for
+rounding, too small for a convention. The usual comment is "different
+optimizers", which is true and settles nothing. An estimate that maximizes
+a likelihood or minimizes a loss brings its own referee. Put both answers
+into the same objective and see which is better.
+
+The likelihood also supplies a ruler. Near its top it is a parabola, and a
+point that lies $d$ below the maximum has no coefficient further than
+$\sqrt{2d}$ (classical) standard errors from its maximum-likelihood value.
+For $d = 1.92$ that is 1.96, the usual 95 per cent interval.
+
+```{python}
+#| label: same-objective
+top = sp.probit("denied ~ pirat", data=hmda)
+log_lik = lambda a, b: sps.norm.logcdf((2 * denied - 1) * (a + b * ratio)).sum()
+stops = {"R's glm, default tolerance": (-2.19414500612, 2.96786655012)}            # coef() printed to 12 digits
+for k_steps in (3, 2):
+    stops[f"stopped after {k_steps} steps"] = tuple(sp.probit("denied ~ pirat", data=hmda, maxiter=k_steps).params)
+for name_s, (a_s, b_s) in stops.items():
+    short = log_lik(*top.params) - log_lik(a_s, b_s)
+    print(f"{name_s:27s} slope {b_s:.6f}, short by {short:.1e}: at most {np.sqrt(2 * short):.4f} s.e. off, "
+          f"seen {(top.params['pirat'] - b_s) / top.std_errors['pirat']:.4f}")
+
+y07 = castle[castle.year == 2007]
+medians = {"Stata, qreg": (1.2944132, 0.6035432), "R, quantreg::rq": (1.3782519, 0.5039941),
+           "sp.qreg": tuple(sp.qreg("l_homicide ~ post", data=y07, quantile=0.5).params)}
+print("\nmedian regression, 50 states in 2007")
+for name_s, (a_s, b_s) in medians.items():
+    print(f"{name_s:16s} effect {b_s:.4f}, sum of absolute deviations {(y07.l_homicide - a_s - b_s * y07.post).abs().sum():.5f}")
+for law, v in y07.groupby("post").l_homicide:
+    v = np.sort(v)
+    print(f"post = {law:.0f}: {len(v)} states, the two in the middle at {v[len(v) // 2 - 1]:.4f} and {v[len(v) // 2]:.4f}")
+```
+
+R stopped a little early: by default `glm` ends when the deviance changes
+by less than one part in $10^8$. It is a ten-thousandth of a standard error
+from the top, and nobody needs to look further. Compare the third line,
+where the log likelihood is short by half a unit and the slope by 0.6
+standard errors.
+
+The second block is a different case. In 2007 the median log homicide rate
+of the 14 states under a law exceeds that of the other 36 by 0.60 in Stata
+and by 0.50 in R. The sums of absolute deviations are equal, so both are
+right. With an even number of states every value between the two in the
+middle is a median, and the difference can be anything from
+$1.8822 - 1.3783 = 0.504$ to $1.8980 - 1.2944 = 0.604$. The data stop
+there, and each program picks a point by a rule of its own.
+
+So one comparison has three outcomes. If one value of the objective is
+better, the other program stopped early or on a smaller hill. If the
+values are equal and the answers differ, report the range of answers and
+not one of them. If each answer is better on its own program's objective,
+the programs are computing different estimators, and the search goes back to
+step 2.
+
+### No second program: change the file and look
+
+Often there is no second implementation, and an agent's script is checked
+by reading it. We seldom know the right answer. We do know how it must
+behave when the file is changed. Shuffling the rows must change nothing.
+When every row is entered twice, a standard error clustered by state must
+stay about where it was, because no state was added, and one that takes
+rows as independent must fall to about $1/\sqrt 2$ of itself. Leaving out
+the clustering option must change the number. The cell tests three ways to
+build last year's homicide rate as a control, and two ways to ask
+`statsmodels` for clustering. All of it runs without a message.
+
+```{python}
+#| label: change-the-file
+import statsmodels.formula.api as smf
+
+lags = {"the row above": lambda d: d.l_homicide.shift(1),
+        "the row above, within the state": lambda d: d.groupby("sid").l_homicide.shift(1),
+        "the year before, looked up": lambda d: d[["sid", "year"]].merge(
+            d[["sid", "year", "l_homicide"]].assign(year=d.year + 1), on=["sid", "year"], how="left", validate="1:1").l_homicide.set_axis(d.index)}
+def with_lag(d, lag):
+    m = sp.feols("l_homicide ~ post + lag | sid + year", data=d.assign(lag=lag(d)).dropna(subset=["lag"]), vcov=by_state)
+    return m.params["post"]
+
+shuffled = castle.sample(frac=1, random_state=1)
+print("effect of the law, given last year's rate")
+for name_l, lag in lags.items():
+    print(f"  {name_l:34s} as it is {with_lag(castle, lag):.4f}, rows shuffled {with_lag(shuffled, lag):.4f}")
+
+dummies = "l_homicide ~ post + C(sid) + C(year)"
+def right_option(d): return smf.ols(dummies, d).fit(cov_type="cluster", cov_kwds={"groups": d.sid})
+def wrong_option(d): return smf.ols(dummies, d).fit(vcov_type="cluster", cov_kwds={"groups": d.sid})
+no_option = smf.ols(dummies, castle).fit().bse["post"]
+twice = castle.loc[castle.index.repeat(2)]
+print("\nstandard error, no lag in the model")
+for run in (right_option, wrong_option):
+    print(f"  {run.__name__:13s} as it is {run(castle).bse['post']:.4f}, every row twice {run(twice).bse['post']:.4f}, "
+          f"option left out {no_option:.4f}")
+```
+
+As it is, every line prints a plausible number. The shuffle finds two
+faulty lags. The first takes Alabama's 2010 as last year's value for
+Alaska in 2000. The second is what most people write, and it is right as
+long as the file is sorted; nothing in the code says that it must be. The
+third looks up the state and the year before by name and does not move.
+Sorting by year before the shift would have passed the shuffle too, and is
+right here only because no state has a gap in its years: after a missing
+2005, the row above 2006 is 2004.
+
+The second block has one wrong word. `statsmodels` takes `cov_type`. Given
+`vcov_type` it raises no error and returns classical standard errors. Two
+signs give it away: the number is the same with and without the option, and
+doubling the file shrinks it to $\sqrt{489/1039} = 0.69$ of itself, where
+489 and 1,039 are the residual degrees of freedom. The clustered one moves
+by 3 per cent, which is its small-sample factor. (`sp.regress` stops at an
+argument it does not know.)
+
+Software testers call this metamorphic testing [@chen1998metamorphic], and
+@luu2021testing list eleven such relations for linear regression. The tests
+have limits. A design that is wrong and consistent passes all of them:
+`effyear + 1` gives 0.019 in any row order. An estimator that uses random
+numbers needs its seed fixed first, and rows entered twice spoil a lag that
+the script builds itself. Within those limits the tests cost minutes and
+need no second program. Ask an agent for three with every script: one
+change that must not move the result, one that must, and one that must move
+the standard error alone.
 
 ## Citing the methods you used: sp.bibtex
 
@@ -1584,13 +1894,14 @@ for the paper as a whole.
 4. **Each figure has its data saved next to it.**
 5. **Headline results were run in a second program** on the same analysis
    file, and compared from stored values to at least six digits. The
-   comparison is in the replication package.
+   comparison is in the replication package. Where no second program exists,
+   the script was run on changed copies of the file.
 6. **Claims of agreement are specific.** "Matches Stata's `reghdfe`
    (version, date) to $10^{-8}$" and not "validated against Stata". For
    library functions, cite the evidence grade and what it covers.
 7. **Disagreements were traced, in order:** data, model, design coding,
    variance convention, algorithm settings. The convention used is named in
-   the table note.
+   the table note. Answers found by a search were compared on one objective.
 8. **Design decisions hidden in coding are explicit.** When treatment
    starts, who the comparison group is, which period is the baseline.
 9. **References were retrieved, not composed.** Every entry comes from a
@@ -1600,6 +1911,9 @@ for the paper as a whole.
 11. **The README and the data availability statement are written** to the
     target journal's current policy, including what cannot be shared and
     how to get it.
+12. **Every filter and join says what it must give.** The number of rows,
+    units and missing values is asserted in the script, and a join names
+    its type (`validate="m:1"`).
 
 ## Exercises
 

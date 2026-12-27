@@ -604,6 +604,105 @@ usable after three or four variables. The estimate in a cell uses only the
 people in that cell. It learns nothing from the cell next to it, where
 people are one age group older and otherwise identical.
 
+### Does the offer do most where people do least?
+
+The table of six cells said that the incentive adds most where few people
+collect without it. Finer groups seem to say it louder. Take the villages
+with at least four people in each arm, and set the effect in each village
+against the share of its untreated people who collected.
+
+```{python}
+#| label: village-baseline
+by_village = th.groupby(["villnum", "any"])["got"].agg(["mean", "size"]).unstack("any")
+by_village = by_village[(by_village["size"][0] >= 4) & (by_village["size"][1] >= 4)]
+share_v, offered_v, n_base = by_village["mean"][0], by_village["mean"][1], by_village["size"][0]
+raw_slope = stats.linregress(share_v, offered_v - share_v)
+luck = (share_v * (1 - share_v) / (n_base - 1)).mean()       # sampling variance of a village's untreated share
+
+rng_v = np.random.default_rng(1819)
+untreated = th[th["villnum"].isin(by_village.index) & (th["any"] == 0)]
+from_other_half, no_treatment, var_half = [], [], []
+for _ in range(500):                                        # deal each village's untreated people into two halves
+    dealt = untreated.iloc[rng_v.permutation(len(untreated))]
+    side = dealt.groupby("villnum").cumcount() % 2
+    half_a, half_b = (dealt[side == s].groupby("villnum")["got"].mean() for s in (0, 1))
+    from_other_half.append(stats.linregress(half_a, offered_v - half_b)[:5:4])
+    no_treatment.append(stats.linregress(half_a, half_b - half_a).slope)
+    var_half.append(half_a.var())
+
+def without_luck(share, offered, n):
+    """Covariance of untreated share and effect, and variance of the share, with the sampling variance taken out."""
+    noise = (share * (1 - share) / (n - 1)).mean()
+    return np.cov(share, offered - share)[0, 1] + noise, share.var(ddof=1) - noise
+
+villages = np.column_stack([share_v, offered_v, n_base])
+cov_true, var_true = without_luck(*villages.T)
+cov_again = [without_luck(*villages[rng_v.integers(0, len(villages), len(villages))].T)[0] for _ in range(2000)]
+print(f"{len(by_village)} villages: effect on the untreated share, slope {raw_slope.slope:.2f} (se {raw_slope.stderr:.2f})")
+print(f"variance of the untreated share {share_v.var():.3f}, of which luck {luck:.3f}; slope from luck alone {-luck / share_v.var():.2f}")
+print("share from one half, effect against the other half: slope %.2f (se %.2f)" % tuple(np.mean(from_other_half, axis=0)))
+print(f"part of the variance of a half share that is luck: {1 - var_true / np.mean(var_half):.2f}")
+print(f"luck taken out of the formula: covariance {cov_true:.3f} (se {np.std(cov_again):.3f}), slope {cov_true / var_true:.2f}")
+print(f"half the untreated posing as treated: slope {np.mean(no_treatment):.2f}")
+```
+
+```{python}
+#| label: fig-cate-village
+#| fig-cap: "An effect plotted against its own control group, in 53 villages. Left: the effect of the offer against the share of untreated people who collected. Right: the same plot for a treatment that does not exist, in which half of each village's untreated people pose as treated (the last of the 500 deals)."
+#| fig-alt: "Two scatter plots of 53 villages with the share of the comparison group that collected on the horizontal axis and a difference in means on the vertical axis. Both clouds slope steeply downward with a fitted line. On the left, in blue, the differences run from between 0.5 and 0.85 at shares near zero to slightly below zero at a share of 1. On the right, in orange, where no one was treated, the points are more scattered; the line falls from about 0.2 at a share of zero to about minus 0.55 at a share of 1."
+#| fig-height: 3.2
+fig, axes = plt.subplots(1, 2, figsize=(7, 3.2), sharex=True, sharey=True)
+panels = [(share_v, offered_v - share_v, BLUE, "Offered minus not offered"),
+          (half_a, half_b - half_a, ORANGE, "Untreated minus untreated")]
+for ax, (share, difference, colour, title) in zip(axes, panels):
+    line = stats.linregress(share, difference)
+    ax.axhline(0, color="#bbbbbb", lw=0.8)
+    ax.scatter(share, difference, s=16, color=colour, alpha=0.6, linewidths=0)
+    ax.plot([0, 1], [line.intercept, line.intercept + line.slope], color=INK, lw=1.6)
+    ax.set_title(title, loc="left", fontsize=10, color=INK)
+    ax.set_xlabel("share collecting, comparison group")
+axes[0].set_ylabel("difference in means")
+fig.tight_layout()
+plt.show()
+```
+
+The slope is −0.77 with a standard error of 0.07, and most of it is made by
+the plot. The untreated mean is on both axes: it is the horizontal
+coordinate, and it is subtracted in the vertical one. A village where a few
+untreated people happened to collect moves right and down together. If
+$\hat m_0 = m_0 + e$, where $e$ is the luck of the draw, then
+
+$$
+\operatorname{Cov}(\hat m_0,\ \hat m_1 - \hat m_0)
+= \operatorname{Cov}(m_0,\ \tau) - \operatorname{Var}(e) .
+$$
+
+With no relation at all between $m_0$ and $\tau$ the slope would still be
+$-0.028/0.051 = -0.55$. The last printed line and the right panel of
+@fig-cate-village make the same point without a formula. Let half of the
+untreated people pose as treated, and a treatment that does not exist also
+"helps the weakest villages most".
+
+The repair is to use nobody twice. Take the horizontal coordinate from one
+half of a village's untreated people and the effect from the other half.
+The slope falls to −0.16 with a standard error of 0.14. That number is
+itself drawn towards zero, because 69 per cent of the variance of a half
+share is luck. Taking the luck out of both the covariance and the variance
+gives a slope of −0.50 instead, and it is no firmer: the covariance behind
+it is −0.011 with a standard error, from redrawing the villages, of 0.012.
+The villages cannot tell whether the relation is there. The districts can,
+because each has more than a hundred untreated people and the luck in their
+means is small beside the gaps between them.
+
+The fault is old news in medicine, where the effects of trials were plotted
+against the event rates of their own control groups [@sharp1996relation].
+It returns when people are sorted by an outcome predicted from the same
+controls who then serve as the comparison. @abadie2018endogenous show that
+the bias can be large, and that leaving each person out of the prediction
+of their own outcome, or splitting the sample, largely removes it. Before
+believing that a treatment helps those who start lowest, ask whose outcomes
+measured the start.
+
 ### From cells to regressions
 
 Look again at what stratification computes. In each cell it takes the mean
@@ -1460,9 +1559,95 @@ no policy tree for Thornton's incentive here: every estimated effect is
 far above zero and they differ little, so the rule is to offer it to
 everyone.
 
+### Rank people by risk, or by effect?
+
+Many programmes have no estimate of the effect to rank by. They have a
+prediction of the outcome, and they treat the people with the highest risk.
+The chapter has warned that a predictor of the outcome need not modify the
+effect. With a yes-or-no outcome there is more to say, because the scale
+has ends.
+
+Suppose the treatment multiplies everybody's odds by the same 1.65, half a
+point on the log-odds scale. A person at 5 per cent moves to 8, a gain of 3
+points. A person at 50 moves to 62, a gain of 12. A person at 90 moves to 94,
+a gain of 4. For a small shift $\delta$ the gain is close to
+$\delta\,p(1-p)$, where $p$ is the chance without treatment. The gain rises
+with risk up to one half and falls beyond it, although the treatment
+interacts with nothing on the scale on which it works. (For a large shift
+the peak moves to where $p$ and the treated chance stand equally far from
+one half: below one half when the treatment raises the odds, above it when
+it lowers them.)
+
+So the risks of the people a rule would pick say in advance whether ranking
+by risk is a good idea: it is while they stay below about one half. Below, a
+simulated trial of 4,000 people with ten characteristics is used to choose
+one person in five of a new population. Three characteristics move the risk.
+A fourth changes the shift in log-odds, which the risk model cannot see. The
+first three rows differ in the average risk alone. In the last, risks are
+also spread more widely.
+
+```{python}
+#| label: risk-or-effect
+from scipy.special import expit
+from sklearn.linear_model import LogisticRegression
+
+def population(n, base, spread, draw):
+    Q = draw.normal(size=(n, 10))
+    risk = base + spread * (Q[:, :3] @ [0.8, 0.6, 0.4])
+    return Q, expit(risk), expit(risk + 0.5 + 0.25 * Q[:, 4])
+
+rows = {}
+for name, base_rate, spread in [("rare", -3.5, 1), ("even", 0, 1), ("common", 2.5, 1), ("widely spread", -1.9, 2.5)]:
+    runs = []
+    for s in range(5):
+        draw = np.random.default_rng(s)
+        Q, chance0, chance1 = population(4000, base_rate, spread, draw)
+        got_it = draw.integers(0, 2, 4000) == 1
+        event = (draw.random(4000) < np.where(got_it, chance1, chance0)).astype(int)
+        Q_new, chance0, chance1 = population(5000, base_rate, spread, draw)
+        points = 100 * (chance1 - chance0)
+        logit1, logit0 = (LogisticRegression(max_iter=300).fit(Q[a], event[a]).predict_proba(Q_new)[:, 1]
+                          for a in (got_it, ~got_it))
+        forest1, forest0 = (model.predict(Q_new) for model in arm_models(Q, got_it.astype(int), event))
+        chosen = lambda score: points[np.argsort(-score)[:1000]].mean()
+        runs.append({"average risk, %": 100 * chance0.mean(), "predicted risk, top fifth, %": 100 * np.sort(logit0)[-1000:].mean(),
+                     "at random": points.mean(),
+                     "highest risk, logit": chosen(logit0), "highest risk, forest": chosen(forest0),
+                     "risk nearest 50%": chosen(-np.abs(logit0 - 0.5)),
+                     "effect, two logits": chosen(logit1 - logit0), "effect, two forests": chosen(forest1 - forest0),
+                     "the truth": chosen(points)})
+    rows[name] = pd.DataFrame(runs).mean()
+risk_rules = pd.DataFrame(rows).T
+risk_rules.round(1)
+```
+
+From the third column on, each figure is the average gain, in percentage
+points, among the people chosen. Where the event is rare, taking the highest
+risks from a logit gains 6.4 points against 2.7 for a lottery. It matches
+the effect model that was told the right form. With forests, which have to
+learn the form, ranking by risk gains 5.5 and ranking by effect 4.8.
+Subtracting two noisy predictions can cost more than the bias of ranking by
+risk when events are few, a trade-off analysed by
+@fernandezloria2022causal. Where the average risk is one half, ranking by
+risk does worse than the lottery, and where the event is common it is close
+to useless. The people it picks were nearly certain to have the event
+anyway. The last row shows that a low average is no protection. The average
+risk is 28 per cent, but the fifth at the top have a predicted risk of 81,
+and choosing them gains 5.8 points against 5.5 for the lottery.
+
+The rule in the sixth column needs no treated people either, and it holds up
+in all four rows: take those whose predicted risk is nearest to one half. It
+rests on the assumption that the shift in log-odds varies little between
+people, which only a trial can check. @ascarza2018retention used two field
+experiments on programmes to keep customers and found that those most at
+risk of leaving were not necessarily the best targets. So before ranking by
+risk, look at the predicted risks of those it would choose, and if many lie
+above one half, do not. Make an effect model earn its place by beating the
+simple rule on held-out experimental data.
+
 ### In Stata and R: interactions and margins {#in-stata-interactions-and-margins}
 
-For subgroups named in advance, the regression of
+For subgroups named in advance in a trial, the regression of
 @sec-regression-in-experiments with an interaction is all that is needed,
 in either language. `any##far` gives the effect among the near, the shift
 in the untreated mean for the far, and the difference between the two
@@ -1566,6 +1751,72 @@ evaluates the effect at chosen distances.
 Stata 19 adds a `cate` command for the methods of this section. The Stata
 used for this book is version 18, where the command does not exist, so it
 was not run.
+
+### With controls, one product term is not enough
+
+The regression above has no controls. Observational work has many, and the
+usual specification multiplies the treatment by the group and leaves the
+controls alone. Take the schooling data of @card1995using,
+which @sec-first-analysis used, and ask whether a year of school raises the
+wages of Black men by more than those of others.
+
+```{python}
+#| label: product-terms
+men = sp.datasets.card_1995()
+
+def product_term(formula, term):
+    fitted = sp.regress("lwage ~ " + formula, men, robust="hc2")
+    return {"coefficient": fitted.params[term], "se": fitted.std_errors[term],
+            "t": fitted.params[term] / fitted.std_errors[term]}
+
+print(pd.DataFrame({
+    "educ x black, no other product": product_term("educ * black + exper + expersq + south + smsa", "educ:black"),
+    "educ x black, black x every control": product_term("(educ + exper + expersq + south + smsa) * black", "educ:black"),
+    "educ x exper, no squares": product_term("educ * exper + black + south + smsa", "educ:exper"),
+    "educ x exper, exper squared added": product_term("educ * exper + expersq + black + south + smsa", "educ:exper"),
+}).T.round(4).to_string(), "\n")
+
+apart = {g: sp.regress("lwage ~ educ + exper + expersq + south + smsa", men[men["black"] == g]).params for g in (0, 1)}
+print(f"return to a year of school, two separate regressions: {apart[1]['educ']:.4f} - {apart[0]['educ']:.4f} "
+      f"= {apart[1]['educ'] - apart[0]['educ']:.4f}")
+print(f"slope of experience at zero: {apart[1]['exper']:.3f} for Black men, {apart[0]['exper']:.3f} for the others")
+print(f"correlation of schooling and experience: {men['educ'].corr(men['exper']):.2f}")
+```
+
+The first row is the kind that gets published: school pays Black men 1.8
+points more per year, with $t = 3.0$. Multiply every control by the group as
+well and the difference is −0.3 points with a standard error of 0.9, which
+is exactly the difference between two separate regressions. That is what a
+reader takes the first row to be. The first row makes every control work
+equally in both groups, and experience does not. Its slope at the start is
+0.090 for the others and 0.034 for Black men, and people with more schooling
+have less experience. The missing product of experience and group is an
+omitted variable, and the only product in the model picks it up.
+@feigenberg2025omitted repeated 205 estimates from seventeen articles in the
+*American Economic Review*. In about 60 per cent of the articles, putting
+such terms in changed most of the estimates by more than 100 per cent. Fixed
+effects are controls too, and need the same treatment.
+
+The last two rows show a product that stands for a curve. Schooling and
+experience seem to interact, with $t = 5.7$. Add the square of experience
+and nothing is left. When two variables are correlated, their product
+resembles their squares, so a regression that lacks the squares bends the
+product to fit them. More data make this worse, because the false
+coefficient is estimated more precisely. @simonsohn2024interacting
+recommends letting both variables enter as flexible curves before testing
+their product.
+
+A trial with one chance of treatment for everybody escapes both faults. The
+draw is unrelated to the group and to every control, so the missing products
+of group and control, and the missing squares, have nothing to hand to the
+product of offer and group. That product then estimates the plain gap in
+effect between the two groups. It does not hold the controls fixed: if the
+effect varies with age and the groups differ in age, the gap includes that.
+(Thornton's chances differed by district, which is why comparing within
+districts moved the gap.) Without a draw, multiply the group by every
+control, put in the squares, and accept the larger standard error. That
+makes the comparison the one intended and no more. It does not remove
+confounding, as the PSID estimates later in this chapter show.
 
 ## Asking the agent, and where agents go wrong: subgroup fishing
 
@@ -1793,6 +2044,77 @@ print(f"smallest of {k} interaction p-values: {min(p_values):.3f}\n")
 print(caught[-1].category.__name__ + ":", str(caught[-1].message).split(" Refits")[0])
 ```
 
+### One variable, eighty-one cut-points
+
+The search can hide inside a single variable. "The offer does more for
+people who live beyond 0.8 km" names one characteristic and reports one
+p-value. If 0.8 was found by trying every distance, that p-value belongs to
+the best of many tests.
+
+Bonferroni would overcharge here, because neighbouring cuts sort nearly the
+same people and their tests move together. The right price can be computed.
+For each cut, write the gap in effects as a sum with one term per person:
+the person's outcome minus the mean of their cell, divided by the size of
+that cell, with a plus sign for the offered beyond the cut and the not
+offered within it, and a minus sign for the other two cells. Multiply every
+person's term by a random normal number, the same number at all cuts, and
+take the largest $|z|$. Repeated many times, this gives the distribution of
+the best cut when no cut matters, with the overlap between cuts as it is in
+the data.
+
+```{python}
+#| label: cut-search
+def cut_search(y, d, x, cuts, draws=4000, seed=1820):
+    """Best cut c for 'the effect differs beyond c', its own p-value, and the p-value of the search."""
+    est, se, z_cut = subgroup_tests(y, d, x[:, None] > cuts)
+    terms = np.zeros((len(y), len(cuts)))
+    for j, c in enumerate(cuts):
+        for cell in ((x > c) & d, (x > c) & ~d, (x <= c) & d, (x <= c) & ~d):
+            sign = 1 if d[cell][0] == (x[cell][0] > c) else -1
+            terms[cell, j] = sign * (y[cell] - y[cell].mean()) / cell.sum()
+    terms /= np.sqrt((terms ** 2).sum(axis=0))
+    largest = np.abs(np.random.default_rng(seed).normal(size=(draws, len(y))) @ terms).max(axis=1)
+    best = np.abs(z_cut).argmax()
+    return {"cuts tried": len(cuts), "best cut": cuts[best], "gap in effect": est[0][best] - est[1][best],
+            "p of that cut": 2 * stats.norm.sf(np.abs(z_cut[best])),
+            "p of the search": (largest >= np.abs(z_cut[best])).mean(),
+            "some p < 0.05 by luck": (largest > 1.96).mean(), "critical |z|": np.quantile(largest, 0.95)}
+
+searches = {}
+for column in ("distvct", "age"):
+    x_cut = th[column].to_numpy(float)
+    searches[column] = cut_search(th["got"].to_numpy(float), th["any"].to_numpy() == 1, x_cut,
+                                  np.unique(np.quantile(x_cut, np.linspace(0.1, 0.9, 81))))
+best_km = searches["distvct"]["best cut"]
+same_cut = sp.regress("got ~ any * C(district) + beyond * C(district) + any:beyond",
+                      th.assign(beyond=(th["distvct"] > best_km).astype(int)), robust="hc2")
+print(f"gap in effect at {best_km:.2f} km, within districts: {same_cut.params['any:beyond']:.3f} "
+      f"(se {same_cut.std_errors['any:beyond']:.3f}, p = {same_cut.pvalues['any:beyond']:.3f})")
+pd.DataFrame(searches).T.round(3)
+```
+
+The best distance is 0.81 km. The offer does 12.2 points more beyond it,
+with a p-value of 0.031 for that cut taken alone. A search over these
+eighty-one distances finds some cut below 0.05 in 39 per cent of data sets
+in which distance does not matter to the effect, about what ten independent
+characteristics would give. Judged against that, the p-value is 0.28. To
+count as a discovery the best cut needs a $|z|$ of 2.87 and not 1.96. For
+age the best cut is at 26, and its 0.065 becomes 0.43.
+
+Nor are the 12.2 points all due to distance. The search ignores district, as
+the first comparison of near and far did. Within districts the gap at the
+same cut is 9.8 points with a p-value of 0.087, before any charge for the
+search.
+
+The device is from @hansen1996inference. Hansen later applied it to a famous
+claim, that of Reinhart and Rogoff: economic growth slows once public debt
+passes a threshold. @hansen2017regression let two centuries of United States
+data choose the threshold at which the slope changes. The estimate was 43.8
+per cent of GDP, the p-value of the search was 0.15, and he called the evidence
+inconclusive. A threshold fixed before anyone saw the outcomes is one test.
+A threshold that the outcomes proposed is a search over every value it
+could have taken, and its p-value has to say so.
+
 ### What agents do, and what to ask for
 
 - **Search, then report the winner.** Twenty splits become one table row,
@@ -2006,8 +2328,14 @@ Before reporting that an effect differs across people:
 - [ ] The average effect and its interval are reported first.
 - [ ] Each claim of a difference rests on a test of the difference, on a
   stated scale, not on one subgroup being significant and another not.
+- [ ] In an observational regression, the group is multiplied by every
+  control, and a product of two continuous variables has their squares
+  beside it.
+- [ ] A cut-point found in the data carries the p-value of the search.
 - [ ] A covariate that predicts the outcome has not been presented as one
-  that modifies the effect.
+  that modifies the effect. An effect is set against the mean of its own
+  control group only if that mean is precise; otherwise the mean comes
+  from people left out of the effect.
 - [ ] Every subgroup has treated and untreated people. In observational
   data, treatment is argued to be as good as random within each subgroup.
 - [ ] A fitted effect function is checked on outcomes it was not fitted

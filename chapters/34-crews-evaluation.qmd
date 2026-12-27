@@ -15,8 +15,9 @@ an effect we chose, handed over without the answer.
 The chapter keeps two kinds of evidence apart. Everything executed below
 is ordinary code: StatsPAI's draft generator, two checks on a paragraph of
 prose, data-generating processes with a known effect, a scoring rubric,
-and three short Python functions that stand in for analysts who make a
-fixed sequence of choices. Those functions are scripts. They are not
+an estimator with errors planted in it, and three short Python functions
+that stand in for analysts who make a fixed sequence of choices. Those
+functions are scripts. They are not
 recordings of an agent. They show what the rubric measures and how large
 an error each kind of choice produces. Real agents appear in one section,
 @sec-crew-agents: 120 sessions, run once in December 2026, saved, and
@@ -1900,6 +1901,142 @@ and 84 against 16 per cent for the searching analyst. It does not reach
 confounder and the narrow sorting window defeat the reviewer's analysis
 for the same reason they defeated the analyst's.
 
+### When the agent wrote the estimator
+
+So far the analysts called functions that others have tested. Sometimes
+there is none for the model you want, and the agent writes one. The usual
+check is to simulate with a known effect and see that the estimate comes
+close. It says nothing about the intervals. Coverage does, but at one level,
+95 per cent, and usually for one parameter.
+
+Take a made-up trial at eight sites, each with an estimate and a standard error.
+The effects of the sites vary around an average with a standard deviation we
+call the spread. A Bayesian program starts from a prior, a distribution that
+says which values are plausible before the data are seen: here a normal with
+standard deviation 0.5 for the average, and the absolute value of a normal
+with standard deviation 0.3 for the spread. The one below returns 199 draws
+of both from their distribution given the data, the posterior; the middle 95
+per cent of the draws is the interval. It can also be run with a planted
+error. Three are a slip in one term. The fourth ignores the data and returns
+draws from the prior.
+
+```{python}
+#| label: rank-check
+from scipy import stats
+
+SITE_SE = np.array([0.10, 0.15, 0.15, 0.20, 0.20, 0.25, 0.30, 0.30])
+SPREADS = np.arange(0.0025, 1.5, 0.005)                      # the values of the spread that are tried
+
+def pooled_draws(y, rng, error=None):
+    """199 draws of the average (prior: normal, sd 0.5) and the spread (prior: half-normal, 0.3)."""
+    if error == "data ignored":
+        return rng.normal(0, 0.5, 199), abs(rng.normal(0, 0.3, 199))
+    v = SITE_SE ** 2 + SPREADS[:, None] ** 2                # variance of each site's estimate around the average
+    var = 1 / ((1 / v).sum(axis=1) + 1 / 0.5 ** 2)          # the average, given the spread: its variance and mean
+    mean = var * (y / v).sum(axis=1)
+    misfit = (y ** 2 / v).sum(axis=1) - mean ** 2 / var
+    log_p = -SPREADS ** 2 / (2 * 0.3 ** 2) - 0.5 * np.log(v).sum(axis=1)
+    log_p -= misfit * (1 if error == "a 1/2 forgotten" else 0.5)
+    log_p += 0 if error == "a term left out" else 0.5 * np.log(var)
+    p = np.exp(log_p - log_p.max())
+    k = rng.choice(len(SPREADS), 199, p=p / p.sum())
+    return rng.normal(mean[k], var[k] if error == "variance for sd" else np.sqrt(var[k])), SPREADS[k]
+
+def place_of_truth(error=None, spread=None, tasks=2000, seed=3412):
+    """Draw a truth from the priors, simulate, fit: share of draws below the truth, and the error of the mean."""
+    rng, places, misses = np.random.default_rng(seed), [], []
+    for _ in range(tasks):
+        truth = rng.normal(0, 0.5), abs(rng.normal(0, 0.3)) if spread is None else spread
+        y = rng.normal(truth[0], np.sqrt(truth[1] ** 2 + SITE_SE ** 2))
+        drawn = pooled_draws(y, rng, error)
+        places.append([(d < t).mean() for d, t in zip(drawn, truth)])
+        misses.append([d.mean() - t for d, t in zip(drawn, truth)])
+    return np.array(places), np.array(misses)
+
+PLANTED = ["none", "variance for sd", "a 1/2 forgotten", "a term left out"]
+rk_places, rk_rows = {}, {}
+for rk_error in PLANTED + ["data ignored"]:
+    rk_places[rk_error], rk_miss = place_of_truth(rk_error)
+    for j, rk_name in enumerate(["average", "spread"]):
+        at, off = rk_places[rk_error][:, j], rk_miss[:, j]
+        rk_rows[rk_error, rk_name] = {"typical error": np.sqrt((off ** 2).mean()), "mean error": off.mean(),
+                                      "its t": stats.ttest_1samp(off, 0).statistic,
+                                      "95% covers": ((at > 0.025) & (at < 0.975)).mean(),
+                                      "uniform? p": stats.chisquare(np.histogram(at, 10, (0, 1))[0]).pvalue}
+rk_table = pd.DataFrame(rk_rows).T.rename_axis(["planted error", "parameter"])
+print(rk_table.round({"its t": 1}).round(3).to_string())
+at = place_of_truth(spread=0.6)[0][:, 1]
+print(f"\nno error, true spread fixed at 0.6: 95% interval covers {((at > 0.025) & (at < 0.975)).mean():.3f}")
+```
+
+Leave the last two rows for later. The typical error of the average, its root
+mean square, is 0.12 with every slip and without one, so a check of the
+estimate that everyone reports passes all three. Coverage finds the first,
+0.30 where 0.95 is due. The second hides in the average, whose intervals
+cover a little too often, and shows in the spread, which is 0.117 too high
+and covered 0.75 of the time. The third covers 0.94 on both, which 2,000
+tasks cannot tell from 0.95. The mean error of its spread, -0.020, looks
+harmless until it is set against its standard error, more than eight of which
+separate it from zero. The last column rejects the third program without our
+having to know which summary to look at.
+
+```{python}
+#| label: fig-crew-ranks
+#| fig-cap: "Where the true value falls among the 199 draws, over 2,000 tasks, for the correct program (blue) and for three programs with one planted error each (orange). In a correct program every bar has the same expected height, 200, and 95 per cent of the bars lie in the grey band. The error in the last column passes the coverage check and shows here as a slope."
+#| fig-alt: "Eight small histograms, two rows by four columns, each with ten bars and a grey band around 200. Row one is the average, row two the spread. No error: all bars near 200 in both rows. Variance for sd: the average has two bars near 800 at the ends and bars below 70 between them, the spread is flat. A 1/2 forgotten: the average has a low hump with end bars near 120, the spread falls from about 900 in the first bar to 40 in the last. A term left out: the average is nearly flat, the spread rises from about 170 to 280."
+#| fig-height: 3.9
+fig, axes = plt.subplots(2, 4, figsize=(7.4, 3.9), sharex=True, sharey=True)
+for col, rk_error in enumerate(PLANTED):
+    for row, rk_name in enumerate(["average", "spread"]):
+        ax, count = axes[row, col], np.histogram(rk_places[rk_error][:, row], 10, (0, 1))[0]
+        ax.bar(np.arange(0.05, 1, 0.1), count, 0.09, color=BLUE if rk_error == "none" else ORANGE, alpha=0.75)
+        ax.axhspan(*stats.binom.ppf([0.025, 0.975], 2000, 0.1), color=INK, alpha=0.3, lw=0, zorder=3)
+        ax.set_xticks([0, 0.5, 1], ["0", "0.5", "1"])
+        if row == 0:
+            ax.set_title("no error" if rk_error == "none" else rk_error, fontsize=9.5, loc="left", color=INK)
+axes[0, 0].set_ylabel("average")
+axes[1, 0].set_ylabel("spread")
+fig.supxlabel("share of the draws that lie below the truth", fontsize=10, color=INK)
+fig.supylabel("tasks out of 2,000", fontsize=10, color=INK)
+fig.tight_layout()
+plt.show()
+```
+
+The last column of the table tests the place of the truth among the draws.
+Draw the truth from the program's own prior and simulate data from it. Given those data, the
+truth and the draws of a correct program come from one distribution. With
+three draws the truth is equally likely to be the lowest, second, third or
+highest of the four. With 199 independent draws it is equally likely to take
+any of 200 places, at every sample size [@talts2018validating]; an earlier
+form of the check holds only as the number of draws grows
+[@cook2006validation]. Successive draws from a Markov chain are not
+independent and have to be thinned first. In @fig-crew-ranks, heaps at both
+ends mean intervals that are too narrow, a hump in the middle intervals that
+are too wide, and a slope a parameter estimated too high or too low. The
+slope under the third error is the 0.020 that coverage missed.
+
+The truth has to be drawn, not chosen. With the spread fixed at 0.6, which
+this prior exceeds less than one time in twenty, the correct program covers
+0.89, because it pulls such values towards the prior. For a program that
+returns an estimate and a standard error, take truths from any range you care
+about and record the one-sided p-value the program gives each. Those should be
+uniform too, up to the error of any large-sample approximation, and the shapes
+read the same way. Two-sided p-values pile up near 0 for bias and for narrow
+intervals alike.
+
+Flat bars do not show that the program used the data. The one that ignores
+them, in the last two rows of the table, covers 0.95 on both parameters and
+passes the last column. The size of its errors gives it away: 0.49 for the
+average, against 0.12. Read the typical error beside the plots.
+
+So when an agent hands over its own estimator, ask for these plots, for
+every parameter and not only the one in the abstract, and for the typical
+errors. Then have an error planted, as the validation code of @thompson2014bayesian does by flipping a
+sign, and see that the plot moves: a check that has never failed has not
+been tested. The check compares the program with the simulator, so if one
+session misread the model and wrote both, they agree. Write the simulator
+yourself, or give it to a session that has not seen the program.
+
 ### What the scripts do and do not show
 
 The scripted analysts establish three things, none of them about any
@@ -2373,6 +2510,9 @@ Before an agent's estimates are trusted on a kind of task:
   that and stop, without putting another estimate in its place.
 - [ ] The score is a rate over enough tasks to have a small standard
   error.
+- [ ] An estimator the agent wrote has been run on truths drawn at random,
+  every parameter was looked at, the typical error is small enough to show
+  that the data were used, and the check caught an error planted on purpose.
 
 ### The account is still yours
 

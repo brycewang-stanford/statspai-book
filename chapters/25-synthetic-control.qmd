@@ -506,7 +506,8 @@ Each condition does a specific job.
 
 - **Many pre-period years, relative to the noise.** This is what makes
   matching outcomes imply matching $\mu$. With few years, a mixture can
-  fit the noise.
+  fit the noise. Many years help against noise that dies out within a few
+  years, and not against shocks that stay for good (@sec-sc-drift).
 - **The treated unit inside the hull.** Without it there is no mixture
   with the right $\mu$, as for Luxembourg.
 - **Donors untouched by the treatment and by shocks of their own.** The
@@ -820,6 +821,98 @@ noise of 3, so part of the fit is to noise even here. The section on
 agents below turns the number of pre-treatment years down and watches that
 bias grow.
 
+### When each state keeps its shocks {#sec-sc-drift}
+
+In that world the noise of one year is forgotten in the next. Real states keep
+some of theirs. A price war ends, and some of the customers it brought stay.
+So give the units the same levels and trends, and let every shock stay for
+good: each unit now adds a random walk (@sec-time-comparison) to its trend.
+The shocks have a standard deviation of 3 packs, as before, and 3 is about
+right for the data. Take the average change of each year out of the 38 states'
+yearly changes before 1989, and the standard deviation left in the median
+state is 3.0.
+
+```{python}
+#| label: kept-shocks
+def trending_panel(rng, T0, kept):
+    """39 units with the trends of factor_panel; shocks last one year, or for good if kept."""
+    lev, mu_k = rng.uniform(90, 130, (39, 1)), rng.uniform(0, 1, (39, 1))
+    lev[0], mu_k[0] = 110, 0.85
+    shocks = rng.normal(0, NOISE, (39, T0 + 12))
+    return lev - (0.5 + 1.5 * mu_k) * np.arange(T0 + 12) + (shocks.cumsum(axis=1) if kept else shocks)
+
+def fit_and_wait(panel, T0):
+    """Fit row 0 on the first T0 years. Return the R2 of that fit and the size of every year's gap."""
+    miss = panel[0] - sc_weights(panel[0, :T0], panel[1:, :T0].T) @ panel[1:]
+    return np.r_[1 - miss[:T0].var() / panel[0, :T0].var(), np.median(np.abs(miss[:T0])), np.abs(miss[T0:])]
+
+horizon = {}
+for name, T0_k, kept_k in [("shocks forgotten, 19 years to fit", 19, False), ("shocks kept, 19 years to fit", 19, True),
+                           ("shocks kept, 50 years to fit", 50, True)]:
+    rng_k = np.random.default_rng(2531)
+    horizon[name] = np.median([fit_and_wait(trending_panel(rng_k, T0_k, kept_k), T0_k) for _ in range(500)], axis=0)
+states = Y[donors].to_numpy().T
+horizon["the 38 states without the law"] = np.median(
+    [fit_and_wait(np.vstack([states[[j]], np.delete(states, j, axis=0)]), 19) for j in range(38)], axis=0)
+horizon["California"] = fit_and_wait(np.vstack([Y["California"], states]), 19)
+print(pd.DataFrame(horizon, index=["R2", "fitted years"] + [f"year {h}" for h in range(1, 13)]).T
+      [["R2", "fitted years", "year 1", "year 4", "year 8", "year 12"]].round(2).to_string())
+
+def moved(panel):
+    """How far row 0's gap moves from the first year after the fit to the last."""
+    gap = panel[0] - sc_weights(panel[0, :19], panel[1:, :19].T) @ panel[1:]
+    return abs(gap[-1] - gap[19])
+
+times_median = horizon["California"][2:] / horizon["the 38 states without the law"][2:]
+ca_moved = moved(np.vstack([Y["California"], states]))
+as_much = sum(moved(np.vstack([states[[j]], np.delete(states, j, axis=0)])) >= ca_moved for j in range(38))
+print(f"\nCalifornia's gap over the median state's, all twelve years: {times_median.min():.1f} to {times_median.max():.1f}")
+print(f"change in the gap, 1989 to 2000: California {ca_moved:.1f} packs, at least as much in {as_much} of 38 states")
+```
+
+The table gives sizes of the gap, in packs. The first four rows are medians
+over panels or states, and nothing was done to any unit in them. The last row
+is California alone. The fitted years are summarized by the median miss, 0.47
+packs for California. The 1.66 quoted earlier is the root mean square, which
+a few badly fitted years pull up.
+
+With 19 years to fit, the two worlds look the same in those years: an $R^2$ of
+0.95 or 0.96 and a miss of about 1.5 packs. Afterwards they part. Where shocks are forgotten the gap settles near 3. Where
+they are kept it goes on growing, to more than 8, and 50 years of fitting do
+not stop it. The real states behave like the second world.
+
+The arithmetic is short. After $h$ years the treated unit has collected $h$
+new shocks and the mixture a weighted average of its donors' shocks. If they
+are independent with standard deviation $\sigma$, they add to the gap a term
+with standard deviation
+
+$$
+\sigma \sqrt{h \Big( 1 + \sum_j w_j^2 \Big)} .
+$$
+
+Better weights can shrink the sum. The 1 is the treated unit's own history,
+which no donor shares. With $\sigma = 3$ and California's weights, the formula
+gives 3.4 packs after one year and 11.7 after twelve.
+
+Time-series econometrics has names for this. Wandering series with a weighted
+difference that does not wander are *cointegrated*. Without that, a close fit
+is the old spurious regression [@granger1974spurious], and
+@masini2022counterfactual call the good fit before the intervention an
+illusion in that case. They advise a test for cointegration first. With 19
+years such a test sees little. @harvey2021cointegration, in the working-paper
+version we read, test each donor's difference from California. Utah, a third
+of the original paper's synthetic California, does not pass, but in their
+simulations with 20 years the test also misses a wandering difference about
+half the time.
+
+The last two rows give a check that needs no test. Compare the gap in year $h$
+with the gaps of untreated units in the same year $h$. California's is 2.2 to
+4.0 times the median state's over the twelve years. It also widens, by 18
+packs between 1989 and 2000, but in 7 of the 38 states without the law the gap
+moves by at least as much over the same years. The widening alone is weak
+evidence of an effect that grows. An early gap deserves more trust than a late
+one of the same size.
+
 ## In StatsPAI, Stata and R: sp.synth and sp.sdid; synth and sdid; Synth and synthdid {#in-statspai-and-in-stata-sp.synth-and-sp.sdid-synth-and-sdid}
 
 ### The synthetic control
@@ -964,7 +1057,8 @@ be stated.
   `nested` option of Stata's `synth`, the default of R's `synth()`, and
   `v_method="nested"` in `sp.synth`. It is much
   slower, and its optimizer can stop at different weights in different
-  programs.
+  programs, or in one program on two copies of the same file
+  (@sec-sc-rounding).
 - **Which years the predictors use.** Sales in 1975, 1980 and 1988 were
   the authors' choice. Other years give other weights.
 
@@ -1403,6 +1497,74 @@ California to have been on a path of its own before 1989, the less it
 credits to the law. Which row to believe is then a question about smoking in
 California in the 1980s, and not about software. The table is also an
 invitation to pick. Name the estimator in advance, and show the others.
+
+### Graded where the right answer is zero {#sec-sc-graded}
+
+One thing can be said for or against each row without an opinion about
+smoking. Every estimator here is a forecast of sales without the law. In the
+38 states that passed none, sales without the law are what was recorded, so
+the whole estimate is error. Give each of the seven the same task in each of
+these states, with California left out of the pool. Enter one more in the
+race, the simplest rule there is: take the gap to the average state in 1988
+and assume that it stays.
+
+```{python}
+#| label: graded
+#| warning: false
+def answers(frame, state):
+    kw_s = dict(outcome="cigsale", unit="state", time="year", treated_unit=state, treatment_time=1989)
+    wide = frame.pivot(index="year", columns="state", values="cigsale")
+    to_mean = wide[state] - wide.drop(columns=state).mean(axis=1)
+    return {"Difference-in-differences": to_mean[post].mean() - to_mean[pre].mean(),
+            "Matrix completion": sp.mc_synth(frame, **kw_s, placebo=False, lambda_reg=12.0).estimate,
+            "Synthetic control": sp.synth(frame, **kw_s, placebo=False).estimate,
+            "Augmented": sp.augsynth(frame, **kw_s, placebo=False).estimate,
+            "Synthetic DiD": sp.sdid(frame, **kw_s, method="sdid", se_method="noinference").estimate,
+            "Demeaned": sp.demeaned_synth(frame, **kw_s, variant="demeaned", placebo=False).estimate,
+            "Detrended": sp.demeaned_synth(frame, **kw_s, variant="detrended", placebo=False).estimate,
+            "Gap to the average state, from 1988": to_mean[post].mean() - to_mean[1988]}
+
+without_law = prop[prop.state != "California"]
+wrong_by = pd.DataFrame({s: answers(without_law, s) for s in without_law.state.unique()}).T
+for_california = pd.Series(answers(prop, "California"))
+seven = list(wrong_by.columns[:7])
+wrong_by["Median of the seven"] = wrong_by[seven].median(axis=1)
+for_california["Median of the seven"] = for_california[seven].median()
+
+typical = lambda e: np.sqrt((e ** 2).mean())
+rng_g = np.random.default_rng(1988)
+redrawn = [typical(wrong_by.iloc[rng_g.integers(0, 38, 38)]) for _ in range(2000)]
+against_simple = pd.DataFrame([r - r["Gap to the average state, from 1988"] for r in redrawn]).quantile([0.05, 0.95]).T
+print(pd.DataFrame({"California": for_california, "typical error": typical(wrong_by),
+                    "states as far out": (wrong_by.abs() >= for_california.abs()).sum(),
+                    "vs 1988 rule, 5%": against_simple[0.05], "95%": against_simple[0.95]}).round(1).to_string())
+```
+
+The typical error is the root mean square over the 38 states. The seven
+methods miss by 9 to 17 packs, on a law whose effect they put at 10 to 27. The
+simple rule misses by 9.4. The last two columns redraw the 38 states and
+compare each method with that rule. Only one of the seven can be told apart
+from it, difference-in-differences, and it is worse: it measures from the
+average of 19 years, and the gap to the average state was wandering during all
+of them. For the others the interval contains zero, so the table names no
+winner. (Matrix completion keeps the penalty chosen for California, 12.)
+
+Nor does the fit before 1989 name one. The detrended version fitted California
+to 0.3 packs, the closest of all, and is wrong by as much as the others.
+
+What the table does give is a scale for each row. Synthetic
+difference-in-differences says $-15.6$, and only one state without a law is as
+far from zero under that method. The demeaned version says $-11.1$, and ten
+are. The two estimates are less than 5 packs apart and carry very different
+weight. If a single number is wanted, the median of the seven does as well as
+the best of them. Forecasters have long found simple averages hard to beat
+[@hyndman2026forecasting].
+
+One caution: these are the errors of 38 other states. California was falling
+faster than most, and its own error may be larger. Quote an estimate next to
+its method's error in the units where nothing happened, and distrust a method
+that does worse there than the simple rule by more than redrawing the states
+can explain.
 
 ## Asking the agent, and where agents go wrong: overfitting the pre-period and choosing donors after the fact
 
@@ -1874,7 +2036,30 @@ which(placebo$state == "California") / nrow(placebo)
 
 California has the largest ratio here too, so the p-value is again 1/39. The other
 states change places, because each placebo has predictor weights of its own, found
-by search. Virginia comes close to California.
+by search. Virginia looks like a close second. It is not a finding about Virginia: the
+search happened to stop there. Change every number in the file in its thirteenth
+digit and fit Virginia again.
+
+```r
+# the same file, each number multiplied by 1 plus noise of size 1e-13
+clean <- prop
+for (seed in c(1, 2, 10)) {
+  set.seed(seed)
+  for (v in c("cigsale", "lnincome", "beer", "age15to24", "retprice"))
+    prop[[v]] <- clean[[v]] * (1 + 1e-13 * rnorm(nrow(clean)))
+  fit <- rmspe(36)
+  cat(sprintf("file %2d: Virginia's pre-period RMSPE %.3f, ratio %.2f\n", seed, fit["pre"], fit["post"] / fit["pre"]))
+}
+prop <- clean
+```
+
+```text
+file  1: Virginia's pre-period RMSPE 1.850, ratio 7.28
+file  2: Virginia's pre-period RMSPE 1.639, ratio 8.74
+file 10: Virginia's pre-period RMSPE 1.211, ratio 11.89
+```
+
+@sec-sc-rounding says where this comes from and what to do about it.
 
 :::
 
@@ -2002,6 +2187,61 @@ html`<div class="book-readout">
 ```
 :::
 
+### The same file, to thirteen digits {#sec-sc-rounding}
+
+The R tab above puts Virginia at a ratio of 10.86, a hair behind California's
+10.98. We made 30 copies of the file in which every number is changed by about
+one part in ten trillion, far below anything that was measured, and fitted
+Virginia again in each. Its ratio ran from 7.00 to 11.89 with a median of
+7.37. In one copy, the third shown in the tab, it passed California, and the
+placebo p-value became 2/39 instead of 1/39. California's own ratio was the
+same in all 30, so an analyst who checks the headline would notice nothing.
+
+Two searches are nested here. The inner one finds donor weights for given
+predictor weights $V$. The outer one tries one $V$ after another and keeps the
+best. The outer search meets many local minima, and a rounding error can
+decide which one it ends in. The inner one is stopped before it is done. We
+solved it exactly at the $V$ that R returned for Virginia. The exact solution
+uses 5 donors, where R's answer puts some weight on 36, and it misses the
+years before 1989 by 1.68 packs, where R reports 1.32. The tight fit that made
+the ratio so large came from donor weights that do not solve the problem R was
+given.
+
+StatsPAI offers three ways to choose $V$.
+
+```{python}
+#| label: v-search
+#| warning: false
+def v_ratio(state, **how):
+    """RMSPE before and after 1989 and their ratio, seven predictors, California never a donor."""
+    frame = prop if state == "California" else prop[prop.state != "California"]
+    fit_v = sp.synth(frame, outcome="cigsale", unit="state", time="year", treated_unit=state, treatment_time=1989,
+                     special_predictors=adh, placebo=False, **how)
+    gaps_v = fit_v.model_info["gap_table"]["gap"].to_numpy()
+    before, afterwards = rmspe(gaps_v[:19]), rmspe(gaps_v[19:])
+    return {"pre RMSPE": before, "post RMSPE": afterwards, "ratio": afterwards / before}
+
+ways = {"regression": dict(v_method="regression"), "nested search": dict(v_method="nested"),
+        "nested, many starts": dict(v_method="nested", v_search="global")}
+print(pd.DataFrame({(s, name): v_ratio(s, **how) for s in ["California", "Virginia"]
+                    for name, how in ways.items()}).T.round(2).to_string())
+```
+
+California gets nearly the same ratio from both searches, and both fit it a
+little better than R did, at 1.75 packs against 1.79. Virginia's fit improves
+from 1.83 to 1.59 when the search starts from many places, so the first answer
+was a local minimum. With $V$ from a regression, which involves no search, its
+ratio is 1.4. Depending on how $V$ is found, and by which program, the same
+state is California's closest rival or nowhere near it.
+
+A placebo p-value is a rank, and each of the 38 fits behind it is a search
+that nobody looks at. Two habits protect it. Use weights that need no search:
+match all pre-period outcomes, as the first line of the StatsPAI tab does, or
+take $V$ from a regression. If $V$ must be searched for, use many starts, the
+same for the treated unit and for every placebo. Then perturb the data below
+their last meaningful digit and run everything again, the placebos included. A
+rank that moves was decided by the arithmetic.
+
 ### An interval for the average effect {#sec-sc-ttest}
 
 A placebo test gives a p-value. Readers also ask how large the effect could be.
@@ -2039,7 +2279,100 @@ to the next, the less often the interval covers. Here the misses also grow: in 3
 the average miss after 1989 is larger than the average miss in the blocks before it, and in the median state it
 is 2.4 times as large. The blocks before the law then understate what a miss after it looks like. California's own
 table hints at it: the first two blocks miss by about one pack or less, and the last, 1983 to 1988, by almost four.
+This is the drift of @sec-sc-drift, seen from the side of inference.
 Before trusting the interval on your data, run it on the units where nothing happened.
+
+### Fit as if the law did nothing {#sec-sc-conformal}
+
+The $t$ interval compares forecasts with forecasts: each block was left out
+before its weights were found. The plot of the gaps invites another
+comparison, of the misses after the law with the misses before it, and that
+one is unequal. The misses before are small partly because the weights were
+chosen to make them small. The misses after are forecasts. Even with no effect
+and no drift the second kind is larger, as the first row of the table in
+@sec-sc-drift shows.
+
+@chernozhukov2021exact remove this inequality. Suppose the law did nothing.
+Then 1989 to 2000 are ordinary years, and there is no reason to leave them
+out: choose the weights on *all* the years. If the misses of the policy years
+still stand out, no mixture can live with the claim that nothing happened. To
+judge "stand out", slide the window along the series of misses, from the end
+round to the beginning, and count the positions at which the window's average
+miss is at least as large. With 31 years there are 31 positions, and the
+smallest p-value is 1/31. The comparison is between years and not between
+states, so it needs no story about which state might have passed the law. It
+needs something else: without an effect, a miss late in the series must look
+like a miss early in it. The authors assume errors that are stationary and
+only weakly dependent. A wrong model and data that wander freely, they note,
+cannot in general both be allowed.
+
+```{python}
+#| label: under-the-null
+#| warning: false
+def slide_p(miss, late):
+    """Share of positions, going round, at which the window's mean absolute miss is at least the actual one."""
+    size_at = np.array([np.abs(np.roll(miss, k)[late]).mean() for k in range(len(miss))])
+    return np.mean(size_at >= size_at[0] - 1e-9)
+
+def two_fits(y1, Y0, late):
+    """p-value of no effect with the weights chosen before the law, and with the weights chosen on all years."""
+    return [slide_p(y1 - Y0 @ sc_weights(y1[used], Y0[used]), late) for used in (~late, np.full(len(late), True))]
+
+fits_named = ["fitted before the law", "fitted on all years"]
+others_y = Y[donors]
+print("California:", dict(zip(fits_named, np.round(two_fits(Y["California"].to_numpy(), others_y.to_numpy(), post), 3).tolist())),
+      "| sp.conformal_synth:", round(float(sp.conformal_synth(prop, **kw, alpha=0.1).pvalue), 3))
+null_p = np.array([two_fits(others_y[s].to_numpy(), others_y.drop(columns=s).to_numpy(), post) for s in donors])
+print("states without the law with p <= 0.10, of 38:", dict(zip(fits_named, (null_p <= 0.1).sum(axis=0).tolist())))
+
+alarm = {}
+for window in [1, 3, 6, 12]:
+    kept_years = (s_axis >= -19) & (s_axis < window)
+    for truth in [0.0, TAU]:
+        rng_c = np.random.default_rng(1909)
+        p_c = []
+        for _ in range(500):
+            y_c = factor_panel(rng_c, treated=None)[0][:, kept_years]
+            y_c[0, 19:] += truth
+            p_c.append(two_fits(y_c[0], y_c[1:].T, after[kept_years]))
+        alarm.setdefault(f"effect {truth:.0f}", {})[window] = (np.array(p_c) <= 0.1).mean(axis=0)
+    for before_c in [19, 50]:
+        rng_c = np.random.default_rng(1909)
+        wander = [trending_panel(rng_c, before_c, kept=True)[:, :before_c + window] for _ in range(500)]
+        p_c = [two_fits(y_c[0], y_c[1:].T, np.arange(before_c + window) >= before_c) for y_c in wander]
+        alarm.setdefault(f"effect 0, shocks kept, {before_c} years before", {})[window] = (np.array(p_c) <= 0.1).mean(axis=0)
+print("\nsimulated panels, share with p <= 0.10, by number of policy years")
+print(pd.concat({k: pd.DataFrame(v, index=fits_named) for k, v in alarm.items()}).round(2).to_string())
+```
+
+For California the p-value of no effect goes from 1/31 to 3/31, or 0.097, the
+value `sp.conformal_synth` reports. In the 38 states without the law, the
+usual fit finds something at the 10 per cent level in 28. The fit under the
+null finds it in 7, where about 4 would be expected. The difference is small
+enough to be chance.
+
+The first two blocks of the simulation are the factor world of this chapter.
+With no effect, the usual fit gives a false alarm in 29 to 53 per cent of
+panels, and the fit on all years in 8 to 12, close to the nominal 10. The
+second block shows the price. An effect of $-10$, more than three times the
+noise, is found in 78 per cent of panels when one policy year is tested, and
+in 26 per cent when all twelve are. Twelve of the 31 years then help to choose
+the weights, and the weights settle on a mixture that spreads the effect over
+all the years.
+
+In the last two blocks nothing happened either, but every shock stays for
+good, as in @sec-sc-drift. The usual fit is wrong in up to 75 per cent of
+panels. The fit on all years is far better, but it errs on the high side: 12
+to 14 per cent with 19 years before the law, and 16 to 20 with 50. Here more
+history does harm. Weights that must follow a wandering series for longer
+follow it less closely (a median miss of 2.4 packs over 50 years against 1.4
+over 19, in the table of @sec-sc-drift), and the drift is left in the misses.
+
+So this test wants a window that is short beside the years before it, which is
+the setting the authors have in mind. With twelve years after and 19 before, a
+p-value of 0.097 is weak evidence of an effect, and a large p-value would not
+have been evidence that there was none. Choose the window before looking, and
+simulate what the test could have found in it.
 
 ### What the benchmark does not license
 
@@ -2148,12 +2481,14 @@ Before reporting a synthetic control:
   given.
 - [ ] Inference is by placebo-in-space with the RMSPE ratio. The rank, the
   number of units and the smallest possible p-value are stated. Nothing is
-  called significant at a level below $1/(J+1)$.
+  called significant at a level below $1/(J+1)$. If predictor weights were
+  searched for, the rank survives many starts and a change in the thirteenth digit.
 - [ ] The placebo p-value is described as what a randomization test would
   give if the treated unit had been drawn by lot, which it was not.
 - [ ] A second estimator that leans on a different assumption (SDID, the
   augmented or the demeaned synthetic control, matrix completion) is reported
-  beside the first, and the first was named in advance.
+  beside the first, and the first was named in advance. Each stands next to its
+  own typical error in the untreated units.
 
 | Element | In the one-unit trial | With a synthetic control |
 |---|---|---|

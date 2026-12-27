@@ -1447,6 +1447,127 @@ come into their own when the effect of treatment depends on the
 time-varying covariates, which `effect_modifiers` allows and which this
 clinic does not have.
 
+### Does the drug do anything at all? One regression per visit
+
+Take the drug's effect away. In the four-visit clinic, let the score depend
+on frailty alone, while the drug still prevents symptoms and doctors still
+treat them, as in @exr-gm-null-drug. The regression with every treatment
+and every symptom in it then finds an effect in 83 of 100 data sets of
+4,000 patients.
+
+Whether a treatment does anything is an easier question than how much it
+does, and it needs no g-method. If the drug changes nobody's score, every
+potential outcome equals the recorded score, and sequential exchangeability
+turns into a statement about recorded variables:
+
+$$
+Y \perp A_k \mid A_0, \dots, A_{k-1}, L_0, \dots, L_k \qquad \text{at every visit } k .
+$$
+
+So regress the score on each visit's treatment and on what was known when
+it was decided, and leave everything later out. Technical Point 20.1 of
+@hernan2020causal calls this the **g-null test** and traces it to
+@robins1986new. For the second visit it is
+`sp.regress("Y ~ A1 + A0 + L0 + L1", d, robust="hc1")`, read at `A1`. The
+cell tests the four visits together. At each one it takes the parts of
+treatment and of score that the past leaves unexplained, multiplies them
+patient by patient, and asks whether the four products average zero. The
+last column of its table adds, at each visit, the product of treatment and
+that visit's symptoms.
+
+```{python}
+#| label: g-null-test
+from scipy.stats import chi2
+
+def left_over(columns, past):
+    past = np.column_stack([np.ones(len(past)), past])
+    return columns - past @ np.linalg.lstsq(past, columns, rcond=None)[0]
+
+def rejects(products):
+    """Do the columns all average zero? A joint test at 5 per cent, robust to heteroskedasticity."""
+    total = products.sum(0)
+    return total @ np.linalg.solve(products.T @ products, total) > chi2.isf(0.05, products.shape[1])
+
+def three_tests(A, L, y):
+    every = left_over(np.column_stack([y, A]), L)                      # all four treatments, given all symptoms
+    visit = [left_over(np.column_stack([y, A[:, k], A[:, k] * L[:, k]]), np.column_stack([A[:, :k], L[:, :k + 1]]))
+             for k in range(K)]                                        # each treatment, given its own past
+    return {"everything at once": rejects(every[:, 1:] * every[:, :1]),
+            "by visit": rejects(np.column_stack([v[:, 1] * v[:, 0] for v in visit])),
+            "by visit, x symptoms": rejects(np.column_stack([v[:, 1:] * v[:, :1] for v in visit]))}
+
+def frailty_only(n, seed):
+    """The four-visit clinic with a score that neither the drug nor symptoms change."""
+    d = world(n, seed=seed, **four)
+    return d.assign(Y=60 - 12 * d.U + np.random.default_rng([26, seed]).normal(0, 8, n))
+
+drugs = {"does nothing": lambda A, L: 0 * A[:, 0],
+         "adds 0.75 at each visit": lambda A, L: 0.75 * A.sum(1),
+         "adds 1.5 twice, then takes 1.5 twice": lambda A, L: A @ np.array([1.5, 1.5, -1.5, -1.5]),
+         "first visit: +2 if symptoms, -3 if not": lambda A, L: A[:, 0] * np.where(L[:, 0] == 1, 2, -3)}
+found = {name: [] for name in drugs}
+for s in range(500):
+    d = frailty_only(4000, s)
+    A, L, y0 = d[treatments].to_numpy(), d[symptoms].to_numpy(), d.Y.to_numpy()
+    for name, effect in drugs.items():
+        found[name].append(three_tests(A, L, y0 + effect(A, L)))
+print("share of 500 data sets in which an effect is found")
+print(pd.DataFrame({name: pd.DataFrame(f).mean() for name, f in found.items()}).T.round(2).to_string())
+
+everything = sp.regress("Y ~ " + " + ".join(treatments + symptoms), frailty_only(400_000, 1)).params
+print("\none regression with everything, 400,000 patients, drug that does nothing")
+print(everything[treatments].round(2).to_string())
+```
+
+The test by visit finds an effect of the useless drug in 5 data sets of 100,
+as a 5 per cent test should, and of a drug worth 0.75 points a visit in 97.
+The single regression finds the second drug less often than the first, 46
+times against 83: selection on frailty puts about $-0.7$ on each of the
+first three treatments, and a real gain of 0.75 nearly cancels it.
+
+The third drug helps early and harms late. Always against never is
+$1.5 + 1.5 - 1.5 - 1.5 = 0$, so a perfect estimate of that contrast reports
+nothing. The test by visit finds the drug every time, because it asks about
+each visit separately and the gains and losses fall at different visits.
+
+The fourth drug works at the first visit only, adding 2 points for the 60
+per cent of patients with symptoms and taking 3 from the others:
+$0.6 \times 2 - 0.4 \times 3 = 0$. The test by visit looks for an average
+effect at each visit, and finds this drug as often as the useless one, in 5
+data sets of 100. Yet treating only the symptomatic at that visit gains
+$0.6 \times 2 = 1.2$ points. With treatment also multiplied by symptoms the
+drug is found every time. The price is a little power where the effect is
+the same for all: 92 in place of 97 for the second drug.
+
+One g-method can be wrong exactly here. The Monte Carlo g-formula fits a
+model for symptoms and a model for the score. In the clinic of
+@exr-gm-null-drug the score model gives the early drug $-1$ and symptoms
+$-5$, and the symptom model says the drug prevents symptoms in one patient
+in five: $-1 + 0.2 \times 5 = 0$. The two cancel exactly because the symptom
+model has only two probabilities to fit, with and without the early drug,
+and fits both. With a dose, or a longer history, models fitted apart will in
+general not cancel exactly, and with enough data the method finds an effect
+of nothing. This is the **g-null paradox**. *What If* (Technical Point 21.3)
+supposes the bias is small beside the usual sampling error. It depends on
+the models. In the simulations of @mcgrath2022revisiting (working-paper
+version), where the mean outcome is 500 and the true effect zero, models
+that entered the covariate history as an average were off by 21 with a
+standard error of 5, for a yes-or-no treatment and 11 time points. A term
+for every past value, which is what `sp.gformula_mc` enters, brought that to
+$-1$. It did not remove the problem: the same models were off by 5 with six
+time points, and by $-14$ with a standard error of 10 when treatment was a
+dose and there were 11. Marginal structural models escape the paradox if the
+treatment model is right, because zero is one of the values their slope can
+take.
+
+So test first, visit by visit, and use the g-methods for the size. The test
+needs sequential exchangeability, like everything else here, and at each
+visit either treatment or score has to be linear in the past as entered. Its
+coefficients are not effects of a strategy: the one on `A1` includes
+whatever the doctors did next because of `A1`. And a test that does not
+reject does not show that no strategy matters. It has looked only for
+average effects and for the interactions it was given.
+
 ### Dynamic strategies and grace periods
 
 The two strategies so far ignore the patient. A dynamic strategy does
@@ -1934,6 +2055,9 @@ Before reporting the effect of a treatment that changes over time:
   maximum is reported.
 - [ ] If weights were truncated, the untruncated estimate is reported
   beside the truncated one.
+- [ ] Whether treatment does anything at all was tested with one regression
+  per visit, each stopping at what was known at that visit, with treatment
+  interacted with the past where its effect may differ between patients.
 - [ ] At least two g-methods that rest on different models were run, and
   their agreement or disagreement is stated.
 - [ ] Standard errors come from a bootstrap of people, an influence curve

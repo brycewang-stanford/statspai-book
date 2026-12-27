@@ -330,7 +330,8 @@ The effect at the pass mark is 5. The average effect among all scholarship
 holders is 3.4, and among the students who failed it would have been 6.6. An RD
 design recovers the first of these and is silent on the other two. The dashed
 curves in @fig-rd-potential are never seen, and nothing in the data says
-whether the gap narrows, widens or stays put away from zero.
+whether the gap narrows, widens or stays put away from zero. A second group
+with a different cutoff can say something about it (@sec-two-cutoffs).
 
 For the Senate this means the estimate is about seats decided by almost
 nothing, not about a state one party wins by 30 points. Whether that is a
@@ -1217,6 +1218,48 @@ global fourth-order polynomials, the kind of fit the last section warned
 against, and the gap between them at zero is 9.41, not 7.41. They are there to
 guide the eye across the whole range. The estimate comes from `sp.rdrobust`.
 
+### The people exactly at the cutoff
+
+A rule that says "at or above" is settled, for the people who sit on the cutoff
+itself, by one comparison in the code, and that comparison can go wrong without a message.
+@hansen2015punishment asks whether the penalties that begin at a blood alcohol content of 0.08 keep
+drivers from offending again. We take a public teaching copy of his data and estimate the jump twice.
+
+```{python}
+#| label: exactly-at-cutoff
+from pathlib import Path
+from urllib.request import urlretrieve
+
+DWI = Path("hansen_dwi.dta")
+if not DWI.exists():                           # 9 MB, downloaded once
+    urlretrieve("https://github.com/scunning1975/causal-inference-class/raw/"
+                "20143dee51505d827f572f444ac93ca9ca5e31da/hansen_dwi.dta", DWI)
+stops = pd.read_stata(DWI)[["bac1", "recidivism"]].astype(float)
+stops["rounded"] = stops.bac1.round(3)                    # the device reports three decimals
+for version in ["bac1", "rounded"]:
+    r_bac = sp.rdrobust(stops, y="recidivism", x=version, c=0.08)
+    print(f"{version:8s} at or above 0.08: {(stops[version] >= 0.08).sum():,} of {len(stops):,}   "
+          f"jump {r_bac.estimate:.4f} ({r_bac.ci[0]:.4f} to {r_bac.ci[1]:.4f})   "
+          f"density test p = {sp.rddensity(stops, x=version, c=0.08).pvalue:.2f}")
+beside = stops[stops.rounded.between(0.0775, 0.0825)]
+print((beside.bac1 >= 0.08).groupby(beside.rounded).agg(["size", "mean"]).T.to_string())
+```
+
+The two versions disagree about 909 drivers, all of them measured at exactly 0.080. The last lines
+show which way: in the file as stored, nobody at 0.080 is over the limit.
+
+The number 0.08 has no exact binary form. This file, like many Stata files, keeps the score in single
+precision, where 0.08 becomes 0.0799999982. Stata compares that with a double-precision 0.08 and answers
+"below". So does R after `haven::read_dta`, and so does pandas once a column has been
+converted to double, which `sp.rdrobust` does by itself. Computed scores have the same trouble:
+`100 * 0.29 >= 29` is false in Python. The conclusion survives here,
+though the interval now ends much nearer zero. Nothing in the output points to the error, and
+the density test passes both versions. We found it in the teaching file and have not seen the article's own code.
+
+Two lines prevent it. Round the score to the precision of the instrument
+(in Stata, `gen double x = round(bac1, 0.001)`), and tabulate treatment by score for the values next to the cutoff.
+The people at the cutoff are the only ones whose treatment the rule's wording decides, so look at them first.
+
 ### A score with few values {#sec-discrete-score}
 
 Some running variables come in coarse steps: age in years, a grade in whole points.
@@ -1366,6 +1409,60 @@ and a study of another country has to be compared with the one that has the same
 denominator. People a week apart in age differ in nothing else that anyone has proposed, and
 no one chooses a date of birth to fall on one side of a rule made eighty years later. What the design
 cannot say is how the vaccine would act on people far from eighty.
+
+### The losers try again {#sec-rd-try-again}
+
+Whoever just misses a cutoff often gets another go. The pupil resits, the firm applies
+next year, the town votes again. Take a building programme decided by a local vote, worth 3 points a year to
+every town that has it, for good. Half of the towns that narrowly said no say yes a year later. In the first year
+the jump at the cutoff is 3. In the second it is $3 - 0.5 \times 3 = 1.5$. The effect seems to
+fade, and nothing has faded: the comparison group has been treated.
+
+@cellini2010value met this with Californian school bonds. In their working paper, districts that
+narrowly rejected a bond went on to pass 0.6 further bonds, on average, within four years. A
+fuzzy design does not notice, because on the day of the vote the first stage is one. Their remedy uses two series of
+jumps. Let $J_k$ be the jump in the outcome $k$ years after the vote and
+$\pi_j$ the jump in getting the treatment $j$ years after it, which is negative when the losers catch up.
+Then the effect $k$ years after treatment is
+
+$$
+\theta_k = J_k - \sum_{j=1}^{k} \pi_j \, \theta_{k-j} ,
+$$
+
+solved from year 0 onwards: from the jump in year $k$, take out what the later treatments
+contributed, each at its own age. In the example, $1.5 - (-0.5) \times 3 = 3$. Here is a simulated
+case with an effect that grows for three years and then stays.
+
+```{python}
+#| label: losers-try-again
+g_vote = np.random.default_rng(2111)
+towns, years = 400_000, 6
+won_vote = g_vote.random(towns) < 0.5                         # so close that a coin decides
+treated_in = np.zeros((towns, years), bool)
+treated_in[:, 0] = won_vote
+for t in range(1, years):                                     # a quarter of those still without it get it each year
+    treated_in[:, t] = ~treated_in[:, :t].any(axis=1) & (g_vote.random(towns) < 0.25)
+by_age = np.array([0, 1, 2, 3, 3, 3.0])                       # true effect, by years since treatment
+result = g_vote.normal(0, 5, (towns, years))
+for t in range(years):
+    for age in range(t + 1):
+        result[:, t] += by_age[age] * treated_in[:, t - age]
+
+J = result[won_vote].mean(0) - result[~won_vote].mean(0)
+pi = treated_in[won_vote].mean(0) - treated_in[~won_vote].mean(0)
+theta = []
+for k in range(years):
+    theta.append(J[k] - sum(pi[j] * theta[k - j] for j in range(1, k + 1)))
+pd.DataFrame({"losers treated by now": treated_in[~won_vote].cumsum(1).mean(0), "jump in the outcome": J,
+              "effect, recursion": theta, "true effect": by_age}).rename_axis("years since the vote").round(2)
+```
+
+The jump rises to 2.3 and falls back to 1.3, while the effect climbs to 3 and stays. By then three
+in four of the losers have what the winners have. The two columns answer two questions: what one close
+vote changes, and what the project does. The recursion has a price. It assumes that the effect depends only on the time since
+treatment and is the same for those treated later, and each year inherits the noise of all the years before.
+So before calling an effect short-lived, plot the jump in *ever having been treated* by years since the cutoff.
+If it closes, the fading may be the losers catching up.
 
 ## Asking the agent, and where agents go wrong: bandwidth shopping and high-order polynomials
 
@@ -1681,9 +1778,8 @@ The window estimate, 9.7, is larger than the local linear 7.4. Part of that is
 the slope the window ignores and part is noise in 37 elections; the interval is
 wide enough to hold both. We chose 0.75 points ourselves, which is exactly the
 freedom the last section warned about. The principled way is to choose the
-window from pre-treatment covariates, taking the largest window in which they
-are balanced; `sp.rdwinselect` and Stata's `rdwinselect` do this. This extract
-has no covariates, so we show every window instead.
+window from pre-treatment covariates, which the next subsection does on a
+file that has some. This extract has none, so first we show every window.
 
 ```{python}
 #| label: ojs-window
@@ -1708,7 +1804,7 @@ At 0.25 points there are 9 elections, and 333 deals in 10,000 do as well as the
 real one. Widening the window adds elections, and from 1.5 points on no deal in
 10,000 reaches the observed difference. Past 2.25 points the difference in
 means falls from above 10 towards the local linear estimate. The last readout
-is the binomial test of the next subsection.
+is the binomial test of the two counts, which the density test below takes further.
 
 ```{ojs}
 //| echo: false
@@ -1765,6 +1861,98 @@ html`<div class="book-readout">
 </div>`
 ```
 :::
+
+### Choosing the window with a balance test
+
+The rule starts from a small window and widens it step by step.
+At each step it tests whether the pre-treatment covariates differ between the two sides, and it keeps the last window before
+one of them does. The outcome is not looked at. The textbook of @cattaneo2024practical explains it on a fuller version of the Senate
+file, with eight covariates, and `sp.rdwinselect` applies it.
+
+```{python}
+#| label: window-by-balance
+CIT = ("https://raw.githubusercontent.com/rdpackages-replication/CIT_2024_CUP/"
+       "192a67d70ec095182fc1f08fccb90a7c20167f83/CIT_2024_CUP_")
+senate8 = pd.read_stata(CIT + "locrand.dta").astype(float)
+covs8 = ["presdemvoteshlag1", "demvoteshlag1", "demvoteshlag2", "demwinprv1", "demwinprv2",
+         "dmidterm", "dpresdem", "dopen"]
+for level in (0.15, 0.05):
+    picked = sp.rdwinselect(senate8, x="X", covs=covs8, wobs=2, alpha=level).attrs
+    print(f"level {level}: window {picked['recommended_window'][1]:.3f} points, elections {picked['recommended_n']}")
+inside = senate8[senate8.X.abs() <= 0.766].dropna(subset=["Y"])
+for order, name in [(0, "difference in means"), (1, "line on each side")]:
+    r_in = sp.rdrandinf(inside, y="Y", x="X", wl=-0.766, wr=0.766, p=order, n_perms=20_000, seed=21,
+                        ci=np.arange(-50, 451) / 10)                         # effects to test: -5 to 45 in steps of 0.1
+    print(f"{name:20s} {r_in.estimate:5.1f}  ({r_in.ci[0]:.1f} to {r_in.ci[1]:.1f})   p = {r_in.pvalue:.4f}")
+```
+
+At a level of 0.15 the rule stops at 0.765 points, close to the 0.75 we picked. At 0.05 it goes
+on. That looks upside down, since 5 per cent is the strict choice everywhere else. Here a test that does *not* reject is what the
+analyst hopes for, so a level that makes rejecting hard is the lenient one. The authors
+recommend 0.15 or more, and about ten observations a side in the smallest window.
+
+There is a limit to what this buys. The window grows until a covariate's imbalance is large enough to be detected, about two of its
+standard errors. An outcome that slopes with the score as the covariate does is then also about two of
+*its* standard errors away from zero, with no effect at all. We simulate that: a score from −50 to 50, a covariate and an outcome that
+both rise by 0.03 a point, and a treatment that does nothing.
+
+```{python}
+#| label: balance-as-licence
+def t_by_window(v, up):
+    """Two-sample t statistic for the first k units, for every k; units are sorted by distance to the cutoff."""
+    side = []
+    for s in (up, ~up):
+        k = s.cumsum()
+        mean = (v * s).cumsum() / np.maximum(k, 1)
+        side.append((k, mean, (v ** 2 * s).cumsum() - k * mean ** 2))
+    (k1, m1, s1), (k0, m0, s0) = side
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return (m1 - m0) / np.sqrt((s1 + s0) / (k1 + k0 - 2) * (1 / k1 + 1 / k0)), np.minimum(k1, k0)
+
+def chosen_window(n, level, g):
+    x = g.uniform(-50, 50, n)
+    x = x[np.argsort(np.abs(x))]
+    up, talent = x >= 0, g.normal(0, 1, n)
+    covariate = 0.03 * x + talent
+    outcome = 0.03 * x + 0.6 * talent + g.normal(0, 0.8, n)              # the treatment does nothing
+    t_cov, smaller = t_by_window(covariate, up)
+    steps = np.unique(np.geomspace(20, n, 60).astype(int)) - 1
+    steps = steps[smaller[steps] >= 10]
+    unbalanced = np.flatnonzero(2 * stats.t.sf(np.abs(t_cov[steps]), steps - 1) < level)
+    stop = unbalanced[0] if len(unbalanced) else len(steps)
+    if stop == 0:
+        return None                                                      # not even the smallest window passes
+    m = steps[stop - 1] + 1
+    gap, se = rd_by_hand(x[:m], outcome[:m], kernel="uniform")           # a line on each side, same window
+    return np.abs(x[m - 1]), np.abs(t_by_window(outcome, up)[0][m - 1]) > 1.96, np.abs(gap / se) > 1.96
+
+rows = []
+for n in (500, 16_000):
+    for level in (0.05, 0.15):
+        g_win = np.random.default_rng(2112)
+        draws = [chosen_window(n, level, g_win) for _ in range(500)]
+        runs = [w for w in draws if w]
+        width, by_means, by_lines = np.array(runs, float).T
+        rows.append({"people": n, "level": level, "no window": 1 - len(runs) / len(draws), "median window": np.median(width),
+                     "false alarms, means": by_means.mean(), "false alarms, lines": by_lines.mean()})
+pd.DataFrame(rows).set_index(["people", "level"]).round(2)
+```
+
+Comparing means in the window chosen at 0.05 finds an effect in 44 per cent of the samples of 500 that have a window at all, and in 33 per
+cent of those of 16,000. More data do not cure it: the window shrinks from 11 points to 3 and the standard error shrinks with it.
+At 0.15 the rate falls to 21 and 13 per cent, which is better and still far from 5. A line on each side inside the same window brings it to
+6 per cent or less, because it no longer assumes that the slope is absent. The stricter level has a price: in 12 to 14 per cent of the
+samples not even the smallest window passes, against 4 per cent at 0.05. Those samples are left out of the rates.
+
+So use the level of 0.15, and print the version with lines beside the difference in means. In the Senate window that is honest
+about what 39 elections know: the gap is 13.3 with an interval from −0.6 to 35.9 (p = 0.06), against 10.2 and 5.3 to 15.1.
+Do not take that interval from version 2.0 of R's `rdlocrand`, which reports about 9 to 18. It removes the fitted slopes once and
+then deals the labels again as if the slopes were known. `sp.rdrandinf` fits both lines anew in every deal, and
+so its interval is much wider.
+
+The same reversal applies to every test that serves as a licence, such as
+pre-trends in @sec-difference-in-differences or balance after matching in @sec-propensity-score. Choose the level at which
+it is hard to pass.
 
 ### The density test is a balance test on the count
 
@@ -2040,7 +2228,22 @@ html`<div class="book-readout">
 :::
 
 The Senate extract has no covariates, so the covariate check cannot be run on
-it, and a report on these data should say so. One falsification test remains.
+it, and a report on these data should say so. The fuller file of the window
+rule has eight.
+
+```{python}
+#| label: senate-balance
+held = senate8[senate8.dopen == 0].dropna(subset=["Y"])
+r_held = sp.rdrobust(held, y="Y", x="X")
+print(f"without open seats: {len(held):,} elections, {r_held.estimate:.1f} ({r_held.ci[0]:.1f} to {r_held.ci[1]:.1f})")
+sp.rdbalance(senate8, x="X", covs=covs8).set_index("covariate")[["estimate", "se", "pvalue"]].round(3)
+```
+
+Seven of the eight p-values are above 0.2. The last covariate, whether the seat was open, falls by 18
+percentage points at the cutoff, with a p-value of 0.02. With eight tests one such p-value is not rare,
+so this may be a false alarm. It is
+reported all the same, with the estimate that leaves the open seats out: 8.7, from
+4.2 to 13.2, no smaller than before. One falsification test remains.
 If the jump at zero is the effect of winning, there should be no jump at
 margins where nothing happens. **Placebo cutoffs** move the cutoff to such a
 margin and estimate again, using only elections on one side of the true cutoff
@@ -2089,7 +2292,92 @@ argument about an institution: who sets the running variable, what they know,
 and how precisely they can act. The tests can contradict that argument and
 cannot prove it.
 
-## Two relatives: a kink and a border {#sec-kink-border}
+## Three relatives: a second cutoff, a kink and a border {#sec-kink-border}
+
+### Two cutoffs {#sec-two-cutoffs}
+
+With one cutoff the design is silent away from it, because nobody there is seen on both
+sides. Two groups with two cutoffs change that. In 2014 Colombia offered financial aid for
+college to poor students with high test scores [@londonovelez2020upstream]. Poor meant below a cutoff on a wealth index, and the
+cutoff was lower in rural areas than in the large cities. @cattaneo2024practical distribute the students who passed the test,
+with the index multiplied by −1 so that the eligible are on the right: from −57.21 up in the large cities, from
+−40.75 up in the countryside. Between the two, city students were eligible and rural
+students were not. Not every eligible student took the aid, and this file does not say who did, so every effect
+below is the effect of being eligible.
+
+```{python}
+#| label: two-cutoffs
+aid = pd.read_stata(CIT + "multicutoff.dta")
+aid = pd.DataFrame({"index": aid.sisben_score.astype(float), "enrolled": aid.spadies_any.astype(float),
+                    "cutoff": aid.cutoff.astype(float).round(2)})
+aid = aid[aid.cutoff != -56.32]                            # the third group, smaller cities, is left out
+zone = pd.cut(aid["index"], [-90, -57.21, -40.75, 0], right=False,
+              labels=["below both cutoffs", "between them", "above both"])
+where = aid.cutoff.map({-57.21: "large cities", -40.75: "rural"})
+print(aid.groupby([zone, where], observed=True).enrolled.agg(["mean", "size"]).unstack().round(3).to_string())
+
+spread = sp.rd_multi_extrapolate(aid, y="enrolled", x="index", cutoff_var="cutoff",
+                                 eval_points=np.array([-55.0, -50.0, -45.0, -42.0]))
+print(spread.detail[["x_value", "cate_extrapolated", "ci_lower", "ci_upper"]].round(2).to_string(index=False))
+low = aid[aid["index"] < -57.21].assign(rural=lambda g: (g.cutoff == -40.75) * 1.0)
+drift = sp.regress("enrolled ~ rural * index", low, robust="hc1")
+city = sp.rdrobust(aid[aid.cutoff == -57.21], y="enrolled", x="index", c=-57.21)
+print(f"city cutoff alone, at -57.21: {city.estimate:.2f} ({city.ci[0]:.2f} to {city.ci[1]:.2f})")
+print(f"below both: test of parallel curves p = {spread.model_info['parallel_test']['p_value']:.2f}; "
+      f"rural slope minus city slope {drift.params['rural:index']:.4f} (se {drift.std_errors['rural:index']:.4f})")
+```
+
+```{python}
+#| label: fig-rd-two-cutoffs
+#| fig-cap: "College enrolment by wealth index in two groups with different cutoffs. Points are means in bins of about four points, lines are straight fits in each stretch. The dashed line is the rural line moved up by the gap between the groups below both cutoffs. In the shaded stretch the distance from the dashed line to the blue line is the effect of eligibility in the large cities."
+#| fig-alt: "Share enrolled in college, 0.2 to 1, against the wealth index times minus one, from minus 77 to minus 20. The blue line for large cities is flat at about 0.52 up to minus 57, jumps to about 0.80 there and drifts down to 0.76. The orange line for rural students falls from about 0.52 to 0.42 at minus 41, jumps to about 0.76 there and falls to 0.64. In the shaded stretch between the two cutoffs a dashed line runs just above the orange one, from 0.51 to 0.46, about 0.3 below the blue line."
+def stretch(cut, lo, hi):
+    return aid[(aid.cutoff == cut) & (aid["index"] >= lo) & (aid["index"] < hi)]
+
+fig, ax = plt.subplots(figsize=(7, 3.7))
+ax.axvspan(-57.21, -40.75, color="#eef1f5", zorder=0)
+ends = {}
+for cut, colour, stretches in [(-57.21, BLUE, [(-77, -57.21), (-57.21, -20)]),
+                               (-40.75, ORANGE, [(-77, -40.75), (-40.75, -20)])]:
+    for lo, hi in stretches:
+        part = stretch(cut, lo, hi)
+        cells = part.groupby(pd.cut(part["index"], np.linspace(lo, hi, round((hi - lo) / 4) + 1)), observed=True)
+        ax.scatter(cells["index"].mean(), cells.enrolled.mean(), s=16, color=colour, alpha=0.6, linewidths=0)
+        slope, level0 = np.polyfit(part["index"], part.enrolled, 1)
+        ax.plot([lo, hi], [level0 + slope * lo, level0 + slope * hi], color=colour, lw=2)
+        ends[cut, lo] = (slope, level0)
+base_gap = stretch(-57.21, -77, -57.21).enrolled.mean() - stretch(-40.75, -77, -57.21).enrolled.mean()
+slope, level0 = ends[-40.75, -77]
+ax.plot([-57.21, -40.75], [level0 + base_gap + slope * v for v in (-57.21, -40.75)], color=INK, lw=1.6, ls="--")
+ax.text(-20.5, 0.86, "large cities", color=BLUE, fontsize=9, ha="right")
+ax.text(-20.5, 0.60, "rural", color=ORANGE, fontsize=9, ha="right")
+ax.text(-49, 0.93, "only city students\nare eligible", color=MUTED, fontsize=8.5, ha="center", va="center")
+ax.text(-49, 0.515, "rural line, moved up", color=INK, fontsize=8.5, ha="center")
+ax.set_ylim(0.2, 1)
+ax.set_xlabel("wealth index times −1 (poorer to the right)")
+ax.set_ylabel("share enrolled in college")
+fig.tight_layout()
+plt.show()
+```
+
+Read the table as a difference-in-differences with the index in the place of time. From the first row to the second, enrolment
+rises by 0.270 in the cities and falls by 0.042 in the countryside: $0.270 + 0.042 = 0.312$. Point by point, with $B$ the
+gap between the two groups just below the lower cutoff,
+
+$$
+\tau_{\text{city}}(x) = E[Y \mid x, \text{city}] - \big( E[Y \mid x, \text{rural}] + B \big) , \qquad -57.21 < x < -40.75 .
+$$
+
+In words: rural students, still without aid, stand in for city students without it, once moved up by the gap seen where neither group
+had aid. The estimator is that of @cattaneo2021extrapolating, in `sp.rd_multi_extrapolate`. The effect of 0.36 at the city cutoff is still about 0.3 for students up
+to fifteen points poorer. Pooling both groups around a common zero, as is often done, would have thrown this away.
+
+The price is an assumption, that the two untreated curves are parallel between the cutoffs. As with pre-trends, it can be
+examined only where both groups are untreated. The test passes, and
+only 105 rural students are there to object. The point estimate of the drift is worth more
+than its p-value: if the rural curve went on falling behind by 0.0095 a point, then
+at −42, fifteen points on, the effect would be about 0.13 and not 0.28. So look for a second cutoff before saying that the design is silent away from the first,
+and report the effect under a plausible drift beside the one under none.
 
 ### A rule that bends
 
@@ -2209,11 +2497,89 @@ the software: list every institution that uses the border, look for a stretch
 where the others do not follow it, and test covariates and outcomes from
 before the policy began. Three more habits help. People choose
 where to live, and they know where the border is, so sorting is the
-normal case and not the exception. Distance hides direction: two homes five
-kilometres from the line may be fifty from each other, so estimate at
-several points along the border (`sp.geographic_rd` takes two coordinates).
-And neighbours resemble each other, so standard errors that treat them as
-independent are too small.
+normal case and not the exception. Neighbours resemble each other, so
+standard errors that treat them as independent are too small. And distance
+hides direction, which has a test of its own.
+
+### Position along the border as an outcome
+
+A border runs ten kilometres from north to south. Turnout rises by one point with each
+kilometre north, equally on both sides, and crossing the line does nothing. West of the line the nearest homes
+stand around kilometre 8, east of it around kilometre 3. At distance zero the west votes more
+by 5 points. Distance to the line says how close a home is and
+forgets where along the line it stands, so the design compares the north with the
+south. @cattaneo2025boundary reviewed 82 published studies with borders or two scores: 76 pooled everyone by the
+nearest distance, and five gave effects for separate points or stretches.
+
+Neighbours cannot differ in where they live. So use the position along the border as an outcome. If it jumps,
+the people at distance zero are not neighbours. We take the voters of the New Jersey
+study [@keele2015geographic], whose authors do work with locations, and run the pooled version instead.
+
+```{python}
+#| label: border-position
+voters = pd.read_stata(CIT + "multiscore-geo.dta").astype(float)
+to_km = lambda lat, lon: np.column_stack([(lon + 74.60) * 84.8, (lat - 40.32) * 111.2])      # east, north
+border = voters[["lat_border", "long_border"]].dropna().to_numpy()
+border = to_km(border[:, 0], border[:, 1])
+mark = np.r_[0, np.hypot(*np.diff(border, axis=0).T).cumsum()]               # km along the border, from the north-west
+home = to_km(voters.latitude.to_numpy(), voters.longitude.to_numpy())
+nearest = np.hypot(home[:, None, 0] - border[None, :, 0], home[:, None, 1] - border[None, :, 1]).argmin(axis=1)
+voters = voters.assign(position=mark[nearest], signed=voters.perp_dist * np.where(voters.treated == 1, 1, -1))
+
+for v, unit in [("position", "km"), ("age", "years"), ("black", "share"), ("e2008g", "share, voted in 2008")]:
+    f_pos = sp.rdrobust(voters, y=v, x="signed")
+    print(f"{v:9s} jump at the border {f_pos.estimate:6.2f}  ({f_pos.ci[0]:.2f} to {f_pos.ci[1]:.2f})  {unit}")
+for v in ("age", "black", "e2008g"):
+    f_pos = sp.rdrobust(voters, y=v, x="signed", covs=["latitude", "longitude"])
+    print(f"{v:9s} adjusted linearly for both coordinates {f_pos.estimate:6.2f}  ({f_pos.ci[0]:.2f} to {f_pos.ci[1]:.2f})")
+voters = voters.assign(east=home[:, 0], north=home[:, 1])
+for km_mark in (4, 7):                                            # the effect at one point of the border
+    at = border[np.abs(mark - km_mark).argmin()]
+    f_pt = sp.geographic_rd(voters, y="e2008g", x1="east", x2="north", cutoff1=at[0], cutoff2=at[1], treat="treated")
+    near_pt = voters[np.hypot(*(home - at).T) < 1].groupby("treated").size().to_dict()
+    print(f"e2008g    at kilometre {km_mark} {f_pt.estimate:6.2f}  ({f_pt.ci[0]:.2f} to {f_pt.ci[1]:.2f})",
+          f" voters within 1 km: {near_pt}")
+close = voters[voters.perp_dist < 0.5]
+print("within 500 m, median position:", close.groupby("treated").position.median().round(1).to_dict())
+print(f"border length {mark[-1]:.1f} km")
+```
+
+```{python}
+#| label: fig-rd-border-position
+#| fig-cap: "Voters near a media-market border in New Jersey. Left: homes within one kilometre of the border, as cells of 100 metres. Right: voters within 500 metres, by the kilometre of the border that is nearest, counted from the north-west."
+#| fig-alt: "Two panels. Left: a map about five by six kilometres. A black border line runs from the north-west to the south-east. Orange cells on the New York side sit north-east of it, most of them in its northern half. Blue cells on the Philadelphia side lie south-west of it, many of them beside its southern half. Right: paired bars of voters by kilometre along the border. The New York side has about 210 voters between kilometres 3 and 4 and few elsewhere, none after kilometre 7. The Philadelphia side has about 160 between 4 and 5, 180 between 7 and 8 and 110 beyond."
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.5))
+for side, colour, name in [(0, ORANGE, "New York side"), (1, BLUE, "Philadelphia side")]:
+    spot = home[(voters.treated == side) & (voters.perp_dist < 1)]
+    spot = np.unique(np.round(spot, 1), axis=0)
+    axes[0].scatter(spot[:, 0], spot[:, 1], s=5, color=colour, linewidths=0)
+    count, _ = np.histogram(close.position[close.treated == side], bins=np.arange(0, 10))
+    axes[1].bar(np.arange(9) + 0.3 + 0.4 * side, count, width=0.4, color=colour)
+    axes[1].text(8.9, 235 - 20 * side, name, color=colour, fontsize=9, ha="right")
+axes[0].plot(border[:, 0], border[:, 1], color=INK, lw=1.4)
+axes[0].set_aspect("equal")
+axes[0].set_xlabel("km east")
+axes[0].set_ylabel("km north")
+axes[1].set_xlabel("km along the border")
+axes[1].set_ylabel("voters within 500 m")
+axes[1].set_ylim(0, 250)
+fig.tight_layout()
+plt.show()
+```
+
+The position jumps by 8.9 kilometres on a border of 8.2; with few homes right at the line, the fitted lines overshoot. The
+medians within 500 metres say it more soberly: kilometre 3.1 on the New York side, 6.9 on the Philadelphia side. @fig-rd-border-position shows the
+two groups facing different stretches of the line. So it is no surprise that
+at distance zero voters are 7 years older on the Philadelphia side and the share of Black voters is 10 points lower. With a linear
+adjustment for latitude and longitude the second gap goes to zero and the gap in age does not. That adjustment carries a straight
+line across stretches where only one side has homes. It shows how much the position matters and does not repair the comparison.
+
+Draw the map first, and put the position among the covariates of the balance table. If it jumps, compare within
+stretches of the border where both sides have homes, and average afterwards. `sp.geographic_rd` takes the two coordinates, in kilometres
+and not in degrees, and estimates at a chosen point of the border. At kilometre 4, with hundreds of voters on each side within a kilometre, it finds no gap
+in turnout. At kilometre 7 it finds a drop of 119 percentage points, which no share can make: five New York voters live
+within a kilometre of that point. Where only one side has homes there is nothing to compare, and the function does not say so. A rule with two scores, such as a pass mark in both reading and mathematics, has a border
+too: people at the edge of one score should not be set against people at the edge of the other.
 
 ## Checklist
 
@@ -2229,8 +2595,11 @@ Before reporting a regression discontinuity estimate:
 - [ ] The running variable was also counted at its finest unit. A heap (a pile
   of rounded values, @exr-rd-heaps) at the cutoff, or at round numbers near it,
   is explained, and the estimate without it is shown.
+- [ ] The score was rounded to the precision of its instrument, and treatment
+  was tabulated by score for the values next to the cutoff.
 - [ ] The jump in every pre-treatment covariate was estimated and all are
-  reported. If there are no covariates, the report says so.
+  reported. If there are no covariates, the report says so. At a border,
+  the position along it is one of them.
 - [ ] The binned scatter (`sp.rdplot`) is shown, and the jump is visible in
   the bins next to the cutoff.
 - [ ] The main estimate is local linear with a bandwidth chosen by a stated
@@ -2241,11 +2610,15 @@ Before reporting a regression discontinuity estimate:
   cutoffs are shown in full.
 - [ ] If the running variable is discrete or there are few units near the
   cutoff, a local-randomization analysis (`sp.rdrandinf`) is given, with
-  the window chosen from covariates or shown for many windows. The standard
+  the window chosen from covariates, at a level of 0.15 and not 0.05, or
+  shown for many windows. The standard
   errors are not clustered by the running variable (@sec-discrete-score).
 - [ ] For a fuzzy design, the jump in treatment is reported and the
   estimate is described as an effect among compliers at the cutoff.
-- [ ] The conclusion is stated for units at the cutoff and nobody else.
+- [ ] For outcomes measured later, the report says how many of those just below
+  the cutoff were treated in the meantime (@sec-rd-try-again).
+- [ ] The conclusion is stated for units at the cutoff and nobody else, unless
+  a second cutoff supports more (@sec-two-cutoffs).
 
 A discontinuity gives an experiment at one value of one variable. The next
 chapter turns to data that follow the same units over time, where the

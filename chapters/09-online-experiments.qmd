@@ -10,11 +10,13 @@ adjustment more than by sample size. Assignment is done by software, so it
 can fail without anyone noticing. Results arrive continuously, so the
 temptation is to look every day and stop when the answer is pleasing.
 
-This chapter covers the three tools that answer those three problems:
-variance reduction with a pre-experiment covariate, the sample-ratio check,
-and sequential testing. Online experimentation has its own names for all
-three. The first two are things this book has already done, and the third
-was taken over from clinical trials.
+This chapter covers the three tools that answer those three problems: variance
+reduction with a pre-experiment covariate, the sample-ratio check, and
+sequential testing. Online experimentation has its own names for all three.
+The first two are things this book has already done, and the third was taken
+over from clinical trials. Later sections turn to tests that end in a choice
+between two versions, and to experiments that assign hours or whole markets
+because users cannot be assigned.
 
 ::: {.callout-note collapse="false" title="The short version"}
 **The question.** Did a new home-page ranking make people watch more, when
@@ -960,6 +962,110 @@ minutes of the effect are subtracted with it. This is the post-treatment
 control of @sec-regression-in-experiments. A variance reduction that is
 better than usual is a reason to check the dates of the window.
 
+### Revenue: the evidence is counted in buyers
+
+Minutes watched is an easy outcome. Almost everyone has some, and last week
+predicts this week. Revenue has neither property. In 2008 Kevin Hillstrom
+[published an e-mail
+experiment](https://blog.minethatdata.com/2008/03/minethatdata-e-mail-analytics-and-data.html)
+on 64,000 past customers of a retailer. A third got an e-mail about men's
+merchandise, a third got none, and the rest, left out here, got one about
+women's. The outcome is dollars spent in the next two weeks, and the file also
+has the dollars each customer spent in the year before.
+
+```{python}
+#| label: revenue-buyers
+from pathlib import Path
+
+MAIL = Path("hillstrom.dta")
+if not MAIL.exists():                          # 4 MB; download once, then work offline
+    pd.read_csv("http://www.minethatdata.com/Kevin_Hillstrom_MineThatData_"
+                "E-MailAnalytics_DataMiningChallenge_2008.03.20.csv").to_stata(MAIL, write_index=False)
+mail = pd.read_stata(MAIL).query("segment != 'Womens E-Mail'")
+mail["sent"] = (mail["segment"] == "Mens E-Mail").astype(int)
+mail["bought"] = (mail["spend"] > 0).astype(int)
+buyers = mail[mail["bought"] == 1]
+print(f"{len(mail):,} customers, {len(buyers)} buyers")
+
+for label, fit in {
+        "bought anything": sp.difference_in_means(mail, "bought", "sent"),
+        "dollars": sp.difference_in_means(mail, "spend", "sent"),
+        "dollars, CUPED": sp.cuped(mail, "spend", "sent", ["history"])}.items():
+    print(f"{label:16s} {fit.estimate:.4f}   se {fit.se:.4f}   z {fit.estimate / fit.se:.2f}")
+
+basket_cv = buyers["spend"].std() / buyers["spend"].mean()
+buy_rate = mail.loc[mail["sent"] == 0, "bought"].mean()
+need = 2 * mde_multiplier**2 * (1 + basket_cv**2) / 0.05**2
+print(f"\nmean basket: {buyers.groupby('sent')['spend'].mean().round(1).to_dict()}   "
+      f"c = {basket_cv:.2f}, 1 + c^2 = {1 + basket_cv**2:.2f}")
+print(f"to detect a 5% lift, per arm: {need:,.0f} buyers, {need / buy_rate:,.0f} customers")
+print(f"correlation of past year and dollars: {mail['history'].corr(mail['spend']):.2f}")
+print(f"coefficient of variation per customer: {mail['spend'].std() / mail['spend'].mean():.1f}; "
+      f"if all baskets were equal: {np.sqrt(1 / mail['bought'].mean() - 1):.1f}")
+```
+
+CUPED with a year of past spending leaves the standard error where it was: the
+correlation of that year with these two weeks is 0.02. And the z statistic for
+dollars is smaller than the z for buying anything at all, although dollars are
+what the retailer wants to know about.
+
+Both facts can be read off the variance of revenue. Let a share $p$ of users
+buy, and let baskets have mean $\mu$ and coefficient of variation $c$ (standard
+deviation over mean). Revenue per user has mean $p\mu$ and mean square
+$p\mu^2(1 + c^2)$, so its squared coefficient of variation is $(1 + c^2)/p - 1$. The users needed
+per arm to detect a relative lift $d$ with 80 per cent power are about
+$2 \times 2.8^2 \approx 16$ times that, over $d^2$. Multiply by $p$ to count
+buyers, and for small $p$ the buying rate drops out:
+
+$$
+\text{buyers per arm} \approx \frac{16\,(1 + c^2)}{d^2} .
+$$
+
+These 42,613 customers are 389 buyers, and a 5 per cent lift needs 12,000
+buyers in each arm. The e-mail was detected because it did far more than that:
+it doubled the buying rate. @lewis2015unfavorable report from the sales data of
+25 advertising experiments that a coefficient of variation of 10 per person is
+common, and that an informative experiment can easily need more than 10 million
+person-weeks. For these customers the figure per person is 14.5, and the rarity
+of buying alone, with every basket the same, would make it 10.4.
+
+A covariate can predict at most how customers differ in expected spending. If
+that differs between them with coefficient of variation $k$, the share of the
+variance it can remove is about $p k^2 / (1 + c^2)$: half a per cent here even
+with $k = 1$. The rest is who happened to buy in these two weeks, and no record
+of the past knows that.
+
+The factor $1 + c^2$ is the price of asking about dollars. Here the e-mail
+changed who bought and left the mean basket at 114 dollars. When that is so,
+basket sizes only add noise, and the z for revenue is the z for buying divided
+by $\sqrt{1 + c^2}$: $7.39 / \sqrt{1.92} = 5.3$. Testing on purchases is then
+worth 1.9 times the customers. It is blind to a change in the basket, so
+report the basket beside it.
+
+The formula also shows when a sample-size calculation cannot be trusted. It
+treats $c$ as a constant. If a few customers spend enormous sums, $c$ goes on
+growing with the sample.
+
+```{python}
+#| label: revenue-tail
+tail_rng = np.random.default_rng(920)
+sizes = [1_000, 10_000, 100_000, 1_000_000]
+for name, draw in {"log-normal baskets": tail_rng.lognormal(0, 0.8, sizes[-1]),
+                   "power tail, index 1.5": 1 + tail_rng.pareto(1.5, sizes[-1])}.items():
+    print(f"{name:22s} 1 + c^2 at 1,000 to 1,000,000 buyers:",
+          [round(float((draw[:k] ** 2).mean() / draw[:k].mean() ** 2), 1) for k in sizes],
+          f"  largest of 100,000 buyers: {draw[:100_000].max()**2 / (draw[:100_000]**2).sum():.0%}"
+          " of the sum of squares")
+```
+
+The log-normal baskets are about as uneven as this retailer's, and their
+$1 + c^2$ settles at once. The power tail has no finite variance. Its $1 + c^2$
+jumps with every giant, and last month's says nothing about next month's. So
+before planning a revenue test, count last month's buyers, and compute
+$1 + c^2$ on a tenth of them and on all. If it has not settled, fix a cap on the
+basket before the test, the same in both arms, and say that the estimand is
+capped revenue.
+
 ## In StatsPAI, Stata and R: sp.cuped, sp.srm_test and sp.group_sequential; regress and gsbounds; t.test and gsDesign {#in-statspai-and-in-stata-sp.cuped-sp.srm_test-and-sp.group_sequential-regress-and-gsbounds}
 
 ### Variance reduction
@@ -1662,18 +1768,222 @@ The other errors agents make here are versions of ones already met.
   variable, as in @sec-regression-in-experiments.
 - **Skipping the SRM check.** It takes one line and should run first.
 
+## When the test ends in a choice
+
+The sections above protect a claim: this change has an effect. Many online
+tests make no claim to anyone. They end when one of two versions is given to
+every later user. For those the firm has data that a significance test
+ignores, the archive of its past tests.
+
+### A Bayesian dashboard keeps its promise if its prior is the firm's record
+
+Some dashboards report "the probability that B is better" and say that it may
+be watched daily. @deng2016continuous prove that a Bayesian test keeps its
+meaning under any stopping rule based on the data so far, and the proof takes
+the prior as known. We simulate a firm whose true effects have mean zero and
+standard deviation 0.03, in units of the outcome's standard deviation. Each
+test runs 14 days with 500 users a day and stops when the dashboard says 95
+per cent. The dashboards differ only in the standard deviation of their prior.
+
+```{python}
+#| label: bayes-dashboard
+dash_rng = np.random.default_rng(921)
+firm_sd, n_dash = 0.03, 40_000
+day_var = 4 / 500 / np.arange(1, 15)                 # sampling variance after each day
+
+
+def running_difference(effects):
+    daily = dash_rng.normal(effects[:, None], np.sqrt(4 / 500), (n_dash, 14))
+    return daily.cumsum(axis=1) / np.arange(1, 15)
+
+
+def dashboard(prior_sd, effects, seen):
+    w = prior_sd**2 / (prior_sd**2 + day_var)        # share of the difference believed
+    chance = stats.norm.cdf(np.sqrt(w / day_var) * seen)
+    stopped = (chance > 0.95).any(axis=1)
+    at = (np.arange(n_dash)[stopped], (chance > 0.95).argmax(axis=1)[stopped])
+    return {"stopped": stopped.mean(), "promised P(better)": chance[at].mean(),
+            "really better": (effects[stopped] > 0).mean(),
+            "reported effect": (w * seen)[at].mean(), "true effect": effects[stopped].mean()}
+
+
+effects = dash_rng.normal(0, firm_sd, n_dash)
+seen, seen_null = running_difference(effects), running_difference(np.zeros(n_dash))
+priors = {"flat": 1e6, "too wide, 0.10": 0.10, "the firm's own, 0.03": firm_sd,
+          "too narrow, 0.015": 0.015}
+board = pd.DataFrame({k: dashboard(v, effects, seen) for k, v in priors.items()}).T
+board["stopped, no effect at all"] = [
+    dashboard(v, np.zeros(n_dash), seen_null)["stopped"] for v in priors.values()]
+print(board.round(3).T.to_string())
+```
+
+With a flat prior the dashboard promises 97 per cent and 84 per cent of its
+winners are better. It is one minus a one-sided p-value under another name,
+and it fails under peeking as the p-value does. The effect it reports is four
+times the true one. With the firm's own prior the promise holds, and the
+reported effect at the stop, 0.038, is the average true effect of the tests
+that stopped. An early win needs no further discount, unlike the estimates of
+@exr-online-early-stop.
+
+One number does this. The posterior mean is the observed difference times
+
+$$
+w = \frac{\text{variance of true effects}}
+         {\text{variance of true effects} + \text{sampling variance}} .
+$$
+
+On day 1 the sampling variance is 0.0080 and the variance of true effects
+0.0009, so $w = 0.10$: nine tenths of a first-day difference is not believed.
+By day 14 it is 0.61. A flat prior sets $w$ to 1 every day.
+
+The firm's variance can be estimated from its archive: take the variance of
+past estimates and subtract their average sampling variance. The recipe is
+only as good as the archive. We try it on three archives of the same firm.
+
+```{python}
+#| label: archive-prior
+day_z = seen / np.sqrt(day_var)
+peek_day = np.where((day_z > 1.645).any(axis=1), (day_z > 1.645).argmax(axis=1), 13)
+won = day_z[:, -1] > 1.645
+archives = {"every test, day 14": (seen[:, -1], np.full(n_dash, day_var[-1])),
+            "winners only, day 14": (seen[won, -1], np.full(won.sum(), day_var[-1])),
+            "every test, day it stopped": (seen[np.arange(n_dash), peek_day], day_var[peek_day])}
+for name, (estimate, noise) in archives.items():
+    left = estimate.var() - noise.mean()
+    print(f"{name:27s} mean {estimate.mean():6.3f}   variance {estimate.var():.5f} - {noise.mean():.5f}"
+          f" = {left:8.5f}   prior sd {f'{np.sqrt(left):.3f}' if left > 0 else 'none'}")
+```
+
+All tests, read at their planned end, return the true 0.03. The winners'
+estimates are bunched above the bar: their mean is far too high, and their
+variance is smaller than the sampling variance, so no prior comes out at all.
+If each test was stopped on the first day it looked significant and that day's
+estimate was filed, the prior comes out nearly twice as wide as it should. So use every past test,
+launched or not, with the estimate at its planned end, and centre the prior on
+the average past effect, which need not be zero as it is here.
+
+When in doubt, choose the narrower prior: in the last column of the first table
+it stops less often, understates its winners and keeps more than it promised.
+The promise is an average over the firm's tests. It is no bound on the
+false-positive rate of one test, and whoever needs that bound needs a
+[sequential design](#sequential-designs).
+
+So ask of any such dashboard what its prior is. If the answer is
+"uninformative", treat its probability as a p-value.
+
+### How many users the choice is worth
+
+A team has 100,000 visitors to come. It will show two versions of a page to
+$n$ visitors each and give the better one to the rest. About 68 per cent of
+visitors click, and the power calculation for a 2 per cent lift asks for
+18,468 per arm. That calculation leaves out a cost: half of the visitors in
+the test see the worse version. And it guards against an error that is cheap
+here: choosing wrongly between two nearly equal versions loses nearly nothing.
+
+@feit2019test work out the best size. If the mean of a version varies between
+tests with standard deviation $\sigma$, and visitors vary with standard
+deviation $s$, it is
+
+$$
+n^* = \sqrt{\frac{N}{4}\Bigl(\frac{s}{\sigma}\Bigr)^2
+      + \Bigl(\frac{3}{4}\Bigr)^2\Bigl(\frac{s}{\sigma}\Bigr)^4}
+      - \frac{3}{4}\Bigl(\frac{s}{\sigma}\Bigr)^2 ,
+$$
+
+with $N$ the visitors in all. From 2,101 website tests they estimate
+$\sigma = 0.03$. The expected gain over tossing a coin has a formula too, so the whole
+curve can be drawn.
+
+```{python}
+#| label: fig-choice-size
+#| fig-cap: "Extra clicks from a test of two page versions, over choosing blindly, by the size of the test. 100,000 visitors in all; the spread of versions is the one Feit and Berman (2019) estimate from past website tests."
+#| fig-alt: "Two curves of extra clicks against visitors per arm, from 0 to 50,000. The blue curve, launch the leader, rises steeply to a peak of about 1,536 at 2,284 visitors per arm, marked by a dot, and then falls almost in a straight line to zero at 50,000. The orange curve, launch B only if significant, lies well below it for small tests, peaks near 1,360 at about 5,000 and joins the blue curve from about 20,000. A dashed vertical line marks the 18,468 of the power calculation, where both curves are near 1,050. A dotted line at the top marks 1,693, knowing the better version in advance."
+#| fig-height: 3.3
+visitors, version_sd, click_sd = 100_000, 0.03, np.sqrt(0.68 * 0.32)
+
+
+def best_size(total, spread):
+    ratio = (click_sd / spread) ** 2
+    return np.sqrt(total / 4 * ratio + (0.75 * ratio) ** 2) - 0.75 * ratio
+
+
+def extra_clicks(per_arm, critical=0.0):
+    """Launch B if its lead has a z statistic above `critical`, otherwise A."""
+    lead_sd = np.sqrt(2 * version_sd**2 + 2 * click_sd**2 / per_arm)
+    bar = critical * click_sd * np.sqrt(2 / per_arm) / lead_sd
+    return (visitors - 2 * per_arm) * 2 * version_sd**2 / lead_sd * stats.norm.pdf(bar)
+
+
+choice_n = best_size(visitors, version_sd)
+power_n = 2 * mde_multiplier**2 * click_sd**2 / (0.02 * 0.68) ** 2
+for size in (500, choice_n, 5_000, power_n):
+    print(f"{size:>7,.0f} per arm: launch the leader {extra_clicks(size):6,.0f}   "
+          f"launch B only if significant {extra_clicks(size, 1.96):6,.0f}")
+print(f"best size if versions differ a third as much: {best_size(visitors, version_sd / 3):,.0f};"
+      f"  with ten times the visitors: {best_size(10 * visitors, version_sd):,.0f}")
+
+fig, ax = plt.subplots(figsize=(7, 3.3))
+grid_n = np.linspace(50, 49_950, 1000)
+ax.plot(grid_n, extra_clicks(grid_n), color=BLUE, lw=2)
+ax.plot(grid_n, extra_clicks(grid_n, 1.96), color=ORANGE, lw=2)
+ax.scatter([choice_n], [extra_clicks(choice_n)], color=BLUE, s=30, zorder=3)
+ax.text(choice_n + 700, extra_clicks(choice_n) + 20, f"best size, {choice_n:,.0f}", fontsize=9, color=BLUE)
+ax.axvline(power_n, color=INK, lw=1, ls="--")
+ax.text(power_n + 500, 1250, f"power calculation, {power_n:,.0f}", fontsize=9, color=INK)
+perfect = visitors * version_sd / np.sqrt(np.pi)
+ax.axhline(perfect, color=MUTED, lw=1, ls=":")
+ax.text(49_900, perfect + 20, "better version known in advance", fontsize=8.5, color=MUTED, ha="right")
+ax.text(26_500, 830, "launch the leader", fontsize=9, color=BLUE)
+ax.text(3_200, 560, "launch B only\nif significant", fontsize=9, color=ORANGE)
+ax.set_xlim(0, 50_000)
+ax.set_ylim(0, 1850)
+ax.set_xticks(range(0, 50_001, 10_000))
+ax.set_xticklabels([f"{v:,}" for v in range(0, 50_001, 10_000)])
+ax.set_xlabel("visitors per arm in the test")
+ax.set_ylabel("extra clicks")
+fig.tight_layout()
+plt.show()
+```
+
+The best test is an eighth of the size the power calculation asks for and
+earns nearly half as much again (@fig-choice-size). The rule at the end
+changes as well. The leader is launched, significant or not: at the best size,
+waiting for significance gives up 258 of 1,536 clicks. The curve is flat near
+its top, so the size need not be exact, and what matters is the order of
+magnitude.
+
+The number to argue about is $\sigma$, how much versions really differ, and it
+comes from the same kind of archive as the prior above. The smaller it is, the
+larger the best test. Mind the units. This $\sigma$ is the spread of the versions'
+own click rates; a difference between two versions has twice the variance. So
+take the variance of effects from the archive, in click-rate points, and divide
+it by 2 before taking the root. The 0.03 of the dashboard was the spread of
+differences, in standard deviations of the outcome, and that the two numbers
+agree is a coincidence.
+
+All this holds when nothing known in advance favours one version, the two cost
+the same to run, the outcome that matters is measured during the test, and
+nobody else has to believe the result. A page that has already won several
+tests is a different case: what is known about it counts in the choice beside
+the new data, and Feit and Berman give the challenger the larger arm. A
+switching cost, a risk of harm or a published claim brings the power
+calculation back. Before computing a sample size, ask whether the test has a
+sceptic to convince or only later users to serve.
+
 ## Where this returns in observational data: off-policy evaluation and geo-level designs
 
 Online experimentation has pushed past the simple A/B test in directions
 that bring it back to the designs of the later parts of this book.
 
-**Experiments that cannot assign users.** A change to ride pricing in a
-city affects every rider and driver in it, so users in the same city
-cannot be in different arms. Firms then randomize in time, turning the
-treatment on and off in random blocks; this is a switchback design [@bojinov2023design], and
+**Experiments that cannot assign users.** A change to ride pricing in a city
+affects every rider and driver in it, so users in the same city cannot be in
+different arms. Firms then randomize in time, turning the treatment on and off
+in random blocks; this is a switchback design [@bojinov2023design], and
 `sp.switchback` analyses it by the design-based logic of
-@sec-randomized-experiments. Or they randomize whole regions, and with only
-a handful of regions the analysis becomes that of @sec-synthetic-control.
+@sec-randomized-experiments. Or they randomize whole regions. With only a
+handful of regions the analysis becomes that of @sec-synthetic-control; with
+hundreds, each region's own past does the work. The last two parts of this
+section take the two designs in turn.
 
 **Experiments that adapt.** A bandit algorithm shifts traffic towards the
 arm that is doing better as the data come in. It earns more during the
@@ -1717,8 +2027,184 @@ point of employment, which is more than chance.
 | CUPED | regression adjustment, @sec-regression-in-experiments |
 | Sample ratio mismatch | differential attrition, @sec-broken-experiments |
 | Session-level data, user-level assignment | cluster randomization, @sec-cluster-block-power |
-| Geo experiment | synthetic control, @sec-synthetic-control |
+| Geo experiment | synthetic control with few regions, @sec-synthetic-control; changes since before, with many, @sec-difference-in-differences |
+| Switchback | randomization of one unit over time, with carryover |
 | Logged bandit feedback | inverse probability weighting, @sec-propensity-score and @sec-off-policy |
+
+### A switchback forgets what outlasts its blocks
+
+A city turns a new dispatch rule on and off by the hour. The rule cuts waiting
+by one minute in the hour it is on, and by one more in each of the next two
+hours, because the drivers it moved are still well placed. Left on for good,
+it is worth three minutes. We simulate ten days, with a fair coin for every
+block of hours and 2,000 runs of each design.
+
+```{python}
+#| label: switchback-blocks
+from scipy.signal import lfilter
+
+hours = 240
+
+
+def waiting(on, noise):
+    """Minutes waited: 30, less one for each of the last three hours with the rule on."""
+    return (30 - on - np.r_[0, on[:-1]] - np.r_[0, 0, on[:-2]]
+            + lfilter([1], [1, -0.6], noise))        # autocorrelated noise
+
+
+blocks = {}
+for length in (1, 2, 3, 6, 12):
+    sb_rng, draws = np.random.default_rng(930 + length), []
+    for _ in range(2000):
+        on = np.repeat(sb_rng.integers(0, 2, hours // length), length)
+        wait = waiting(on, sb_rng.normal(size=hours))
+        clean = np.r_[False, False, (on[2:] == on[1:-1]) & (on[1:-1] == on[:-2])]
+        draws.append([wait[k & (on == 1)].mean() - wait[k & (on == 0)].mean()
+                      for k in (np.ones(hours, bool), clean)])
+    draws = np.array(draws)
+    blocks[length] = {
+        "formula": -sum(max(0, 1 - lag / length) for lag in range(3)),
+        "on minus off": draws[:, 0].mean(), "sd": draws[:, 0].std(),
+        "clean hours only": draws[:, 1].mean(), "sd, clean": draws[:, 1].std()}
+print(pd.DataFrame(blocks).T.rename_axis("hours per block").round(2).to_string())
+```
+
+Flipping every hour looks like the most powerful design, with 240 coins. It
+has the smallest standard deviation in the table and finds one minute of the
+three, however long it runs. An hour with the rule on is compared with an hour
+with it off, and with hourly coins the hour before is on equally often in
+both. Its effect cancels.
+
+With blocks of $b$ hours, the hour $l$ hours earlier is in the same block with
+probability $1 - l/b$. Otherwise it had a coin of its own. So the plain
+difference estimates
+
+$$
+\sum_{l} \tau_l \,\max\bigl(0,\; 1 - l/b\bigr),
+$$
+
+with $\tau_l$ the effect that arrives $l$ hours later. For $b = 2$ that is
+$1 + \tfrac{1}{2} + 0 = 1.5$ of the three minutes. The loss can be worked out
+before the experiment starts, for any memory one is afraid of.
+
+The repair is to keep only the hours whose last $m$ hours were under the same
+arm as they are, here $m = 2$. It removes the bias at every block length, and
+short blocks pay for it in lost hours. @bojinov2023design derive the design
+with the smallest worst-case error, over all outcomes within a bound, for a
+memory of $m$ periods: a coin every $m$ periods, with the first and last blocks
+twice as long. For the difference in our table, and outcomes as tame as ours,
+blocks of three to six hours do slightly better than blocks of two.
+`sp.switchback_design` draws their design and `sp.switchback` analyses it,
+weighting each clean hour by the inverse of the probability of its history.
+After one experiment we run the same design 2,000 times.
+
+```{python}
+#| label: switchback-sp
+plan = sp.switchback_design(hours, m=2, seed=1)
+plan["wait"] = waiting(plan["treat"].to_numpy(), np.random.default_rng(931).normal(size=hours))
+plan["wait less 30"] = plan["wait"] - 30
+for outcome in ("wait", "wait less 30"):
+    fit = sp.switchback(plan, outcome, "treat", m=2, design="randomize", seed=1)
+    print(f"{outcome:13s} {fit.estimate:6.2f}   se {fit.se:5.2f}")
+
+again_rng, again = np.random.default_rng(932), []
+block_of = plan["randomize"].cumsum().to_numpy() - 1
+for _ in range(2000):
+    on = again_rng.integers(0, 2, block_of[-1] + 1)[block_of]
+    wait = waiting(on, again_rng.normal(size=hours))
+    clean = np.r_[False, False, (on[2:] == on[1:-1]) & (on[1:-1] == on[:-2])]
+    redo = plan[["randomize"]].assign(treat=on)
+    again.append([wait[clean & (on == 1)].mean() - wait[clean & (on == 0)].mean()]
+                 + [sp.switchback(redo.assign(y=wait - level), "y", "treat", m=2,
+                                  design="randomize", n_draws=0).estimate for level in (30, 28.5)])
+print("\nover 2,000 experiments", " " * 17, "mean     sd")
+for name, column in zip(["difference of clean hours", "sp.switchback, wait less 30",
+                         "sp.switchback, wait less 28.5"], np.array(again).T):
+    print(f"{name:38s} {column.mean():6.2f} {column.std():6.2f}")
+```
+
+The same data give a useless answer and a usable one. The estimator divides by
+the number of clean hours the design expects, and the design may deliver a few
+more of one arm than of the other. Those extra hours enter with their whole
+level, 30 minutes each. Subtract a constant fixed before the experiment, such
+as last month's mean.
+
+Even then it is twice as noisy here as the difference of clean hours, 0.70
+against 0.35, because the hours with the rule on still sit three minutes from
+the constant. A constant midway between the two levels would bring it to 0.44,
+but choosing that one takes the answer. The difference divides by the clean
+hours that occurred and `sp.switchback` by the number expected. What the second
+offers in return is an estimate without bias, and a standard error that is
+proved to be large enough on average for this design.
+
+Decide how long an effect can last before deciding how often to flip. Make the
+blocks at least that long, and drop the hours after each switch. When unsure,
+assume the longer memory: that costs precision, and assuming too short a one
+costs part of the effect.
+
+### Ads switched off in 68 markets
+
+In 2012 eBay stopped its search advertising, except on its own brand name, in
+68 of the 210 media markets of the United States for two months
+[@blake2015consumer]. The 68 came from a random list of candidates, by a draw
+that was repeated until the two groups' past sales moved together. On data
+from before the test, the authors regressed log sales on log ad spending by
+market and day. The return on a dollar implied by that regression is 4,173 per
+cent. With market and day effects it is 1,632 per cent. The experiment gives
+minus 63. Ad spending is high where and when people are already on their way
+to buy, and controls for place and date moved the answer a long way without
+getting its sign right.
+
+Matt Taddy distributes daily sales by market from this experiment. Their level
+may have been rescaled, since the paper keeps its sales figures confidential,
+but logs and changes do not mind.
+
+```{python}
+#| label: geo-ebay
+SEARCH = ("https://raw.githubusercontent.com/TaddyLab/BDS/"
+          "1191b354a7b6e5dafd16de863eeb84267d693b9e/examples/paidsearch.csv")
+daily = pd.read_csv(SEARCH)
+daily["log_sales"] = np.log(daily["revenue"])
+wide = daily.pivot_table(index="dma", columns="treatment_period", values="log_sales")
+markets = pd.DataFrame({"off": 1 - daily.groupby("dma")["search stays on"].first(),
+                        "before": wide[0], "during": wide[1], "change": wide[1] - wide[0]})
+for outcome in ("during", "change"):
+    fit = sp.difference_in_means(markets, outcome, "off")
+    print(f"log sales, {outcome:7s} {fit.estimate:8.4f}   se {fit.se:.4f}")
+r_geo = markets["before"].corr(markets["during"])
+print(f"{len(markets)} markets, correlation before and during {r_geo:.4f}, "
+      f"worth {1 / (1 - r_geo**2):,.0f} times the markets")
+
+revenue, ad_spend = 2880.64, 51.0                    # million dollars a year, public figures used in the paper
+for label, lift in {"estimate": 0.0066, "upper end": 0.0174}.items():
+    print(f"{label:10s} ads add {lift:.2%} to sales: "
+          f"return {lift / (1 + lift) * revenue / ad_spend - 1:.0%}")
+print(f"lift at which the ads pay for themselves: {1 / (revenue / ad_spend - 1):.2%}")
+print(f"ad spending at which the upper end breaks even: {0.0174 / 1.0174 * revenue:.1f} million")
+```
+
+A comparison of sales during the test has a standard error of 0.169, or 17 per
+cent of sales, and could not have seen anything. Markets differ enormously in
+size, but each is nearly a copy of its own past. Comparing changes brings the
+standard error to 0.0056, thirty times smaller. This is the CUPED arithmetic
+with $\rho = 0.9995$: the pre-period is worth a thousand times as many
+markets. The estimate, sales down 0.66 per cent without the ads, is the
+paper's.
+
+Its 95 per cent interval for what the ads add to sales, from $-0.42$ to 1.74
+per cent, includes zero. A table with stars would file this under "no
+significant effect" and stop. The decision did not turn on zero. The authors
+could not publish the experiment's own money, so they used public figures for a
+year: about 51 million dollars of paid search against eBay's net revenue in the
+United States of 2,881 million. At those figures the ads had to add 1.8 per
+cent to revenue to pay for themselves, and the interval ends just below that: at
+its upper end the return is still minus 3 per cent. The estimate cannot reject
+zero and does reject breaking even, though only just. Had the ads cost 49
+million, it would not.
+
+For a geo experiment, then, check the correlation of each region with its own
+past before counting regions, and write down the effect at which the decision
+changes before looking at the estimate.
 
 ## Checklist
 
@@ -1729,6 +2215,10 @@ Before the experiment:
   now.
 - **Choose the pre-experiment covariate**, and check that its window ends
   before assignment begins.
+- **Say who the result is for.** A claim that others must believe needs the power
+  calculation. A choice between two new versions that cost the same needs the
+  number of later users and the spread between past versions.
+- **For revenue, count buyers**, not users.
 
 During and after:
 

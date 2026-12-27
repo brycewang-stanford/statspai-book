@@ -513,7 +513,8 @@ $$
 
 The bias is the direct effect divided by the share of compliers. A small
 direct effect becomes a large bias when few people comply. In Rumphi the
-share of compliers is 0.43, so the bias is 2.3 times any direct effect.
+share of compliers is 0.43, so the bias is 2.3 times a direct effect that
+everyone shares.
 
 ```{python}
 #| label: exclusion-rumphi
@@ -534,8 +535,8 @@ type.
 
 The area of the blocks is the ITT, drawn as the dashed line: the same
 area spread over everyone. The Wald ratio divides the ITT by the width of
-the complier block. The starting values are those of the simulation in the
-next subsection. Raise the direct effect of the offer from zero: all three
+the complier block. The starting values are those of the simulation that
+follows below. Raise the direct effect of the offer from zero: all three
 blocks move by the same amount and the Wald ratio moves away from the
 complier effect. Then shrink the complier block and watch the same direct effect do
 more damage.
@@ -590,6 +591,55 @@ html`<div class="book-readout">
 </div>`
 ```
 :::
+
+### Exclusion, one type at a time
+
+A direct effect on everyone is the simplest case, and in Rumphi the cash
+could not have had one. The vouchers were redeemable at the centre, when a
+person collected the result. A never-taker who drew one never held the money.
+An always-taker did, and money is all the offer changed for that person.
+Let the direct effect differ between the types, $\delta_a$, $\delta_c$ and
+$\delta_n$, and the ratio becomes
+
+$$
+\text{Wald ratio} \;=\; \text{CACE} \;+\; \delta_c \;+\;
+\frac{\pi_a\,\delta_a + \pi_n\,\delta_n}{\pi_c} .
+$$
+
+Each type's breach counts in proportion to its size relative to the
+compliers. Two questions can then be put to the study: what a given breach
+among these people would do to the estimate, and how large a breach would
+have to be to produce the whole ITT.
+
+```{python}
+#| label: exclusion-by-type
+reached = {"never-takers": 1 - p1, "always-takers": p0, "compliers": p1 - p0,
+           "all who collect": p1, "everyone": 1.0}
+pd.DataFrame({who: {
+    "share": part,
+    "a direct effect of +0.05 moves the estimate by": 0.05 * part / itt_d,
+    "direct effect that would produce the whole ITT": itt_y / part,
+} for who, part in reached.items()}).T.round(3)
+```
+
+The cash story belongs in the fourth row. If the money raised purchases by
+0.05 among those who collected, the estimate of $-0.335$ is too high by 0.095,
+and corrected for it would be $-0.43$. Money in the pocket should raise
+purchases if it does anything, so this breach would make the estimate too high,
+never too low. To account for the whole ITT, the cash would have had to make
+each collector buy 0.18 condoms *fewer*. That says more than "exclusion may
+fail": it gives a direction and a size. All this is about bias. The estimate of
+$-0.335$ also has a standard error of 0.33, as we shall see, so chance alone
+could have produced the ITT without any breach.
+
+@imbens2014instrumental goes through the types in the same way for a trial
+in which physicians were randomly sent a letter about the coming flu season,
+with vaccination as the treatment. Patients who would be vaccinated anyway
+are probably at higher risk, and the reminded physician may give them other
+advice as well: for them exclusion is doubtful. Patients whose physician sees
+no need for the vaccine will hardly be given other care because of the
+letter. Write one sentence for the always-takers and one for the
+never-takers, and say for which of them you believe it less.
 
 ### What each comparison gets, when the truth is known
 
@@ -925,7 +975,83 @@ html`<div class="book-readout">
 :::
 
 Thornton's first stage is far from this danger. Its trouble is the other
-ingredient, a noisy outcome, as the next section shows.
+ingredient, a noisy outcome, as the standard errors in the StatsPAI section
+below show.
+
+### Ring at the other doors too
+
+A small first stage can sometimes be designed away. Let a visitor bring the
+treatment, and let one door in ten open. The usual plan pays for 2,000
+visits, leaves 2,000 other homes alone, surveys all 4,000 and divides the
+difference by 0.10. The nine in ten who did not open add noise to both
+averages and nothing else. In the visited arm we know who they are. In the
+other arm nobody rang, so nobody knows.
+
+The **placebo design** rings there too. A thousand of the 2,000 visits carry the
+treatment. The other thousand bring a conversation about something unrelated,
+recycling for instance, and the analysis compares the people who opened the door
+in the two halves. They are the compliers of both arms, seen directly, and there is
+nothing left to divide by.
+
+With $A$ visits, a share $c$ of doors that open and an outcome variance of
+$\sigma^2$, the ITT of the first plan has variance $2\sigma^2/A$ and the
+division by $c$ multiplies it by $1/c^2$. The second plan compares two groups
+of $cA/2$ people:
+
+$$
+\text{offer design: } \frac{2\sigma^2}{A\,c^2},
+\qquad
+\text{placebo design: } \frac{4\sigma^2}{A\,c} .
+$$
+
+The placebo design treats half as many people and is still the more precise
+whenever $c < 1/2$ [@nickerson2005scalable; @broockman2017design;
+@blair2023research, ch. 18]. We check it in a simulation of our own, with an
+effect of 0.3 on the people reached, who start 0.5 lower than the rest.
+
+```{python}
+#| label: placebo-visits
+rng_door = np.random.default_rng(811)
+n_visits = 2_000
+
+def one_trial(opens, homes, placebo):
+    """Estimate from one experiment; without a placebo the second half is not visited."""
+    treat_arm = np.arange(homes) < homes // 2
+    at_home = rng_door.random(homes) < opens
+    out = rng_door.normal(size=homes) - 0.5 * at_home + 0.3 * (treat_arm & at_home)
+    if placebo:
+        return out[treat_arm & at_home].mean() - out[~treat_arm & at_home].mean()
+    return (out[treat_arm].mean() - out[~treat_arm].mean()) / at_home[treat_arm].mean()
+
+door_rows = {}
+for opens in (0.10, 0.25, 0.50, 0.75):
+    by_offer = [one_trial(opens, 2 * n_visits, False) for _ in range(1_000)]
+    by_placebo = [one_trial(opens, n_visits, True) for _ in range(1_000)]
+    door_rows[f"{opens:.0%} of doors open"] = {
+        "offer: mean": np.mean(by_offer), "offer: SD": np.std(by_offer),
+        "placebo: mean": np.mean(by_placebo), "placebo: SD": np.std(by_placebo),
+        "outcomes, offer": 2 * n_visits, "outcomes, placebo": int(opens * n_visits)}
+pd.DataFrame(door_rows).T.round(3).astype({"outcomes, offer": int, "outcomes, placebo": int})
+```
+
+Both designs are centred on 0.3. With one door in ten open, the standard
+deviation falls from 0.32 to 0.14, which the offer design could match only
+with about five times as many visits, and there are 200 outcomes to collect
+instead of 4,000. At one half the two are level, and at three quarters the
+order is reversed.
+
+The comparison rests on conditions that an offer design does not need. The
+people who open must be the same kind in both halves, so they have to be
+recorded before the two conversations part; the contact rates and the
+baseline traits of those reached can be compared. The other conversation must
+not move the outcome, and later losses must be alike. It works only where the
+treatment cannot be had elsewhere, and where the visitor sees who was
+reached. In Rumphi it would not: nobody can tell that a person without an
+offer would have come for money. And if outcomes cost nothing, as in a
+register, the unvisited arm can be made very large; the offer design's
+variance then halves, and the break-even falls to $c = 1/4$. Guess the
+contact rate before the budget is fixed. If it is low, price the second kind
+of visit.
 
 ## In StatsPAI, Stata and R: sp.ivreg and sp.lee_bounds; ivregress and leebounds; feols {#in-statspai-and-in-stata-sp.ivreg-and-sp.lee_bounds-ivregress-and-leebounds}
 
@@ -1530,6 +1656,115 @@ follow-up already makes them about half a standard deviation of the outcome
 wide; in Rumphi the same gap turns an estimate of $-0.14$ into a range from
 $-0.58$ to $-0.08$.
 
+### A hard search for a few of the missing
+
+Lee's bounds need the offer to push follow-up in one direction. Without that
+assumption only the worst cases remain. Take the outcome "bought any
+condoms", which is 0 or 1. It is not the number of condoms, and the bounds are
+now for all 986 people randomized, not only for those who would be found in
+either arm, so they cannot be compared with the numbers above. Suppose that
+every missing person in one arm bought and nobody missing in the other arm did,
+then the reverse.
+
+```{python}
+#| label: worst-case-rumphi
+bought_any = (ru["numcond"] > 0).groupby(ru["any"]).sum() / ru.groupby("any").size()
+lost = 1 - ru.groupby("any")["followed"].mean()
+print(f"lost: {lost[0]:.3f} without the offer, {lost[1]:.3f} with it")
+print(f"worst cases: {bought_any[1] - bought_any[0] - lost[0]:.3f} "
+      f"to {bought_any[1] + lost[1] - bought_any[0]:.3f}, "
+      f"a width of {lost.sum():.3f}")
+```
+
+The width is the sum of the two shares lost, 0.30 and 0.20, whatever the
+people who were found have done. Better analysis cannot narrow it. Fieldwork
+can, if some of the budget is kept back. Of the 233 people missing, draw one
+in five by lot, 47 of them, and look for those until nearly all are found.
+Say 80 per cent are, which is 37 interviews. Because a lot chose the 47, what
+is found among them stands for all 233, and worst cases are needed only for
+the fifth who were lost twice. With $m_a$ the share lost in arm $a$ and $f_a$
+the share found in the second round,
+
+$$
+\text{width} \;=\; \sum_{a} m_a\,(1 - f_a) \times (\text{range of the outcome}),
+$$
+
+here $0.50 \times 0.20 = 0.10$. Now spend the 37 interviews on whoever is
+easiest to find among all 233. That is 16 per cent of them, the other 84 per
+cent still need worst cases, and the width is 0.42.
+
+This is **double sampling** combined with bounds; @coppock2017combining
+derive the estimator and its confidence intervals. We try both searches on
+invented experiments of Rumphi's size, in which the assumption behind Lee's
+bounds is false: the offer brings back some of the lowest buyers and loses
+the highest 8 per cent. The people hardest to find are again the lowest
+buyers.
+
+```{python}
+#| label: second-round
+rng_second = np.random.default_rng(812)
+
+def arm_range(buys_, seen_, searched_, found_):
+    """Lowest and highest mean of one arm, 0/1 outcome, after a second round."""
+    missing = ~seen_
+    looked = missing & searched_
+    known = buys_[looked & found_].sum() / max(looked.sum(), 1)
+    unknown = 1 - (looked & found_).sum() / max(looked.sum(), 1)
+    base = buys_[seen_].sum() / len(buys_)
+    return np.array([base + missing.mean() * (known + unknown * worst) for worst in (0, 1)])
+
+searches = {"no second round": [], "all 233, the easiest 16% found": [],
+            "one in five, 80% found": []}
+for _ in range(1_000):
+    has_offer = rng_second.permutation(986) < 628
+    liking = rng_second.normal(size=986)
+    buys = (1 + liking + 0.5 * has_offer + rng_second.normal(size=986) > 1.5).astype(float)
+    was_seen = np.where(has_offer, (liking > norm.ppf(0.12)) & (liking < norm.ppf(0.92)),
+                        liking > norm.ppf(0.30))
+    ease = pd.Series(liking).where(~was_seen).rank(pct=True).to_numpy()   # among the missing
+    by_lot = rng_second.random(986) < 0.20
+    everyone = np.ones(986, dtype=bool)
+    plans = [(~everyone, ~everyone), (everyone, ease > 0.84), (by_lot, ease > 0.20)]
+    for name, (searched, found) in zip(searches, plans):
+        on, off = (arm_range(buys[g], was_seen[g], searched[g], found[g])
+                   for g in (has_offer, ~has_offer))
+        searches[name].append([on[0] - off[1], on[1] - off[0]])
+
+print(f"true effect of the offer: {norm.cdf(0) - norm.cdf(-0.5 / np.sqrt(2)):.3f}")
+pd.DataFrame({name: {
+    "lower bound": np.mean(ends, axis=0)[0], "upper bound": np.mean(ends, axis=0)[1],
+    "width": np.diff(ends).mean(), "SD of the lower": np.std(ends, axis=0)[0],
+    "SD of the upper": np.std(ends, axis=0)[1]} for name, ends in searches.items()}).T.round(3)
+```
+
+```{python}
+#| label: second-round-coverage
+truth = norm.cdf(0) - norm.cdf(-0.5 / np.sqrt(2))
+low, high = np.array(searches["one in five, 80% found"]).T
+low_wide, high_wide = low - 1.64 * low.std(), high + 1.64 * high.std()
+print(f"hard search, bounds as computed: contain the truth in "
+      f"{np.mean((low <= truth) & (truth <= high)):.1%} of experiments")
+print(f"widened by 1.64 SD, on average {low_wide.mean():.2f} to {high_wide.mean():.2f}: contain it in "
+      f"{np.mean((low_wide <= truth) & (truth <= high_wide)):.1%}, "
+      f"and include zero in {np.mean(low_wide <= 0):.1%}")
+```
+
+With no second round the bounds run, on average, from $-0.23$ to 0.27. The
+easy search hardly changes them. The hard one gives 0.09 to
+0.18 on average, around the truth, 0.138. The price is sampling error, since about 37 people now stand for 233. Each end
+has a standard deviation of 0.04, and in a single experiment the bounds as
+computed miss the truth about one time in four. Adding 1.64 standard deviations
+on both sides gives an interval with at least 95 per cent coverage for the
+effect: 1.64 and not 1.96, because the effect can fall outside only one end at a
+time. On average that interval runs from 0.02 to 0.25, and in one experiment in
+three it still includes zero. The method needs an outcome with a known range,
+and a random few who really are pursued.
+
+Both searches lift the follow-up rate of the whole study by the same amount,
+from 76 to 80 per cent. A survey team judged by that rate will choose the
+easy one, which is cheaper. Set the target on the share found among the
+people drawn, and set the money aside before the first round ends.
+
 ### Interference
 
 The third failure is that one person's treatment affects another's outcome.
@@ -1722,6 +1957,132 @@ Comparing villages helps only in part, because the average household had
 seven other villages within two kilometres. One of the authors is also a
 founder of the charity that made the grants, which the paper discloses.
 
+### The lottery was random, the neighbours were not
+
+The check on Rumphi's neighbours used the *share* of village-mates with an
+incentive. `sp.spillover` can also use the count (`exposure_fn="count"`), and
+a count looks just as harmless. Everybody drew from the same bag. So compare
+people with more than 17 treated village-mates, the median, with the rest,
+and do it for things that no voucher can change: a person's age, schooling
+and distance from the centre in 2004. To know what the comparison gives on
+average, we keep the 986 people where they are and redraw the lottery 2,000
+times.
+
+```{python}
+#| label: exposure-redraws
+rng_expo = np.random.default_rng(810)
+home_village = pd.factorize(ru["villnum"])[0]
+mates = np.bincount(home_village)[home_village] - 1            # others in the village
+
+def treated_mates(offers):
+    return np.bincount(home_village, weights=offers)[home_village] - offers
+
+actual = treated_mates(ru["any"].to_numpy())
+redrawn = np.array([treated_mates(rng_expo.permutation(ru["any"].to_numpy()))
+                    for _ in range(2_000)])
+exposed = {"count": redrawn > 17, "share": redrawn / mates > np.median(actual / mates)}
+chance_of = {how: e.mean(axis=0) for how, e in exposed.items()}  # one number per person
+
+def gaps_over_redraws(how, trait, adjust=False):
+    """Gap in a trait, exposed minus not, in every redrawn lottery."""
+    ok = ru[trait].notna().to_numpy()
+    t, e = ru[trait].to_numpy(float)[ok], exposed[how][:, ok].astype(float)
+    X = np.column_stack([np.ones(ok.sum()), chance_of[how][ok]][:1 + adjust])
+    e = e - e @ X @ np.linalg.inv(X.T @ X) @ X.T               # Frisch-Waugh
+    return e @ t / (e ** 2).sum(axis=1)
+
+expo_rows = {}
+for trait, title in (("age", "age (years)"), ("educ2004", "schooling (years)"),
+                     ("distvct", "distance (km)")):
+    for how, adjust, col in (("count", False, "count"), ("share", False, "share"),
+                             ("count", True, "count, chance controlled")):
+        g = gaps_over_redraws(how, trait, adjust)
+        expo_rows.setdefault(title, {}).update({f"{col}: mean": g.mean(), f"{col}: SD": g.std()})
+print(f"certain to be above 17, or certain not to be: "
+      f"{np.isin(chance_of['count'], [0, 1]).sum()} of {len(ru)} people")
+pd.DataFrame(expo_rows).T.round(2)
+```
+
+The columns for the count are wrong in every row. Averaged over the
+lotteries, people with many treated village-mates are two years younger, have
+half a year more schooling and live 0.3 kilometres nearer the centre. A
+voucher in a neighbour's hand did none of this. @fig-exposure-chance shows
+where it comes from.
+
+```{python}
+#| label: fig-exposure-chance
+#| fig-cap: "The same lottery, two ways to define exposure. Left: the chance, over 2,000 redrawn lotteries, that the people of a village count as exposed, by the number of study participants in the village. Right: the gap in schooling between exposed and unexposed people in those lotteries. No voucher can change schooling, so the right answer is zero."
+#| fig-alt: "Two panels. Left: chance of exposure against the number of study participants in the village. For the count the chance is zero in villages with fewer than about 20 participants and one above about 40, with a steep climb between. For the share it stays between 0.4 and 0.65 at every size. Right: three histograms of the gap in years of schooling. The share is centred close to zero, the count is centred near half a year and hardly reaches zero, and the count with the chance controlled is centred on zero and much wider."
+#| fig-height: 3.3
+fig, axes = plt.subplots(1, 2, figsize=(8, 3.3))
+for how, colour in (("count", ORANGE), ("share", BLUE)):
+    axes[0].scatter(mates + 1, chance_of[how], s=16, color=colour)
+axes[0].text(44, 0.90, "more than 17\ntreated mates", color=ORANGE, fontsize=9, va="top")
+axes[0].text(44, 0.40, "share above\nthe median", color=BLUE, fontsize=9, va="top")
+axes[0].set_xlabel("study participants in the village")
+axes[0].set_ylabel("chance of being exposed")
+bins = np.linspace(-2, 2, 61)
+for how, adjust, colour, style in (("share", False, BLUE, "stepfilled"),
+                                   ("count", False, ORANGE, "stepfilled"),
+                                   ("count", True, INK, "step")):
+    axes[1].hist(gaps_over_redraws(how, "educ2004", adjust), bins=bins, histtype=style,
+                 color=colour, alpha=0.75 if style == "stepfilled" else 1, lw=1.3)
+axes[1].axvline(0, color=INK, lw=1, ls="--")
+axes[1].text(0.85, 250, "count", color=ORANGE, fontsize=9)
+axes[1].text(-0.55, 160, "share", color=BLUE, fontsize=9, ha="right")
+axes[1].text(-0.75, 75, "count, chance\ncontrolled", color=INK, fontsize=9, ha="right")
+axes[1].set_xlabel("gap in schooling (years)")
+axes[1].set_ylabel("lotteries out of 2,000")
+fig.tight_layout()
+plt.show()
+```
+
+In a village with fewer than 20 people in the study hardly anyone can have more
+than 17 treated neighbours, and in one with 41 nearly everyone does. The
+vouchers were drawn by lot; the chance of being surrounded by them was fixed by
+where a person lives. Comparing by the count compares villages with many
+participants to villages with few, in every lottery.
+
+The share nearly escapes. Everybody drew with the same chance, so its expected
+value is the same in all villages, and used as it is it needs no correction. Cut
+at the median it needs a small one: the chance of passing the cut runs from
+about 0.4 to 0.65, as the left panel shows, and that leaves an average gap in
+age of 0.28 years, against 2.2 for the count.
+
+In general an exposure $e_i = f_i(Z)$ is computed from everybody's
+assignment, and people differ in $p_i = P(e_i = 1)$. Only people with the same
+$p_i$ are comparable. The lottery is known, so $p_i$ needs no model: redraw
+the lottery many times and average the exposure. Then control for $p_i$, or
+weight by its inverse as @aronow2017estimating do. For an exposure that is a
+number and not a yes or no, the average plays the part of $p_i$ as the control. In the last two columns
+the gap in schooling is gone, and the gap in age has shrunk from 2.2 years to
+0.2, the small-sample bias of a ratio. The standard deviation has tripled,
+and the larger one is the honest one: for 382 of the 986 people the exposure
+was never in doubt, so the lottery says nothing about them.
+
+`sp.recentered_iv` takes the redrawn exposures and makes the correction. It
+also returns a p-value from the redraws, which is the one to read, because
+people who share neighbours are exposed together. For the outcome that
+matters here, collecting the result:
+
+```{python}
+#| label: recentred-count
+many = ru.assign(exposed=(actual > 17).astype(int))
+fit_count = sp.recentered_iv(many, y="got", treat="exposed", exposure="exposed",
+                             counterfactual=exposed["count"].T.astype(float),
+                             method="control", cluster="villnum")
+print(f"more than 17 treated village-mates: {fit_count.estimate:+.3f}  se {fit_count.se:.3f}, "
+      f"p from the redraws {fit_count.diagnostics['ri_pvalue']:.2f}")
+```
+
+Here $p_i$ depends only on the number of participants in the village, and
+controlling for that number would have done. @miguel2004worms did the equivalent: they held constant the number of
+all pupils near a school, because given that number, how many of them attend
+treated schools is chance. For distance to the nearest treated site, or for
+friends in a network, no such column exists and the redraws supply it. Treat
+every regressor computed from other people's assignment as suspect until you
+have asked whether everyone had the same chance of it.
+
 ## Asking the agent, and where agents go wrong: per-protocol comparisons and dropped attriters
 
 Three errors recur, and each one quietly replaces a randomized comparison
@@ -1795,7 +2156,11 @@ return in @sec-sensitivity.
 **Interference becomes the exposure mapping.** Observational studies of
 vaccination, of social networks and of local labour markets face spillovers
 with no design to contain them. The analyst has to state who can affect
-whom, which is a substantive assumption and not a statistical one.
+whom, which is a substantive assumption and not a statistical one. There is
+also no lottery to redraw. @borusyak2023nonrandom average the exposure over a
+stated set of shocks that could as well have happened, for example other rail
+lines that might have been built, and adjust for that average. Defending the set
+takes the place of the coin.
 
 | What broke | What is still randomized | Estimand that survives | Returns in |
 |---|---|---|---|
@@ -1811,14 +2176,17 @@ For any experiment, before the main table:
   by arm.
 - **Report the ITT first.** It needs no assumption beyond the design, as
   long as nobody is lost.
-- **With noncompliance**, report the first stage, state exclusion and
-  monotonicity in words that fit the study, and say who the compliers are.
+- **With noncompliance**, report the first stage, state exclusion (for
+  always-takers and for never-takers) and monotonicity in words that fit the
+  study, and say who the compliers are.
 - **Never compare by treatment received**, and never drop non-compliers.
 - **Test for differential attrition.** If the rates differ, report bounds.
   If they do not, say that equal rates do not prove the same kind of
   people were lost.
 - **Ask who could affect whom.** If spillovers are plausible, say at what
-  level they stop, and whether the unit of assignment contains them.
+  level they stop, and whether the unit of assignment contains them. If a
+  regressor is computed from other people's assignment, redraw the lottery to
+  get each person's chance of it, or its average, and control for that.
 - **Name the estimand in the abstract**: the effect of the offer, or the
   effect among compliers, on those followed up.
 
@@ -1940,15 +2308,18 @@ share of compliers minus the share of defiers, and the ITT mixes the
 effects on both groups with opposite signs. @exr-broken-defiers shows when
 that matters and when it does not.
 
-\(c\) Exclusion. The offer raises purchases through cash in hand, for
-people of every type, whether or not they learned their status. The Wald
-ratio is too high by the direct effect divided by 0.43, the share of
-compliers.
+\(c\) Exclusion. The offer raises purchases through cash in hand. The cash
+was paid at the centre, so it reached always-takers and compliers and no
+never-taker. If it raised purchases by the same amount in both groups, the
+Wald ratio is too high by that amount times $0.81/0.43 = 1.9$: the share who
+collect when offered over the share of compliers.
 
 \(d\) None of the three fails, and the estimate is still close to useless.
 With a first stage of three points the ITT is 0.03 times the complier
-effect, the ratio has the long-tailed distribution of @fig-weak, and any
-small breach of exclusion is multiplied by $1/0.03 = 33$. The assumptions
+effect, the ratio has the long-tailed distribution of @fig-weak, and a
+small breach of exclusion is multiplied by $1/0.03 = 33$ if everyone shares
+it, and by $0.41/0.03 = 14$ if, like the cash, it reaches only those who
+collect. The assumptions
 say what the ratio estimates. They do not say that it estimates it well.
 
 :::
@@ -2033,7 +2404,7 @@ service and not being offered it, in a town where half are offered it. Its
 comparison group has been harmed by the programme, so it is not the effect
 of the service against no service (10 points) and still less the effect of
 the programme on employment (2 points). This is the case the chapter
-described in its last sentence on interference, with the sign opposite to
+mentioned at the end of the two-stage simulation, with the sign opposite to
 the HIV example: there the individual comparison understated what the
 programme did to a village, and here it overstates it. Only the untouched
 towns reveal which.
@@ -2269,8 +2640,10 @@ home, died) by arm; equal totals made of different reasons are a warning.
 And report bounds that do not assume monotonicity, which fill in the
 missing outcomes of both arms with the worst and best values the outcome
 can take. Those bounds are wide, often too wide to be useful, and that
-width is the price of assuming nothing about who was lost. @sec-sensitivity
-returns to bounds of this kind.
+width is the price of assuming nothing about who was lost. A hard search for a
+random few of the missing, as in the chapter, narrows them without the
+assumption, if it was planned in time. @sec-sensitivity returns to bounds of
+this kind.
 
 :::
 
