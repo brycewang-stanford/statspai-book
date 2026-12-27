@@ -56,7 +56,7 @@ The source of the book, built with [Quarto](https://quarto.org/).
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python "statspai==1.65.1" jupyter ipykernel matplotlib pyyaml
+uv pip install --python .venv/bin/python "statspai==1.66.0" jupyter ipykernel matplotlib pyyaml
 .venv/bin/python -m ipykernel install --user --name statspai-book
 quarto render        # output in _book/
 ```
