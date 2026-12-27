@@ -25,7 +25,7 @@ The code is in Python, Stata and R.
 | Move from Stata or R to Python | [The translation table](https://brycewang-stanford.github.io/statspai-book/chapters/A-translation-table.html) |
 | Teach a course | [Course plans, weekly slides and homework](https://brycewang-stanford.github.io/statspai-book/chapters/F-course-plans.html) |
 
-All 35 chapters and the seven appendices are written, in English and in
+All 37 chapters and the eight appendices are written, in English and in
 Chinese. AI agents drafted the text and wrote the code; the authors planned
 the book, and checked, ran and revised both. No outside expert has reviewed it
 yet, and it is still being revised. Mistakes found so far are on the page of

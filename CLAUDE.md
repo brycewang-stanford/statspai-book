@@ -38,6 +38,10 @@
 - Appendix A has the Stata tables and one table of the three languages; each row is checked against the chapter's code when the page runs, so renaming a command in a chapter can stop that page.
 - R blocks and their prose are prose-only edits for `tools/freeze_prose.py`: no chapter is executed again for them.
 
+## Bookshelf (Appendix H)
+
+- Appendix H is generated in both editions: edit `tools/bookshelf.tsv`, then run `python tools/bookshelf.py`. One row for each book: what to take from it, in our own words, and the chapters it feeds. Put in a book only after reading the part that is described, and never copy its text.
+
 ## Classic papers (`figures/papers/`)
 
 - Chapters show the classic papers they rest on as crops of the typeset pages: a `::: {.classic-paper}` block with the label `[Classic paper]{.classic-paper-label}` (经典论文 on zh pages), a title strip (`<key>-title.png`: title, authors, abstract), the exhibit the paper is remembered for (`<key>-fig2.png`, `-tab5.png`, `-p231.png` for a passage) with a caption naming the authors in plain text (a `@key` in a caption shows raw in the lightbox), `fig-alt` on both, and a paragraph that cites `@key`. Unnumbered, so figure numbers do not move. Each paper appears in one chapter.
@@ -63,7 +67,7 @@
 ## Chinese edition (`zh/`)
 
 - English is the primary edition. Day-to-day work changes only the English files; do **not** update `zh/` alongside an English change unless the user asks for it. The Chinese pages are brought up to date in periodic sync passes.
-- The whole book is translated: `zh/index.qmd` (preface and contents), the eight part pages, chapters 1–35 and appendices A–G (`zh/A-translation-table.qmd` … `zh/G-nobel-studies.qmd`). Appendices A, B and D read the English chapter files (`../chapters`) for their checks and link to the zh pages. Each zh page's front matter has `zh-source:`, the English commit it was translated from; a sync pass diffs the English file from that commit (`git diff <commit> -- chapters/<file>`), ports the changes and updates `zh-source`.
+- The whole book is translated: `zh/index.qmd` (preface and contents), the nine part pages, chapters 1–37 and appendices A–H (`zh/A-translation-table.qmd` … `zh/H-bookshelf.qmd`). Appendices A, B and D read the English chapter files (`../chapters`) for their checks and link to the zh pages. Each zh page's front matter has `zh-source:`, the English commit it was translated from; a sync pass diffs the English file from that commit (`git diff <commit> -- chapters/<file>`), ports the changes and updates `zh-source`.
 - Zh pages are unnumbered (`第 N 章` is written in the heading) so English chapter numbers are unchanged. Their `fig-`/`sec-`/`tbl-`/`eq-` labels carry a `zh-` prefix (`fig-zh-dags`), and links to other chapters are plain Markdown links, not `@sec-` references. The setup cell adds CJK fonts to `font.family`. To add a translated page, list it in `ZH_PAGES` in `tools/outline.py` and in `_quarto.yml`, and link it from the contents in `zh/index.qmd`.
 - The sidebar shows one language per page: `theme/book.scss` hides the Chinese part on English pages, and on Chinese pages hides everything else (untranslated pages are reached from the contents in `zh/index.qmd`). `theme/local-refs.html` adds the 中文/EN link beside the sidebar title, puts the Chinese title there on Chinese pages, and keeps the previous/next links inside the visible sidebar.
 - `zh/_metadata.yml` gives every zh page the Chinese bibliography heading (参考文献). Citations stay as `@key` in the translations.

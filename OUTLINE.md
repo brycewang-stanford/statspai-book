@@ -81,8 +81,8 @@ An agent can run a hundred specifications in the time it takes to read one. This
 
 Every dataset has a unit of measurement and a calendar, and both can make an effect or hide one. This part is a second reading of the book's methods from those two sides: the scale the outcome is written on, and the case where time itself is the only comparison.
 
-36. **The Outcome and Its Scale: Logs, Counts, Ratios and Ratings**. One effect, many scales.
-37. **When Time Is the Only Comparison**. One series, before and after.
+36. **The Outcome and Its Scale: Logs, Counts, Ratios and Ratings**. One experiment, eight answers; Per cent for the typical person, per cent on the bill; Zero has no logarithm; Poisson without Poisson data; In StatsPAI, Stata and R; A dummy for every person; Those who did, and those who did not; Per cent for whom, when there is an instrument; Standard deviations of whom; When the denominator is itself an estimate; A scale with no unit; Asking the agent, and where agents go wrong; Checklist.
+37. **When Time Is the Only Comparison**. One series, before and after; Memory: why more years can make it worse; A counterfactual whose error grows; Hide the date; A window short enough; The date inside the average; One shock, many units; When the policy answers the problem; What one series can support; Asking the agent, and where agents go wrong; Checklist.
 
 ## Appendices
 
