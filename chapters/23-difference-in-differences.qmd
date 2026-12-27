@@ -516,6 +516,73 @@ should be argued from the mechanism: would the common shock, here the opioid
 epidemic, have added the same number of deaths per 100,000 in every state, or
 multiplied every state's rate by the same factor?
 
+### The average of percentage changes
+
+Between levels and logs there is a third habit: compute each unit's percentage
+change and average it. It looks like logs in plainer words. It behaves
+differently, because it makes growth out of noise. A county whose rate goes
+from 100 to 125 and back to 100 has changed by $+25$ per cent and then by
+$-20$. The mean of the two is $+2.5$, and the county is where it began.
+
+The size of the error can be written down. Let $g$ be a unit's log change. Its
+percentage change is $e^g - 1$, which for small $g$ is about $g + g^2/2$, so
+
+$$
+\text{mean percentage change} \;\approx\; \text{mean of } g \;+\; \tfrac{1}{2}\,\text{mean of } g^2 .
+$$
+
+In words: every wobble adds half its square, whichever way it went. For counts
+the wobble is known in advance. The logarithm of a count of $n$ deaths has a
+variance of about $1/n$, and a change between two years has twice that. Half of
+it is $1/n$. A county with 25 deaths a year will seem to grow by 4 per cent a
+year when nothing happens to it. Averaging over many counties does not remove
+this, and it comes back every year.
+
+The county file from 2009 to 2013, before any of its states had expanded, shows
+it. Counties are sorted by their number of deaths.
+
+```{python}
+#| label: percent-changes
+rate_wide = med.pivot(index="county_code", columns="year", values="rate")
+county = med[med.year == 2013].set_index("county_code").loc[rate_wide.index]
+pairs = pd.concat([pd.DataFrame({"before": rate_wide[y], "after": rate_wide[y + 1], "state": county.state,
+                                 "deaths": (rate_wide[y] + rate_wide[y + 1]) / 2 * county.set_wt / 1e5})
+                   for y in range(2009, 2013)])
+pairs["pct"] = 100 * (pairs.after / pairs.before - 1)
+pairs["log"] = 100 * np.log(pairs.after / pairs.before)
+pairs["size"] = pd.qcut(pairs.deaths, 5, labels=["smallest fifth", "second", "third", "fourth", "largest fifth"])
+
+by_size = pairs.groupby("size", observed=True)
+display(pd.DataFrame({"deaths a year": by_size.deaths.median(),
+                      "mean % change": by_size.pct.mean(),
+                      "mean log change": by_size["log"].mean(),
+                      "% change of the mean": 100 * (by_size.after.mean() / by_size.before.mean() - 1),
+                      "100 / deaths": 100 / by_size.deaths.median()}).round(1))
+
+ends = pairs[pairs["size"].isin(["smallest fifth", "largest fifth"])]
+ends = ends.assign(small=(ends["size"] == "smallest fifth").astype(int))
+for scale in ("pct", "log"):
+    f_size = sp.regress(f"{scale} ~ small", ends, cluster="state")
+    print(f"'effect' of being small, {scale} change: {f_size.params['small']:.1f} "
+          f"(standard error {f_size.std_errors['small']:.1f})")
+```
+
+In the smallest fifth the mean percentage change is 5.4 a year, while the mean
+rate rose by 0.7 per cent. In the largest fifth the two are 0.9 and 0.7. Now
+call the small counties treated and the large ones the comparison. A DiD in
+percentage changes finds an effect of 4.5 points with a standard error of 0.4,
+in years when nobody was treated. In logs it finds 0.2 with a standard error of
+0.3. Noise shifts the mean of a logarithm too, but by the same amount in both
+years, so it cancels in the change. (A count of zero is another problem, taken
+up in @sec-outcome-scale.)
+
+Treated and untreated units often differ in size: small schools, new firms,
+rural clinics. Then the average of percentage changes compares the noise of the
+two groups along with everything else. Finance met the same bias in the
+computed returns of small shares [@blume1983biases]. The rule is about the
+order of two operations: average first and take the percentage afterwards, or
+use logs.
+
 ### No anticipation
 
 The second assumption concerns the period before. DiD uses the treated
@@ -1454,10 +1521,86 @@ a standard error and with the unadjusted $-2.56$ to within one.
 Two cautions. The covariates are fixed at their 2013 values on purpose. A
 covariate measured after the expansion, such as the 2014 poverty rate, may
 have been changed by the expansion, and adjusting for it is the bad-control
-problem of @sec-bias. And a time-varying covariate added to the two-way fixed
-effects regression does not estimate the same thing as the estimators above.
-It gives $-1.37$ in the authors' Table 5, and the difference comes from the
-regression's own assumptions about how covariates enter, not from the data.
+problem of @sec-bias. The second caution is about the regression most papers
+run instead.
+
+### What a control in the fixed-effects regression controls for
+
+Add the same six covariates, year by year, to the two-way fixed effects
+regression. The estimate moves from $-2.56$ to $-1.37$, the figure in the
+authors' Table 5. Add them at their 2013 values, and it does not move in any
+digit.
+
+The second result is easy to explain. A 2013 value is constant within a
+county, the county effect absorbs it, and the software drops it. The first
+result has the same cause. With two years, county effects are removed by
+differencing, and what is done to the outcome is done to the covariates:
+
+$$
+\Delta Y_i = \lambda + \tau D_i + \gamma' \Delta X_i + \Delta \varepsilon_i .
+$$
+
+In words: the regression compares counties whose income *changed* by the same
+amount. A county at 40,000 dollars and one at 90,000 are a perfect match if
+both rose by 1,000. The level of income, which was the reason for adding it,
+has gone. @caetano2024difference call the result hidden linearity bias. Of 25
+empirical papers they reviewed, 15 entered covariates in this way only.
+
+Their diagnostic needs no outcome. The coefficient is a weighted difference
+between the changes of expanding and other counties, with weights that depend
+only on $D$, $\Delta X$ and the population weights. Compute them and see whether
+they balance the levels.
+
+```{python}
+#| label: hidden-linearity
+county_x = two.pivot(index="county_code", columns="year")
+d_x, pop_x = county_x["expand"][2013].to_numpy(float), county_x["set_wt"][2013].to_numpy(float)
+level_13 = np.column_stack([county_x[x][2013] for x in X])
+change_x = np.column_stack([county_x[x][2014] - county_x[x][2013] for x in X])
+
+def implied_weights(controls):
+    """Weight each county's change receives in a regression of the change on expand and controls."""
+    Z = np.column_stack([np.ones(len(d_x)), controls])
+    resid_d = d_x - Z @ wls(Z, d_x, pop_x)
+    return pop_x * resid_d / (pop_x * resid_d @ d_x)
+
+def imbalance(weights, M):
+    """Expanding minus other counties under these weights, in standard deviations."""
+    var = [np.cov(M[d_x == g].T, aweights=pop_x[d_x == g], ddof=0).diagonal() for g in (0, 1)]
+    return weights @ M / np.sqrt(np.mean(var, axis=0))
+
+no_controls = implied_weights(np.empty((len(d_x), 0)))
+yearly, levels_by_year = implied_weights(change_x), implied_weights(level_13)
+display(pd.DataFrame({"change, no controls": imbalance(no_controls, change_x),
+                      "change, yearly X": imbalance(yearly, change_x),
+                      "level, no controls": imbalance(no_controls, level_13),
+                      "level, yearly X": imbalance(yearly, level_13),
+                      "level, 2013 X by year": imbalance(levels_by_year, level_13)}, index=X)
+        .round(2).add(0.0))
+dy_x = (county_x["rate"][2014] - county_x["rate"][2013]).to_numpy()
+for label, weights in [("no controls", no_controls), ("X of each year", yearly), ("2013 X by year", levels_by_year),
+                       ("both", implied_weights(np.column_stack([change_x, level_13])))]:
+    print(f"{label:15s} {weights @ dy_x:.2f}")
+```
+
+The regression with yearly covariates balances the changes exactly and leaves
+most of the levels where they were. Median income differs by 0.69 standard
+deviations before "controlling for income" and by 0.69 afterwards, poverty by
+$-0.37$ and $-0.39$. Unemployment was half a standard deviation *higher* in the
+expanding states in 2013 and then fell by more, so there the regression adjusts
+for a gap that points the other way.
+
+The repair within the regression is to give the 2013 values a coefficient of
+their own in each year. In the last column every level is balanced, and the
+estimate is back at $-2.56$. (The doubly robust $-3.76$ differs from it because
+it fits the covariates in the comparison states alone and adds a propensity
+score.) So the move to $-1.37$, which a paper would report as the result of
+controlling for county characteristics, is not what adjusting for their 2013
+characteristics does; that leaves the estimate where it was. It comes from
+adjusting for how the counties changed by 2014, and some of that the expansion
+may have caused. With both sets in, the estimate is $-1.84$. Enter a covariate
+by its value before treatment, interacted with time or through the estimators
+above, and print the balance of its level under the weights you used.
 
 ## Asking the agent, and where agents go wrong: treating a passed pre-trend test as proof
 
@@ -1553,13 +1696,7 @@ slopes differ. The line through the pre-period points of @fig-did-event has a
 slope of about $-0.5$ a year, which is small next to its noise. `estat
 granger` asks whether the four pre-period coefficients are jointly zero,
 without requiring them to lie on a line. They do not lie on a line: 4.1,
-$-0.5$, 2.8, 2.8, then 0. No single coefficient is far from zero; the
-largest are about 1.4 standard errors up. What the joint test objects to is
-the zig-zag. Estimates for neighbouring years are strongly correlated,
-because they share the 2013 baseline and the slow state shocks, so under the
-null they should move together. A drop from 4.1 in 2009 to $-0.5$ in 2010
-and back to 2.8 in 2011 is a pattern that correlated noise seldom produces,
-and those three years account for nearly all of the test statistic.
+$-0.5$, 2.8, 2.8, then 0.
 
 An agent that runs the first test reports that the assumption is supported.
 An agent that runs the second reports that it is violated. An agent told to
@@ -1567,10 +1704,110 @@ An agent that runs the second reports that it is violated. An agent told to
 the first lesson is practical: a report must say which test was run, and show
 the plot.
 
-The second lesson is that neither verdict settles the matter. A rejection
-with 39 clusters deserves some caution, for the reason given earlier: tests
-based on few clusters reject too often. And a pass, as the next subsection
-shows, can sit on top of a badly biased estimate.
+The second lesson is that neither verdict settles the matter. The next
+subsection looks at what the rejection is made of. The one after it shows that
+a pass can sit on top of a badly biased estimate.
+
+### What the joint test listens to
+
+No lead in @fig-did-event is more than 1.5 standard errors from zero, and the
+joint test has a p-value of 0.011. The statistic shows where that comes from.
+With $b$ the four leads and $V$ their covariance matrix (below we use the one
+computed by hand, which puts the p-value at 0.012), it can be taken apart along
+the eigenvectors $v_j$ of $V$:
+
+$$
+b' V^{-1} b \;=\; \sum_{j} \frac{(v_j' b)^2}{\lambda_j}, \qquad \lambda_j = \operatorname{Var}(v_j' b) .
+$$
+
+In words: turn the four leads into four combinations that are uncorrelated with
+one another, square each, and divide it by its own variance. A combination that
+hardly ever varies needs only a small value to count for a great deal.
+
+```{python}
+#| label: joint-test-parts
+b_pre, V_pre = es_coef[:4], es_V[:4, :4]
+lam, vec = np.linalg.eigh(V_pre)
+parts = pd.DataFrame(vec.T, columns=[f"weight on {y}" for y in range(2009, 2013)],
+                     index=[f"combination {j}" for j in range(1, 5)])
+parts["variance"], parts["part of statistic"] = lam, (vec.T @ b_pre) ** 2 / lam
+display(parts.round(1))
+W_pre = parts["part of statistic"].sum()
+print(f"sum of the four parts: {W_pre:.1f}")
+print(f"joint F: p = {stats.f.sf(W_pre / 4, 4, G - 1):.3f}, "
+      f"with Hotelling's scaling {stats.f.sf(W_pre * (G - 5) / ((G - 2) * 4), 4, G - 5):.3f}\n")
+
+band = sp.uniform_bands(ev, which="pre")
+print(f"largest |t| {band.attrs['max_t']:.2f}, 5 per cent critical value for the largest of four "
+      f"{band.attrs['crit_uniform']:.2f}, p = {band.attrs['supt_pvalue']:.2f}")
+```
+
+Of the 14.8, 12.9 come from the two combinations with the smallest variances.
+The first gives the years weights of alternating sign: a zig-zag. The leads
+share the 2013 baseline and the slow state shocks, so noise moves them together
+and seldom produces a drop from 4.1 to $-0.5$ and a return to 2.8. The last has
+all four leads on the same side of zero, largest in 2009 and smallest in 2012,
+which is the picture a steady trend leaves. Its variance is 43, and it
+contributes 0.4. Someone who worries about diverging trends has the last one in
+mind. The test rejected because of the first two.
+
+The other way to test four leads at once is to take the largest $|t|$ and ask
+how large the largest of four such correlated estimates would be by chance.
+This is the **sup-t** test [@montielolea2019simultaneous]. It needs $V$ but
+never inverts it. Here the largest is 1.45, the critical value 2.29 and the
+p-value 0.28. The same critical value turns the intervals of the plot into a
+band that covers all the leads together, so a reader can check the verdict by
+eye.
+
+The two tests drift further apart when there are few clusters and many leads.
+The simulation below draws the leads of 40 states, 1,000 times for each number
+of leads, first with parallel trends and then with a drift of 1 a year.
+
+```{python}
+#| label: joint-test-size
+def draw_leads(k, drift, r, G=40):
+    """Changes from the base year in k leads: own slopes, persistent shocks and noise, as in world()."""
+    shock = np.zeros((G, k + 1))
+    shock[:, 0] = r.normal(0, 5, G)
+    for t in range(1, k + 1):
+        shock[:, t] = 0.7 * shock[:, t - 1] + r.normal(0, 5 * np.sqrt(1 - 0.7 ** 2), G)
+    slope = r.normal(0, 1, G) + drift * (np.arange(G) < G // 2)
+    y = slope[:, None] * np.arange(k + 1) + shock + r.normal(0, 25 / np.sqrt(20), (G, k + 1))
+    return y[:, :-1] - y[:, [-1]]
+
+def three_tests(a, z, chi):
+    """p-values: F(k, G - 1), the same with Hotelling's scaling, and sup-t."""
+    G, k = a.shape
+    b = a[:G // 2].mean(0) - a[G // 2:].mean(0)
+    V = (np.cov(a[:G // 2].T) + np.cov(a[G // 2:].T)) / (G // 2)
+    wald, se = b @ np.linalg.solve(V, b), np.sqrt(np.diag(V))
+    largest = np.abs(z @ np.linalg.cholesky(V / np.outer(se, se)).T).max(1) / chi
+    return (stats.f.sf(wald / k, k, G - 1), stats.f.sf(wald * (G - 1 - k) / ((G - 2) * k), k, G - 1 - k),
+            (largest >= np.abs(b / se).max()).mean())
+
+rng_j = np.random.default_rng(2023)
+rejects = {}
+for k in (4, 8, 15):
+    z, chi = rng_j.normal(size=(2000, k)), np.sqrt(rng_j.chisquare(38, 2000) / 38)
+    for drift, label in ((0.0, "no drift"), (-1.0, "drift of 1 a year")):
+        p = np.array([three_tests(draw_leads(k, drift, rng_j), z, chi) for _ in range(1000)])
+        rejects[label, f"{k} leads"] = (p < 0.05).mean(0)
+pd.DataFrame(rejects, index=["joint F, as printed", "joint F, Hotelling's scaling", "largest t (sup-t)"]).T.round(2)
+```
+
+Start with the rows without a drift. The joint F as Stata and R print it raises
+a false alarm in 5 per cent of samples with four leads, 12 per cent with eight
+and 34 per cent with fifteen. $V$ is estimated from 40 states, and inverting it
+magnifies the errors in its smallest variances. Hotelling's scaling, a
+correction for the number of clusters, repairs that; on the Medicaid file it
+moves the p-value from 0.012 to 0.019. It does not change what the test listens
+to. With eight leads the scaled F sees a drift of 1 a year in 24 per cent of
+samples and the largest $t$ in 36 per cent. With fifteen it is 23 against 60.
+
+So show the leads with the band, report the largest $t$ with its sup-t
+p-value, and give the joint F beside it, with Hotelling's scaling. If the F
+rejects and the band does not, find the combination that did it before calling
+it a trend.
 
 ### What a passed test is worth
 
@@ -1674,9 +1911,32 @@ twelve rows the red triangle, the bias among draws that pass the check,
 lies further out still.
 :::
 
-`sp.pretrends_power` computes the first of these for a fitted event study. It
-answers: if the true violation were a line with this slope, how often would
-the test notice?
+It is tempting to conclude that the pre-test spoils the interval and that one
+would do better not to look. One number is missing from the simulation above:
+the coverage in all the countries, whether they pass or not.
+
+```{python}
+#| label: coverage-all
+covers_kept = np.abs(kept[:, 1] + 10) < stats.t.ppf(0.975, 39) * kept[:, 2]
+print(f"drift of 1 a year: the interval covers -10 in {covers_kept.mean():.0%} of all countries, "
+      f"{covers_kept[passed].mean():.0%} of those that pass, {covers_kept[~passed].mean():.0%} of those that fail")
+```
+
+The trend did the damage before anybody tested. The first row of the table has
+no drift, and there the intervals that follow a passed test cover 95.7 per cent
+of the time. @dechaisemartin2024inference prove that this is general: when
+parallel trends holds, an interval reported after a passed test covers the
+truth, in large samples, at least as often as it claims to, however strongly the
+leads and the effect are correlated. When parallel trends fails, passing can
+move coverage either way. They gave each of Roth's twelve papers a linear trend
+of the size suggested by one of its leads, the first. Coverage of the first
+effect averages 81.0 per cent without a pre-test and 79.2 per cent after passing
+one; the largest fall is from 66 to 53. So keep the test, and spend the effort
+on the trend: most of the lost coverage is lost before the test is run.
+
+`sp.pretrends_power` shows how much of a trend the test could see in a fitted
+event study. It answers: if the true violation were a line with this slope,
+how often would the test notice?
 
 ```{python}
 #| label: pretrends-power
@@ -2188,6 +2448,99 @@ Both papers show how to choose. The outcome must be one the treatment cannot
 change *and* one the suspected error would change. Height is ideal on both
 counts. For a health policy, deaths in traffic accidents are a common choice,
 and a poor one if the policy gives people money to drive with.
+
+### Predict the curve, then follow the cohort
+
+Both kinds of test look for a zero. A theory that says *when* an effect should
+come and go can be asked for more. Scott Cunningham does this in his textbook,
+to a paper of his own [@cunningham2021causal, ch. 9; @cornwell2013longrun].
+
+Five states legalized abortion around 1970, three years before *Roe v. Wade*
+did so everywhere. The claim under test was that this changed the later health
+risks of the cohorts born afterwards, and the outcome is the incidence of
+gonorrhoea. We use the study only for its method. In the early states the
+people born from 1971 to 1973 were exposed, and those born in the same years
+elsewhere were not. From 1974 on there is no difference. So the claim fixes the
+whole path of the effect. Among those aged 15 to 19, the share exposed in the
+early states only is one fifth in 1986, three fifths from 1988 to 1990, and
+zero from 1993. The gap between the two groups of states should open, bottom
+out and close on that schedule. The paper found that it did.
+
+Now use the clock once more. The same people are 20 to 24 five years later. If
+the cohort carries the effect, the dip must reappear at that age between 1991
+and 1997. And at ages 30 to 34, where nobody was exposed before 2001, there must
+be none.
+
+```{python}
+#| label: fig-did-clock
+#| fig-cap: "One claim, four predicted curves. Points: the difference in log gonorrhoea incidence between five early states and the rest, relative to 1985, for Black women, the series the original paper found most precise. Shaded: the share of the age group born in the exposed years, drawn downwards; the claim fixes its timing, not its depth. At ages 20 to 24 the dip comes when it does at 15 to 19, not five years later, and there is a fall at 30 to 34, where none was due."
+#| fig-alt: "Four panels for ages 15 to 19, 20 to 24, 25 to 29 and 30 to 34, years 1986 to 2000. At ages 15 to 19 the points fall from minus 0.3 to minus 0.8 in 1989 and return to zero by 1995, inside a shaded dip from 1986 to 1992. At ages 20 to 24 the points dip to minus 0.6 in 1989 and are back near zero by 1995, while the shaded dip runs from 1991 to 1997. At ages 25 to 29 the points are lowest, about minus 0.3, in 1991, and near zero from 1996 to 2000, where the shading is. At ages 30 to 34 there is no shading, and the points fall to about minus 0.55 in 1992 and stay between minus 0.2 and minus 0.45 afterwards."
+from pathlib import Path
+from urllib.request import urlretrieve
+
+CLOCK = Path("abortion_mixtape.dta")
+if not CLOCK.exists():                         # 3 MB; download once, then work offline
+    urlretrieve("https://raw.githubusercontent.com/scunning1975/mixtape/master/abortion.dta", CLOCK)
+clinic = pd.read_stata(CLOCK)
+clinic = clinic[(clinic.race == 2) & (clinic.sex == 2) & (clinic.totpop > 0)]
+clock_years = np.arange(1986, 2001)
+
+def share_exposed(year, youngest):
+    """Share of a five-year age group born from 1971 to 1973."""
+    return np.mean([1971 <= year - a <= 1973 for a in range(youngest, youngest + 5)])
+
+clock_gap, clock_due = {}, {}
+for youngest in (15, 20, 25, 30):
+    f_age = sp.regress("lnr ~ C(repeal)*C(year) + C(fip) + acc + ir + pi + alcohol + crack + poverty + income + ur",
+                       data=clinic[clinic.age == youngest], weights="totpop", cluster="fip")
+    ages = f"{youngest} to {youngest + 4}"
+    clock_gap[ages] = [f_age.params[f"C(repeal)[T.1.0]:C(year)[T.{y}.0]"] for y in clock_years]
+    clock_due[ages] = [share_exposed(y, youngest) for y in clock_years]
+clock_gap, clock_due = (pd.DataFrame(v, index=clock_years) for v in (clock_gap, clock_due))
+
+fig, axes = plt.subplots(2, 2, figsize=(7.4, 4.6), sharex=True, sharey=True)
+for ax, ages in zip(axes.flat, clock_gap):
+    ax.fill_between(clock_years, 0, -clock_due[ages], color=ORANGE, alpha=0.25, lw=0)
+    ax.axhline(0, color="#bbbbbb", lw=0.8)
+    ax.plot(clock_years, clock_gap[ages], color=BLUE, lw=1.8, marker="o", ms=4)
+    ax.set_title(f"ages {ages}", loc="left", fontsize=9.5, color=INK)
+    ax.set_xticks([1986, 1990, 1995, 2000])
+axes[0, 0].text(1993.2, -0.62, "shaded: when the\ntheory puts the dip", color=ORANGE, fontsize=8.5)
+for ax in axes[:, 0]:
+    ax.set_ylabel("gap in logs, against 1985")
+fig.tight_layout()
+plt.show()
+
+print(clock_gap.loc[[1986, 1989, 1992, 1995, 2000]].round(2).T.to_string())
+own, first = "20 to 24", "15 to 19"
+print(f"\ncorrelation of the dip at {first} with its own clock: {-clock_gap[first].corr(clock_due[first]):.2f}")
+print(f"correlation of the dip at {own} with its own clock: {-clock_gap[own].corr(clock_due[own]):.2f}, "
+      f"with the clock of {first}: {-clock_gap[own].corr(clock_due[first]):.2f}")
+```
+
+The first panel of @fig-did-clock is as good as such evidence gets: a dip that
+opens and closes on time, with a correlation of 0.92 between the estimates and
+the prediction. The second panel takes it back. At ages 20 to 24 the gap is
+widest in 1989, when nobody of that age had been exposed, and nearly zero in
+1995, when three fifths had. Infections pass between neighbouring age groups, so
+part of the early dip could be the teenagers' own; the original paper avoided
+the group from 20 to 24 as a comparison for that reason. But this cannot explain
+why the gap closes in the years when most of the group itself was exposed. Women
+aged 30 to 34, born too early to be exposed at all, show a fall as well, and
+theirs does not end. Relative to the other states, incidence fell in the five
+around 1990 at ages the law cannot have touched directly. Cunningham's own reading, from the first two groups, is that the
+analysis does not support the hypothesis. With five early states and one year
+before the first exposure, standard errors deserve little trust here, and we
+have used only the pattern.
+
+In a table of ages by years, the effect of a birth cohort moves along the
+diagonal, as long as one age group does not affect another. A shock to a place
+comes in the same years at every age it touches. That is why the second age
+group can tell them apart when the first cannot. The same
+check is open to anyone who studies a school reform, a benefit for newborns or
+a change in conscription. Before estimating, draw the expected curve for each
+age group. Then compare each group with its own curve and with the curves of
+the others.
 
 ### What agents do with it
 
@@ -2807,9 +3160,110 @@ When the treatment has doses, then, report the effect of the doses that were
 taken, against units that got none. Draw the curve and label it as effects
 on different groups. Call its slope the effect of more treatment only with an
 argument for why the units that took more were not the ones with more to
-gain. When every unit got some dose, there is no untreated group to anchor
-the curve, and the comparison is between doses from the start. The import
-shock of @sec-instrumental-variables is a design of that kind.
+gain.
+
+### When nobody is at zero
+
+A national reform reaches everyone, some more than others. After 2000 the United
+States gave up the option of raising its tariffs on Chinese goods
+[@pierce2016surprisingly]. The 103 manufacturing industries in the file below
+had all been exposed to that threat, by between 2 and 64 percentage points, so no
+untreated industry anchors the curve. The usual regression of the change in
+employment on the exposure still runs. By the formula above, it uses every
+industry below the mean exposure as a comparison group for the rest.
+
+A DiD can be saved if some doses are close to zero. Those units stand in for
+the untreated, as the units near a cutoff do in @sec-regression-discontinuity.
+Whether there are any can be judged from the two smallest doses, $D_{(1)}$ and
+$D_{(2)}$. Suppose the doses do reach down to zero and are spread evenly there.
+Then, given the second smallest, the smallest is equally likely to lie anywhere
+between zero and it, and it falls into the last twentieth of that stretch one
+time in twenty. So
+
+$$
+p \;=\; 1 - D_{(1)} / D_{(2)}
+$$
+
+is a p-value for "the doses reach down to zero". It is below 0.05 when the gap
+from zero to the smallest dose is more than 19 times the gap from the smallest
+to the second. @dechaisemartin2024difference derive the test, and an estimator
+that compares all units with those near zero, which is `sp.did_had`.
+
+```{python}
+#| label: nobody-at-zero
+INDUSTRIES = ("https://raw.githubusercontent.com/Credible-Answers/did_book/4c3b8ec2b045fcc57d12ff3cbf2f6581d764c452/"
+              "cc_xd_didtextbook_2025_9_30/Data%20sets/Pierce%20and%20Schott%202016/pierce_schott_didtextbook.dta")
+trade = pd.read_stata(INDUSTRIES).astype(float)            # 103 industries; ntrgap is the exposure
+gap_dose = trade.ntrgap
+w_trade = (gap_dose - gap_dose.mean()) * gap_dose / ((gap_dose - gap_dose.mean()) ** 2).sum()
+print(f"negative weights: {(w_trade < 0).sum()} of {len(w_trade)} industries, summing to {w_trade[w_trade < 0].sum():.2f}")
+
+d1, d2 = np.sort(gap_dose)[:2]
+print(f"two smallest doses {d1:.4f} and {d2:.4f}: p = {1 - d1 / d2:.2f}")
+rng_q = np.random.default_rng(19)
+for start in (0.0, 0.02, 0.05):
+    draws = np.sort(start + (0.64 - start) * rng_q.random((20_000, 103)), axis=1)
+    print(f"  103 doses drawn evenly from {start:.2f} to 0.64: rejected {(1 - draws[:, 0] / draws[:, 1] < 0.05).mean():.0%} of the time")
+
+leads_q, effects_q = (1997, 1998, 1999), (2001, 2002, 2004, 2005)
+trade_long = pd.concat([trade.assign(year=y, employment=trade[f"lemp{y}"] if y <= 2000 else trade.lemp2000 + trade[f"delta{y}"],
+                                     exposure=gap_dose * (y > 2000)) for y in (*leads_q, 2000, *effects_q)])
+had = sp.did_had(trade_long, "employment", "indusid", "year", "exposure", effects=4, placebo=3, yatchew=True).detail
+rows_q = {}
+for (_, h), y in zip(had.iterrows(), leads_q + effects_q):
+    f_q = sp.regress(f"delta{y} ~ ntrgap", trade, robust="hc2")
+    lo_q, hi_q = f_q.conf_int().loc["ntrgap"]
+    rows_q[y] = {"slope": f_q.params["ntrgap"], "from": lo_q, "to": hi_q,
+                 "near zero": h.estimate, "near zero: from": h.ci_lower, "near zero: to": h.ci_upper}
+display(pd.DataFrame(rows_q).T.round(2))
+
+f_net = sp.regress("deltalintrend2005 ~ ntrgap", trade, robust="hc2")          # net of each industry's 1999-2000 trend
+lo_q, hi_q = f_net.conf_int().loc["ntrgap"]
+print(f"2005, net of own trend: slope {f_net.params['ntrgap']:.2f} ({lo_q:.2f} to {hi_q:.2f})")
+after = had[had.type == "effect"]
+print(f"industries near zero: {after.n_in_bw.iloc[-1]:.0f}")
+print("is the change a straight line in the dose? p =", ", ".join(f"{p:.2f}" for p in after.yatchew_pvalue))
+```
+
+The p-value is 0.14, so the file does not rule out that some industries were
+almost unexposed. That is weak evidence. With 103 doses spread evenly from 0.02
+to 0.64, the range of this file, the test would notice that they stop short of
+zero 20 per cent of the time; from 0.05, 40 per cent. It is the lesson of the
+passed pre-trend test again.
+
+The table sets the two answers side by side, for log employment relative to 2000
+per unit of exposure. By 2005 the regression says $-0.53$, with an interval from
+$-0.86$ to $-0.20$. Measured against the 21 industries nearest zero, the estimate
+is 0.03. Its interval is corrected for bias, so it is not centred on the
+estimate, and runs from $-1.99$ to $0.52$. In the authors' simulations with 100
+units, such intervals cover the truth 89 or 90 per cent of the time, not 95. The
+one year in which this interval excludes zero is 2002, with an upper end of
+$-0.07$, so it proves little.
+
+The regression needs two assumptions. The first is parallel trends at every
+dose, and the leads speak against it. In 1997, 1998 and 1999 the slopes are 0.16,
+0.14 and 0.06, each more than two standard errors from zero: the exposed
+industries were already losing jobs relative to the others. Net of each
+industry's own trend from 1999 to 2000, the slope for 2005 is $-0.24$ ($-0.57$ to
+$0.09$). The comparison with the industries near zero needs parallel trends too,
+and the intervals of its leads are too wide to tell.
+
+The second assumption is that a unit of exposure does the same at every level
+and in every industry. It makes the regression precise, because it lets the
+industries far from zero say what happens near it. It can be tested in part. If
+both assumptions hold, the mean change is a straight line in the dose. The test
+that `yatchew=True` adds does not reject this, with p-values from 0.07 to 0.48.
+But a trend that is itself proportional to the exposure is a straight line as
+well, so the test does not replace the leads.
+
+Report both estimates, show the leads, and say which assumptions separate them.
+If the straight line is rejected, do not use the regression. If the test for
+doses near zero rejects, two ways remain. One is the regression, provided that
+the straight line and the leads pass. The other is a comparison with the least
+exposed units, which gives the effect of the dose beyond theirs if the effect of
+that lowest dose is the same for them as for everyone. The import shock of
+@sec-instrumental-variables, which reached every region, is a design in which to
+ask this first.
 
 ## Checklist
 
@@ -2826,8 +3280,8 @@ Before reporting a difference-in-differences estimate:
 - [ ] The raw means by period are plotted for both groups.
 - [ ] The event study is shown with a stated reference period, including the
   pre-period coefficients.
-- [ ] Any pre-trend test is named (linear trend or joint), and its power
-  against a stated violation is reported (`sp.pretrends_power`).
+- [ ] Any pre-trend test is named (linear trend, joint or largest $t$), and
+  its power against a stated violation is reported (`sp.pretrends_power`).
 - [ ] A sensitivity analysis says how large a violation of parallel trends
   the conclusion survives (`sp.honest_did`).
 - [ ] Standard errors are clustered at the level of treatment assignment,
@@ -2835,7 +3289,8 @@ Before reporting a difference-in-differences estimate:
   bootstrap is used.
 - [ ] The main estimate uses a window chosen in advance, close to the
   treatment date.
-- [ ] Covariates, if any, are measured before treatment.
+- [ ] Covariates, if any, are measured before treatment and enter by their
+  level, not only by their change over time.
 - [ ] With repeated cross-sections: the same DiD was run on characteristics
   the treatment cannot change, and the estimates are near zero.
 - [ ] The policy bit: its effect on take-up, coverage or price is shown
@@ -2850,7 +3305,8 @@ Before reporting a difference-in-differences estimate:
   policy cannot reach it or the estimate is reported as a difference in
   effects, and the third difference has its own pre-period plot.
 - [ ] With doses: each dose is compared with the untreated, and the slope is
-  called an effect only with an argument against selection on gains.
+  called an effect only with an argument against selection on gains. If no unit
+  has dose zero, the report says whether any comes close.
 
 For the Medicaid expansion of 2014 the result is this. In the 22 states that
 expanded, the death rate of adults aged 20 to 64 rose by 2.6 per 100,000 less

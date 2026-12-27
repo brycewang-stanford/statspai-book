@@ -32,6 +32,8 @@ average. Year effects do the same for whatever hit every state in one year.
 import statspai as sp
 
 states = sp.load_dataset("castle_doctrine")     # 50 states, 2000 to 2010
+wrong = (states.state == "West Virginia") & (states.year == 2008)   # a recording failure
+states = states[~wrong]
 model = "l_homicide ~ l_police + unemployrt + poverty"
 for name, effects in [("no fixed effects", ""), ("state", " | sid"),
                       ("state and year", " | sid + year")]:
@@ -41,17 +43,23 @@ for name, effects in [("no fixed effects", ""), ("state", " | sid"),
 ```
 
 ```text
-no fixed effects  1.224  (se 0.243)
-state             0.063  (se 0.105)
-state and year    0.065  (se 0.103)
+no fixed effects  1.358  (se 0.260)
+state             0.141  (se 0.235)
+state and year    0.167  (se 0.229)
 ```
 
 **How to read it.** Both variables are in logs, so in the first row 1 per
-cent more police goes with about 1.2 per cent more homicide, at the same
-unemployment and poverty. Compare each state with itself and almost nothing
-is left. The first row was mostly a comparison of states with each other. The
-standard errors are clustered by state, because eleven years of one state are
-not eleven independent pieces of evidence.
+cent more police goes with about 1.4 per cent more homicide, at the same
+unemployment and poverty. That was mostly a comparison of states with each
+other. Compare each state with itself and about a tenth is left, with a
+standard error so large that zero fits, and so does 0.6. Standard errors are
+clustered by state, because its eleven years are not eleven independent
+pieces of evidence.
+
+**The row left out.** The file gives West Virginia 55 police per 100,000 in
+2008, between 233 and 246 in the years around it. That entry is half of
+the within-state variation in police. With it the last row reads 0.065 (se
+0.103), a false precision.
 
 **What it rests on.** Nothing that changes over time drives both treatment
 and outcome, and past outcomes do not drive later treatment. The data cannot
@@ -61,8 +69,7 @@ so no row is the causal effect of police.
 **The usual mistake.** Adding fixed effects without asking what they leave. A
 unit whose treatment never changes says nothing about the effect. In the
 chapter's survey of 257 providers, the estimate comes from the 66 whose
-treatment changes, and the regression table does not say so. Count the units
-that change before you estimate.
+treatment changes. Count the units that change before you estimate.
 
 **If you read two sections,** read
 [what fixed effects adjust for](#what-fixed-effects-adjust-for-and-what-they-cannot)
@@ -863,15 +870,87 @@ print(sp.regtable(m_pooled, m_state, m_twoway, model_labels=["Pooled", "State FE
 ```
 
 The by-hand coefficients are those of the third column. `sp.regtable` puts
-the three models side by side with a row for each set of fixed effects.
-Across states, more police and more poverty go with more homicide, and the
-pooled coefficients are large. With state effects the coefficient on
-police falls from 1.22 to 0.06 and that on poverty from 0.085 to 0.006:
-what the pooled regression found was a comparison of states with each
-other. State effects alone leave a negative coefficient on unemployment,
-and year effects remove it. Unemployment rose in every state in 2009
-and stayed high in 2010 while homicide fell, and a shock common to all states is
-what a year effect absorbs. In the third column no coefficient is
+the three models side by side with a row for each set of fixed effects. The
+table seems to say that within states police and homicide are unrelated, and
+to say it with some precision: 0.065 with a standard error of 0.103. Before
+reading it that way, look at what the within variation is made of.
+
+### One row can be half of the within variation
+
+After demeaning, the slope on one regressor is a weighted average over the
+rows of the file: each row's demeaned outcome divided by its demeaned
+regressor, weighted by the square of that regressor. The next cell takes the
+police variable, with state and year effects and the two other controls
+removed, and lists the largest weights.
+
+```{python}
+#| label: fig-fe-one-row
+#| fig-cap: "Log homicide rate against log police in the state panel, both with state effects, year effects, unemployment and poverty removed. Each dot is one state in one year. The orange dot is West Virginia in 2008. The lines are the two-way slopes with and without it."
+#| fig-alt: "Scatter plot of residual log homicide rate against residual log police. Of 550 dots, 549 lie in a cloud between about minus 0.3 and 0.2 on the horizontal axis. A single orange dot, labelled West Virginia 2008, lies far to the left near minus 1.3, at a height near zero. A nearly flat orange line of slope 0.07 passes just below it. A blue line of slope 0.17, drawn only across the cloud, is steeper."
+#| fig-height: 3.2
+others = np.column_stack([np.ones(len(castle)), X2[:, 1:]])
+leftover = lambda v: v - others @ np.linalg.lstsq(others, v, rcond=None)[0]
+police_left, homicide_left = leftover(X2[:, 0]), leftover(demean_twice(castle.l_homicide).to_numpy())
+weight_row = police_left ** 2 / (police_left ** 2).sum()
+top = weight_row.argsort()[::-1][:3]
+print(castle.iloc[top][["state", "year"]].assign(
+    police=np.exp(castle.l_police.iloc[top]).round(1), weight=weight_row[top].round(3)).to_string(index=False))
+near = castle[(castle.state == "West Virginia") & castle.year.between(2006, 2010)]
+print("\nWest Virginia, police per 100,000:",
+      dict(zip(near.year.tolist(), np.exp(near.l_police).round(1).tolist())))
+
+odd = ((castle.state == "West Virginia") & (castle.year == 2008)).to_numpy()
+clean = castle[~odd]
+form = "l_homicide ~ l_police + unemployrt + poverty"
+c_pooled, c_state, c_twoway = (sp.feols(form + fe, clean, vcov={"CRV1": "sid"})
+                               for fe in ("", " | sid", " | sid + year"))
+print(sp.regtable(c_pooled, c_state, c_twoway, model_labels=["Pooled", "State FE", "Two-way FE"],
+                  stats=["N", "r2"], digits=3, title="Without West Virginia in 2008").to_text())
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.scatter(police_left[~odd], homicide_left[~odd], color=MUTED, s=9, alpha=0.45, linewidth=0)
+ax.scatter(police_left[odd], homicide_left[odd], color=ORANGE, s=55, zorder=4)
+ends = np.array([-1.3, 0.4])
+ax.plot(ends, by_hand[0] * ends, color=ORANGE, lw=1.8)
+inside = np.array([-0.4, 0.4])
+ax.plot(inside, c_twoway.params["l_police"] * inside, color=BLUE, lw=2)
+ax.text(police_left[odd][0] - 0.03, homicide_left[odd][0] + 0.12, "West Virginia 2008", color=ORANGE,
+        fontsize=9)
+ax.text(0.43, by_hand[0] * 0.4 - 0.06, f"all 550 rows: {by_hand[0]:.2f}", color=ORANGE, fontsize=9, va="center")
+ax.text(0.43, c_twoway.params["l_police"] * 0.4 + 0.08, f"without it: {c_twoway.params['l_police']:.2f}",
+        color=BLUE, fontsize=9, va="center")
+ax.set_xlim(-1.4, 0.75)
+ax.set_xlabel("log police, what the fixed effects and controls leave")
+ax.set_ylabel("log homicide rate, the same")
+fig.tight_layout()
+plt.show()
+```
+
+One row of 550 has more than half of the weight. The file puts West Virginia
+at 55 police per 100,000 residents in 2008, after 233 in 2007 and before 246 in
+2009. No state loses three quarters of its police for one year. The number is
+almost certainly a recording failure, and nothing in the file marks it. In the
+pooled regression the row is one low value among states that differ a great
+deal anyway. Within the state it is a drop of 1.4 in logs from the year before,
+where an ordinary year moves a few hundredths.
+
+The row does two things, both visible in @fig-fe-one-row. Homicide in West
+Virginia was ordinary that year, so the point pulls the slope towards zero.
+And a point that far out ties the line down, so the standard error is small.
+Without it the two-way coefficient is 0.167 and its standard error 0.229, more
+than twice as large. The first table offers a tight zero. The second says that
+eleven years of fifty states cannot tell an elasticity of $-0.3$ from one of
+$0.6$. Print the largest weights for every fixed-effects regression, and look
+up any row that has more than a few per cent.
+
+So read the second table. Across states, more police and more poverty go with
+more homicide, and the pooled coefficients are large. With state effects the
+coefficient on police falls from 1.36 to 0.14 and that on poverty from 0.082
+to 0.006: what the pooled regression found was mostly a comparison of states
+with each other. State effects alone leave a negative coefficient on
+unemployment, and year effects remove it. Unemployment rose in every state in
+2009 and stayed high in 2010 while homicide fell, and a shock common to all
+states is what a year effect absorbs. In the third column no coefficient is
 distinguishable from zero. The standard errors are clustered by state, for
 reasons the clustering section gives.
 
@@ -963,7 +1042,8 @@ year. Differences over the whole period, 1977 minus 1972, vary more than
 five times as much as one-year differences (0.1359 against 0.0246), and their slope
 rises to 0.731. That is the pattern of @fig-fe-attenuation, read from real
 data, and it suggests a quick check: if a fixed-effects estimate grows
-when the differences are taken further apart, noise is part of the story.
+when the differences are taken further apart, noise may be part of the story.
+An effect that takes years to arrive leaves the same trace (@sec-two-clocks).
 :::
 
 ## The experiment a fixed-effects regression imitates
@@ -1101,6 +1181,95 @@ So a choice has to be made. Unit effects fit a story in which units
 differ for good. A lagged outcome fits one in which last year's result drove the
 decision. In a short panel, putting both in one OLS regression estimates
 neither.
+
+### When you cannot choose, report both {#sec-bracket}
+
+With one period before and one after, the two stories give two regressions, and
+they are closer relatives than they look. Suppose the trained earned 300 before
+and 500 after, and the untrained 1,000 and 1,100. Difference-in-differences
+subtracts the whole head start of $-700$ from the later gap:
+$-600 + 700 = 100$. The regression with last period's outcome as a control
+subtracts only the part that lasts. If a coefficient of 0.7 on the earlier
+outcome is estimated, it gives $-600 + 0.7 \times 700 = -110$. In every sample,
+
+$$
+\hat\tau_{\text{lag}} \;=\; \hat\tau_{\text{DiD}} + (1 - \hat\theta)\,(\bar Y^{\text{treated}}_{\text{before}} - \bar Y^{\text{control}}_{\text{before}}) ,
+$$
+
+with $\hat\theta$ the coefficient on the earlier outcome. In words: the two
+estimates differ by the baseline gap times the share of it that fades. When
+$\hat\theta < 1$ and the treated start lower, difference-in-differences is the
+larger of the two. When they start higher, it is the smaller.
+
+With $\hat\theta < 1$ the errors go in known directions as well. If units
+differ for good, and the treated start lower, the lagged outcome corrects too
+little and its estimate is too low. If treatment followed last period's
+outcome, part of the gap would have closed by itself, and
+difference-in-differences is too high. So if one of the two stories is right,
+the two estimates bracket the truth, and it sits at one end of the bracket.
+@angrist2009mostly show this for linear models. @ding2019bracketing drop the
+linearity and ask for two things that can be checked in the data. Among the
+controls, a higher earlier outcome must predict a later one that is higher by
+less, at every level. And the earlier outcomes of one group must be lower
+across the whole distribution, which says more than a lower mean. The next cell
+simulates both stories with a true effect of 1, and then takes a case where an
+experiment gives the answer: the trained men of @lalonde1986evaluating against
+two survey samples, as in @sec-experimental-benchmark.
+
+```{python}
+#| label: bracket
+def did_and_lag(before, after, treated):
+    """Difference-in-differences, the lagged-outcome estimate, theta and the baseline gap."""
+    head_start = before[treated].mean() - before[~treated].mean()
+    did = (after - before)[treated].mean() - (after - before)[~treated].mean()
+    X = np.column_stack([np.ones(len(before)), treated, before])
+    _, lag, theta_hat = np.linalg.lstsq(X, after, rcond=None)[0]
+    assert np.isclose(lag, did + (1 - theta_hat) * head_start)            # the identity
+    return {"DiD": did, "lagged outcome": lag, "theta": theta_hat, "baseline gap": head_start}
+
+gen_b = np.random.default_rng(2216)
+lasting, e1, e2, luck = gen_b.normal(0, 1, (4, 200_000))
+stories = {}
+for story, low in [("units differ for good", lasting), ("chosen on last year's outcome", lasting + e1)]:
+    joins = low + 0.5 * luck < 0                                 # those with a low value enrol
+    stories[story] = did_and_lag(lasting + e1, lasting + e2 + 1.0 * joins, joins)
+print(pd.DataFrame(stories).T.round(2).to_string(), "\n")
+
+nsw_long = sp.load_dataset("lalonde_panel")
+men = nsw_long.pivot(index="id", columns="year", values="re").join(
+    nsw_long[nsw_long.year == 1975].set_index("id")[["treated", "sample"]])
+trial = men[men["sample"] == 1]
+truth = trial[trial.treated == 1][1978].mean() - trial[trial.treated == 0][1978].mean()
+se_of = lambda *samples: np.sqrt(sum(s.var(ddof=1) / len(s) for s in samples))   # independent samples
+trained, controls_b = trial[trial.treated == 1], trial[trial.treated == 0]
+rows_b = {}
+for survey, code in [("CPS", 2), ("PSID", 3)]:
+    sampled = men[men["sample"] == code]
+    both = pd.concat([trained, sampled])
+    pair_b = did_and_lag(both[1975].to_numpy(), both[1978].to_numpy(), (both.treated == 1).to_numpy())
+    # the trained men's 1978 earnings are in both estimates and cancel in the difference
+    rows_b[f"trained, {survey}"] = {**pair_b, "DiD - experiment": pair_b["DiD"] - truth,
+                                    "its se": se_of(trained[1975], controls_b[1978], sampled[1978] - sampled[1975])}
+print(f"experiment: {truth:,.0f} dollars (se {se_of(trained[1978], controls_b[1978]):,.0f})")
+print(pd.DataFrame(rows_b).T.round(2).to_string())
+```
+
+In each simulated story one estimate is right and the other misses on the
+predicted side. The real data show what the pair is worth. Against the CPS the
+estimates are 1,714 and $-1{,}543$ dollars, and the experiment's 886 (standard
+error 488) lies between them. The bracket is useless all the same: it is 3,258
+dollars wide, because the trained started 10,585 dollars behind. Nor does a
+truth in the middle speak for either story, since each story puts it at one
+end. The nearer end is 828 dollars too high, about two standard errors of that
+difference. Against the PSID the estimates are 420 and $-2{,}380$, both below
+the experiment's figure. The distance from 420 is 467 dollars, about one
+standard error, so it may be chance. If it is not, neither story is right, and
+nothing in the two numbers would say so.
+
+Report the two together with the baseline gap. If both have the same sign and
+size, the choice of story does not matter for the conclusion. If they are far
+apart, the comparison group is too different for either regression to decide,
+and the work to do is on the comparison group.
 
 ### Whose effect it is
 
@@ -1744,6 +1913,99 @@ instead of too often. The count that matters is the number of
 units whose treatment changes, and the last section of this chapter comes
 back to it.
 
+### One treated state: leave it out and see {#sec-one-treated}
+
+Take the count down to one. Georgia alone adopts an invented law in 2006. Then
+each of the other 49 states does so in turn, and after that the placebo is run
+again with one, two, four and 21 adopters. It has 400 draws for each number, so
+its rejection rates can differ by a few points from those above.
+
+```{python}
+#| label: one-treated
+def leave_out(Y, d):
+    """Two-way slope, clustered standard error, and the jackknife over states."""
+    n, T = Y.shape
+    dd, yy = twoway(d), twoway(Y)
+    b = (dd * yy).sum() / (dd ** 2).sum()
+    score = (dd * (yy - b * dd)).sum(1)
+    clustered = np.sqrt((score ** 2).sum() * n / (n - 1) * (n * T - 1) / (n * T - T - 1)) / (dd ** 2).sum()
+    others_of = np.array([np.delete(np.arange(n), i) for i in range(n)])       # row i: everyone but i
+    d_i, y_i = twoway(d[others_of]), twoway(Y[others_of])                     # n panels of n - 1 states
+    top_i, bottom_i = (d_i * y_i).sum((1, 2)), (d_i ** 2).sum((1, 2))
+    without = np.divide(top_i, bottom_i, out=np.zeros(n), where=bottom_i > 1e-9)  # 0 if nobody treated is left
+    return b, clustered, np.sqrt(((without - b) ** 2).sum())
+
+sids, from_2006 = np.sort(castle.sid.unique()), np.arange(2000, 2011) >= 2006
+lone = castle.sid[castle.state == "Georgia"].iloc[0]
+alone = {s: leave_out(Y, np.outer(sids == s, from_2006).astype(float)) for s in sids}
+b1, clus1, jack1 = alone[lone]
+print(f"Georgia alone: coefficient {b1:.3f}")
+print(f"  clustered by state      se {clus1:.3f}   t = {b1 / clus1:5.1f}")
+print(f"  jackknife, by hand      se {jack1:.3f}   t = {b1 / jack1:5.1f}")
+one_law = castle.assign(policy=((castle.sid == lone) & (castle.year >= 2006)).astype(int))
+packaged = sp.feols("l_homicide ~ policy | sid + year", one_law, vce="jackknife", cluster="sid")
+print(f"  vce='jackknife'         se {packaged.std_errors['policy']:.3f}   t = {packaged.tvalues['policy']:5.1f}")
+limit = stats.t.ppf(0.975, len(Y) - 1)
+print("each state alone, significant:",
+      f"{sum(abs(b / c) > limit for b, c, _ in alone.values())} of 50 clustered,",
+      f"{sum(abs(b / j) > limit for b, _, j in alone.values())} of 50 with the jackknife\n")
+
+gen_j, rows_j = np.random.default_rng(2214), {}
+for k in (1, 2, 4, 21):
+    draws = []
+    for _ in range(400):
+        d_k = np.zeros(Y.shape)
+        for i in gen_j.choice(len(Y), k, replace=False):
+            d_k[i, gen_j.integers(2, Y.shape[1] - 1):] = 1
+        draws.append(leave_out(Y, d_k))
+    b_k, clus_k, jack_k = np.array(draws).T
+    rows_j[k] = {"sd of the estimates": b_k.std(), "root mean square clustered se": np.sqrt((clus_k ** 2).mean()),
+                 "root mean square jackknife se": np.sqrt((jack_k ** 2).mean()),
+                 "rejects, clustered": (np.abs(b_k / clus_k) > limit).mean(),
+                 "rejects, jackknife": (np.abs(b_k / jack_k) > limit).mean()}
+print(pd.DataFrame(rows_j).rename_axis(columns="states adopting").round(3).to_string())
+```
+
+Clustered by state, Georgia's invented law is highly significant. The state
+effect and the policy dummy between them fit Georgia's own years so well that
+its residuals add up to zero over the years from 2006 on, and to zero over the
+years before. The clustered formula measures noise by exactly those sums, so
+it sees none in the one state where all the uncertainty is. What it reports
+comes from the other 49. Of the 50 states, 33 would have an invented law that
+is significant.
+
+The **jackknife** asks another question: how far does the estimate move when a
+state is left out? Its variance is the sum of the squared moves,
+
+$$
+\hat V_{\text{jack}} = \sum_g \bigl(\hat\beta_{(-g)} - \hat\beta\bigr)^2 .
+$$
+
+Without Georgia nothing estimates the law, $\hat\beta_{(-g)}$ is set to zero,
+and the move is the whole coefficient. The standard error is then at least
+$|\hat\beta|$, and t cannot pass 1. That is the right answer: one state cannot
+tell an effect from a shock of the same size that hit it in the same years.
+@hansen2025standard reports a result of his own earlier work: this variance is
+never too small on average, whatever the size, leverage or number of treated
+clusters.
+
+The last of the three standard errors is a trap. `vce="jackknife"` returns the clustered number. It
+drops the replicate it cannot compute, as Hansen says the most common
+implementation does, and with it the only one that matters. With one treated
+unit do not rely on a packaged jackknife. Do the leave-one-out by hand, or use
+the permutation methods of @sec-synthetic-control.
+
+The table shows the limits. It gives root mean squares because Hansen's result
+is about the average variance, not the average standard error. The jackknife is
+at or above the true spread of the estimates in every column, where the
+clustered error is a sixth of it with one adopter and still too small with
+four. With two adopters the jackknife rejects in one draw in six all the same,
+half as often as the clustered error, because a t distribution with 49 degrees
+of freedom is the wrong yardstick for two states. Hansen's paper gives adjusted
+degrees of freedom for that. With 21 adopters the two agree. When a result
+rests on a few treated states, leave each of them out in turn and report the
+range.
+
 ## Random effects and the Hausman test
 
 ### A weighted average of within and between
@@ -1999,7 +2261,8 @@ What the rejection says is limited, in both directions.
   more than chance. The usual reading is that the provider effects are
   correlated with the regressors, so random effects, pooled OLS and the
   between regression are all biased for the within-provider coefficient.
-  Measurement error in a regressor, or feedback, can also cause a rejection. A rejection does not say the
+  Measurement error in a regressor, feedback, or an effect that takes time to
+  arrive (@sec-two-clocks) can also cause a rejection. A rejection does not say the
   within estimate is causal. Both estimators assume there is no
   time-varying confounder and no feedback, and the test compares them with
   each other, never with the truth. In the scenario where a yearly shock
@@ -2037,6 +2300,192 @@ rejects, with a statistic of 22 where the classical one was 42. The
 `sp.regtable` call puts the three estimators side by side as a paper would
 print them.
 
+### Between and within can run on different clocks {#sec-two-clocks}
+
+A gap between the two slopes need not mean that anything is confounded.
+Suppose a price rise of one unit lowers consumption by 1 in the end, but only a
+fifth of the remaining distance is covered each year, since people keep the
+cars and boilers they have. A country that has always had high prices shows the
+whole fall, 1. A country whose price went up this year shows 0.2. The between
+slope compares countries of the first kind. The within slope is fed by recent
+changes, and it sees mostly the second.
+
+```{python}
+#| label: two-clocks
+def slow_effect(T, reps=200, n=200, seed=2218):
+    """Long-run effect -1; a fifth of the distance is covered each year. No confounding."""
+    g = np.random.default_rng(seed)
+    level, wave, unit_eff = g.normal(0, 1, (3, reps, n))        # the unit effect is unrelated to x
+    felt, xs_, ys_ = level.copy(), [], []
+    for t in range(60 + T):                                     # 60 years to settle down
+        wave = 0.7 * wave + np.sqrt(1 - 0.7 ** 2) * g.normal(0, 1, (reps, n))
+        price = level + wave
+        felt = 0.8 * felt + 0.2 * price
+        if t >= 60:
+            xs_.append(price)
+            ys_.append(unit_eff - felt + g.normal(0, 0.3, (reps, n)))
+    return np.stack(xs_, -1), np.stack(ys_, -1)
+
+rows_c = {}
+for T in (10, 40):
+    x_c, y_c = slow_effect(T)
+    apart = lambda k: ((x_c[..., k:] - x_c[..., :-k]) * (y_c[..., k:] - y_c[..., :-k])).sum((1, 2)) \
+        / ((x_c[..., k:] - x_c[..., :-k]) ** 2).sum((1, 2))
+    rows_c[f"{T} years"] = {
+        "between": np.mean([slope(a, b) for a, b in zip(x_c.mean(-1), y_c.mean(-1))]),
+        "within": within(x_c, y_c).mean(),
+        **{f"differences {k} apart": apart(k).mean() for k in (1, 3, 9)}}
+print(pd.DataFrame(rows_c).T.round(2).to_string())
+
+x_c, y_c = slow_effect(10)
+one_world = pd.DataFrame({"id": np.repeat(np.arange(200), 10), "t": np.tile(np.arange(10), 200),
+                          "x": x_c[0].ravel(), "y": y_c[0].ravel()})
+clock = sp.panel(one_world, "y ~ x", entity="id", time="t", method="mundlak", cluster="id")
+print(f"\nfirst panel, Mundlak: coefficient on the unit mean {clock.params['_mean_x']:.2f} "
+      f"(clustered se {clock.std_errors['_mean_x']:.2f})")
+```
+
+There is no confounding in this world. The unit effect is drawn independently
+of the price. Yet the between slope is $-0.92$ and the within slope $-0.25$
+with ten years of data, and the Mundlak test rejects by a wide margin. Here it
+is the between slope that is near the lasting effect. @baltagi1984short and
+@pirotte1999convergence are about this relation between static panel estimates
+and long-run effects.
+
+The third to fifth columns carry a warning for an earlier piece of advice. The
+slope grows as the differences are taken further apart, from $-0.15$ to
+$-0.36$, as it did in Table 3 of Griliches and Hausman. Noise does that and so
+does a slow effect, and the pattern cannot tell them apart.
+
+Before calling the between slope confounded and the within slope clean, ask
+how long the effect takes and how long the changes in the regressor last. If
+the effect is slower than the changes, the within estimate answers a question
+about the first year or two, and the text should say so.
+
+### Letting the test choose
+
+The usual routine runs the Hausman test, keeps random effects if it does not
+reject, and reports the random-effects interval as if the model had been
+chosen in advance. The routine can be tested on a regressor with no effect. In
+the next cell $x$ varies with a standard deviation of 1 between units and 0.3
+within, which is the case where random effects tempt, and the unit effect
+rises with a unit's usual $x$ by an amount we choose.
+
+```{python}
+#| label: hausman-pretest
+def test_then_choose(link, reps=4000, n=100, T=4, seed=2217):
+    """The true slope is 0. Rejection rates at 5 per cent of each way to proceed."""
+    g = np.random.default_rng(seed)
+    usual = g.normal(0, 1, (reps, n, 1))
+    x = usual + 0.3 * g.normal(0, 1, (reps, n, T))
+    y = link * usual + g.normal(0, 1, (reps, n, 1)) + g.normal(0, 1, (reps, n, T))
+    x_w, y_w = x - x.mean(-1, keepdims=True), y - y.mean(-1, keepdims=True)
+    x_b, y_b = x.mean(-1), y.mean(-1)
+    x_b, y_b = x_b - x_b.mean(1, keepdims=True), y_b - y_b.mean(1, keepdims=True)
+    ss_w, ss_b = (x_w ** 2).sum((1, 2)), (x_b ** 2).sum(1)
+    b_w, b_b = (x_w * y_w).sum((1, 2)) / ss_w, (x_b * y_b).sum(1) / ss_b
+    v_w = ((y_w - b_w[:, None, None] * x_w) ** 2).sum((1, 2)) / (n * T - n - 1) / ss_w
+    v_b = ((y_b - b_b[:, None] * x_b) ** 2).sum(1) / (n - 2) / ss_b
+    v_r = 1 / (1 / v_w + 1 / v_b)                       # random effects: weights 1 / variance
+    b_r = v_r * (b_w / v_w + b_b / v_b)
+    passes = (b_w - b_r) ** 2 / (v_w - v_r) < stats.chi2.ppf(0.95, 1)
+    fixed, random_ = np.abs(b_w) > 1.96 * np.sqrt(v_w), np.abs(b_r) > 1.96 * np.sqrt(v_r)
+    return {"Hausman test passes": passes.mean(), "fixed effects": fixed.mean(),
+            "random effects": random_.mean(), "random effects, if it passed": random_[passes].mean(),
+            "whichever the test chose": np.where(passes, random_, fixed).mean()}
+
+pd.DataFrame({k: test_then_choose(k) for k in (0, 0.1, 0.2, 0.4, 0.6, 0.8)}).rename_axis(
+    columns="unit effect per unit of usual x").round(2)
+```
+
+All rows after the first are shares of samples in which a true zero is found
+significant, and all should be 0.05. Fixed effects are at 0.05 throughout. At
+a link of 0.2 the test passes 86 per cent of the samples, and in those that
+pass random effects finds an effect 33 per cent of the time, about as often as
+in all samples together. At 0.4 the whole routine is wrong in 52 per cent of
+samples. The cause is that the test is as noisy as the within estimate it
+relies on. Where $x$ hardly moves within units, it sees only gaps much larger
+than the random-effects standard error. A gap of two or three of those
+standard errors passes more often than not, and it is enough to ruin the
+random-effects interval.
+
+@guggenberger2010impact shows that the asymptotic size of the two-step test is
+1 for empirically relevant parameter values, puts it down to the poor power of
+the first step, and recommends the fixed-effects t test throughout. The
+practical rule: decide by argument, before the test, whether units with high
+$x$ may differ. If they may, use fixed effects or Mundlak's regression and
+accept the wider interval. Show the random-effects estimate beside it if you
+like, but a test that passed is no reason to prefer it.
+
+### When units leave the panel {#sec-leavers}
+
+Most panels lose people, and it is tempting to think that fixed effects take
+care of that, since each person is compared only with himself. It depends on
+why they leave. The next cell takes a wage panel in which nobody is missing,
+545 American men from 1980 to 1987. The data are those of @vella1998whose, as
+distributed with Wooldridge's textbook. We delete men for good by three known
+rules and ask each time how much log wages grew over the seven years.
+
+```{python}
+#| label: leavers
+wages = pd.read_csv("https://vincentarelbundock.github.io/Rdatasets/csv/wooldridge/wagepan.csv")
+W_full = wages.pivot(index="nr", columns="year", values="lwage").to_numpy()
+n_men, n_waves = W_full.shape
+usual_wage = W_full.mean(1)
+reasons = {"his usual wage is low": lambda t: usual_wage < np.median(usual_wage),
+           "last year's wage was low": lambda t: W_full[:, t - 1] < np.median(W_full[:, t - 1]),
+           "this year's wage is low": lambda t: W_full[:, t] < np.median(W_full[:, t])}
+
+def lose(reason, g):
+    """Each year a man to whom the reason applies leaves for good with probability 0.35."""
+    seen, gone = W_full.copy(), np.zeros(n_men, bool)
+    for t in range(1, n_waves):
+        gone |= reason(t) & (g.random(n_men) < 0.35)
+        seen[gone, t] = np.nan
+    return seen
+
+def growth(seen):
+    """Coefficient on the last year dummy from three estimators."""
+    i, t = np.nonzero(~np.isnan(seen))
+    rows = pd.DataFrame({"man": i, "lwage": seen[i, t], **{f"y{s}": (t == s) * 1.0 for s in range(1, n_waves)}})
+    dums = [f"y{s}" for s in range(1, n_waves)]
+    f = "lwage ~ " + " + ".join(dums)
+    last = dums[-1]
+    return {"still there in 1987": (~np.isnan(seen[:, -1])).mean(), "pooled": sp.regress(f, rows).params[last],
+            "fixed effects": sp.feols(f + " | man", rows).params[last],
+            "random intercept, ML": sp.mixed(rows, "lwage", dums, "man", method="ml").params[last]}
+
+gen_l = np.random.default_rng(2219)
+left = {"nobody": growth(W_full)}
+for name, reason in reasons.items():
+    left[name] = pd.DataFrame([growth(lose(reason, gen_l)) for _ in range(80)]).mean()
+pd.DataFrame(left).T.rename_axis("who leaves").round(3)
+```
+
+The truth is 0.473. When men with low usual wages leave, fixed effects are
+close to it: who a man is cancels. When men leave because last year went
+badly, fixed effects are too low by 0.09. Those who stay have just had a good
+year, and a good year is followed on average by a worse one. A random
+intercept fitted by maximum likelihood does the reverse. It uses a man's last
+wages to predict the ones we do not see, so it nearly forgives leaving after a
+bad year, and it does not forgive leaving for a permanent reason. If the
+reason is this year's unseen wage, random effects are off by 0.09. Fixed
+effects are off by only 0.02 here, but nothing guarantees that in another
+panel. @rabehesketh2023ignoring work out which kinds of leaving each kind of
+estimator can ignore.
+
+The error turns into an effect as soon as the leaving is one-sided. Suppose a
+programme does nothing, its members all stay, and others leave after bad
+years. Fixed effects then compare a growth of 0.473 with one of 0.379, and the
+programme "raises" wages by about 9 log points.
+
+So ask why people left before choosing the estimator. The data help: everyone
+who is gone next year was still interviewed this year. Mark them, and compare
+their last outcome with their own earlier ones and with those of the people
+who stay. If the leavers were always low, fixed effects are the safer choice.
+If they had just fallen, they are not. And a gap between fixed and random
+effects may be news about who left, and not only about confounding.
+
 ## Asking the agent, and where agents go wrong: fixed effects that absorb the treatment
 
 Fixed effects have a reputation as the safe choice, and an agent asked to
@@ -2050,7 +2499,7 @@ Give an agent the state panel and ask for the effect of castle-doctrine
 laws on homicide, controlling for as much as possible. Whether these laws
 changed homicide is the question of @sec-staggered-did. Here the laws are
 only an example of a treatment that 21 of 50 states adopt, and we look at
-what the fixed effects leave of it. Two things the agent may do follow.
+what the fixed effects leave of it. Three things that can go wrong follow.
 
 **A treatment that never varies within the unit.** The agent codes the
 treatment as "states that passed a law" and adds state dummies.
@@ -2209,7 +2658,75 @@ rests on three adopters. Add state-specific trends and more goes. None of
 this is visible in a regression table, where the row "Region × year FE:
 Yes" reads as rigour.
 
-The instruction that prevents both failures asks for the count before the
+**A treatment that changes although nobody changed it.** The count itself can
+be fooled. A beer tax is set by law in cents and usually enters a regression
+in constant dollars. Then it falls every year in which the legislature does
+nothing. The data are traffic deaths in 48 states from 1982 to 1988, from the
+R package `AER`, with the beer tax in constant dollars. If a state never
+changed its law, its real tax moves in exact proportion to the price level,
+and so to that of every other such state. We use that to find these states;
+the statutes were not checked.
+
+```{python}
+#| label: real-tax
+crash = pd.read_csv("https://vincentarelbundock.github.io/Rdatasets/csv/AER/Fatalities.csv")
+crash["deaths"] = crash.fatal / crash["pop"] * 10_000
+crash["log_tax"] = np.log(crash.beertax)
+real_tax = crash.pivot(index="state", columns="year", values="beertax")
+yearly = (real_tax / real_tax.shift(axis=1)).iloc[:, 1:]            # this year's tax over last year's
+untouched = (yearly / yearly.median() - 1).abs().max(axis=1) < 0.01
+price_only = pd.concat([pd.Series({1982: 1.0}), yearly.median().cumprod()])
+crash["untouched"] = crash.state.map(untouched)
+crash["eroded"] = crash.state.map(real_tax[1982]) * crash.year.map(price_only)   # the 1982 law, never touched
+crash["law"] = crash.beertax - crash.eroded                                     # what legislatures did
+
+print(f"states whose real tax varies: {(real_tax.nunique(axis=1) > 1).sum()} of 48; "
+      f"whose law changed: {(~untouched).sum()}")
+print(f"value lost by an untouched tax, 1982 to 1988: {1 - price_only[1988]:.0%}")
+tax_left = sp.demean(crash[["beertax", "eroded", "law"]].to_numpy(float), crash[["state", "year"]],
+                     drop_singletons=False)[0]                      # all three without state and year effects
+whole, by_prices, by_law = (tax_left ** 2).sum(0)
+print(f"share of the two-way variation in the tax: 1982 law eroded by prices {by_prices / whole:.0%}, "
+      f"new laws {by_law / whole:.0%}")
+for label, rhs, rows_t in [("all 48 states", "beertax", crash),
+                           ("law never changed", "beertax", crash[crash.untouched]),
+                           ("  without Georgia, S. Carol.", "beertax",
+                            crash[crash.untouched & ~crash.state.isin(["ga", "sc"])]),
+                           ("law changed", "beertax", crash[~crash.untouched]),
+                           ("all, in logs", "log_tax", crash), ("all, split", "eroded + law", crash)]:
+    fit_t = sp.feols(f"deaths ~ {rhs} | state + year", rows_t, vcov={"CRV1": "state"})
+    print(f"{label:29s}" + "   ".join(f"{k} {fit_t.params[k]:.2f} (se {fit_t.std_errors[k]:.2f})"
+                                      for k in fit_t.params.index))
+print(f"test that the two parts have the same coefficient: p = {fit_t.test('eroded = law')['pvalue']:.2f}")
+```
+
+Counting states whose treatment changes gives 48. In 28 of them no legislature
+did anything. Their tax lost 19 per cent of its value to inflation, like
+everybody else's, but the loss in dollars is larger where the tax was high,
+and the year effects take out only the average loss. What is left among these
+states compares the trends of high-tax and low-tax states. The same erosion
+runs through the other 20. Split the tax of all 48 into the 1982 law eroded by
+inflation and what legislatures did since. The two parts are almost unrelated,
+and the eroded one has 39 per cent of the variation the regression uses. The 28
+states alone give a coefficient of $-1.20$, and the 20 with a new law give 0.08.
+
+These are noisy numbers. Without Georgia and South Carolina, which had the
+highest taxes, the untouched states say $-1.02$ with a standard error of 1.08,
+and the test cannot tell the eroded part from the legislated part. The finding
+is about the design: more than a third of the evidence behind the coefficient
+labelled "beer tax" is not about beer-tax laws. @ruhm2012what make the same
+point about alcohol taxes in general: most of the movement of real rates over
+time is inflation.
+
+In logs the problem disappears, because $\log(\text{tax}/\text{price}) =
+\log\text{tax} - \log\text{price}$ and the price level is a year effect. The
+untouched states then all follow the same path. They serve as a comparison
+group, and nothing distinguishes a high-tax one from a low-tax one. The choice
+between levels and logs, usually made for fit, here decides whether inflation
+counts as a policy. The same question arises for minimum wages, benefits,
+fines and fees.
+
+The instruction that prevents these failures asks for the count before the
 estimate.
 
 ```text
@@ -2218,7 +2735,10 @@ Before estimating anything with fixed effects, report for the treatment:
 2. the share of its variance left after each set of fixed effects you
    propose, obtained by residualizing the treatment on them;
 3. how many units, and how many clusters, still have non-zero residual
-   treatment variation.
+   treatment variation, and the five rows with the largest squared residuals;
+4. if the treatment is deflated, indexed, a rate or a share: how much of its
+   change comes from the decision and how much from the price level or the
+   denominator.
 If any regressor is dropped, omitted or flagged as collinear, stop and
 show me the message verbatim. Do not replace absorbed fixed effects with
 dummy variables to make a model run. Cluster standard errors at the level
@@ -2233,6 +2753,9 @@ Before reporting a fixed-effects estimate:
   reason they differ is stated.
 - [ ] The number of units whose treatment changes is reported, with the
   share of treatment variance left after the fixed effects.
+- [ ] The rows with the largest weight in the within variation have been
+  listed and looked up, and changes nobody decided, such as inflation, are
+  separated from changes somebody did.
 - [ ] No coefficient is reported for a variable that is constant within a
   unit, and every collinearity or omission note has been read.
 - [ ] The time-varying confounders the unit effects cannot remove are
@@ -2248,8 +2771,11 @@ Before reporting a fixed-effects estimate:
   wild cluster bootstrap is used.
 - [ ] The number of observations is the number after singletons are
   dropped, and the command and its small-sample correction are named.
-- [ ] Random effects, if used, come with a Hausman or Mundlak test, and a
-  rejection is not offered as evidence that the within estimate is causal.
+- [ ] The choice between fixed and random effects was argued before any
+  Hausman or Mundlak test. A pass is not offered as a reason for random
+  effects, nor a rejection as evidence that the within estimate is causal.
+- [ ] It is known how many units leave the panel, and whether they left
+  because of who they are or because of how last period went.
 
 The next chapter takes the simplest panel there is, two groups and two
 periods, where one group's treatment switches on and the other's never
@@ -2651,6 +3177,28 @@ one year only and next year's police picks up exactly the offending shock.
 The lead is a test. A panel that fails it needs a design that allows
 treatment to respond to the past, which is the subject of the methods for
 time-varying treatments in @sec-g-methods.
+
+The lead can also be blind to one kind of response. Let the council hire on a
+good *forecast*: it sees this year's trouble coming, and police rise in the
+same year. That is the third scenario of @fig-fe-scenarios, and the test can be
+run on it.
+
+```{python}
+#| label: ex-lead-forecast
+x_f, y_f = town_panel(5, fixed=1.0, moving=1.0, seed=2207)
+center = lambda z: (z - z.mean(-1, keepdims=True)).reshape(len(z), -1)
+now_f, next_f, out_f = center(x_f[:, :, :-1]), center(x_f[:, :, 1:]), center(y_f[:, :, :-1])
+pair = np.array([np.linalg.lstsq(np.column_stack(xx), yy, rcond=None)[0]
+                 for *xx, yy in zip(now_f, next_f, out_f)]).mean(0)
+print(f"police this year {pair[0]:.2f} (truth -2), police next year {pair[1]:.2f}")
+```
+
+The lead is zero and the estimate is off by half. Next year's police respond
+to next year's trouble, which says nothing about this year's. That is because
+trouble here is drawn afresh each year. If it lasted from one year to the next,
+next year's police would carry news of this year's trouble and the lead would
+move. A clean lead speaks against a response to the past. It can be silent
+about a response to what was foreseen.
 
 \(c\) The coefficient on next year's law is 0.075 with a standard error of
 0.057, and the coefficient on the law itself falls to 0.012. By this

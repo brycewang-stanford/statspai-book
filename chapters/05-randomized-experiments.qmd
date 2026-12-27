@@ -970,7 +970,9 @@ true effect, so it falls within 1.96 true standard errors of the truth in
 95 per cent of them. Whenever it does, an interval of that half-width
 around the estimate contains the truth. The promise is about the procedure
 over all the draws that could have happened. Any one interval either
-contains the true effect or does not.
+contains the true effect or does not. What counts as a large experiment
+depends on the outcome and on the smaller arm;
+[5,638 people can be too few](#small-arm-long-tail).
 
 We run 100 randomizations in two of the populations and draw each interval.
 
@@ -1286,6 +1288,69 @@ p-value zero: counting the observed assignment as one of the draws gives
 in 10,000. A report should say "0 of 10,000 reassignments as extreme,
 p ≤ 0.0001", not "p = 0".
 
+### A statistic that is not zero when nothing happened
+
+A randomization test asks only for a number that can be computed again after
+a shuffle, so any statistic will do. For some of them the shuffle is needed
+for a second reason: their value under no effect is not zero.
+
+The National Supported Work trial gave people with poor job records a period
+of paid work experience, by lot. @sec-experimental-benchmark tells its story;
+our file has the men. Suppose we ask whether the programme produced high earners, and compare the
+ten best-paid men of each arm in 1978.
+
+```{python}
+#| label: top-earners
+nsw = sp.load_dataset("lalonde_panel")
+nsw = nsw[(nsw["sample"] == 1) & (nsw["year"] == 1978)]
+pay, trained = nsw["re"].to_numpy(float), nsw["treated"].to_numpy() == 1
+
+
+def top_mean(x, k):
+    """Mean of the k largest values of x."""
+    return np.sort(x)[-k:].mean()
+
+
+top_stats = {
+    "all men": lambda a: pay[a].mean() - pay[~a].mean(),
+    "ten best paid": lambda a: top_mean(pay[a], 10) - top_mean(pay[~a], 10),
+    "best-paid 3 per cent": lambda a: (top_mean(pay[a], round(0.03 * a.sum()))
+                                       - top_mean(pay[~a], round(0.03 * (~a).sum()))),
+}
+rng_top = np.random.default_rng(510)
+top_arms = [rng_top.permutation(trained) for _ in range(10_000)]
+print(f"{trained.sum()} trained, {(~trained).sum()} not; dollars, trained minus not")
+for name, stat in top_stats.items():
+    top_null = np.array([stat(a) for a in top_arms])
+    print(f"{name:21s} real {stat(trained):6,.0f}   shuffled: mean {top_null.mean():6,.0f}, "
+          f"as large as the real one in {(top_null >= stat(trained)).mean():.1%}")
+```
+
+The ten best-paid trained men earn 4,912 dollars more than the ten best-paid
+others. If training did nothing, the figure to expect is not zero. It is
+about 3,000 dollars in favour of the untrained, because there are more of
+them. The best-paid man of all 722 is in their arm with probability 425/722,
+or 0.59, and the same odds apply to the second and the third. A maximum grows
+with the number of people it is taken from. Read against zero, the lead of
+the trained is 4,912. Read against the shuffles it is nearly 7,900, and about
+8 shuffles in 100 still do as well. (The file does not say at which site a
+man was assigned, so we shuffle all of them together.)
+
+The same handicap is built into any comparison of best with best: the top
+school, the most successful site, the record. It is built into a frontier of
+best practice too. @charnes1981evaluating compared two groups of school sites
+by first raising each site to the boundary of its own group, then drawing one
+new boundary around the raised sites of both and judging the groups against
+that. A boundary is a maximum, and the group with more sites has more chances
+to push its own out.
+
+The last row shows one way round this, which is to take the same share of
+each arm: its shuffles centre near zero. The other works for any statistic.
+Before reading it against zero, shuffle the labels, keep the group sizes, and
+see what it is worth when nothing happened. `sp.ri_test`, introduced below,
+takes any function as its statistic. For one like this read the attribute
+`.p_greater` or `.p_less`, because its two-sided p-value measures distance from zero.
+
 ### Two questions, two answers
 
 | | Fisher | Neyman |
@@ -1406,6 +1471,139 @@ a standard error that allows each arm its own variance. The design matters
 too: the damage is done by the small arm having the large variance. With
 arms of equal size the three tests nearly agree. In Thornton's data both
 nulls are rejected by any of the three, and the choice does not arise.
+
+### A small arm and an outcome with a long tail {#small-arm-long-tail}
+
+The 1.96 needs a large sample, and it is tempting to count everybody. Take
+the medical bills of 5,638 people in the first year of the RAND health
+insurance experiment, which @sec-outcome-scale analyses. Here we use them
+only as a list of real bills. An insurer offers a care programme to 500 of
+these people, chosen by lot, and compares their bills with those of everyone
+else. The programme does nothing, so the bills stay as they are. We make up
+this pilot, and others of different sizes, 10,000 times.
+
+```{python}
+#| label: long-tail
+rand = sp.load_dataset("rdatasets:sampleSelection/RandHIE")
+bill = rand.loc[rand["year"] == 1, "meddol"].to_numpy(float)
+bill_skew = ((bill - bill.mean()) ** 3).mean() / bill.std() ** 3
+print(f"{len(bill):,} people, mean bill {bill.mean():.0f} dollars, skewness {bill_skew:.0f}")
+print("four largest bills:", np.sort(bill)[:-5:-1].round().astype(int))
+
+pilots = [(100, 100), (100, 900), (100, 5538), (500, 500), (500, 5138), (2819, 2819)]
+tail_est, tail_se = np.empty((2, 10_000, len(pilots)))
+top_three = np.empty(10_000, int)                       # how many of them a pilot of 500 draws
+rng_tail = np.random.default_rng(509)
+for i in range(len(tail_est)):
+    deal = rng_tail.permutation(bill)
+    total, squares = np.cumsum(deal), np.cumsum(deal ** 2)
+    top_three[i] = (deal[:500] > 10_000).sum()
+    for j, (m1, m0) in enumerate(pilots):               # first m1 treated, next m0 not
+        sum1, sq1 = total[m1 - 1], squares[m1 - 1]
+        sum0, sq0 = total[m1 + m0 - 1] - sum1, squares[m1 + m0 - 1] - sq1
+        tail_est[i, j] = sum1 / m1 - sum0 / m0
+        tail_se[i, j] = np.sqrt((sq1 - sum1 ** 2 / m1) / (m1 - 1) / m1
+                                + (sq0 - sum0 ** 2 / m0) / (m0 - 1) / m0)
+tail_t = tail_est / tail_se
+pd.DataFrame({
+    "treated": [m1 for m1, _ in pilots],
+    "not treated": [m0 for _, m0 in pilots],
+    "'saves money', %": 100 * (tail_t < -1.96).mean(0),
+    "'costs money', %": 100 * (tail_t > 1.96).mean(0),
+    "2.5% of t below": np.quantile(tail_t, 0.025, axis=0),
+    "2.5% of t above": np.quantile(tail_t, 0.975, axis=0),
+}).round(2)
+```
+
+Each of the two verdicts should come up in 2.5 per cent of pilots. With 500
+people against the other 5,138, the useless programme is found to save money
+in 10.7 per cent and to cost money in 0.15 per cent. With 100 treated, going
+from 900 controls to 5,538 makes the first error more common.
+
+Three people do much of this. Their bills are above 17,000 dollars and the next
+is below 8,000. A pilot of 500 draws none of the three with probability about
+$(1 - 500/5638)^3 = 0.76$. Its mean is then a little low,
+and since the same bills are missing from its variance, its standard error is
+low too. The estimate looks favourable and precise together. A pilot that
+draws one of the three has a high mean and a standard error two to three
+times as large, and is rarely significant. @fig-long-tail shows the two moving
+together. The stripes, from the bottom up, are pilots with none of the three
+bills; with the second or the third largest; with the largest alone (or, now
+and then, the other two together); and with the largest and another. The three
+dots at the very top drew all three.
+
+```{python}
+#| label: fig-long-tail
+#| fig-cap: "Estimate and standard error in 3,000 made-up pilots of a programme that does nothing: 500 people treated, 5,138 not, real medical bills. Below the lines |t| exceeds 1.96; those draws are in orange."
+#| fig-alt: "A cloud of dots with the difference in mean bill on the horizontal axis and its standard error on the vertical axis. Two lines form a V from zero. The cloud rises to the right in four stripes: low estimates come with small standard errors and high estimates with large ones. Many dots fall below the left arm of the V and are orange; almost none fall below the right arm."
+#| fig-height: 3.6
+fig_tail, ax_tail = plt.subplots(figsize=(7, 3.6))
+pilot_est, pilot_se = tail_est[:3000, 4], tail_se[:3000, 4]
+beyond = np.abs(pilot_est / pilot_se) > 1.96
+ax_tail.scatter(pilot_est, pilot_se, s=6, linewidths=0, alpha=0.5,
+                color=np.where(beyond, ORANGE, BLUE))
+ax_tail.plot([-1.96 * 60, 0, 1.96 * 60], [60, 0, 60], color=INK, lw=1)
+ax_tail.set_xlim(-90, 170)
+ax_tail.set_ylim(0, 85)
+ax_tail.text(-86, 5, "'saves money'", color=ORANGE, fontsize=9)
+ax_tail.text(75, 5, "'costs money'", color=ORANGE, fontsize=9)
+ax_tail.set_xlabel("difference in mean bill, pilot minus everyone else, dollars")
+ax_tail.set_ylabel("standard error")
+fig_tail.tight_layout()
+plt.show()
+
+none_drawn, saving = top_three == 0, tail_t[:, 4] < -1.96
+print(f"pilots of 500 with none of the three largest bills: {none_drawn.mean():.1%}")
+print(f"'saves money' among them: {saving[none_drawn].mean():.1%}; among the rest: {saving[~none_drawn].mean():.1%}")
+
+rest = bill[bill < 10_000]                              # the list without the three
+rng_rest, rest_t = np.random.default_rng(511), np.empty(10_000)
+for i in range(len(rest_t)):
+    deal = rng_rest.permutation(rest)
+    a, b = deal[:500], deal[500:]
+    rest_t[i] = (a.mean() - b.mean()) / np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b))
+print(f"the three struck from the list: 'saves money' {(rest_t < -1.96).mean():.1%}, "
+      f"'costs money' {(rest_t > 1.96).mean():.1%}")
+
+pilot_t = tail_t[:, 4]
+abs_cut = np.quantile(np.abs(pilot_t), 0.95)
+print(f"all bills, one cut-off for |t|, {abs_cut:.2f}: 'saves money' {(pilot_t < -abs_cut).mean():.1%}, "
+      f"'costs money' {(pilot_t > abs_cut).mean():.1%}")
+```
+
+Every false saving comes from a pilot that missed all three. Those three bills
+are not the whole story. Strike them from the list and the lopsidedness
+shrinks but stays, at 7.2 per cent against 0.6, because the bills below them have a long
+tail too.
+
+Equal arms remove the asymmetry at any size. If nothing happened, swapping
+the two arms gives the same estimate with the opposite sign, so every draw
+has its mirror image and the long tails cancel. In symbols, with $\gamma$ the
+skewness of the outcome, the skewness of the difference in means under the
+sharp null is very nearly
+
+$$
+\gamma\,\frac{n_0 - n_1}{\sqrt{n\, n_1 n_0}} ,
+$$
+
+which is zero for equal arms and close to $\gamma/\sqrt{n_1}$ when the
+controls are many. The size of the small arm decides, and more controls do
+not help. The estimate has its long tail on the right, and $t$, divided by a
+standard error that moves with it, has its long tail on the left.
+@boos2000large point out this reversal and use the skewness of the outcome to
+teach how large a sample a t interval needs.
+
+When the arms cannot be equal, let the shuffle supply the cut-offs, one for
+each side. The last two columns of the table are what shuffling the $t$
+statistic gives when each side is allowed 2.5 per cent: about $-3.0$ and
+$1.4$ for the pilot of 500, in place of $-1.96$ and $1.96$. The two-sided
+p-value that `stat="t"` reports does not use them. It counts $|t|$, with one
+cut-off for both sides, 2.55 here (the last line printed under the figure).
+That makes the total right and still leaves the false alarms on the side of
+savings. Double the smaller one-sided p-value instead; `sp.ri_test` returns
+both, as the attributes `.p_less` and `.p_greater`. And run the table above before the trial,
+with last year's outcome and the planned arm sizes. It takes seconds, and it
+shows which false finding the design favours.
 
 ## In StatsPAI, Stata and R: sp.ttest and sp.ri_test; ttest and ritest; t.test and difference_in_means {#in-statspai-and-in-stata-sp.ttest-and-sp.ri_test-ttest-and-ritest}
 
@@ -2196,6 +2394,10 @@ For a randomized experiment, before reporting an effect:
 - **Report the difference in means with the Neyman standard error**:
   `sp.ttest(..., unequal=True)` or `ttest, unequal`. Check the sign
   convention.
+- **Look at the outcome's largest values if the arms are unequal.** When a few
+  people carry much of the total, shuffle last year's outcome under the
+  planned arm sizes and count false findings on each side. Make the arms
+  equal, or use `stat="t"` and report twice the smaller one-sided p-value.
 - **Report a randomization p-value** that reassigns treatment the way it was
   assigned: within strata if there were strata, by group if groups were
   assigned. State the number of draws, and write "p ≤ 1/(draws + 1)" when none

@@ -563,6 +563,73 @@ such as the last digit of a phone number, passes every time and proves
 nothing. The argument that the control shares the outcome's causes is made
 from subject knowledge, as the graph was.
 
+### Two courses that attract the same people
+
+Drive is not in the file, and there is still a comparison it does not
+confound. Suppose workers can take either of two courses, `A` and `B`. Half
+of the workers have high drive. Of those, 50 per cent take `A`; of the
+others, 10 per cent do. The same shares hold for `B`, and a worker decides
+on each course separately.
+
+Count 100 workers of each kind. `A` is taken by 50 with high drive and 10
+with low, so 83 per cent of its takers have high drive, against 36 per cent
+of everybody else. Now count those who took `A` and not `B`: 25 with high
+drive and 9 with low. Those who took `B` and not `A`: again 25 and 9. Both
+groups are 74 per cent high drive. The people who took exactly one course
+have been selected, and selected alike.
+
+```{python}
+#| label: two-courses
+def two_courses(high_take_b, n=400_000, seed=1216):
+    """A adds 2.0 to earnings, B adds nothing, high drive adds 5.0."""
+    r = np.random.default_rng(seed)
+    high = r.random(n) < 0.5
+    took_a = r.random(n) < np.where(high, 0.5, 0.1)
+    took_b = r.random(n) < np.where(high, high_take_b, 0.1)
+    pay = 20 + 2.0 * took_a + 5.0 * high + r.normal(0, 2, n)
+    a, one_only = took_a.astype(int), took_a ^ took_b
+    return {"took A against did not": gap(pay, a),
+            "the same, controlling for B": ols(pay, a, took_b)[1],
+            "A alone against B alone": gap(pay, a, one_only)}
+
+
+pd.DataFrame({"high drive: 50% take A, 50% take B": two_courses(0.5),
+              "high drive: 50% take A, 30% take B": two_courses(0.3)}).round(2)
+```
+
+In this simulation the true effect of `A` is 2. The usual comparison gives
+4.4, and controlling for `B`, which looks like the careful choice and uses
+everyone, gives 4.0. Dropping two thirds of the workers gives 2.0.
+
+The general condition comes from one line of algebra. For a worker with
+drive $u$ who decides on each course separately,
+
+$$
+\frac{\Pr(A \text{ alone} \mid u)}{\Pr(B \text{ alone} \mid u)}
+= \frac{\Pr(A \mid u)}{1 - \Pr(A \mid u)} \Big/
+  \frac{\Pr(B \mid u)}{1 - \Pr(B \mid u)} .
+$$
+
+If drive multiplies the odds of both courses by the same factor, the factor
+cancels. One course may be far more popular than the other. What must be
+equal is the pull of drive on each. @rosenbaum2006differential calls a bias
+of this kind **generic**, and what is left the *differential effect* of the
+two treatments. One of his examples is pain relief and Alzheimer's disease:
+people whose mind is failing may take fewer painkillers of any sort, so
+users of ibuprofen are better compared with users of another painkiller than
+with people who take none.
+
+There are two prices. The estimate is the effect of `A` *in place of* `B`:
+two courses that work equally well would show nothing. And a pull that
+differs stays in. In the second column drive draws people less strongly to
+`B`, and the estimate is 2.85, a third of the way back to the crude one.
+
+Whether the pull is similar can be examined on the traits that are in the
+file. If schooling and past earnings differ widely between takers of `A` and
+everyone else, and hardly at all between `A` alone and `B` alone, it is
+easier to believe the same of drive. So before looking for more controls,
+look for a second treatment that people choose for the same reasons.
+
 ## Selection bias is collider bias
 
 ### Two coins
@@ -1864,6 +1931,11 @@ opening example 15 per cent of each group misreported, the two groups
 were the same size, and the difference in means was multiplied by
 $1 - 2 \times 0.15 = 0.7$: from 2.0 to 1.4.
 
+All of this is about a treatment that stands alone in the regression. With a
+second, related column beside it, random misreporting of the one can give an
+effect to the other, even if the other has none, as
+[a later section](#what-a-noisy-column-loses-its-neighbour-collects) shows.
+
 ### Error in the outcome: no bias, less precision
 
 Put the same kind of noise in earnings and leave hours alone. The noise is
@@ -1897,6 +1969,179 @@ the treatment, or on the outcome, is called **differential**, and it can bias
 in either direction. And for a binary outcome even non-differential
 misclassification biases the risk difference towards zero, because a 0 can
 only be misread upward and a 1 only downward.
+
+### When the outcome sits inside the treatment
+
+A man earns 40,000 dollars for 2,000 hours of work, 20 dollars an hour. In a
+survey he reports 2,200 hours. His wage, computed as earnings over hours, is
+now 18.18. His hours went up by a tenth and his wage went down by the same
+factor, so in logs the two answers lie on a line of slope −1, and nothing
+about his job has changed. Noisy reports therefore push a regression of
+hours on wages towards the finding that well-paid people work less. This is
+the **division bias** of @borjas1980relationship. The error does not shrink
+an effect. It makes one.
+
+The same arithmetic is a threat wherever one count is used on both sides. A
+classic case is crimes per head regressed on arrests per crime. Write $C$
+for the log of crimes per head and $A$ for the log of arrests per head. The
+regressor is $A - C$. If arrests had nothing to do with crimes, the slope would be
+
+$$
+\frac{\operatorname{Cov}(C,\, A - C)}{\operatorname{Var}(A - C)}
+= -\,\frac{\operatorname{Var}(C)}{\operatorname{Var}(C) + \operatorname{Var}(A)} ,
+$$
+
+which is $-1/2$ when the two vary equally. There is a test that needs no
+formula: keep each county's crimes, give it the arrests of another county
+drawn at random, rebuild the ratio and run the regression again. The data
+are those of @cornwell1994estimating, 90 counties of North Carolina from
+1981 to 1987.
+
+```{python}
+#| label: borrowed-arrests
+from pathlib import Path
+from urllib.request import urlretrieve
+
+CRIME = Path("crime4.dta")
+if not CRIME.exists():                         # download once, then work offline
+    urlretrieve("http://fmwww.bc.edu/ec-p/data/wooldridge/crime4.dta", CRIME)
+crime = pd.read_stata(CRIME).sort_values(["county", "year"])
+log_crime = np.log(crime.crmrte.to_numpy()).reshape(90, 7)       # crimes per head
+log_arrests = np.log(crime.prbarr.to_numpy()).reshape(90, 7) + log_crime
+rng_a = np.random.default_rng(1217)
+
+
+def no_years(z):
+    return z - z.mean(axis=0)
+
+
+def no_years_no_counties(z):
+    return no_years(z - z.mean(axis=1, keepdims=True))
+
+
+def ratio_slope(arrests, sweep):
+    """Slope of log crimes on log (arrests / crimes)."""
+    x, c = sweep(arrests - log_crime), sweep(log_crime)
+    return (x * c).sum() / (x ** 2).sum()
+
+
+borrowed = {}
+for label, sweep in (("year effects", no_years),
+                     ("county and year effects", no_years_no_counties)):
+    fakes = [ratio_slope(log_arrests[rng_a.permutation(90)], sweep) for _ in range(500)]
+    borrowed[label] = {"own arrests": ratio_slope(log_arrests, sweep),
+                       "another county's arrests": np.mean(fakes),
+                       "lowest of 500": min(fakes), "highest of 500": max(fakes)}
+pd.DataFrame(borrowed).T.round(2)
+```
+
+```{python}
+#| label: fig-borrowed-arrests
+#| fig-cap: "Crimes per head against arrests per crime in 90 counties over seven years, in logs, with year means removed. Left: the recorded data. Right: every county has the arrests of another county drawn at random."
+#| fig-alt: "Two scatter plots of 630 points with fitted lines. Both clouds slope clearly downward. In the left panel, with each county's own arrests, the slope is −0.62. In the right panel, with another county's arrests, the slope is −0.53, and the cloud is wider."
+#| fig-height: 3.2
+swapped = log_arrests[np.random.default_rng(1223).permutation(90)]
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 3.2), sharex=True, sharey=True)
+for ax, arrests, title, colour in ((axes[0], log_arrests, "Own arrests", BLUE),
+                                   (axes[1], swapped, "Another county's arrests", ORANGE)):
+    x_pts, y_pts = no_years(arrests - log_crime), no_years(log_crime)
+    ax.scatter(x_pts, y_pts, s=5, color=colour, alpha=0.45)
+    ends = np.array([x_pts.min(), x_pts.max()])
+    ax.plot(ends, ratio_slope(arrests, no_years) * ends, color=INK, lw=1.8)
+    ax.set_title(f"{title}: slope {ratio_slope(arrests, no_years):.2f}", loc="left",
+                 fontsize=10, color=INK)
+    ax.set_xlabel("log arrests per crime")
+axes[0].set_ylabel("log crimes per head")
+fig.tight_layout()
+plt.show()
+```
+
+With year effects the slope is −0.62, which reads as strong deterrence. With
+arrests that belong to somebody else it is −0.53, and in
+@fig-borrowed-arrests the meaningless cloud is the tidier of the two.
+@logan1982problems scrambled imprisonment data in this way and reports
+correlations comparable to those in the original. With county effects as
+well the recorded slope is −0.08, *weaker* than the −0.28 that meaningless
+arrests produce.
+
+The borrowed slope is no estimate of the bias to be subtracted: a county's
+own arrests do rise with its crimes, and that changes the arithmetic. It
+says what size of coefficient this regression returns when the treatment
+carries no information. Here a large negative slope is no evidence of
+deterrence, and it is none against it. @levitt1998why, with other tests,
+concludes that measurement error cannot explain the pattern in his data.
+
+Nor does a shared count prove that there is a bias. If crimes were counted
+exactly, and arrest rates were set for reasons unrelated to whatever else
+moves crime, the recorded slope would be right, with crimes on both sides.
+
+The habit to acquire is to write each column as its ingredients: hours, and
+earnings over hours; crimes over people, and arrests over crimes. If one
+ingredient is on both sides, take it from a second source on one of them.
+That removes a shared recording error, though not a real wave of crime that
+arrests did not follow. If there is no second source, print the borrowed
+slope beside the real one.
+
+### A course that moves the ruler
+
+Many outcomes are self-ratings. "How much say do you have over your hours,
+from 1, none, to 5, a great deal?" An answer is a position measured against
+a private standard of what counts as a great deal. A course on workers'
+rights may raise the say people have. It may also teach them how much they
+could have, and raise the standard. The effect on the answers is the
+difference of the two, and randomization does not help, because the standard
+is itself an outcome of the course.
+
+A device for comparing countries does help. @king2004enhancing asked people
+in provinces of China and Mexico how much say they had in government. The
+Chinese reported more. The survey also told each of them about a man without
+clean water who cannot vote, feels that nobody in the government cares, and
+keeps quiet, and asked how much say *he* had. Forty per cent of the Chinese
+rated themselves below him. The man is the same for everybody, so
+differences in his rating are differences in the ruler.
+
+In a trial, then, ask both arms to rate the same story. Nobody in the story
+took the course. Any effect on his rating is an effect on the scale. We
+simulate three courses. Each person has a position and a standard, and both
+ratings are read off that standard.
+
+```{python}
+#| label: moving-ruler
+def rated_trial(gain, standard_rises, n=200_000, seed=1218):
+    r = np.random.default_rng(seed)
+    t = r.binomial(1, 0.5, n)
+    standard = r.normal(0, 0.6, n) + standard_rises * t
+    marks = np.array([-1.2, -0.4, 0.4, 1.2]) + standard[:, None]
+
+    def rate(position):                                   # an answer from 1 to 5
+        return 1 + ((position + r.normal(0, 0.3, n))[:, None] > marks).sum(axis=1)
+
+    own = rate(r.normal(size=n) + gain * t)
+    story = rate(np.full(n, -0.3))                        # the same man for everyone
+    return {"own rating": gap(own, t), "rating of the man in the story": gap(story, t),
+            "own minus story": gap(own - story, t)}
+
+
+pd.DataFrame({"no gain, the standard rises": rated_trial(0, 0.5),
+              "a gain, the standard rises as much": rated_trial(0.5, 0.5),
+              "a gain, the standard stays": rated_trial(0.5, 0)}).T.round(2)
+```
+
+In the first row the course changes nobody's position and lowers the ratings
+by half a point. In the second it helps everyone and seems to do nothing.
+The rating of the story exposes both. Own minus story gives 0.09 where there
+is no gain, and 0.60 where a fixed ruler, in the third row, gives 0.51. It
+is close and not exact, because the scale has ends. Someone already at 1 or 5
+cannot move further, and people's own positions reach the ends more often
+than the man's does. So the same shift of the ruler moves his rating by 0.59
+and theirs by 0.50.
+
+The correction needs people to hold the man to the standard they use for
+themselves, and to understand his situation alike in both arms. A course
+that teaches what his legal rights are would break the second condition. The
+story also cannot catch flattery: people who overstate their own gains to
+please the interviewer have no reason to do it for him. It costs one
+question, and it has to be in the questionnaire before the survey starts.
 
 ### When a language model reads the outcome {#sec-llm-labels}
 
@@ -2039,6 +2284,168 @@ and the course coefficient is off by 0.73. That is because earlier
 earnings depend on drive exactly as later earnings do. With a real
 control the dependence is only similar, and the control detects the
 problem without measuring it.
+
+### What a noisy column loses, its neighbour collects
+
+Residual confounding does its damage in the coefficient of the *other*
+variable, the one measured well. So "random error in a treatment only
+shrinks its effect" is a statement about a regression with that treatment
+alone on the right-hand side. Two common regressions have a second column
+there, related to the first.
+
+**Treatment now and treatment before.** Of 100 workers half had a course
+last year, and 80 per cent of them do this year what they did last year.
+Only last year's course matters. Ten per cent of all reports are wrong, at
+random. Take the workers who *say* they had no course last year. Among those
+who report one this year, 24 per cent did have one last year; among those
+who report none, 4 per cent did. This year's course therefore picks up part
+of the effect of last year's.
+
+**A person and the average of the group.** Regress pay on a worker's test
+score and on the mean score of the firm, and the firm's mean will usually
+matter, which invites a story about learning from colleagues. The
+coefficient on the mean equals the slope between firms minus the slope
+within firms. If the score is a noisy measure of skill and firms differ in
+skill, the noise averages out of the mean and stays in the individual score.
+The mean is then the better measurement of the worker, and collects what the
+worker's own score has lost.
+
+```{python}
+#| label: noisy-neighbour
+rng_v = np.random.default_rng(1219)
+
+
+def two_years(error_last, error_this, n=1_000_000):
+    """Last year's course adds 1.0 to pay. This year's adds nothing."""
+    last = rng_v.binomial(1, 0.5, n)
+    this = np.where(rng_v.random(n) < 0.8, last, 1 - last)
+    pay = 1.0 * last + rng_v.normal(size=n)
+    said_last = np.where(rng_v.random(n) < error_last, 1 - last, last)
+    said_this = np.where(rng_v.random(n) < error_this, 1 - this, this)
+    return ols(pay, said_this, said_last)[1:]
+
+
+def firms(sorted_share, reliability, n_firms=20_000, size=25):
+    """Pay depends on the worker's own skill. Nobody influences anybody."""
+    firm = np.repeat(np.arange(n_firms), size)
+    skill = (np.sqrt(sorted_share) * rng_v.normal(size=n_firms)[firm]
+             + np.sqrt(1 - sorted_share) * rng_v.normal(size=len(firm)))
+    pay = skill + rng_v.normal(size=len(firm))
+    test = skill + np.sqrt(1 / reliability - 1) * rng_v.normal(size=len(firm))
+    return ols(pay, test, (np.bincount(firm, test) / size)[firm])[1:]
+
+
+print(pd.DataFrame({**{f"{e:.0%} misreported": two_years(e, e) for e in (0, 0.05, 0.10, 0.20)},
+                    "10%, last year's reports only": two_years(0.10, 0),
+                    "10%, this year's reports only": two_years(0, 0.10)},
+                   index=["course this year (truth 0)", "course last year (truth 1)"]
+                   ).T.round(2).add(0.0).to_string(), "\n")
+print(pd.DataFrame({"firms differ in skill, exact test": firms(0.5, 1.0),
+                    "firms alike, noisy test": firms(0.0, 0.7),
+                    "firms differ in skill, noisy test": firms(0.5, 0.7)},
+                   index=["own score", "mean score of the firm"]
+                   ).T.round(2).add(0.0).to_string())
+```
+
+A course that does nothing gets an effect of 0.20 at 10 per cent
+misreporting. Five per cent already does more than half the damage of
+twenty. The noise that does it is in last year's reports. With this year's
+exact the false effect is larger, 0.28; with only this year's noisy there is
+none. Any distributed lag of a treatment that persists is open to this,
+and so is any "effect of current use, controlling for past use".
+@hernan2020causal make the point in their section 20.5: errors that are
+independent and unrelated to the outcome can still create an effect where
+there is none. A way out is to compare only people known to have had no
+course before, and to spend the validation budget on their past more than on
+their present.
+
+In the firms there is no influence between colleagues, and the mean score
+has a coefficient of 0.43. It takes both sorting and noise; with either one
+alone the coefficient is zero, up to simulation noise. Those who study peer
+effects know this [@feld2017understanding], but the regressor is in use well
+beyond them, as the school mean, the county mean or the industry mean. A
+coefficient on a group mean is evidence of spillovers only when the design
+decides who is grouped with whom, or who in the group is treated.
+
+### When the confounder has gaps
+
+A column may also be empty in some rows. The choices are to drop those rows,
+to put in a zero and add a dummy for "missing", to put in a predicted value,
+or to put in a random draw around the prediction. Dropping rows has the
+worst name of the four. We try them on workers with drive partly missing in
+four ways, where the course adds 1.0, drive matters, and a test score
+related to drive is always there.
+
+```{python}
+#| label: confounder-gaps
+rng_g = np.random.default_rng(1222)
+
+
+def logistic(z):
+    return 1 / (1 + np.exp(-z))
+
+
+def fill_and_fit(missing_if, randomized=False, n=400_000):
+    skill = rng_g.normal(size=n)                               # drive, to be blanked out
+    test = 0.6 * skill + 0.8 * rng_g.normal(size=n)
+    took = (rng_g.random(n) < (0.5 if randomized else logistic(skill))).astype(float)
+    pay = 1.0 * took + 1.0 * skill + 0.5 * test + rng_g.normal(size=n)
+    gone = rng_g.random(n) < missing_if(skill, took, pay)
+    seen = ~gone
+    out = {"drop the rows": ols(pay[seen], took[seen], skill[seen], test[seen])[1],
+           "zero and a dummy": ols(pay, took, np.where(seen, skill, 0), gone, test)[1]}
+    for tag, X in (("without pay", (took, test)), ("with pay", (took, test, pay))):
+        b = ols(skill[seen], *[v[seen] for v in X])
+        guess = b[0] + sum(coef * v for coef, v in zip(b[1:], X))
+        spread = (skill - guess)[seen].std()
+        draw = guess + spread * rng_g.normal(size=n)
+        out[f"predicted {tag}"] = ols(pay, took, np.where(seen, skill, guess), test)[1]
+        out[f"random draw {tag}"] = ols(pay, took, np.where(seen, skill, draw), test)[1]
+    return out
+
+
+gaps = pd.DataFrame({
+    "at random": fill_and_fit(lambda s, t, y: 0.4),
+    "by drive and course": fill_and_fit(lambda s, t, y: logistic(-0.8 + s + t)),
+    "by pay": fill_and_fit(lambda s, t, y: logistic(-1.3 + y)),
+    "at random, course randomized": fill_and_fit(lambda s, t, y: 0.4, randomized=True),
+})
+gaps.columns.name = "drive is missing"
+gaps.round(2)
+```
+
+**Dropping the rows** is right in three columns out of four. The second is
+the surprise: drive is missing *because of its own value*, and nothing is
+lost. The rule is the one for selection. Keeping the complete rows selects
+on drive and on the course, and the regression holds both fixed, so the path
+that selection opens is closed. It fails when the gaps depend on the
+outcome, or on the course together with an unrecorded cause of the outcome.
+So "the data are not missing at random" is no objection by itself. What
+matters is whether pay had a hand in it, or the course and something
+unrecorded that moves pay. (With an effect that varies
+between people, the complete rows answer for the people in them.)
+
+**Zero and a dummy** leaves a bias of 0.30 even when a coin decides which
+values are missing. In the rows with the dummy nobody has adjusted for
+drive. The 1.03 in the third column is an accident of the numbers chosen,
+two biases of opposite sign. @jones1996indicator advises against the method
+in general. When the course was randomized there is no confounding to leave
+in, and it is harmless.
+
+**Filling in** has two rules, and they are opposites [@dagostino2024why]. A
+*predicted* value must be made without the outcome: with it, pay goes onto
+the right-hand side of a regression for pay. A *random draw* must be made
+with the outcome. A draw made without it adds noise unrelated to pay, which
+is a confounder measured with error and leaves [residual
+confounding](#error-in-a-confounder-residual-confounding). Multiple
+imputation is of the second kind, and `sp.mice` uses every other column of
+the frame unless told otherwise, so pass it a frame that includes the
+outcome. Neither kind repairs the second column.
+
+So before filling anything in, ask what decided which cells are empty. If it
+was only the treatment and the covariates in the regression, drop the rows
+and say how many went. If the outcome had a part in it, and the columns you
+can see account for the gaps, impute with the outcome in the model.
 
 ### SIMEX: add more noise on purpose, then extrapolate back
 
@@ -2546,6 +2953,12 @@ For each estimate from observational data, before reporting it:
   subject to residual confounding, and not as "controlled for".
 - [ ] The possibility that the error depends on treatment or outcome has
   been considered. If it does, no attenuation argument applies.
+- [ ] Treatment and outcome share no ingredient, such as the count that is
+  the numerator of one and the denominator of the other. If they do, the
+  report says how exactly it was counted and shows the borrowed slope.
+- [ ] For covariates with missing values, the report says what decided which
+  are missing, how many rows went, and whether the outcome was in the
+  imputation model.
 
 | Bias | Structure | Does adjustment help? | What it does to the estimate | Tools in this chapter |
 |---|---|---|---|---|
@@ -2553,7 +2966,7 @@ For each estimate from observational data, before reporting it:
 | Selection | conditioning on a common effect | not by adjusting for the selection variable; only if a measured variable blocks the path selection opened | either direction; towards zero when selection is on the outcome alone | `sp.heckman`, `sp.lee_bounds` |
 | Bad control | conditioning on a mediator or a consequence of the outcome | it is caused by adjustment | usually towards zero, not always | `.bad_controls` |
 | M-bias | conditioning on a pre-treatment collider | it is caused by adjustment | either direction, usually small | `.bad_controls` |
-| Error in treatment | recorded treatment is the truth plus noise | no | towards zero, if the error is classical | `sp.simex` |
+| Error in treatment | recorded treatment is the truth plus noise | no | towards zero for a single treatment, if the error is classical; error in a past treatment can give a false effect to the present one | `sp.simex` |
 | Error in outcome | recorded outcome is the truth plus noise | no | none; less precision, if unrelated to treatment | |
 | Error in confounder | adjusting for a noisy copy | partly | towards the unadjusted estimate | `sp.negative_control_outcome` |
 

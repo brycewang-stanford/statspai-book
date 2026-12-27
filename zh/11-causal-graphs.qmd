@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c83de8f"
+zh-source: "1307818d"
 ---
 
 # 第 11 章　因果图与结构因果模型 {#sec-zh-causal-graphs .unnumbered}
@@ -1251,6 +1251,106 @@ for shape, d in triples.items():
 
 对于链，它报告 `x -> m -> y`；对于叉，它报告的也是这个，而真实情况是 `x <- m -> y`。对于对撞，它报告一个叉，两支箭头都反了。三次的邻接关系都是对的。方向则不是数据所支持的，而是这个方法不得不画出来的；`sp.notears` 的文档也说，应当把它的输出读作带权重的骨架，而不是方向的证据。一个只返回箭头的算法，并不比一个返回部分无向边的算法学到了更多。
 
+### 单位也能决定箭头的方向
+
+从 NHEFS 中取两列，两者谁先谁后没有疑问：1971 年的年龄和 1982 年的收缩压。血压怎么变，也改变不了任何人的年龄。照 NOTEARS 原论文的做法，用最小二乘给两种可能的箭头打分：把每个变量对它的父节点做回归，把各个残差方差加起来，取总和较小的那一种。血压先用毫米汞柱算一次，再用千帕算一次。
+
+```{python}
+#| label: units-arrow
+def left_over(cov, order):
+    """每个变量的方差中，`order` 里排在它前面的变量解释不了的部分。"""
+    out = []
+    for k, j in enumerate(order):
+        before = list(order[:k])
+        explained = (cov[j, before] @ np.linalg.solve(cov[np.ix_(before, before)], cov[before, j])
+                     if before else 0)
+        out.append(cov[j, j] - explained)
+    return np.array(out)
+
+bp = nh[["age", "sbp"]].dropna()
+units = {}
+for unit, k in [("毫米汞柱", 1), ("千帕", 0.133322)]:
+    cov_bp = bp.assign(sbp=k * bp.sbp).cov().to_numpy()
+    forward, backward = left_over(cov_bp, (0, 1)), left_over(cov_bp, (1, 0))
+    units[unit] = {"年龄的方差": cov_bp[0, 0], "血压的方差": cov_bp[1, 1],
+                   "总和，年龄 -> 血压": forward.sum(), "总和，血压 -> 年龄": backward.sum(),
+                   "对数之和，年龄 -> 血压": np.log(forward).sum(),
+                   "对数之和，血压 -> 年龄": np.log(backward).sum()}
+pd.DataFrame(units).round(1)
+```
+
+用毫米汞柱时，这条规则说年龄影响血压；用千帕时，它说血压影响年龄。推导只要一行。设相关系数为 $\rho$，箭头 $x \rightarrow y$ 对应的残差方差之和是 $\mathrm{Var}(x) + (1 - \rho^2)\mathrm{Var}(y)$，反向箭头对应的是 $\mathrm{Var}(y) + (1 - \rho^2)\mathrm{Var}(x)$。只要 $\mathrm{Var}(x) < \mathrm{Var}(y)$，不管 $\rho$ 是多少，前者都更小。这条规则总是把方差较小的变量认作原因，而方差是有单位的。正态模型的似然函数加总的则是这些方差的对数，无论用哪种单位，两支箭头的得分都一样；两张图既然属于同一个等价类，就应当如此。
+
+队列也不能幸免。把七个变量的全部 5,040 种排序都搜索一遍，找出总和最小的那一种：
+
+```{python}
+#| label: units-cohort
+from itertools import permutations
+
+def best_order(data):
+    cov = data.cov().to_numpy()
+    best = min(permutations(range(len(cov))), key=lambda o: left_over(cov, o).sum())
+    return [data.columns[j] for j in best]
+
+for unit, data in [("增重以公斤计", cohort),
+                   ("增重以英石计", cohort.assign(gain=cohort.gain / 6.35)),
+                   ("全部标准化　", cohort / cohort.std())]:
+    order = best_order(data)
+    agree = sum(order.index(a) < order.index(b) for a, b in G.edges)
+    print(f"{unit}  9 支真实箭头中 {agree} 支相符：{' < '.join(order)}")
+```
+
+增重以英石（1 英石约合 6.35 公斤）计时，戒烟排到了增重之后，而增重本应是戒烟的结果。@reisach2021beware 解释了这类打分方法为什么在已发表的测试中表现良好：在常用的模拟基准中，方差往往沿着箭头增大，所以按方差排序就接近于按因果排序。他们发现，数据一经标准化，同样的算法就失灵了。`sp.notears` 会先把各列标准化，所以它的箭头不取决于单位，但也没有别的东西支持这些箭头。PC 没有这个问题，因为相关系数没有单位。
+
+前面说的极限，只是变量之间独立性检验的极限。如果方程是线性的，噪声又是正态的，那么除了方差就没有别的信息可用，而方差带有单位。如果噪声不是正态的，可用的信息就多了一样：残差的形状。方向正确时，残差就是方程的噪声，与回归元独立。方向错误时，最小二乘仍会使残差与回归元不相关，但只有在一切都服从正态分布时，不相关才意味着独立。@shimizu2006linear 证明，如果方程是线性的，噪声是非正态的，又没有未测量的共同原因，整张图都可以还原。@molak2023causal 的第 13 章用两个回归说明这一点，每个方向一个，我们也照此来做。`sp.hsic_test` 检验的是独立性本身，任何形式的相依都在检验范围之内，不限于线性相关。
+
+```{python}
+#| label: fig-zh-residual-directions
+#| fig-cap: "模拟数据，其中 x 导致 y，噪声是偏态的。左：纵轴为 y 对 x 回归的残差，横轴为 x。右：纵轴为 x 对 y 回归的残差，横轴为 y。两边的残差都与回归元不相关，但只有左边的残差与回归元独立。"
+#| fig-alt: "两幅散点图。左图中，无论 x 取什么值，点的纵向散布都相同，下沿也在同一高度。右图中，点随 y 增大而呈楔形散开，下沿向下倾斜。"
+def residual(data, y, x):
+    return data[y] - np.asarray(sp.regress(f"{y} ~ {x}", data).fitted_values())
+
+def both_ways(data, x, y):
+    """p 值：残差与回归元独立吗？"""
+    return [sp.hsic_test(pd.DataFrame({"regressor": data[a], "residual": residual(data, b, a)}),
+                         "regressor", "residual").pvalue for a, b in [(x, y), (y, x)]]
+
+r_shape = np.random.default_rng(3)
+draw_normal = lambda: r_shape.normal(size=1000)
+draw_skewed = lambda: r_shape.exponential(size=1000)
+pairs = {}
+for noise, draw in [("正态", draw_normal), ("偏态", draw_skewed)]:
+    x_sim = draw()
+    pairs[f"x 导致 y，{noise}噪声"] = pd.DataFrame({"x": x_sim, "y": 0.8 * x_sim + draw()})
+common = draw_skewed()
+pairs["隐藏原因，全部偏态"] = pd.DataFrame(
+    {"x": common + draw_skewed(), "y": common + draw_skewed()})
+common = draw_normal()
+pairs["隐藏原因，只有 y 偏态"] = pd.DataFrame(
+    {"x": common + draw_normal(), "y": common + draw_skewed()})
+pairs["NHEFS：x 是年龄，y 是血压"] = bp.set_axis(["x", "y"], axis=1)
+
+for case, data in pairs.items():
+    p_right, p_wrong = both_ways(data, "x", "y")
+    print(f"{case}{' ' * (27 - text_width(case))}y 对 x：p = {p_right:<8.2g} x 对 y：p = {p_wrong:.2g}")
+
+skewed = pairs["x 导致 y，偏态噪声"]
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 2.9))
+for ax, (a, b), colour in zip(axes, [("x", "y"), ("y", "x")], [BLUE, ORANGE]):
+    ax.scatter(skewed[a], residual(skewed, b, a), s=7, color=colour, alpha=0.4, linewidths=0)
+    ax.axhline(0, color=INK, lw=0.8, ls=":")
+    ax.set_xlabel(a); ax.set_ylabel(f"{b} 对 {a} 回归的残差")
+fig.tight_layout()
+plt.show()
+```
+
+如果方程是线性的，又没有隐藏的共同原因，那么一个方向通过检验、另一个方向不通过时，箭头就有了依据，第二行就是如此。第一行中两个方向都通过，数据什么也没说。接下来的两行有一个隐藏的共同原因，x 与 y 之间没有箭头。第三行中两个方向都不通过，这至少是一个警告。第四行中只有 y 的噪声是偏态的，检验支持一支从 x 到 y 的箭头，而这支箭头并不存在。所以，这项检验检查不了它自己的前提。在年龄和血压这对真实变量中，箭头是存在的，两个方向却都不通过：年长者彼此之间的血压差异更大，所以血压的噪声与年龄并不独立。这支箭头的方向，我们只能凭时间先后知道。
+
+这些 p 值是近似的，因为残差是估计出来的。我们在本页之外，按第二行的设定另抽了 1,000 个样本，在 5% 的水平上，检验有 110 次拒绝了正确的方向，而精确的检验大约只会拒绝 50 次。在这里，0.05 附近的 p 值说明不了任何问题。
+
+所以，在相信算法画出的箭头之前，先换一个单位再跑一次。如果箭头掉了头，它就来自单位。如果箭头没有变，也说明不了多少，因为 `sp.notears` 和 PC 根本看不到单位。然后在两个方向上检验残差，再问一问还有什么共同原因没有测量。
+
 ### 在队列上做因果发现
 
 这个队列是一次公平的检验：20,000 个观测，没有未测量的变量，而且它的图是其等价类中唯一的成员。
@@ -1301,6 +1401,68 @@ print("相互冲突的对撞结构：", pc["orientation_conflicts"])
 `quit` 与 `appetite` 高度相关，但给定 `age` 和 `gain` 时相关为零。对撞规则解释了这一点。`gain` 是 `quit` 和 `appetite` 的共同结果。固定它会使它的两个原因负相关，而在这个队列中，这种被诱发的相关恰好与戒烟对食欲的正效应一样大，两者相互抵消。从 `quit` 到 `gain` 的箭头以类似的方式丢失：固定了一个中介变量，打开了一个对撞因子，漏掉了混杂因素，又固定了 `diet`，这些扭曲加起来几乎正好等于直接效应的大小。（不含 `diet` 时，同一个集合在 @fig-zh-adjustment-sets 中给出的是 $-0.2$。）两者都是忠实性的失效，其中第一个就是 @fig-zh-dsep 中那些接近零的橙色点之一。这并不是我们刻意安排的：它来自我们为模拟选取的那些整齐的系数。丢掉两条真实的边之后，算法从错误的前提出发确定其余边的方向，把四支箭头弄反了。它还报告了三个对撞结构，这是它自己的检验所蕴含、却无法画出来的，说明它的输出自相矛盾。
 
 精确的抵消并不常见，但在有限样本中近似抵消并不罕见。其中一个来源在本章中已经很熟悉：一个混杂因素提高了接受处理的机会，同时降低了结果，就像这里和 NHEFS 中的年龄那样，它通过两条符号相反的路线到达结果。即使忠实性成立，还有另外三个限制。默认的检验寻找的是线性相关。算法假定每一个共同原因都被测量了，要放弃这个假定，就只能接受更弱的输出（`sp.fci`）。而等价类中未定方向的边，始终是无向的。
+
+### 把第二个镇当作证据
+
+数据来自两个镇或两个年份时，经济学家会给第二个镇或第二年加一个虚拟变量。其实，第二个镇能告诉我们的不止这些。根据模块性，其他机制改变时，产生体重增加的那个方程保持不变，无论改变的是谁会戒烟、人们的年龄有多大，还是门诊怎么记录。一个回归如果不是那个方程，就没有理由保持不变。
+
+我们模拟两个镇，各有 3,000 名吸烟者，体重增加都服从队列中的那个方程。B 镇的人年龄更大，更常得到戒烟的建议，食欲更强，饮食的差异也更大；同样增重一公斤，B 镇门诊登记的就诊次数是 A 镇的三倍。
+
+```{python}
+#| label: two-towns
+def town(second, seed, own_gain=0.0, n=3000):
+    """A 镇（second=0）或 B 镇（second=1）；`own_gain` 是住在 B 镇的直接效应。"""
+    r = np.random.default_rng(seed)
+    age, diet = r.normal(0.5 * second, 1, n), r.normal(0, 1 + 0.5 * second, n)
+    advice = r.binomial(1, 0.3 + 0.3 * second, n)
+    quit = r.binomial(1, 1 / (1 + np.exp(-(-1.0 + 0.9 * age + 1.2 * advice))))
+    appetite = 1.0 * quit + 0.8 * second + r.normal(size=n)
+    gain = (2.0 * quit + 1.0 * appetite - 1.5 * age + 1.0 * diet
+            + own_gain * second + r.normal(size=n))
+    clinic = 1.0 * quit + (0.9 if second else 0.3) * gain + r.normal(size=n)
+    return pd.DataFrame({"age": age, "advice": advice, "diet": diet, "quit": quit,
+                         "appetite": appetite, "gain": gain, "clinic": clinic})
+
+town_a, town_b = town(0, seed=1), town(1, seed=2)
+
+def rmse(model, data):
+    return np.sqrt(np.mean((data.gain - np.asarray(model.predict(data))) ** 2))
+
+rows = {}
+for controls in ["age + diet + appetite", "age + diet + appetite + clinic", "age"]:
+    with sp.silence("specification_search"):
+        in_a, in_b = (sp.regress(f"gain ~ quit + {controls}", d) for d in (town_a, town_b))
+    rows[controls] = {"quit，A 镇": in_a.params["quit"], "quit，B 镇": in_b.params["quit"],
+                      "两者之差的标准误": np.hypot(in_a.std_errors["quit"], in_b.std_errors["quit"]),
+                      "A 镇的预测误差": rmse(in_a, town_a), "A 镇方程在 B 镇的预测误差": rmse(in_a, town_b)}
+pd.DataFrame(rows).T.round(2).rename_axis("控制变量")
+```
+
+方程右边是体重增加的各个原因时，`quit` 的系数在两个镇相同，只差抽样误差。加入体重增加的结果 `clinic` 之后，系数在一个镇是 1.51，在另一个镇是 0.62，因为它现在取决于门诊怎么登记。用新数据做检验也发现不了这个问题：含有 `clinic` 的方程在本镇预测得更好，而把 A 镇估计的这个方程拿到 B 镇，也预测得更好。
+
+@peters2016causal 把这种比较变成了一种方法，即**不变因果预测**（invariant causal prediction）。对候选变量的每一个集合，把各地点的数据合并起来，用结果对集合中的变量做回归，再检验残差的均值和方差在各地点是否相同。最后报告所有通过检验的集合共有的变量。只要结果的方程是线性的，地点不改变这个方程，结果的原因也没有隐藏的，那么在 5% 的水平上，报告中出现假原因的机会至多约为 5%。我们先用 `sp.icp` 分析四十对镇，再分析另外四十对；在后四十对中，住在 B 镇本身就使体重多增加 0.3 kg。
+
+```{python}
+#| label: icp-towns
+candidates = ["age", "diet", "quit", "appetite", "advice", "clinic"]
+
+def named(own_gain, pairs_of_towns=40):
+    count = pd.Series(0, index=candidates)
+    for s in range(pairs_of_towns):
+        both = pd.concat([town(0, 3000 + 2 * s), town(1, 3001 + 2 * s, own_gain)], ignore_index=True)
+        site = np.repeat([0, 1], len(both) // 2)
+        count[list(sp.icp(both[candidates], both.gain.to_numpy(), site).parents)] += 1
+    return count
+
+pd.DataFrame({"镇只通过各个原因起作用": named(0.0),
+              "B 镇本身多加 0.3 kg": named(0.3)}).rename_axis("40 次中被报告为原因的次数")
+```
+
+第一列中，四十对镇没有一对报告了假原因：`advice` 和 `clinic` 都是零。真原因则有遗漏，`age` 和 `appetite` 各在十对镇中漏掉，多半是因为某个不含它们的集合也通过了检验。这种方法犯错，错在说得太少。到了第二列，保证就不成立了。`quit` 一次也没有被报告，而只通过戒烟影响体重的 `advice` 却被报告了 34 次：用 `advice` 代替 `quit` 的一个集合碰巧通过了检验。地点的直接效应，本来正是虚拟变量要吸收的东西，所以这种方法是拿一个假设换另一个假设。
+
+两地结果一致，能说明的东西比不一致时少。假如两个镇的门诊登记就诊的方式相同，含有 `clinic` 的方程就会和正确的方程一样稳定，正因为如此，这种方法只报告所有通过检验的集合共有的变量。另外，一份原因清单并不是调整集：`appetite` 在清单上，而固定它，剩下的就是 2 kg 的直接效应。只调整 `age` 得到的是总效应，在两个镇都约为 3。
+
+所以，在用虚拟变量吸收地点之前，先在每个地点分别拟合方程，把系数并排摆出来，截距也包括在内。如果斜率不同，方程里可能放进了不是原因的变量，可能漏掉了是原因的变量，可能用直线去拟合了曲线，也可能效应本身就因地点而异；合并估计的系数，则是把不同的东西拿来平均。如果只有截距不同，那就是地点本身在起作用，或者漏掉了某个原因。
 
 ### 让语言模型来画图
 

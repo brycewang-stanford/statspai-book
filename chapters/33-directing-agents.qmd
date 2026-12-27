@@ -513,6 +513,109 @@ An agent left to itself draws a third arrow there, from the refusal to
 another function that does run, and a large part of this chapter is about
 keeping that arrow out.
 
+### A pinned design does not pin the rows {#sec-dir-rows}
+
+The teams in the studies above chose their own designs.
+@huntingtonklein2025sources took that freedom away in steps. Their 146 teams
+estimated how eligibility for DACA, the programme that shields some young
+immigrants to the United States from deportation, changed full-time work.
+They did it three times from one public survey: with the question alone,
+then with the two groups and the comparison prescribed, then with the same
+design and a file already cleaned.
+
+| What was fixed | Middle half of the estimates, percentage points | Width | Middle half of the sample sizes |
+|:--|:--|:--|:--|
+| The question | 1.4 to 5.1 | 3.7 | 61,600 to 356,787 |
+| The question and the design | 1.5 to 5.8 | 4.3 | 18,981 to 48,125 |
+| The question, the design and the file | 3.1 to 5.8 | 2.7 | 17,379 to 17,382 |
+
+Each team counts once here. The paper's abstract weights the estimates by the
+inverse of their standard errors and gives widths of 3.1, 4.0 and 2.4.
+
+Prescribing the design brought the samples closer together and the
+estimates no closer. The cleaned file narrowed the middle half of
+the estimates, although the authors' tests find no significant change in
+their variance at any step, and every round kept a few far from the rest.
+
+In principle, the authors write, a team that followed the second
+instructions should arrive at the rows of the third. Most did not, and not
+only through slips. The instructions let a team use any survey years from
+2006 to 2016, and the cleaned file leaves out 2012 (their Appendix A). The
+years were never pinned. The treated group was pinned, and it slipped too.
+The authors read each team's code against the written definition. By their
+Table 8, 47 of 145 teams, or 32 per cent, met every condition; their text
+says 20 to 25 per cent, and does not explain the difference. Some mismatches
+were one character long, `<= 16` where the instructions said `< 16`.
+
+The authors put much of the second round's disagreement down to such
+mismatches, small and large. Their Figure 5 is less kind to the idea: over
+the range it shows, the estimates of the teams that matched exactly are
+spread about as widely as the others. Matching the definition did not by
+itself bring agreement. The study was of people, not of agents.
+
+"Build g = effyear" is a line of design. Most ways of disobeying it change a
+count, and the right counts can be worked out without the agent. The
+cohorts of 2005 to 2009 have 1, 13, 4, 2 and 1 states, with 6, 5, 4, 3 and 2
+years under a law up to 2010: $6 + 65 + 16 + 6 + 2 = 95$ treated
+state-years. Here is the briefed file beside five that a hurried agent might
+build. The column before the estimate compares each state's date with the
+list of laws.
+
+```{python}
+#| label: expected-counts
+law_year = castle.drop_duplicates("sid").set_index("sid").g
+neighbour = pd.Series(np.roll(law_year, 1), index=law_year.index)       # each state gets the date of the state before it
+swapped = law_year.copy()
+swapped[[1, 4]] = law_year[[4, 1]].to_numpy()                           # Alabama (2006) and Arkansas (no law)
+prepared = {"as briefed": castle.assign(first=castle.g),
+            "law year plus one": castle.assign(first=castle.g_next),
+            "rows with a missing value dropped": castle.dropna(subset=["effyear"]).assign(first=lambda d: d.g),
+            "cohorts of one state dropped": several.assign(first=several.g),
+            "dates joined to the wrong states": castle.assign(first=castle.sid.map(neighbour)),
+            "dates of two states exchanged": castle.assign(first=castle.sid.map(swapped))}
+counted = {}
+for label, table in prepared.items():
+    has_law = table["first"] > 0
+    counted[label] = {"rows": len(table), "states": table.sid.nunique(), "adopting": table[has_law].sid.nunique(),
+                      "treated state-years": int((has_law & (table.year >= table["first"])).sum()),
+                      "states with a wrong date": table[table["first"] != table.sid.map(law_year)].sid.nunique()}
+    try:
+        counted[label]["estimate"] = f"{sp.callaway_santanna(table, y='l_homicide', g='first', t='year', i='sid').estimate:.3f}"
+    except Exception:
+        counted[label]["estimate"] = "refused"
+pd.DataFrame(counted).T
+```
+
+No single count would do. The late date leaves the rows and states right and
+is 21 treated state-years short, one for each adopting state: the mark of a
+date moved by a year. Dropping rows with a missing value keeps all 95 and
+loses the comparison group.
+
+The last two files pass every count. One has the wrong date for 24 states and
+returns a plausible 0.074. The other exchanges the dates of Alabama and
+Arkansas and returns 0.111, beside the 0.110 of the briefed file. A list of
+the states with their years finds both. A few named cases are the cheap
+version, and catch only an error that touches them: Florida 2005 and Montana
+2009 would expose the first file and pass the second.
+
+The brief above states the 550 rows and asks the agent to *report* the
+cohorts. An expected number is stronger than a report, because the agent
+can stop on it.
+
+```text
+COUNTS, before any estimate. 550 rows, 50 states, 21 of them adopting,
+95 treated state-years. First treated year by state: the attached list of
+21; every state must match, and the other 29 have none.
+If your file differs in any of these, stop and show both numbers.
+```
+
+Take the numbers and the list from the statutes or a published table, not
+from the agent's file, and have them asserted in the script, as in
+@sec-tables-replication. Where you cannot know them beforehand, make the
+counts a hand-back of their own and agree them first. The time to argue
+about who is in the sample is before anyone has seen what it does to the
+estimate.
+
 ## The brief as a trial protocol: sp.causal_question
 
 @sec-target-trial wrote the question down as the protocol of a trial,
@@ -2268,6 +2371,9 @@ Before the run:
   stop.
 - [ ] Every choice that could change the estimand, the sample or a
   reported number is pinned, or is listed as the agent's to raise.
+- [ ] The brief gives the counts you expect, of rows, units and treated
+  unit-years, and the treated units with their dates, or a few named cases
+  where the list is long (@sec-dir-rows).
 - [ ] The protocol and the `sp.causal_question` file are saved and
   committed before any estimator is called.
 - [ ] Where the design allows it, the outcome is not in the agent's folder

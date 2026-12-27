@@ -416,10 +416,98 @@ with covariates $l$ is the mean $Y(1)$ of everyone with covariates $l$, and
 the standardization formula above holds with the observed cell means in
 it.
 
-The second ingredient is new in this chapter, and it is forced on us by
-arithmetic.
+### When the confounder was never recorded: control for the menu {#sec-menus}
+
+Graduates of selective colleges earn more. In the data of
+@dale2002estimating a college whose students average 100 SAT points more
+goes with earnings 7.6 per cent higher (standard error 1.6), after adjusting
+for the student's own SAT score, school grades and predicted parental
+income. Add two things, the average SAT score of the colleges the student
+*applied* to and the number of applications, and the figure is $-0.1$ per
+cent (1.8).[^dk] Neither describes the student. They describe what the student
+tried for.
+
+[^dk]: Table 3, columns 1 and 2, of the working paper of
+    @dale2014estimating, which reprints the estimates of the 2002 article:
+    0.076 and $-0.001$ in log earnings.
+
+Ambition is not in the file, but it decides where people apply. Ability is
+recorded only in part, and admissions officers, who read the letters, see
+more of it than the analyst does. So their answers carry information too. The
+strictest version compares people who applied to the same colleges and got the
+same answers, and who then chose differently. It is a regression with one
+dummy for each such menu.
+
+In the simulation below 60,000 people apply to some of four colleges, and
+selectivity does nothing for earnings. Ability and ambition do, and are not
+in the file. One person in five turns down the best offer. In the first
+world the reason has nothing to do with earnings. In the second it also
+lowers them a little: a sick parent, say.
+
+```{python}
+#| label: menus
+def applicants(refusal_cost, n=60_000, seed=1409):
+    """Four colleges of selectivity -1 to 2. The effect of selectivity on earnings is zero."""
+    r = np.random.default_rng(seed)
+    ability, ambition, burden = r.normal(size=(3, n))
+    sat = 0.6 * ability + 0.8 * r.normal(size=n)
+    college = np.array([-1.0, 0.0, 1.0, 2.0])
+    applied = ambition[:, None] + 0.3 * sat[:, None] + r.normal(0, 0.5, (n, 4)) > college - 0.8
+    accepted = 0.7 * (ability + sat)[:, None] + r.normal(0, 0.5, (n, 4)) > college - 0.5
+    applied[:, 0] = accepted[:, 0] = True                      # everybody has the open college
+    offers = np.sort(np.where(applied & accepted, college, -9), axis=1)
+    declines = (burden > 0.3) & (offers[:, 2] > -9)            # takes the second-best offer
+    d = pd.DataFrame({"sat": sat, "selectivity": np.where(declines, offers[:, 2], offers[:, 3])})
+    d["log_earnings"] = 0.30 * ability + 0.25 * ambition - refusal_cost * burden + r.normal(0, 0.6, n)
+    d["average_applied"] = (applied * college).sum(1) / applied.sum(1)
+    d["applications"] = applied.sum(1)
+    d["menu"] = (np.where(applied, 1 + accepted, 0) * 3 ** np.arange(4)).sum(1)   # not applied, refused, accepted
+    return d
+
+menu_rows = {}
+for world_name, refusal_cost in [("declining is unrelated to earnings", 0.0), ("declining goes with lower earnings", 0.1)]:
+    d = applicants(refusal_cost)
+    fits = {"no controls": sp.regress("log_earnings ~ selectivity", d, robust="hc1"),
+            "own SAT score": sp.regress("log_earnings ~ selectivity + sat", d, robust="hc1"),
+            "+ where they applied": sp.regress("log_earnings ~ selectivity + sat + average_applied"
+                                               " + C(applications)", d, robust="hc1"),
+            "a dummy for each menu": sp.feols("log_earnings ~ selectivity + sat | menu", d, vcov="hetero")}
+    menu_rows[world_name] = {k: f"{f.params['selectivity']:.3f} ({f.std_errors['selectivity']:.3f})"
+                             for k, f in fits.items()}
+print(pd.DataFrame(menu_rows).to_string())
+chose = d.groupby("menu").selectivity.transform("nunique") > 1
+print(f"\n{d.menu.nunique()} menus; {chose.mean():.0%} of people are in one where people chose differently")
+```
+
+In the first column, controlling for the test score takes off a sixth, because the score holds
+little of the confounding. The colleges applied to reveal ambition, and
+adding them takes off more than half of what is left. The answers received
+reveal ability, and with a dummy for each menu the estimate is at zero.
+In the second column the same regression gives 0.152, with a standard error
+as small as before. Within a menu nothing tells the
+college from the reason for choosing it, and comparing test scores within
+menus would raise no alarm, since here the reason is unrelated to the score.
+
+Dale and Krueger state the condition and doubt it themselves. In the later
+study about 35 per cent of those accepted by more than one college did not
+attend the most selective of them, and those who did had observed traits that
+go with higher earnings.
+They also report exceptions: for black and Hispanic students, and for
+students whose parents had little schooling, the return stayed large.
+
+The idea travels to jobs applied for, treatments offered and loans refused.
+Ask the data provider for the options a person tried for and the ones they
+turned down. Then there are two claims to defend: that people with the same
+menu are alike in what matters, and that the reason for declining the best
+option has no bearing on the outcome. No dummy helps with the second. Report
+how many people are in a menu where choices differed, because the comparison
+rests on them alone.
 
 ### There are more cells than people
+
+Exchangeability was the first thing that has to replace the coin. The
+second, a model for the outcome, is new in this chapter, and it is forced on
+us by arithmetic.
 
 ```{python}
 #| label: cells
@@ -696,6 +784,7 @@ says which model to believe that far out, so the answer comes from the
 choice of model. The rest of the paper turns this into a check that uses
 the covariates only, before any outcome is modelled: does the point we
 want a prediction for lie inside the convex hull of the observed data?
+@sec-hull runs that check where an experiment can judge it.
 :::
 
 ## Doing it by hand: standardization: predict under each treatment, then average
@@ -1049,6 +1138,125 @@ fig.tight_layout()
 plt.show()
 print(estimates.round(3).to_string())
 ```
+
+### When a forest disagrees with the regression {#sec-forest-disagrees}
+
+Give the nine covariates to a random forest, take the same three steps, and
+the effect of quitting is 3.12 kg. The regression said 3.52. It is
+tempting to read the gap as proof that the regression has the wrong shape.
+But a forest has errors of shape too, and it makes them even when the
+regression is right.
+
+One covariate shows why. Below the truth is a straight line, and a kernel
+smoother, which averages the outcomes of neighbours, is drawn through the
+points. At the right-hand edge nearly all the neighbours are to the left,
+where the line is lower, so the average comes out too low. At the left-hand
+edge it comes out too high.
+
+```{python}
+#| label: fig-smooth-the-line
+#| fig-cap: "A simulated sample of 400 in which the truth is a straight line. The smoother leaves the fitted line at both ends. It does the same when it is given the line itself, so the departure is the smoother's own."
+#| fig-alt: "A scatter of 400 grey points rising from lower left to upper right, covariate x from about minus 2.8 to 2.9. Three curves run through them from x of minus 2.5 to 2.3. The dashed fitted line goes from about minus 2.3 to 2.2. The blue curve, the data smoothed, and the orange curve, the fitted line smoothed, lie almost on top of each other: both are above the dashed line at the left end, near minus 1.9 and minus 2.0, and below it at the right end, near 1.8 and 1.9."
+#| fig-height: 3.6
+def smoother(at, x, values, h=0.4):
+    """Kernel average of `values` at each point of `at`."""
+    k = np.exp(-0.5 * ((at[:, None] - x) / h) ** 2)
+    return k @ values / k.sum(1)
+
+def two_gaps(bend, seed, n=400):
+    """Largest distance from the smooth curve to the fitted line, and to that line smoothed the same way."""
+    r = np.random.default_rng(seed)
+    x = r.normal(size=n)
+    v = x + bend * x ** 2 + r.normal(size=n)
+    at = np.linspace(*np.quantile(x, [0.01, 0.99]), 60)
+    slope, const = np.polyfit(x, v, 1)
+    curves = smoother(at, x, v), const + slope * at, smoother(at, x, const + slope * x)
+    return x, v, at, curves, np.abs(curves[0] - curves[1]).max(), np.abs(curves[0] - curves[2]).max()
+
+sx, sv, s_at, (s_data, s_line, s_smoothed), _, _ = two_gaps(0, seed=3)
+fig, ax = plt.subplots(figsize=(8, 3.6))
+ax.scatter(sx, sv, s=8, color=MUTED, alpha=0.3, linewidth=0)
+ax.plot(s_at, s_line, color=INK, lw=1.2, ls="--")
+ax.plot(s_at, s_data, color=BLUE, lw=2.4)
+ax.plot(s_at, s_smoothed, color=ORANGE, lw=2)
+for ypos, colour, name in [(2.35, INK, "the fitted line"), (1.98, ORANGE, "that line, smoothed"),
+                           (1.6, BLUE, "the data, smoothed")]:
+    ax.text(2.42, ypos, name, color=colour, fontsize=8.5, va="center")
+ax.set_xlim(-2.9, 3.6)
+ax.set_ylim(-3.3, 3.3)
+ax.set_xlabel("covariate x")
+ax.set_ylabel("outcome")
+fig.tight_layout()
+plt.show()
+
+for bend, name in [(0, "the truth is a line"), (0.15, "the truth bends   ")]:
+    gaps = np.mean([two_gaps(bend, seed)[4:] for seed in range(100)], axis=0)
+    print(f"{name}: largest gap to the line {gaps[0]:.2f}, to the smoothed line {gaps[1]:.2f} (mean of 100 samples)")
+```
+
+The gap between the smooth curve and the line averages 0.45 at its widest
+when the line is the truth. The remedy is to compare like with like: put the
+fitted line through the same smoother, and compare smooth with smooth. That
+leaves 0.21, which is noise. With a slight bend in the truth 0.54 is left.
+Whether a remaining gap is more than noise is a question for a bootstrap
+that makes data from the fitted line. This is the test of
+@hardle1993comparing, which adds up the squared gaps along the curve instead
+of taking the widest.
+
+```{python}
+#| label: line-test
+for f in ["wt82_71 ~ age", "wt82_71 ~ age + I(age**2)"]:
+    test = sp.npspec_test(nh[nh.qsmk == 0], f, method="hardle-mammen", n_boot=999, seed=14)
+    print(f"{f:<27} p-value {test.pvalue:.3f}")
+```
+
+Among those who did not quit, a straight line in age is rejected and a curve
+with a square is not. The square in the chapter's model earns its place.
+
+The same reasoning settles the forest. Make data in which the regression is
+true, its fitted values plus its own residuals with signs drawn at random.
+Give those data to the forest and see how far it lands from the regression.
+
+```{python}
+#| label: forest-null
+from sklearn.ensemble import RandomForestRegressor
+
+nine = ["sex", "race", "age", "education", "smokeintensity", "smokeyrs", "exercise", "active", "wt71"]
+
+def forest_effect(outcome, seed):
+    """The three steps, with a forest as the model."""
+    model = RandomForestRegressor(100, min_samples_leaf=10, random_state=seed, n_jobs=2)
+    model.fit(nh[["qsmk"] + nine].to_numpy(float), outcome)
+    return (model.predict(nh[["qsmk"] + nine].assign(qsmk=1).to_numpy(float))
+            - model.predict(nh[["qsmk"] + nine].assign(qsmk=0).to_numpy(float))).mean()
+
+def regression_effect(outcome):
+    return (delta @ np.linalg.lstsq(X, outcome, rcond=None)[0]).mean()
+
+observed_gap = forest_effect(y, 0) - regression_effect(y)
+r_null, residual = np.random.default_rng(1410), y - X @ beta
+null_gaps = []
+for s in range(40):                                      # 40 data sets in which the regression is true
+    made = X @ beta + residual * r_null.choice([-1, 1], len(y))
+    null_gaps.append(forest_effect(made, s) - regression_effect(made))
+print(f"NHEFS: forest {forest_effect(y, 0):.2f}, regression {regression_effect(y):.2f}, gap {observed_gap:.2f}")
+print(f"where the regression is true: mean gap {np.mean(null_gaps):.2f}, "
+      f"middle 90% from {np.quantile(null_gaps, 0.05):.2f} to {np.quantile(null_gaps, 0.95):.2f}")
+```
+
+Where the regression is true the forest still comes out 0.27 lower on average.
+Each of its leaves holds at least ten people, often quitters and others
+together, and people who share a leaf get the same prediction, so the two
+predictions for a person are pulled towards each other. The gap in NHEFS,
+0.40, is one that the forest produces in the ordinary course of things when
+the regression is right. It is no evidence against the regression. It is no
+evidence for it either: the check says only that these two answers do not
+contradict each other.
+
+When a flexible method disagrees with a simple one, run the flexible method
+on data made by the simple one before saying which is wrong. Compare the gap
+between the two and not the forest's estimate alone, since most of the
+sampling noise is common to both and drops out of the gap.
 
 ## In StatsPAI, Stata and R: sp.g_computation and sp.margins; teffects ra and margins; avg_comparisons {#in-statspai-and-in-stata-sp.g_computation-and-sp.margins-teffects-ra-and-margins}
 
@@ -1851,6 +2059,85 @@ fitted to PSID households says the trained men would have earned 5,559
 dollars in 1978 without training. They earned 6,349. The experiment's own
 answer to that question is the control group's mean, 4,555.
 
+### Inside the hull is not among neighbours {#sec-hull}
+
+@king2006dangers proposed a check for extrapolation that needs no outcome:
+is a trained man's covariate vector a mixture of the comparison men's, with
+weights that are not negative and sum to one? With one covariate the
+question is whether he lies between the smallest and the largest value. With
+several it is one linear program for each man. Here it is for three lists of
+covariates and three groups, the first being the randomized controls.
+
+```{python}
+#| label: hull
+from scipy.optimize import linprog
+
+def in_hull(point, cloud):
+    """Is the point a mixture (weights >= 0, sum 1) of rows of the cloud?"""
+    scale = np.where(cloud.std(0) > 0, cloud.std(0), 1)
+    return linprog(np.zeros(len(cloud)), A_eq=np.vstack([(cloud / scale).T, np.ones(len(cloud))]),
+                   b_eq=np.append(point / scale, 1), method="highs").status == 0
+
+groups3 = {"randomized controls": controls, "PSID": psid, "CPS": cps}
+lists = {"age, schooling": x_nsw[:2], "+ race, marriage, degree": x_nsw[:6], "+ earnings in 1974 and 1975": x_nsw}
+inside = {g: {name: np.array([in_hull(m, np.unique(c[z].to_numpy(float), axis=0)) for m in trained[z].to_numpy(float)])
+              for name, z in lists.items()} for g, c in groups3.items()}
+print("share of the 185 trained men inside the hull of each group")
+print(pd.DataFrame(inside).map(np.mean).astype(float).round(2).to_string())
+
+# close: the same on the four dummies, age within 3 years, schooling within 1, earnings within 1,000 dollars in each year
+within = np.array([3, 1, 0, 0, 0, 0, 1000, 1000])
+close = {g: np.array([(np.abs(c[x_nsw].to_numpy(float) - m) <= within).all(axis=1)
+                      for m in trained[x_nsw].to_numpy(float)]) for g, c in groups3.items()}     # trained men by group
+all_eight = list(lists)[-1]
+print("\nshare of the trained men, and in the last row share of the group")
+print(pd.DataFrame({g: {"nobody close": 1 - k.any(axis=1).mean(),
+                        "inside the hull, but nobody close": (inside[g][all_eight] & ~k.any(axis=1)).mean(),
+                        "men of the group close to a trained man": k.any(axis=0).mean()}
+                    for g, k in close.items()}).round(2).to_string())
+print("\nmean earnings in 1975:", {g: round(c.re75.mean()) for g, c in {"trained": trained, **groups3}.items()})
+```
+
+Read the first column first. These men were randomized, and still 19 per cent
+of the trained are outside the controls' hull with six covariates and 38 per
+cent with eight. Every covariate added gives a man another way to be
+extreme, and 260 points do not reach far in eight dimensions. So a share of
+0.62 says little about comparability unless we know what randomization would
+have scored.
+
+Now the last column. The CPS men earned nine times as much as the trained in
+1975, and they pass better than the randomized controls in every row. A hull
+grows with the number and the spread of its points. Two men, one with
+nothing and one with 25,000 dollars, have between them everybody who earned
+something in between, and neither resembles a man who earned 1,500.
+
+So count the men who do resemble him. The second table calls a man close if he
+has the same race, marital status and degree, is within three years of age and
+one of schooling, and earned within 1,000 dollars of the trained man in 1974
+and again in 1975. Of the 185 trained men, 18 per cent are inside the CPS hull and
+have nobody close in the CPS. With the randomized controls it is 13 per cent.
+The hull does not show these voids. King and Zeng know of them, and recommend
+a measure of distance beside the hull.[^gower]
+
+The count also guards against the opposite mistake. The CPS is no worse
+supplied than the experiment: 30 per cent of the trained have nobody close
+there, against 42 per cent among the randomized controls and 66 in the PSID.
+But only 5 per cent of the CPS men are close to any trained man, and the
+regression above was fitted to all 15,992. The neighbours are in the file,
+outnumbered. Matching, in the next chapter, picks them out.
+
+A man outside the hull is a man for whom the model must extrapolate,
+and that is worth reporting. A man inside may still have nobody like him
+nearby, so do not present the share inside as good news. Count close men for
+each treated person, and write down what you called close, since a wider
+definition leaves fewer people alone.
+
+[^gower]: Theirs is the average gap over the covariates, each divided by its
+    range in the data. Look at the ranges first. Here one very rich man
+    stretches the range of 1974 earnings to 137,149 dollars, so a gap of
+    23,500 dollars counts for about a sixth of a difference in marital status.
+    They warn that outliers make the hull test miss extrapolations as well.
+
 ### The same calculation as a decomposition {#sec-decomposition}
 
 Labour economists use this arithmetic for another question. The PSID men earned 15,205
@@ -1990,7 +2277,8 @@ Before reporting an effect from an outcome model:
 - [ ] The covariate distributions of the two groups have been compared,
   and the report says where the model is extrapolating.
 - [ ] At least one richer specification has been run and the two answers
-  are both reported.
+  are both reported. If a flexible learner disagrees with the regression,
+  it has also been run on data made from the regression.
 - [ ] If a group that was not treated is available, the method has been
   run on it as a placebo.
 

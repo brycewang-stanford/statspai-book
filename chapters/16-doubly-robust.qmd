@@ -889,6 +889,125 @@ of the variance. In NHEFS no estimated probability of quitting is below
 0.05 in the model fitted by hand, and a third from one per cent is tolerable. The figure is the one to draw before trusting any doubly
 robust estimate.
 
+### When do two estimates disagree? {#sec-dr-gap}
+
+Regression says 3.44 and AIPW 3.37. Is that a disagreement? The ruler most
+readers reach for is the standard error of either one, about 0.48. It
+measures something else: how far one estimate would move if 1,566 *other*
+people had been drawn. Our two estimates come from the same people. Draw
+others, and both move together.
+
+The scores show how far the gap itself would move. Each estimate is, to
+first order, the value it would settle on in a very large sample plus an
+average of one number per person. If both models are right, those values are
+the same, and the gap is just an average, of the difference between a
+person's two numbers. If one model is wrong, the values can differ, and the
+gap settles on something other than zero. Either way its standard error is
+the spread of the differences over $\sqrt{n}$: subtract first, then take the
+spread. In terms of the two standard errors and the correlation $\rho$ of the
+two estimates,
+
+$$
+\text{se}(\text{gap})^2 = \text{se}_1^2 + \text{se}_2^2 - 2\,\rho\,\text{se}_1\,\text{se}_2 .
+$$
+
+With 0.48 twice and a correlation of 0.983 that is 0.09 kg, a fifth of
+either. No influence function is needed to get it: draw the people with
+replacement, compute every estimate on the *same* draw, and take the
+standard deviation of the differences. We add two estimates that ought
+to fail, the raw difference in means and a regression that leaves out age,
+years of smoking and all the squares, picked to make the point.
+
+```{python}
+#| label: paired-gap
+def refit(rows, short):
+    """Five estimates of one effect, all from the same rows of the NHEFS arrays."""
+    A, Y = a[rows], y[rows]
+    line = lambda D, k: D @ np.linalg.lstsq(D[A == k], Y[A == k], rcond=None)[0]
+    f1, f0 = line(X[rows], 1), line(X[rows], 0)
+    p = expit(X[rows] @ logit_fit(X[rows], A))
+    u1, u0 = A / p, (1 - A) / (1 - p)
+    return {"AIPW": (f1 - f0 + u1 * (Y - f1) - u0 * (Y - f0)).mean(),
+            "regression": (f1 - f0).mean(),
+            "weighting": (u1 * Y).sum() / u1.sum() - (u0 * Y).sum() / u0.sum(),
+            "regression without age and smoking years": (line(short[rows], 1) - line(short[rows], 0)).mean(),
+            "difference in means": Y[A == 1].mean() - Y[A == 0].mean()}
+
+fewer = np.asarray(patsy.dmatrix("sex + race + C(education) + smokeintensity + C(exercise) + C(active) + wt71", nh))
+rng_gap = np.random.default_rng(1607)
+in_sample = pd.Series(refit(np.arange(n), fewer))
+redrawn = pd.DataFrame([refit(rng_gap.integers(n, size=n), fewer) for _ in range(500)])
+
+gaps = pd.DataFrame({"estimate": in_sample, "its SE": redrawn.std(),
+                     "minus AIPW": in_sample - in_sample["AIPW"],
+                     "SE of that gap": redrawn.sub(redrawn["AIPW"], axis=0).std()})
+gaps["gap / its SE"] = gaps["minus AIPW"] / gaps["SE of that gap"]
+print(gaps.iloc[1:].round(2).to_string())
+print(f"AIPW {in_sample['AIPW']:.2f} (SE {redrawn['AIPW'].std():.2f}); "
+      f"correlation of regression and AIPW over the draws {redrawn.corr().loc['regression', 'AIPW']:.3f}")
+```
+
+The short regression is 0.46 kg below AIPW. A rule that waits for one
+standard error of the estimate lets it pass. The gap is more than two of
+its own standard errors: what this regression leaves out matters, and the
+data say so. The full regression and weighting stand 0.7 of a standard error
+from AIPW, which is what two sound models would show.
+
+So there are two questions and two rulers. Would the choice of estimator
+change what a reader concludes? Compare the gap with the standard error of
+the effect. Is one of the models wrong? Compare the gap with its own. The
+second is the specification test of @hausman1978specification, whose
+shortcut formula needs one of the two estimators to be efficient; resampling
+does not.
+
+Three limits apply. The estimates must be of the same quantity, since
+an ATE and an ATT may differ with nothing wrong. A small gap is no pass: with the straight-line models of @fig-dr-world,
+regression and weighting were both off by 0.48 and agreed to two decimals.
+And the second ruler needs overlap. Back in the simulated world, give both
+estimators the right models, so that every alarm is a false one.
+
+```{python}
+#| label: false-alarms
+def weighting_minus_aipw(d, copies):
+    """The gap with both models right; row b of `copies` says how often each person is in resample b."""
+    A, Y = d.a.to_numpy(float), d.y.to_numpy()
+    Z = np.column_stack([np.ones(len(d)), d.x, d.s])
+    squares = np.einsum("ij,ik->ijk", Z, Z).reshape(len(d), 9)
+    solve = lambda w, v: np.linalg.solve((w @ squares).reshape(-1, 3, 3), (v @ Z)[..., None])[..., 0] @ Z.T
+    f1, f0 = (solve(copies * k, copies * k * Y) for k in (A, 1 - A))     # least squares, all resamples at once
+    index = np.zeros(copies.shape)
+    for _ in range(8):                                                   # Newton's method, likewise
+        index = index + solve(copies * expit(index) * expit(-index), copies * (A - expit(index)))
+    u1, u0 = copies * A / expit(index), copies * (1 - A) / expit(-index)
+    weighting = (u1 * Y).sum(1) / u1.sum(1) - (u0 * Y).sum(1) / u0.sum(1)
+    return weighting - (copies * (f1 - f0) + u1 * (Y - f1) - u0 * (Y - f0)).mean(1)
+
+def false_alarms(steep, samples=300, resamples=100, size=1000, seed=1609):
+    """Share of samples in which the gap exceeds two of its own standard errors, both models right."""
+    r, rows = np.random.default_rng(seed), []
+    for sample_seed in r.integers(0, 2 ** 31, samples):
+        d = world(size, seed=int(sample_seed), steep=steep)
+        gap = weighting_minus_aipw(d, np.ones((1, size)))[0]
+        se = weighting_minus_aipw(d, r.multinomial(size, np.full(size, 1 / size), size=resamples)).std(ddof=1)
+        rows.append((abs(gap) > 2 * se, (1 / np.where(d.a == 1, d.e, 1 - d.e)).max()))
+    alarm, largest = np.array(rows).T
+    small = largest < np.median(largest)
+    return {"false alarms": alarm.mean(), "median largest weight": np.median(largest),
+            "alarms, largest weight below median": alarm[small].mean(), "above": alarm[~small].mean()}
+
+print(pd.DataFrame({f"steep = {k}": false_alarms(k) for k in (0.5, 1)}).T.round(2).to_string())
+```
+
+With weak selection the rule raises a false alarm in 7 per cent of samples,
+close to the one in twenty it promises. In the world used for most of this
+chapter it is 18 per cent, and nearly all of the alarms come from the half of
+the samples whose largest weight, from the true probabilities, is *smaller*.
+Those samples missed the rare people whom weighting relies on. The estimate is off, and the resamples,
+which redraw the same people, cannot show by how much. So a gap of more than two
+of its standard errors has two explanations, a wrong model or weights that
+rest on too few people. @sec-dr-rehearsal describes a way to find out what a
+rule like this one does in data like yours.
+
 ### The same idea done inside the model: targeted maximum likelihood
 
 AIPW computes a correction and adds it on. **Targeted maximum likelihood
@@ -1450,7 +1569,8 @@ terms where `sp.tmle` was given the nine raw covariates. `eltmle` also prints a 
 ratio and an odds ratio below this table. For a continuous outcome they
 are computed on the rescaled 0 to 1 outcome and mean nothing in
 kilograms, and we have left that block out. The difference among all of
-these, 3.37 to 3.40, is a tenth of one standard error.
+these, 3.37 to 3.40, is about a twentieth of the standard error of the
+effect, too small to change what a reader would conclude.
 
 ### sp.super_learner
 
@@ -1649,18 +1769,25 @@ Stop and show me the file.
 After I approve it, report the primary estimate first. Then report
 regression alone, weighting alone and TMLE with the same two models, in
 one table, all of them, labelled as secondary. Do not drop or reorder
-rows. If the four disagree by more than one standard error, say so in the
-first sentence.
+rows. Beside each secondary estimate give its difference from the primary
+one and the standard error of that difference: resample the people 500
+times, compute all four estimates in every resample, and take the standard
+deviation of each difference. If a difference is more than twice its own
+standard error, say so in the first sentence.
 ```
+
+The last rule does not say "more than one standard error of the estimate",
+for the reason in @sec-dr-gap.
 
 The primary estimator named here is the ringed bar in the figure: 0.07,
 with a standard error of 0.09. Naming it in advance did not make it
 right. It made it one number, chosen for reasons that could be stated
 before the answer was known, and it turned the other bars from a menu
 into a diagnostic. The comparison of regression alone and weighting alone
-is the useful part of that diagnostic. When they disagree, at least one
-model is wrong, and the doubly robust estimate is only as good as the
-other. @sec-forking-paths takes up the general problem.
+is the useful part of that diagnostic. When they disagree by more than
+chance allows, either the weights rest on too few people or a model is
+wrong, and then the doubly robust estimate is only as good as the other
+model. @sec-forking-paths takes up the general problem.
 
 Other errors agents make with these estimators are narrower.
 
@@ -1874,6 +2001,221 @@ to the region where the two groups overlap [@crump2009dealing] is a decision abo
 and the estimand, made before either model is fitted, and it belongs with
 the overlap diagnostics of @sec-propensity-score.
 
+### Rehearse the estimator where the answer is known {#sec-dr-rehearsal}
+
+Ask for the effect on *everyone* in the PSID comparison, without
+cross-fitting as before, and with the probabilities clipped at 0.01, the
+bound `sp.aipw` uses unless told otherwise. The answer is
+$-8,170$ dollars with a standard error of 1,070. StatsPAI warns that 1,957
+of the 2,675 probabilities were clipped. The standard error gives no hint of
+trouble, and an interval that far from zero would normally be reported.
+
+@petersen2012diagnosing describe a test for this. Take the two fitted models
+to be the truth. Draw people from the sample with replacement, give each a
+treatment by a coin with their fitted probability, and an outcome equal to
+the fitted value plus an error. In that world we know the effect, nothing is
+hidden and both models are right. Run the whole analysis on a few hundred
+such samples. They compare the average estimate with the known effect; we
+also count how often the interval contains it. We take each error from one of
+30 people in the same arm with similar fitted outcomes (at either end, the
+last 30), with a random sign. Drawn from the whole arm, the errors of
+well-paid households would go to men like the trainees.
+
+```{python}
+#| label: rehearsal
+def two_models(d, y_name, treat, covs):
+    """Treatment, outcome, both arms' fitted outcomes and the fitted probability for every row of d."""
+    Z = np.column_stack([np.ones(len(d)), d[covs].to_numpy(float)])
+    t, v = d[treat].to_numpy(), d[y_name].to_numpy(float)
+    f1, f0 = (Z @ np.linalg.lstsq(Z[t == k], v[t == k], rcond=None)[0] for k in (1, 0))
+    p = sp.aipw(d, y=y_name, treat=treat, covariates=covs, cross_fit=False, trim=0).model_info["_pscore"]
+    return t, v, f1, f0, np.asarray(p)
+
+def rehearse(d, y_name, treat, covs, analysis, true_effect, draws=200, seed=1608):
+    """Run `analysis` on data drawn from the two models fitted to d, where the answer is known."""
+    r, rows = np.random.default_rng(seed), len(d)
+    t, v, f1, f0, p = two_models(d, y_name, treat, covs)
+
+    def error(k, f, at):                          # the residual of someone in arm k with a similar fitted outcome
+        arm = np.flatnonzero(t == k)
+        arm = arm[np.argsort(f[arm])]
+        near = np.clip(np.searchsorted(f[arm], at), 15, len(arm) - 15) + r.integers(-15, 15, len(at))
+        return (v - f)[arm[near]] * r.choice([-1, 1], len(at))
+
+    runs_ = []
+    for _ in range(draws):
+        i = r.integers(rows, size=rows)                                       # people, from the sample
+        coin = r.binomial(1, p[i])                                            # treatment, from its model
+        invented = np.where(coin == 1, f1[i] + error(1, f1, f1[i]), f0[i] + error(0, f0, f0[i]))
+        runs_.append(analysis(d.iloc[i].assign(**{treat: coin, y_name: invented})))
+    return true_effect(f1 - f0, p), pd.DataFrame(runs_, columns=["estimate", "se"])
+
+def aipw_as(y_name, treat, covs, estimand, trim):
+    def analysis(d):
+        fit = sp.aipw(d, y=y_name, treat=treat, covariates=covs, estimand=estimand, cross_fit=False, trim=trim)
+        return fit.estimate, fit.se
+    return analysis
+
+columns = [f"x{j}" for j in range(1, X.shape[1])]                             # the 18 NHEFS columns
+smokers = pd.DataFrame(X[:, 1:], columns=columns).assign(qsmk=a, wt82_71=y)
+men = pd.concat([trained, psid]).reset_index(drop=True)
+quitting, training = ("wt82_71", "qsmk", columns), ("re78", "treat", x_nsw)
+of_everyone = lambda gain, p: gain.mean()
+of_the_treated = lambda gain, p: np.average(gain, weights=p)
+
+plans = {"quitting, everyone": (smokers, quitting, "ATE", 0, of_everyone),
+         "training, the trained": (men, training, "ATT", 0, of_the_treated),
+         "training, everyone": (men, training, "ATE", 0, of_everyone),
+         "training, everyone, clipped at 0.01": (men, training, "ATE", 0.01, of_everyone)}
+stage, rehearsals = {}, {}
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    for name, (d, names, estimand, trim, true_effect) in plans.items():
+        analysis = aipw_as(*names, estimand, trim)
+        est_real, se_real = analysis(d)
+        truth_there, r = rehearse(d, *names, analysis, true_effect)
+        rehearsals[name] = (truth_there, r)
+        stage[name] = {"estimate": est_real, "SE": se_real, "truth in the rehearsal": truth_there,
+                       "sd of estimates": r.estimate.std(), "median SE": r.se.median(),
+                       "coverage": ((r.estimate - truth_there).abs() <= 1.96 * r.se).mean()}
+    chance = two_models(men, *training)[-1]
+show = lambda v: f"{v:,.2f}" if abs(v) < 100 else f"{v:,.0f}"
+print(pd.DataFrame(stage).T.map(show).to_string())
+print(f"training data: {((chance < 0.01) | (chance > 0.99)).sum():,} of {len(men):,} probabilities "
+      f"lie outside 0.01 to 0.99")
+```
+
+```{python}
+#| label: fig-dr-rehearsal
+#| fig-cap: "The first 60 rehearsals of two analyses of the trained men and the PSID, sorted by estimate, with their 95 per cent intervals around the known answer. The data are drawn from the two fitted models. Orange intervals miss the answer."
+#| fig-alt: "Two panels with a horizontal line at zero, the known answer, and a vertical axis in thousands of dollars. Left, the effect on the trained: 58 grey intervals of about plus or minus 2 lie across the line, and one orange interval at each end misses it. Right, the effect on everyone with clipped probabilities: the estimates run from about minus 9.5 to plus 9.5 and most intervals are shorter than on the left, so that 48 are orange and lie wholly below or above the line; 12 in the middle are grey."
+#| fig-height: 3.2
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2), sharey=True)
+for ax, name, title in [(axes[0], "training, the trained", "effect on the trained"),
+                        (axes[1], "training, everyone, clipped at 0.01", "effect on everyone, clipped at 0.01")]:
+    truth_there, r = rehearsals[name]
+    r = r.head(60).sort_values("estimate").reset_index(drop=True)
+    for i, (est_i, se_i) in enumerate(zip(r.estimate, r.se)):
+        colour = MUTED if abs(est_i - truth_there) <= 1.96 * se_i else ORANGE
+        ax.plot([i, i], [(est_i - truth_there - 1.96 * se_i) / 1000, (est_i - truth_there + 1.96 * se_i) / 1000],
+                color=colour, lw=1.6)
+        ax.scatter(i, (est_i - truth_there) / 1000, s=6, color=colour, zorder=3)
+    ax.axhline(0, color=INK, lw=1)
+    ax.set_title(title, fontsize=9.5, color=INK, loc="left")
+    ax.set_xticks([])
+    ax.spines["bottom"].set_visible(False)
+    ax.set_xlabel("60 rehearsals, sorted")
+axes[0].set_ylabel("estimate minus truth, 1,000 dollars")
+fig.tight_layout()
+plt.show()
+for name in ["training, the trained", "training, everyone, clipped at 0.01"]:
+    truth_there, r = rehearsals[name]
+    held = (r.estimate.head(60) - truth_there).abs() <= 1.96 * r.se.head(60)
+    print(f"{name}: {held.sum()} of the 60 intervals contain the truth")
+```
+
+Quitting smoking passes, and so does the effect on the trained. The effect
+on everyone fails: a nominal 95 per cent interval holds the answer in 37 per
+cent of rehearsals, and in 19 per cent after clipping (@fig-dr-rehearsal,
+right). Clipping removed the wildest estimates and shortened the intervals,
+which now miss more often. The estimates still have a standard deviation of
+4,027 dollars, eight times the typical standard error, because the outcome
+line for trained men, fitted to 185 of them, is extended to 2,490 households
+who earned far more, and the scores take that line as known.
+
+This is a best case. The models are right by construction, so what goes wrong
+is due to overlap, sample size and the clipping. A pass clears the first
+hurdle and says nothing about a wrong shape or a missing confounder. A
+failure cannot be argued away, and it is no correction either: the authors
+warn against subtracting the bias found here from the real estimate.
+Rehearse before looking at the estimate, and if the interval fails there,
+change the question.
+
+### Ask what a few more treated people would gain {#sec-dr-nudge}
+
+One way to change the question is to stop asking about a world where everyone
+is treated. Suppose instead that everybody's odds of treatment were
+multiplied by $\delta$. A probability $e$ becomes
+
+$$
+q = \frac{\delta e}{\delta e + 1 - e} .
+$$
+
+Double the odds, and 0.5 becomes 0.67, 0.1 becomes 0.18 and 0.001 becomes
+0.002. Someone whose probability is 0 or 1 stays there, so overlap is no
+longer an assumption. @kennedy2019nonparametric calls this an incremental
+intervention. The weights are $\delta/(\delta e + 1 - e)$ for the treated and
+$1/(\delta e + 1 - e)$ for the untreated, which stay between $1/\delta$ and
+$\delta$ however small $e$ is. Divide the change in the mean outcome by
+the change in the share treated, and the result is the effect for each extra
+person treated.
+
+```{python}
+#| label: nudge
+def nudge(d, y_name, treat, covs, delta=2, details=False):
+    """Effect per extra person treated when everybody's odds of treatment are multiplied by delta."""
+    t, v, f1, f0, p = two_models(d, y_name, treat, covs)
+    under = delta * p + 1 - p
+    w = (delta * t + 1 - t) / under
+
+    def change(value, under_1, under_0):          # score for the change in the mean of `value`
+        return (w * (value - np.where(t == 1, under_1, under_0)) + (delta * p * under_1 + (1 - p) * under_0) / under
+                + delta * (t - p) * (under_1 - under_0) / under ** 2 - value)
+
+    outcome, treated = change(v, f1, f0), change(t, 1, 0)
+    ratio = outcome.mean() / treated.mean()
+    se = (outcome - ratio * treated).std(ddof=1) / np.sqrt(len(d)) / treated.mean()
+    if details:
+        return {"extra treated per 100": 100 * treated.mean(), "effect per extra person": ratio, "SE": se,
+                "largest weight": w.max(), "largest weight, ATE": (t / p + (1 - t) / (1 - p)).max()}
+    return ratio, se
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    nudged = {f"{name}, odds x {delta}": nudge(d, *names, delta, details=True)
+              for name, d, names in [("quitting", smokers, quitting), ("training", men, training)]
+              for delta in (1.5, 2, 5)}
+    truth_there, r = rehearse(men, *training, lambda d: nudge(d, *training),
+                              lambda gain, p: np.average(gain, weights=2 * p / (1 + p) - p))
+print(pd.DataFrame(nudged).T.map(show).to_string())
+print(f"training, odds x 2, rehearsed: sd of estimates {r.estimate.std():,.0f}, median SE {r.se.median():,.0f}, "
+      f"coverage {((r.estimate - truth_there).abs() <= 1.96 * r.se).mean():.2f}")
+moved = 2 * chance / (1 + chance) - chance
+print(f"outcome lines alone: men moved by doubling the odds {truth_there:,.0f}; "
+      f"trained {stage['training, the trained']['truth in the rehearsal']:,.0f}")
+print(f"earnings in 1975: men moved by doubling the odds {np.average(men.re75, weights=moved):,.0f}; "
+      f"trained {men.re75[men.treat == 1].mean():,.0f}; PSID {men.re75[men.treat == 0].mean():,.0f}")
+```
+
+Doubling the odds of quitting would add 14 quitters per 100 smokers, at 3.52
+kg each, with no weight above 1.9 where the ATE has one of 16.7. For the
+training data the largest weight falls from 4,261 to 2, and in rehearsal the
+interval holds the answer 96 per cent of the time. The estimate is $-297$
+dollars with a standard error of 960, which says that these data cannot tell.
+
+It is also some 2,300 dollars below the 2,047 found for the trained, although
+the two groups are much closer to each other than to the PSID. The outcome
+lines alone differ much less, 429 against 791. The weighted corrections do the rest: they lower the one and
+raise the other. A small change of question can move the answer this much, and
+a report that gives the effect for the men moved should print the effect on the trained beside it. Even
+so, $-297$ with 960 is a more honest answer to a smaller question than
+$-8,170$ with 1,070.
+
+Three things go into the report with such a number. First, who moves. They
+are the people near the middle: for a small push each counts in proportion to
+$e(1-e)$, as with the overlap weights of @sec-propensity-score. The men moved
+by doubling the odds had earned 2,912 dollars in 1975, against 1,532 for the
+trained and 19,063 for the PSID. Second, whose odds they are. In a cohort
+such as NHEFS, doubled odds could describe a campaign. In a file made by
+stacking trainees on a survey, the odds depend on how many households were
+interviewed, and the training rows show only the arithmetic. Third, the
+treatment model has to be right. It is part of the question now, and Kennedy
+notes that double robustness is not possible for this effect.
+
+If the decision is whether to reach some more people, ask this from the
+start. It is closer to what a larger budget does than the ATE is, and it
+needs no rule for trimming.
+
 ## Checklist
 
 Before reporting a doubly robust estimate:
@@ -1890,7 +2232,12 @@ Before reporting a doubly robust estimate:
 - [ ] The per-person scores have been examined: their range, and how much
   of the variance the largest one per cent carry.
 - [ ] Regression alone and weighting alone are reported beside the doubly
-  robust estimate, and a disagreement between them is explained.
+  robust estimate. Each difference has its own standard error, from
+  resampling the people once for all estimates, and any difference of more
+  than twice that is explained, by a wrong model or by poor overlap.
+- [ ] Where estimated probabilities come near 0 or 1, the analysis has been
+  rehearsed on data drawn from its own two models, and the coverage of its
+  interval is reported.
 - [ ] The report says whether the models were cross-fitted, with the seed
   if so, and names the standard error: from the scores, or the sandwich.
 - [ ] For a binary or bounded outcome, the estimated means under each
@@ -2055,8 +2402,9 @@ chances.
 \(e\) The conclusion does not follow. Agreement is what one would see if
 both models were right, and it is also what the chapter's opening example
 showed with both wrong: 1.48 from regression and 1.48 from weighting,
-with a truth of 1. Disagreement between the two is informative, because
-it proves at least one model wrong. Agreement proves nothing by itself.
+with a truth of 1. Disagreement between the two is informative: once chance
+and poor overlap are ruled out, at least one model is wrong. Agreement
+proves nothing by itself.
 @exr-dr-agree works through a case.
 
 :::
@@ -2302,6 +2650,7 @@ diagnostics do: the range of the estimated probabilities, and the share
 of the variance carried by the largest scores, as in @fig-dr-scores.
 Where those look bad, change the estimand to a population with overlap,
 as @sec-propensity-score discussed, before trusting any interval.
+@sec-dr-rehearsal runs the simulation of this exercise on a real sample.
 
 :::
 
@@ -2310,9 +2659,9 @@ as @sec-propensity-score discussed, before trusting any interval.
 ## Compute: when regression and weighting agree
 
 The chapter recommends reporting regression alone and weighting alone
-beside the doubly robust estimate, because "when they disagree, at least
-one model is wrong". The search of @fig-dr-search holds the material for
-testing how much that diagnostic sees. From `found`, tabulate the ATE
+beside the doubly robust estimate, because a disagreement beyond chance is
+a sign of a wrong model or of poor overlap. The search of @fig-dr-search
+holds the material for testing how much that diagnostic sees. From `found`, tabulate the ATE
 estimates of regression, weighting and AIPW without clipping, for each of
 the three specifications. The true effect is zero. (a) In which
 specification do regression and weighting agree most closely? (b) Is
@@ -2343,9 +2692,9 @@ better ones: with the cubic, regression gives 0.06 and weighting 0.21,
 and AIPW is at 0.07, next to the model that happens to be closer to
 right.
 
-\(c\) Less than one would like. A disagreement is evidence that a model
-is wrong, and it is a reason to look at both fits. An agreement is not
-evidence that either is right. An analyst who ran the three
+\(c\) Less than one would like. A disagreement beyond chance is evidence that a
+model is wrong or that overlap is poor, and it is a reason to look at both
+fits. An agreement is not evidence that either is right. An analyst who ran the three
 specifications and judged them by how well regression and weighting
 agreed would have picked `x` alone, with confidence. What separates the
 rows here is how flexible the models are, and that is the thing to

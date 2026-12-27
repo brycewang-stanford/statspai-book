@@ -603,6 +603,41 @@ depended on distance. It is not the return to a year of schooling for the
 average man, and a regression coefficient that pools all years is not its
 natural comparison.
 
+### Compliers come from somewhere
+
+The ratio compares the treatment with whatever the compliers would have
+done instead, and that can be measured too. Head Start, the American
+preschool programme for poor families, offered places by lottery in a
+national study. @kline2016evaluating tabulate where the children went in
+the first year. (The numbers here are from their working paper of October
+2015.)
+
+| | Offered a place | Not offered | Difference |
+|:--|--:|--:|--:|
+| Head Start | 0.822 | 0.136 | 0.686 |
+| Another preschool | 0.083 | 0.315 | −0.232 |
+| No preschool | 0.095 | 0.550 | −0.455 |
+
+The first row is the usual first stage. The other two are first stages as
+well, and they say where the 0.686 came from. Of the children whom the
+offer brought in, $0.232/0.686$, or 34 per cent, left another preschool, and
+the rest had been at home. This assumes that an offer makes nobody leave Head
+Start and moves nobody between the other two.
+
+So the instrumental estimate is an average of two effects, Head Start
+against another preschool with a weight of a third and Head Start against
+home with a weight of two thirds. A small estimate can mean a weak programme.
+It can also mean that the alternative was good. The two call for different
+policies, and the ratio alone does not separate them.
+
+The cost changes as well. A child who leaves another subsidized preschool
+frees a place that the public was paying for. Kline and Walters put the
+value of a public dollar spent on Head Start at 1.10 if that saving is
+ignored and at 1.84 in the estimate they prefer.
+
+When people had more than one alternative, run the first stage once for
+each, and print the column beside the estimate.
+
 ### Exclusion: a small violation, divided by the first stage
 
 @sec-broken-experiments derived what a direct effect $\delta$ of the
@@ -747,6 +782,97 @@ and a weak first stage turns small doubts about that column into large
 ones about the estimate.
 :::
 
+### Independence, lost while cleaning the data
+
+A study of college against vocational school leaves out the people who went
+to neither. It looks like defining the question. For a regression that
+measures every confounder it is. For an instrument it is a mistake, and the
+regression output gives no sign of it.
+
+In the next world a college nearby is assigned by a coin, ability moves
+people into both kinds of school, and no school does anything for the
+outcome. The true effect is zero.
+
+```{python}
+#| label: sample-by-treatment
+rng_k = np.random.default_rng(8)
+n_k = 400_000
+near_k, able = rng_k.binomial(1, 0.5, n_k), rng_k.normal(size=n_k)
+appeal = np.column_stack([np.zeros(n_k), 0.6 * able, 0.6 * able + 0.8 * near_k]) + rng_k.gumbel(size=(n_k, 3))
+path = appeal.argmax(1)                        # 0 neither, 1 vocational school, 2 college
+after = pd.DataFrame({"near": near_k, "ability": able, "college": (path == 2).astype(int),
+                      "studied": (path > 0).astype(int), "outcome": able + rng_k.normal(size=n_k)})
+kept = {"everyone": after, "only those who studied": after[after.studied == 1]}
+chosen = {}
+for name, g in kept.items():
+    fit = sp.ivreg("outcome ~ (college ~ near)", g, robust="hc1")
+    by_z = g.groupby("near")[["ability", "college"]].mean()
+    chosen[name] = {"ability, far": by_z.ability[0], "ability, near": by_z.ability[1],
+                    "first stage": by_z.college[1] - by_z.college[0],
+                    "2SLS (truth 0)": fit.params["college"], "se": fit.std_errors["college"]}
+print("share who studied: far {:.3f}, near {:.3f}".format(*after.groupby("near").studied.mean()))
+pd.DataFrame(chosen).T.round(3)
+```
+
+Among everyone the coin has balanced ability and the estimate is zero up to
+noise. Among those who studied, the first stage is the same and the estimate
+is $-0.305$. The college brought in people who would otherwise have studied
+nowhere, and they are less able than those who would have studied in any
+case. So in the sample that was kept, people near a college are less able
+than people far from one. The instrument was random until the sample was
+chosen by something the instrument moves: the collider of @sec-causal-graphs,
+opened by a filter. @swanson2015selecting describe the same step in medical
+studies that compare two treatments and leave out the patients who got neither.
+
+One regression checks for it: being in the sample on the instrument. In
+Card's file, suppose we want college against high school and drop the men
+without twelve years of schooling.
+
+```{python}
+#| label: card-sample-check
+schooled = card.assign(finished=(card.educ >= 12).astype(int), college=(card.educ >= 13).astype(int))
+in_sample = sp.regress(f"finished ~ nearc4 + {rhs}", schooled, robust="hc1")
+print(f"college nearby adds {in_sample.params['nearc4']:.3f} (se {in_sample.std_errors['nearc4']:.3f}) "
+      "to the chance of being in the sample")
+for name, g in {"all men": schooled, "twelve years or more": schooled[schooled.finished == 1]}.items():
+    fit = sp.ivreg(f"lwage ~ (college ~ nearc4) + {rhs}", g, robust="hc1")
+    print(f"{name:<21}: {len(g):,} men, effect of attending college {fit.params['college']:.3f} "
+          f"(se {fit.std_errors['college']:.3f})")
+
+def ratio(d):
+    """The same estimate by least squares: reduced form over first stage, controls in both."""
+    Z = np.column_stack([np.ones(len(d)), d[controls + ["nearc4"]]])
+    first, reduced = np.linalg.lstsq(Z, d[["college", "lwage"]].to_numpy(float), rcond=None)[0][-1]
+    return reduced / first
+
+rng_f = np.random.default_rng(8)
+falls = []
+for _ in range(2000):
+    redrawn = schooled.iloc[rng_f.integers(0, len(schooled), len(schooled))]
+    falls.append(ratio(redrawn) - ratio(redrawn[redrawn.finished == 1]))
+low, high = np.percentile(falls, [2.5, 97.5])
+print(f"the first minus the second: {ratio(schooled) - ratio(schooled[schooled.finished == 1]):.2f}, "
+      f"95% bootstrap interval {low:.2f} to {high:.2f}")
+```
+
+A college nearby also gets some men through high school, so the filter is
+not innocent. The estimate goes from 0.79 to 0.55, but the two are too noisy to
+say that it fell at all: the bootstrap interval for the difference includes
+zero. If it did fall, the data do not say how much is the filter and how much the
+change of question. Neither number is a clean effect of college anyway.
+@fig-iv-margins showed that proximity also moves men between 9 and 12 years and
+beyond 13, and a yes-or-no treatment credits all of those wages to one step.
+
+When the instrument moves people into the sample, keep everybody and give the
+option that was left out its own first stage, as in the Head Start table. The
+ratio then answers another question, college against whatever these people would
+have done. College against vocational school alone needs a second instrument or
+a further assumption. When a regression of being in the sample on the
+instrument finds nothing, that is reassuring and no proof, because entries and
+exits can cancel. The rule covers every filter applied after the instrument acted,
+including one that is easy to forget: a wage can be observed only for a man
+who works.
+
 ## Doing it by hand: the Wald ratio and two-stage least squares with NumPy
 
 ### A two-by-two table
@@ -876,9 +1002,60 @@ by one over the first stage. An instrumental estimate is the reduced form
 on another scale, and it cannot be more convincing than the reduced form
 is.
 
+### An instrument that is only a curve
+
+When the treatment is a yes or a no, a linear first stage looks crude, and an
+analyst may fit a probit instead and use the fitted probability as the
+instrument. That is allowed: the probit may even have the wrong shape. It is
+also a way of getting an instrument out of nothing. We take a college degree,
+sixteen years of schooling, as the treatment, and fit the probit twice, with
+`nearc4` and without it.
+
+```{python}
+#| label: probit-instrument
+grads = card.assign(degree=(card.educ >= 16).astype(int))
+grads["p_with"] = np.asarray(sp.probit(f"degree ~ {rhs} + nearc4", grads).predict())
+grads["p_without"] = np.asarray(sp.probit(f"degree ~ {rhs}", grads).predict())
+curves = {}
+for name, inst, more in [("nearc4", "nearc4", ""),
+                         ("probability from a probit with nearc4", "p_with", ""),
+                         ("probability from a probit without nearc4", "p_without", ""),
+                         ("the second, holding the third fixed", "p_with", " + p_without")]:
+    fit = sp.ivreg(f"lwage ~ (degree ~ {inst}) + {rhs}{more}", grads, robust="hc1")
+    curves[name] = {"effect of a degree": fit.params["degree"], "se": fit.std_errors["degree"],
+                    "first-stage F": fit.diagnostics["First-stage F (degree)"]}
+pd.DataFrame(curves).T.rename_axis("instrument").round(3)
+```
+
+The probit turns an F of 2.7 into one of 42. It also turns the estimate
+around: a degree now lowers the log wage by 0.64, which nearly halves the wage.
+The third row shows where the strength came from. The probit that has never
+seen the instrument does as well, with an F of 42 and a similar answer.
+
+The fitted probability is a curved function of the instrument and of the
+controls. The outcome equation lets the controls in as straight lines and one
+square. Whatever curve is left over is excluded from the wage by assumption,
+and 2SLS uses it as an instrument. Nobody argued that exclusion restriction,
+because nobody noticed making it. Here it says that the wage follows
+exactly a parabola in experience, with the same shift for race, region and city
+at every point.
+
+The last row is the repair. Put the probability from the probit without the
+instrument among the controls. What remains of the other one comes from
+`nearc4`, and the F is 2.0: the design was weak and still is. (The 1.79 of the
+first row is too large for another reason. Proximity moves years below and above
+sixteen as well, and here all of it is credited to the degree.)
+
+The same thing happens with a random forest or a lasso as the first stage,
+only faster, since they are better at finding curves. @angrist2022machine
+report that machine learning used to choose the controls of an IV regression
+"creates artificial exclusion restrictions, generating spurious findings". Before
+believing a first stage that software made strong, run it once with the
+instrument deleted.
+
 ### When the first stage is weak
 
-That approximation treats the first stage as a known number. It is an
+The usual standard error, the reduced form's divided by the first stage, treats the first stage as a known number. It is an
 estimate, and when it is small relative to its own standard error the ratio
 misbehaves. @sec-broken-experiments showed the long tails. Here we look at
 what the usual interval does, in the simulated world, where the return is
@@ -1857,7 +2034,8 @@ most often:
   whether the instruments agree with each other.
 - **Running the two stages by hand** and reporting the second-stage
   standard error, or putting fitted values from a probit first stage into
-  a linear second stage.
+  a linear second stage. Used as the instrument instead, the same fitted values
+  can [carry a design that has no instrument](#an-instrument-that-is-only-a-curve).
 - **Calling the estimate "the effect of schooling".** It is the effect
   among those the instrument moved.
 - **Controlling for things the instrument causes.** Occupation or adult
@@ -2037,6 +2215,210 @@ were assumptions in the experiment too. A natural experiment adds the
 independence row to them, and it is the row readers forget to ask about,
 because the word "instrument" sounds like something that was assigned.
 
+### The two levels behind the ratio
+
+An instrumental estimate is the difference between two averages, and many
+papers show only the difference. (The Moving to Opportunity study below prints
+the second one too, under the name *control complier mean*.) The same data give both.
+We use the National JTPA
+Study, in which job training was offered by lot and taking it was voluntary.
+More than six in ten of those offered were trained, against one or two in a
+hundred of the others. The outcome is earnings in the 30 months after the draw, and the file is
+the one behind @abadie2002instrumental and Table 4.4.1 of
+@angrist2009mostly.
+
+Take the men who were offered training and were trained. They are
+always-takers and compliers together. The men who were trained without an
+offer are always-takers alone. Subtract the second from the first, each
+counted per man in the arm, and what is left belongs to the compliers. With
+$\pi$ for the first stage,
+
+$$
+\begin{aligned}
+E[Y(1) \mid \text{complier}] &= \frac{E[YD \mid Z{=}1] - E[YD \mid Z{=}0]}{\pi}, \\[4pt]
+E[Y(0) \mid \text{complier}] &= \frac{E[Y(1{-}D) \mid Z{=}0] - E[Y(1{-}D) \mid Z{=}1]}{\pi} .
+\end{aligned}
+$$
+
+The two differ by exactly the Wald ratio. Each is itself a Wald ratio, so
+`sp.ivreg` gives it with a standard error: the outcome is $YD$ and the
+treatment $D$ for the first, $Y(1-D)$ and $1-D$ for the second. The untreated
+people in the offered arm are never-takers, and their mean needs no formula.
+
+```{python}
+#| label: jtpa-levels
+JTPA = Path("jtpa20.dta")
+if not JTPA.exists():                          # download once, then work offline
+    pd.read_csv("https://economics.mit.edu/sites/default/files/publications/jtpa.raw", sep=r"\s+", header=None,
+                names=["id", "earnings", "offered", "trained", "male", "hsorged", "black", "hispanic", "married",
+                       "wkless13", "afdc", "age2225", "age2629", "age3035", "age3644", "age4554", "class_tr",
+                       "ojt_jsa", "f2sms"]).to_stata(JTPA, write_index=False)
+jtpa = pd.read_stata(JTPA).astype(float)
+people = {"men": jtpa[jtpa.male == 1], "women": jtpa[jtpa.male == 0]}
+
+def complier_level(d, y, treat, inst, treated):
+    """Mean outcome of the compliers with (treated=1) or without (treated=0) the treatment, and its standard error."""
+    arm = d[treat] if treated else 1 - d[treat]
+    fit = sp.ivreg("y_arm ~ (arm ~ inst)", pd.DataFrame({"y_arm": d[y] * arm, "arm": arm, "inst": d[inst]}), robust="hc1")
+    return fit.params["arm"], fit.std_errors["arm"]
+
+levels = {}
+for name, g in people.items():
+    refused = g.earnings[(g.offered == 1) & (g.trained == 0)]
+    trained, untrained = (complier_level(g, "earnings", "trained", "offered", k) for k in (1, 0))
+    levels[name] = {"never-takers": refused.mean(), "their se": refused.sem(),
+                    "compliers, untrained": untrained[0], "se ": untrained[1],
+                    "compliers, trained": trained[0], "se": trained[1],
+                    "2SLS": sp.ivreg("earnings ~ (trained ~ offered)", g).params["trained"],
+                    "trained minus untrained": g.earnings[g.trained == 1].mean() - g.earnings[g.trained == 0].mean()}
+schooling = [complier_level(people["men"], "hsorged", "trained", "offered", k)[0] for k in (1, 0)]
+men_refused = people["men"].query("offered == 1 and trained == 0")
+print(f"high-school diploma or GED: male compliers {schooling[0]:.3f} by one formula and {schooling[1]:.3f} by the other, "
+      f"male refusers {men_refused.hsorged.mean():.3f}")
+pd.DataFrame(levels).T.round(0).astype(int)
+```
+
+```{python}
+#| label: fig-iv-levels
+#| fig-cap: "Mean earnings over 30 months in the JTPA study, by type. The effect of training is the step from untrained to trained compliers. The step before it, from never-takers to untrained compliers, is selection: nobody on either side of it was trained."
+#| fig-alt: "Two rows of three dots on an axis of dollars from 11,000 to 22,500. Men: never-takers at 16,216, untrained compliers at 19,830, trained compliers at 21,655; an orange segment of 3,613 joins the first two and a blue segment of 1,825 the last two. Women: 11,934, 12,311 and 14,253, with a short orange segment of 378 and a blue one of 1,942."
+#| fig-height: 2.5
+fig, ax = plt.subplots(figsize=(7, 2.5))
+for row, (name, r) in zip((1, 0), levels.items()):
+    a, b, c = r["never-takers"], r["compliers, untrained"], r["compliers, trained"]
+    ax.plot([a, b], [row, row], color=ORANGE, lw=3, zorder=1)
+    ax.plot([b, c], [row, row], color=BLUE, lw=3, zorder=1)
+    ax.scatter([a, b, c], [row] * 3, s=60, color=[MUTED, "white", BLUE], edgecolor=[MUTED, BLUE, BLUE], lw=2, zorder=2)
+    ax.text((a + b) / 2, row + 0.17, f"selection\n{b - a:,.0f}", color=ORANGE, ha="center", fontsize=8.5)
+    ax.text((b + c) / 2, row + 0.17, f"effect\n{c - b:,.0f}", color=BLUE, ha="center", fontsize=8.5)
+a, b, c = (levels["men"][k] for k in ("never-takers", "compliers, untrained", "compliers, trained"))
+for x, text in [(a, "never-takers"), (b, "compliers,\nuntrained"), (c, "compliers,\ntrained")]:
+    ax.text(x, 0.83, text, color=INK, fontsize=8.5, va="top", ha="center")
+ax.set_yticks([1, 0])
+ax.set_yticklabels(["men", "women"])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.4, 1.6)
+ax.set_xlim(11_000, 22_500)
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+ax.set_xlabel("earnings in 30 months, dollars")
+fig.tight_layout()
+plt.show()
+```
+
+For men the ratio, 1,825 dollars, is the step from 19,830 to 21,655 (@fig-iv-levels).
+The refusers earned 16,216. Without the training the compliers would have earned
+3,600 dollars more than the refusers, and most of that ends up in the
+comparison by training status: 3,970, more than twice the effect. For
+women the first step is under 400 dollars, and the comparison by
+training status, 2,133, is close to the instrument's 1,942.
+The levels also give the base for a percentage: 1,825 is 9 per cent of what these
+men would have earned. With a covariate in place of the outcome, the
+same function says who the compliers are. Of the male compliers, 71 per cent had a high-school
+diploma or its equivalent, the GED, against 66 per cent of the refusers. For a covariate the two formulas
+estimate the same number, so they should agree, and here they do.
+
+A level can also be impossible. In a trial of
+influenza vaccination [@hirano2000assessing], doctors drawn by lot got a letter
+urging them to vaccinate patients at risk. By the counts in Table 22.2 of @ding2024first,
+the letter raised vaccination from 19 to 31 per cent, and the ratio says that
+the vaccine lowers the risk of a hospital stay for influenza by 11.6
+points. Now count the patients who were vaccinated and hospitalized: 31 of 1,484
+with the letter and 30 of 1,407 without, 2.09 and 2.13 per cent.
+Twelve more patients in a hundred were vaccinated, and none of them seems to have
+gone to hospital.
+
+```{python}
+#| label: flu-levels
+flu = pd.DataFrame([(1, 1, 1, 31), (1, 1, 0, 424), (1, 0, 1, 85), (1, 0, 0, 944),
+                    (0, 1, 1, 30), (0, 1, 0, 237), (0, 0, 1, 99), (0, 0, 0, 1041)],
+                   columns=["letter", "vaccine", "hospital", "patients"])
+flu = flu.loc[flu.index.repeat(flu.patients)].reset_index(drop=True)
+for k, name in [(0, "without"), (1, "with")]:
+    risk = complier_level(flu, "hospital", "vaccine", "letter", k)
+    print(f"compliers' risk {name:<7} the vaccine: {risk[0]:+.3f} (se {risk[1]:.3f})")
+```
+
+The compliers' risk with the vaccine is estimated at minus 0.4 per cent.
+With a standard error of 4.6 points, chance is explanation enough, and no
+condition is refuted. But a reader should know, before quoting the 11.6, that it
+has the vaccine abolish these stays and a little more. This is the inequality of
+Kitagawa's test, read as a number. @imbens1997estimating found it with this
+chapter's own instrument: when quarter of birth is used for the return to finishing high
+school, the outcome distributions implied for the compliers are negative over a
+substantial range.
+
+With a binary instrument and a binary treatment, print the two levels and
+the never-takers' mean beside every ratio.
+
+### What the refusers say about a study without the lottery
+
+Take the lottery out of the JTPA file and an ordinary observational study is
+left: some people were trained, others were not, and there are thirteen
+covariates to adjust for (fourteen for women). Would adjusting have been enough? The lottery can
+answer that, and it does so without a ratio.
+
+Look only at men who were *not* trained. Those who had been offered training
+are refusers. Those who had not are a mixture: 62 per cent men who would have
+come if asked (the first stage of 0.61 over the 0.99 who were not trained), and 38 per
+cent refusers. None of them was trained. If the decision
+to train had nothing to do with earnings, the two groups would earn the
+same. They do not: the refusers earned 2,235 dollars less. That gap is the
+selection step of @fig-iv-levels again, times the share of compliers in the
+mixture: $0.6186 \times 3{,}613 = 2{,}235$. The two agree by algebra, since they are
+made from the same four cells. What is new is that this version can take
+covariates, and the question for the observational study is whether the gap
+survives them.
+
+```{python}
+#| label: jtpa-refusers
+background = ("hsorged + black + hispanic + married + wkless13 + age2225 + age2629 + age3035 + age3644 + age4554"
+              " + class_tr + ojt_jsa + f2sms")
+refusers = {}
+for name, g in people.items():
+    xs = background + (" + afdc" if name == "women" else "")
+    g = g.assign(offered_trained=g.offered * g.trained)
+    adjusted = sp.regress(f"earnings ~ trained + {xs}", g, robust="hc1")
+    lottery = sp.ivreg(f"earnings ~ (trained ~ offered) + {xs}", g, robust="hc1")
+    gap_0 = sp.regress(f"earnings ~ offered + {xs}", g[g.trained == 0], robust="hc1")
+    joint = sp.regress(f"earnings ~ trained + offered + offered_trained + {xs}", g, robust="hc1")
+    raw_gap = g[g.trained == 0].groupby("offered").earnings.mean().diff().iloc[1]
+    refusers[name] = {"raw gap, untrained": raw_gap, "adjusted gap": gap_0.params["offered"], "its se": gap_0.std_errors["offered"],
+                      "regression": adjusted.params["trained"], "se ": adjusted.std_errors["trained"],
+                      "2SLS": lottery.params["trained"], "se": lottery.std_errors["trained"],
+                      "p, both arms": joint.test("offered = offered_trained = 0")["pvalue"]}
+pd.DataFrame(refusers).T.round({**{c: 0 for c in list(refusers["men"])[:7]}, "p, both arms": 4})
+```
+
+For men it survives. Untrained men who had been offered a place earned 2,126
+dollars less than untrained men who had not, with the covariates held fixed, and the
+regression puts the effect at 3,754 where the lottery says 1,593. For women
+there is no sign of a gap, and the regression and the lottery are not far
+apart. One trial, one file, one list of covariates: the observational study would
+have misled about the men and not visibly about the women. The word is
+"visibly", because a gap with a standard error of 453 leaves room for a good
+deal of selection.
+
+@huber2013simple proposed this as a test for trials, with the offer and its
+product with the treatment tested jointly, the last column. It does not need
+a lottery. Regress the outcome on the treatment, the instrument and the
+controls [@huber2022testing]. The instrument has nothing left to explain, and its
+coefficient is zero, if four things hold. The controls remove the confounding of
+the treatment. They remove the confounding of the instrument. The instrument has
+no other route to the outcome. And the regression has the right shape, with
+products of treatment and controls where the effect varies with a control. If only
+the first fails, the coefficient is generally not zero, because the treatment is a
+collider between the instrument and what is unmeasured, as in @fig-iv-dag. A
+coefficient close to zero, with a small standard error, supports all four at once. A
+coefficient that is not zero says that something in the list fails. Only where the
+instrument was drawn by lot, exclusion is safe and the shape has been checked does
+it point at the treatment. In that regression read the
+instrument's coefficient and not the treatment's, which gets worse when an
+instrument is added to the controls (@exr-ps-instrument).
+
+So a paper that will report the adjusted regression still has a use for its
+instrument, as a witness.
+
 ### Lotteries as instruments: Oregon and Moving to Opportunity
 
 Governments sometimes draw the lots themselves. In 2008 Oregon had money for
@@ -2066,6 +2448,9 @@ lot was drawn. For those under 13, being offered the low-poverty voucher
 raised income in their mid-twenties by 1,624 dollars a year. Forty-eight per
 cent of these families used it, so the effect of moving with it is about
 twice as large, 3,477 dollars, or 31 per cent of the control group's mean.
+That mean includes families who would not have used the voucher. Against the
+control families who would have, the untreated level of the compliers, which the
+paper calls the control complier mean, it is 34 per cent.
 For those aged 13 to 18 the estimate is negative and not significant. A
 valid instrument gives the average effect among the people it moves, and
 here that average had hidden two different effects.
@@ -2096,6 +2481,62 @@ weak. The highest of all, in the middle, is an exception. The red points show no
 them. An estimate many times the size of OLS is a reason to go back to the
 exclusion argument before explaining it by compliers.
 :::
+
+### When the losers get in later
+
+A lottery is drawn once and its outcomes are read for years, while people who
+lost it keep getting in. The three-year-olds of the Head Start study show what
+that does to the ratio. In the first year 85 per cent of the winners and 15 per cent of
+the losers were enrolled. In the second the losers could apply again, and the
+shares were 66 and 49. At the end of that year the winners' test scores were 0.087 standard
+deviations higher (standard error 0.029; Tables 2 and 3 of the working paper
+of @kline2016evaluating). Divide by what?
+
+| First stage | | Ratio |
+|:--|--:|--:|
+| Enrolled in year 1 | 0.704 | 0.12 |
+| Enrolled in year 2 | 0.163 | 0.53 |
+| Ever enrolled | 0.356 | 0.24 |
+| Years enrolled | $0.704 + 0.163 = 0.867$ | 0.10 |
+
+The paper uses the third and says so. (The rows are rough: enrolment and test
+scores may not come from quite the same children.) Each row is an assumption about how the
+years add up. The first says that only the first year counts, the second that only the
+current one does, the third that one year is worth as much as two. The fourth says
+that every year is worth the same and that its effect lasts. In a world of our own
+making where the fourth is true, and a year is worth exactly 1, the others go
+wrong like this (nobody leaves in this world, so enrolled this year
+and ever enrolled are the same):
+
+```{python}
+#| label: late-entry
+rng_l = np.random.default_rng(8)
+n_l, horizon = 200_000, 6
+won, keen = rng_l.integers(0, 2, n_l), rng_l.uniform(size=n_l)
+inside = np.zeros((n_l, horizon))
+inside[:, 0] = np.where(won == 1, keen < 0.8, keen < 0.1)
+for h in range(1, horizon):                    # one outsider in five gets in each year; nobody leaves
+    inside[:, h] = np.where(inside[:, h - 1] == 1, 1, rng_l.uniform(size=n_l) < 0.2)
+served = inside.cumsum(axis=1)
+score = (keen < 0.5)[:, None] + 1.0 * served + rng_l.normal(0, 2, (n_l, horizon))
+arm_gap = lambda v: v[won == 1].mean(axis=0) - v[won == 0].mean(axis=0)
+pd.DataFrame({"gap in outcome": arm_gap(score), "gap in years served": arm_gap(served),
+              "divided by enrolled in year 1": arm_gap(score) / arm_gap(inside)[0],
+              "divided by ever enrolled": arm_gap(score) / arm_gap(inside),
+              "divided by years served": arm_gap(score) / arm_gap(served)},
+             index=pd.Index(range(1, horizon + 1), name="year")).round(2).T
+```
+
+The answer in the first year is right whatever we divide by. After that the
+gap in enrolment closes, the gap in what people have received keeps growing, and by
+year six the two usual divisors report a yearly effect of 3.7 and 11.2 for a
+true 1.
+
+Before dividing, ask for the first stage at every date and not only at the
+draw. If a year's effect can be taken as constant and lasting, the treatment is
+years served, `sp.ivreg("score ~ (years ~ won)", ...)` for each follow-up. If it
+cannot, no single divisor is right, and the honest number is the reduced form
+with the enrolment of both arms beside it.
 
 ### Two instruments graded by a lottery
 
@@ -3137,9 +3578,12 @@ Before reporting an instrumental-variable estimate:
   and LIML is reported beside 2SLS.
 - [ ] Standard errors come from an IV routine, not from a second stage run
   by hand.
-- [ ] The estimand is named: whose treatment the instrument changed, and at
-  what margin.
-- [ ] No control is a consequence of the instrument.
+- [ ] The estimand is named: whose treatment the instrument changed, at
+  what margin, and what those people would have done otherwise.
+- [ ] With a binary instrument and treatment, the compliers' two levels and the
+  never-takers' mean are printed beside the ratio.
+- [ ] No control is a consequence of the instrument, and neither is being in
+  the sample.
 - [ ] If exclusion or independence is in real doubt, bounds are reported
   beside the point estimate.
 - [ ] With a shift-share instrument: the report says whether the shares or

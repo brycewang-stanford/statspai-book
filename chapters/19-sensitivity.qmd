@@ -17,7 +17,8 @@ the departure from random assignment inside matched pairs (Rosenbaum
 bounds). Look for the confounder's traces in variables it should have
 touched (negative controls, proximal inference). Or drop the assumption
 and report the range of effects the data allow without it (Manski
-bounds).
+bounds). A last section asks a different question, about rows and not
+variables: how few people carry the result.
 
 We run them on the two analyses the book has carried this far. One is
 quitting smoking and weight gain in NHEFS (@sec-target-trial), where nobody
@@ -1118,7 +1119,8 @@ The third column uses Wilcoxon's signed-rank statistic, the default,
 which weighs each pair by the rank of the size of its difference. Its
 bound holds up to $\Gamma = 1.7$. Same pairs, same hidden bias, a
 different answer: here a test that uses the sizes of the differences is
-harder to fool than one that uses only their signs. The answer belongs to
+harder to fool than one that uses only their signs, for a reason we come
+to [below](#the-pairs-that-say-nothing). The answer belongs to
 the data and the test statistic together, so the statistic has to be
 chosen before looking. The last two columns bound the effect itself. At
 $\Gamma = 1.5$ the typical gain from quitting is between 1.4 and 5.2 kg.
@@ -1228,6 +1230,214 @@ html`<div class="book-readout">
 </div>`
 ```
 :::
+
+### More pairs do not take the signed-rank test past 2.1; tighter pairs do
+
+Set the slider above to 1.6. The orange distribution is now centred on the 248
+pairs observed, because 248 against 155 is odds of 1.6. Follow a hundred
+times as many smokers of the same kind and the distribution gets narrower
+around the same centre. No number of pairs takes this sign test past
+$\Gamma = 1.6$.
+
+The signed-rank test has a ceiling too. Take the pairs two at a time and
+ask whether their two differences add up to something positive. Among the
+403 the answer is yes in 67.7 per cent of cases, and the odds are $0.677/0.323$,
+or 2.09 before rounding. The $\Gamma$ that a test approaches as the data grow
+without limit is called its **design sensitivity** [@rosenbaum2004design].
+If the differences are normal with mean $\tau$ and standard deviation
+$\sigma$, the sum of two has mean $2\tau$ and standard deviation
+$\sqrt2\,\sigma$, so
+
+$$
+\tilde\Gamma = \frac{p}{1-p}, \qquad p = \Phi\!\left(\sqrt2\,\frac{\tau}{\sigma}\right).
+$$
+
+The number of pairs is not in it. We can copy the 403 pairs to imitate a
+larger study, or halve their spread around the same mean.
+
+```{python}
+#| label: fig-sens-ceiling
+#| fig-cap: "The largest hidden bias at which the signed-rank test still rejects no effect at 0.05, as the study grows. Blue: copies of the 403 pairs. Orange: the same pairs with half the spread around the same mean. Dashed lines are the ceilings. The two marked studies have the same t statistic."
+#| fig-alt: "Two curves of Gamma against the number of pairs from 403 to 40,300 on a log scale. The blue curve rises from 1.71 to 2.05 and flattens under a dashed line at 2.09. The orange curve starts at 3.73, far above it, and flattens under a dashed line at 4.80. A blue dot at 1,612 pairs and an orange dot at 403 pairs are both labelled t = 12.6."
+#| fig-height: 3.2
+def holds_to(diff, phi="quade"):
+    """Largest Gamma at which no effect is rejected at 0.05; "quade" is the signed-rank test."""
+    return sp.weighted_rank(np.column_stack([diff, 0 * diff]), gamma=1, phi=phi).gamma_critical
+
+def rank_ceiling(diff):
+    """Odds that the sum of two different pairs' differences is positive."""
+    i, j = np.triu_indices(len(diff), 1)
+    share = (diff[i] + diff[j] > 0).mean()
+    return share / (1 - share)
+
+def t_stat(diff):
+    return diff.mean() / diff.std(ddof=1) * np.sqrt(len(diff))
+
+as_is = pairs["diff"].to_numpy()
+tighter = as_is.mean() + (as_is - as_is.mean()) / 2
+copies = [1, 2, 4, 10, 25, 100]
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+for diff, colour, name in ((as_is, BLUE, "the pairs as they are"), (tighter, ORANGE, "half the spread")):
+    curve = [holds_to(np.tile(diff, k)) for k in copies]
+    ax.plot([len(diff) * k for k in copies], curve, color=colour, lw=2, marker="o", ms=3.5)
+    ax.axhline(rank_ceiling(diff), color=colour, lw=1, ls="--")
+    ax.text(40300, curve[-1] - 0.16, name, color=colour, fontsize=9, ha="right", va="top")
+for size, diff, colour in ((4, as_is, BLUE), (1, tighter, ORANGE)):
+    spot = (len(diff) * size, holds_to(np.tile(diff, size)))
+    ax.scatter(*spot, color=colour, s=48, zorder=3)
+    ax.annotate(f"t = {t_stat(np.tile(diff, size)):.1f}", spot, xytext=(8, -13),
+                textcoords="offset points", fontsize=8.5, color=INK)
+ax.set_xscale("log")
+ax.set_xticks([403, 1612, 4030, 40300], ["403", "1,612", "4,030", "40,300"])
+ax.minorticks_off()
+ax.set_ylim(1, 5.1)
+ax.set_xlabel("number of pairs")
+ax.set_ylabel("holds up to Gamma")
+fig.tight_layout()
+plt.show()
+for name, diff in {"403 pairs": as_is, "4 times as many": np.tile(as_is, 4),
+                   "403, half the spread": tighter}.items():
+    print(f"{name:21s} t {t_stat(diff):4.1f}   holds to Gamma {holds_to(diff):.2f}")
+print(f"ceilings: {rank_ceiling(as_is):.2f} as they are, {rank_ceiling(tighter):.2f} with half the spread")
+```
+
+Four times the pairs and half the spread both double the t statistic. The
+first moves $\Gamma$ from 1.71 to 1.89 and the second to 3.73
+(@fig-sens-ceiling). For sampling error the two are interchangeable, and for
+hidden bias they are not [@rosenbaum2005heterogeneity].
+
+Halving the spread was arithmetic. Here is a version anyone can carry out.
+Take weight in 1982 as the outcome, not the change, and give the same 806
+people new partners: for each quitter a smoker close in 1971 weight, and no
+further away on the propensity score than the worst of the old pairs.
+
+```{python}
+#| label: repair-pairs
+from scipy.optimize import linear_sum_assignment
+
+w71, w82 = nh.wt71.to_numpy(), nh.wt82.to_numpy()
+quitter, smoker = pairs.quitter.to_numpy(), pairs.smoker.to_numpy()
+apart = np.abs(score[quitter][:, None] - score[smoker][None, :])       # on the log odds of quitting
+cost = (w71[quitter][:, None] - w71[smoker][None, :]) ** 2
+cost[apart > np.diag(apart).max()] = 1e9                               # not allowed
+_, new = linear_sum_assignment(cost)
+gap71 = w71[quitter].mean() - w71[smoker].mean()
+
+rows = {}
+for name, order in (("paired on the score", np.arange(len(pairs))), ("re-paired on 1971 weight", new)):
+    diff = w82[quitter] - w82[smoker[order]]
+    odds_ratio = np.exp(apart[np.arange(len(pairs)), order])
+    rows[name] = {"mean": diff.mean(), "sd": diff.std(ddof=1), "holds to": holds_to(diff),
+                  "gap taken off": holds_to(diff - gap71),
+                  "odds ratio, median": np.median(odds_ratio), "largest": odds_ratio.max()}
+print(pd.DataFrame(rows).T.round(2).to_string())
+print(f"\nquitters were {gap71:.2f} kg heavier in 1971")
+print(f"change in weight as the outcome: holds to {holds_to(as_is):.2f} as paired, "
+      f"{holds_to(change[quitter] - change[smoker[new]]):.2f} re-paired")
+```
+
+The mean cannot move. The mean of the differences is the difference of the
+two group means, whoever is paired with whom. The spread halves, and the
+bound goes from 1.25 to 1.96.
+
+Part of that gain is false. The pairs were matched on the score and not on
+weight, and the quitters were 0.56 kg heavier in 1971. That is why the mean
+is 4.04 here and 3.48 above. No re-pairing takes the gap out, and pairs that
+are tight in 1971 weight no longer hide it in noise, so the test counts it
+as an effect. With 0.56 kg taken off every difference the bound goes from
+1.19 to 1.71. That is where the change in weight stood already: subtracting
+1971 weight and pairing on it do the same work, and doing both adds little
+(1.76).
+
+There is a price as well. By the propensity score the odds of quitting were
+equal in the median pair, and now they differ by a factor of 1.3. The other
+covariates are balanced between the groups and no longer within the pairs,
+so $\Gamma$ has to cover these measured differences along with the hidden
+ones.
+
+@zubizarreta2014matching did it in the right order with 1,907 pairs of
+Chilean students. They first chose a comparison group with similar average
+test scores, and then paired within it on those scores. New partners left
+the difference at 17.5 points and took its standard deviation from 105.5 to
+90.9, and the bound on the p-value at $\Gamma = 1.4$ fell from 0.20 to 0.04.
+
+So choose the comparison group for balance, above all on the variable you
+will pair on. Then pair within it on what best predicts the outcome, usually
+its own earlier value, before the outcome is read.
+
+The same ceiling is hard on weak instruments, where $p$ is the chance for
+two pairs drawn from a mixture. If one person in ten complies, a tenth of
+the pairs have the full effect and the rest have none. With normal errors
+and an effect of one standard deviation among compliers, the ceiling is 11.7
+if everybody complies and 1.2 if one in ten does [@small2008war], and a
+census file does not raise it.
+
+A ceiling says how much hidden bias a study could bear. It does not say how
+much there is: twins make tight pairs, and one still has to ask why only one
+of them was treated.
+
+### The pairs that say nothing
+
+Sort the 403 pairs by the size of the difference, ignoring its sign. In the
+third with the smallest differences, up to 4.2 kg, the quitter gained more in
+63 pairs of 135, which is 47 per cent. In the third with the largest it was
+97 of 134, or 72 per cent.
+
+If the differences are normal, the odds that a difference of size $y$
+favours the quitter are $\exp(2\tau y/\sigma^2)$. With our mean of 3.48 and
+standard deviation of 11.06 that is 1.3 at 4 kg, 1.8 at 10 kg and 3.1 at 20 kg.
+A hidden bias of 1.7 can produce the first by itself and cannot produce the
+last. In a randomized experiment the small differences do little harm. Here
+they dilute the evidence with pairs that a modest bias explains completely.
+
+Test statistics differ in how much they listen to those pairs. The sign test
+gives each pair one vote. The signed-rank test in effect takes every two
+pairs and records the sign of the larger difference. A statistic of
+@rosenbaum2011new takes every eight and records the signs of the two
+largest.
+
+```{python}
+#| label: which-statistic
+def ceiling_of(diff, weight):
+    """Odds, among pairs weighted by the rank of |difference|, that the difference is positive."""
+    w = weight(stats.rankdata(np.abs(diff)) / len(diff))
+    share = w[diff > 0].sum() / w.sum()
+    return share / (1 - share)
+
+third = pd.qcut(np.abs(as_is), 3, labels=["smallest", "middle", "largest"])
+print("quitter gained more, by size of the difference:",
+      {k: f"{(v > 0).sum()} of {len(v)}" for k, v in pd.Series(as_is).groupby(third, observed=True)}, "\n")
+
+normal_pairs = np.random.default_rng(1911).normal(0.5, 1, 1_000_000)      # an effect of half a sd
+tests = {"sign test": ("wilcoxon", lambda r: np.ones_like(r)),            # sp's name for equal weights
+         "signed rank": ("quade", lambda r: r),
+         "two largest of eight": ("u878", lambda r: 56 * r**6 * (1 - r) + 8 * r**7)}
+table = pd.DataFrame({name: {"holds to": holds_to(as_is, phi), "ceiling": ceiling_of(as_is, weight),
+                             "ceiling, normal, effect 0.5 sd": ceiling_of(normal_pairs, weight)}
+                      for name, (phi, weight) in tests.items()}).T
+print(table.round(2).to_string())
+both = sp.weighted_rank(np.column_stack([as_is, 0 * as_is]), gamma=1, phi=["quade", "u878"])
+print(f"\nbest of the last two, paid for: holds to {both.gamma_critical:.2f} "
+      f"(correlation of the two statistics {both.diagnostics['correlation'][0][1]:.2f})")
+```
+
+The same 403 pairs hold to 1.35, 1.71 or 2.05. @rosenbaum2010design compares
+eight statistics under three shapes of error. In none of the comparisons does
+another have a lower ceiling than the signed-rank test, which is a very good
+test in an experiment. For normal errors and an effect of half a standard
+deviation, a version that ignores the smaller half of the differences raises
+the ceiling from 3.2 to 5.0. In an experiment it costs 7 per cent of
+efficiency.
+
+"Sensitive to a bias of 1.7" can therefore be a remark about the test. That
+is no licence to report whichever test survives longest. Name one that
+concentrates on the large differences before the outcomes are read, or name
+two and refer the better one to their joint distribution
+[@rosenbaum2012testing], which `sp.weighted_rank` does when `phi` is a list.
+Because the two statistics are highly correlated the price is small, 1.99
+in place of 2.05. One trap in the names: with pairs, `phi="wilcoxon"` is the
+sign test and `phi="quade"` the signed-rank test.
 
 ## Negative controls and proximal inference
 
@@ -1625,6 +1835,95 @@ So the disagreement in the literature was never only about data. It was about wh
 is zero. @sec-difference-in-differences uses the same idea for parallel
 trends, where the drift seen before treatment sets the scale for $\delta$.
 
+## How few rows carry the result {#sec-few-rows}
+
+The tools above ask about a variable that is missing. This section asks about
+rows, and a randomized experiment is not exempt. In the NSW experiment the
+trained earned 1,794 dollars more, with a t statistic of 2.7. Delete four
+men of the 445, chosen to do the most damage, and the estimate is 1,062 and no
+longer significant at 5 per cent. All four were trained and earned
+between 26,800 and 60,300 dollars in 1978.
+
+The search is short. Each row pulls the coefficient by its residual times the
+weight the regression gives it. Delete the row that pulls hardest, refit, and
+repeat. The count is an upper bound, since a cleverer search might need fewer.
+@broderick2020automatic propose the question and a fast approximation for
+estimators in general.
+
+```{python}
+#| label: few-rows
+def rows_to_drop(y, X, goal=1.96):
+    """Delete the most helpful row and refit until the robust t of column 1 is below goal."""
+    keep, worth = np.ones(len(y), bool), []
+    while True:
+        bread = np.linalg.inv(X[keep].T @ X[keep])
+        b = bread @ X[keep].T @ y[keep]
+        pull = (X @ bread[:, 1]) * (y - X @ b)
+        t = b[1] / np.sqrt((pull[keep] ** 2).sum())
+        if t < goal:
+            return ~keep, b[1], np.mean(worth)
+        hardest = np.argmax(np.where(keep, pull, -np.inf))
+        worth.append(pull[hardest] / np.sqrt((pull[keep] ** 2).mean()))       # in typical pulls
+        keep[hardest] = False
+
+def study_with_t4(size, r):
+    """A regression on one normal variable whose classical t statistic is exactly 4."""
+    x1, e = r.normal(size=(2, size))
+    x1 = x1 - x1.mean()
+    e = e - e.mean() - x1 * (x1 @ e) / (x1 @ x1)
+    e = e / np.sqrt(e @ e / (size - 2))
+    return 4 * x1 / np.sqrt(x1 @ x1) + e, np.column_stack([np.ones(size), x1])
+
+rng_rows = np.random.default_rng(1912)
+for size in (100, 1_000, 10_000):
+    runs = [rows_to_drop(*study_with_t4(size, rng_rows)) for _ in range(20)]
+    count, worth = np.mean([r[0].sum() for r in runs]), np.mean([r[2] for r in runs])
+    print(f"simulated, t = 4, n = {size:6,}: {count:4.1f} rows, {count / size:5.2%}, "
+          f"each worth {worth:.1f} typical pulls")
+
+dw_y, dw_X = dw.re78.to_numpy(float), np.column_stack([np.ones(len(dw)), dw.treat])
+nh_X = np.column_stack([np.ones(len(nh)), nh[["qsmk"] + covariates]]).astype(float)
+for name, y_, X_, goal in (("NSW experiment, significance", dw_y, dw_X, 1.96), ("NSW experiment, sign", dw_y, dw_X, 0),
+                           ("NHEFS, significance", nh.wt82_71.to_numpy(), nh_X, 1.96),
+                           ("NHEFS, sign", nh.wt82_71.to_numpy(), nh_X, 0)):
+    gone, left, _ = rows_to_drop(y_, X_, goal)
+    print(f"{name:29s}: {gone.sum()} of {len(y_):,} rows, {gone.mean():.1%}; estimate then {left:,.2f}")
+    if name == "NSW experiment, significance":
+        print("   deleted:", dw[gone][["treat", "re78"]].round(0).astype(int).values.tolist())
+```
+
+The simulated studies all have $t = 4$ (each line is an average over 20 of
+them), and the largest is the easiest to undo as a share of its rows. The
+arithmetic is short. The standard error is $\sqrt n$ times a typical pull. To
+take 2 off the t statistic, the deleted rows must add up to two standard
+errors, or $2\sqrt n$ typical pulls: 20 in the file of 100, 200 in the file
+of 10,000. A hundred times the rows call for ten times the pull, and the
+extreme rows of a large file are more extreme besides, worth 4.7 typical
+pulls each against 2.5. So 10 deletions become 46, while the file has grown a
+hundredfold. (Both counts are a little above 20/2.5 and 200/4.7, because the
+standard error shrinks as the extreme rows go.)
+
+To end significance the deleted rows must supply $|t| - 1.96$ standard errors,
+and to turn the sign all $|t|$ of them. As shares of the file that is
+$(|t| - 1.96)/\sqrt n$ and $|t|/\sqrt n$, each divided by what the deleted
+rows are worth in typical pulls. The second is also the quantity behind the
+robustness value. NHEFS, with a robustness value of 0.18, needs 66 deletions
+to lose its significance and 92 to lose its sign, 4 and 6 per cent of the
+smokers. The fragile case is the large administrative file with a t statistic
+of 2.5, where nobody looks for influential rows because there are so many.
+
+Deleting rows with a purpose is not a correction, and four high earners
+are not an error in the NSW data. @broderick2020automatic advise
+against discarding a result on this ground, and find published ones that a
+single observation can turn: in a microcredit experiment with 16,500
+households in Mexico, one household decides the sign of an estimated effect on
+profits that was not significant to begin with. The count is a scale for a
+question about the sample. If four men would do it, ask
+whether a follow-up survey could have missed four such men in one arm
+(@sec-broken-experiments), or whether a top code, a coding rule or one city
+could have removed them. Print the number beside the standard error, which answers
+only what another random sample would have shown.
+
 ## In StatsPAI, Stata and R {#in-statspai-and-in-stata}
 
 All four Stata counterparts are community commands, each installed with
@@ -1953,20 +2252,24 @@ Before reporting an estimate that assumes no unmeasured confounding:
   strong? Bias in both directions was considered, not only towards zero.
 - [ ] For Oster's bounds, $R_{\max}$ and $\delta$ are stated and
   defended, and the sign of $\delta$ was read.
-- [ ] For matched pairs, the test statistic was chosen before the
-  outcomes were examined.
+- [ ] For matched pairs, the groups were balanced on the variables used
+  for pairing, those variables predict the outcome, and the test statistic
+  was chosen before the outcomes were examined, or two were named and
+  tested jointly.
 - [ ] If a negative control exists it was run, with the argument that it
   shares the outcome's causes. Proxies used for proximal inference each
   have a stated reason for sitting on one side only.
 - [ ] The no-assumption bounds are reported, so the reader can see how
   much of the conclusion the assumptions supply.
+- [ ] The number of rows whose deletion would end the conclusion is known,
+  and the ways such rows could have gone missing were considered.
 
 | Tool | What you assume about the confounder | What it returns | Needs |
 |---|---|---|---|
 | `sp.sensemakr` | its share of treatment and of outcome variation | estimate and interval that would remain | a linear regression; benchmarks |
 | `sp.evalue` | equal risk ratios with treatment and outcome, worst arrangement | the ratio that explains the estimate away | a risk ratio; a benchmark |
 | `sp.oster_bounds` | selection proportional to that on observables; $R_{\max}$ | adjusted coefficient; $\delta$ for zero | a regression with and without controls |
-| `sp.rosenbaum_bounds` | odds of treatment within a pair differ by at most $\Gamma$ | range of p-values and of effects | matched pairs; a test fixed in advance |
+| `sp.rosenbaum_bounds`, `sp.weighted_rank` | odds of treatment within a pair differ by at most $\Gamma$ | range of p-values and of effects | matched pairs; a test fixed in advance |
 | `sp.negative_control_outcome` | it shares the outcome's causes and is untouched by treatment | a test for an open path | such a variable |
 | `sp.proximal` | two proxies, one on each side, linear | a corrected estimate | two defensible proxies |
 | `sp.manski_bounds` | nothing, or monotone response or selection | a range for the effect | a bounded outcome |

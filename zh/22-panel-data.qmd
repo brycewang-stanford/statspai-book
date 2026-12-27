@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "1307818d"
 ---
 
 # 第 22 章　面板数据与固定效应 {#sec-zh-panel-data .unnumbered}
@@ -20,6 +20,8 @@ zh-source: "c09920a"
 import statspai as sp
 
 states = sp.load_dataset("castle_doctrine")     # 50 个州，2000 至 2010 年
+wrong = (states.state == "West Virginia") & (states.year == 2008)   # 一处记录错误
+states = states[~wrong]
 model = "l_homicide ~ l_police + unemployrt + poverty"
 for name, effects in [("无固定效应", ""), ("州"," | sid"),
                       ("州和年份", " | sid + year")]:
@@ -29,16 +31,18 @@ for name, effects in [("无固定效应", ""), ("州"," | sid"),
 ```
 
 ```text
-无固定效应：1.224（标准误 0.243）
-州：0.063（标准误 0.105）
-州和年份：0.065（标准误 0.103）
+无固定效应：1.358（标准误 0.260）
+州：0.141（标准误 0.235）
+州和年份：0.167（标准误 0.229）
 ```
 
-**怎么读结果。** 两个变量都取了对数，所以第一行的意思是：在失业率和贫困率相同时，警察多 1%，凶杀案约多 1.2%。让每个州与自己比较，就几乎什么也不剩了。第一行主要是州与州之间的比较。标准误按州聚类，因为同一个州的十一年数据并不是十一份独立的证据。
+**怎么读结果。** 两个变量都取了对数，所以第一行的意思是：在失业率和贫困率相同时，警察多 1%，凶杀案约多 1.4%。这主要是州与州之间的比较。让每个州与自己比较，就只剩下大约十分之一，而且标准误很大，既不能排除零，也不能排除 0.6。标准误按州聚类，因为同一个州的十一年数据并不是十一份独立的证据。
+
+**删去的那一行。** 文件记录西弗吉尼亚州 2008 年每十万人有 55 名警察，相邻年份则在 233 到 246 之间。警力的州内变异，有一半来自这一个数。保留它，最后一行就变成 0.065（标准误 0.103），这种精确是假象。
 
 **依赖什么假设。** 没有随时间变化的因素同时影响处理和结果，过去的结果也不影响后来的处理。这两点数据都无法断定。这里第二点就值得怀疑，因为警力会随凶杀案而调整，所以没有哪一行是警察的因果效应。
 
-**常见错误。** 加入固定效应，却不问还剩下什么。处理从不改变的单位，对效应没有提供任何信息。本章那份调查有 257 名服务提供者，估计值只来自其中处理有变化的 66 人，而回归表不会告诉你这一点。估计之前，先数一数有多少单位的处理发生了变化。
+**常见错误。** 加入固定效应，却不问还剩下什么。处理从不改变的单位，对效应没有提供任何信息。本章那份调查有 257 名服务提供者，估计值只来自其中处理有变化的 66 人。估计之前，先数一数有多少单位的处理发生了变化。
 
 **如果只读两节，** 请读[固定效应能调整什么](#固定效应能调整什么不能调整什么)和[吸收了处理的固定效应](#询问智能体以及智能体在哪里出错吸收了处理的固定效应)。
 :::
@@ -645,7 +649,62 @@ print(sp.regtable(m_pooled, m_state, m_twoway, model_labels=["混合", "州固�
                   stats=["N", "r2"], digits=3).to_text())
 ```
 
-手工算出的系数就是第三列的系数。`sp.regtable` 把三个模型并排列出，每一组固定效应占一行。在各州之间，警力越多、贫困越严重，凶杀就越多，混合回归的系数也很大。加入州效应后，警力的系数从 1.22 降到 0.06，贫困的系数从 0.085 降到 0.006：混合回归发现的，其实是各州之间的比较。只加州效应时，失业的系数为负，加入年份效应后这个负值就消失了。2009 年每个州的失业率都上升了，2010 年仍居高不下，而凶杀率却在下降；所有州共有的冲击，正是年份效应所吸收的东西。在第三列中，没有一个系数能与零区分开。标准误按州聚类，原因见聚类那一节。
+手工算出的系数就是第三列的系数。`sp.regtable` 把三个模型并排列出，每一组固定效应占一行。这张表似乎在说，在州的内部，警力与凶杀无关，而且说得相当精确：系数是 0.065，标准误是 0.103。在这样解读之前，先看看组内变异是由什么构成的。
+
+### 一行数据可能占去一半的组内变异
+
+去均值之后，单个回归元的斜率就是一个对各行数据求出的加权平均：每一行的数值，是去均值后的结果除以去均值后的回归元；权重是去均值后的回归元的平方。下一个单元格取警力变量，剔除州效应、年份效应和另外两个控制变量，然后列出权重最大的几行。
+
+```{python}
+#| label: fig-zh-fe-one-row
+#| fig-cap: "州面板中的对数凶杀率与对数警力，两者都已剔除州效应、年份效应、失业和贫困。每个点是一个州的一年。橙色的点是 2008 年的西弗吉尼亚州。两条线分别是包含它和不包含它时的双向固定效应斜率。"
+#| fig-alt: "对数凶杀率残差对对数警力残差的散点图。550 个点中有 549 个聚成一团，横轴大约在负 0.3 到 0.2 之间。只有一个标为“西弗吉尼亚 2008”的橙色点远在左侧，横坐标接近负 1.3，高度接近零。一条几乎水平的橙色线从它下方不远处经过，斜率为 0.07。一条斜率为 0.17 的蓝色线更陡，只画在点团的范围内。"
+#| fig-height: 3.2
+others = np.column_stack([np.ones(len(castle)), X2[:, 1:]])
+leftover = lambda v: v - others @ np.linalg.lstsq(others, v, rcond=None)[0]
+police_left, homicide_left = leftover(X2[:, 0]), leftover(demean_twice(castle.l_homicide).to_numpy())
+weight_row = police_left ** 2 / (police_left ** 2).sum()
+top = weight_row.argsort()[::-1][:3]
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(castle.iloc[top][["state", "year"]].assign(
+        police=np.exp(castle.l_police.iloc[top]).round(1), weight=weight_row[top].round(3)).rename(
+        columns={"state": "州", "year": "年份", "police": "警力", "weight": "权重"}).to_string(index=False))
+near = castle[(castle.state == "West Virginia") & castle.year.between(2006, 2010)]
+print("\n西弗吉尼亚州，每十万人的警察数：",
+      dict(zip(near.year.tolist(), np.exp(near.l_police).round(1).tolist())), sep="")
+
+odd = ((castle.state == "West Virginia") & (castle.year == 2008)).to_numpy()
+clean = castle[~odd]
+form = "l_homicide ~ l_police + unemployrt + poverty"
+c_pooled, c_state, c_twoway = (sp.feols(form + fe, clean, vcov={"CRV1": "sid"})
+                               for fe in ("", " | sid", " | sid + year"))
+print(sp.regtable(c_pooled, c_state, c_twoway, model_labels=["混合", "州固定效应", "双向固定效应"],
+                  stats=["N", "r2"], digits=3, title="不含 2008 年的西弗吉尼亚州").to_text())
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.scatter(police_left[~odd], homicide_left[~odd], color=MUTED, s=9, alpha=0.45, linewidth=0)
+ax.scatter(police_left[odd], homicide_left[odd], color=ORANGE, s=55, zorder=4)
+ends = np.array([-1.3, 0.4])
+ax.plot(ends, by_hand[0] * ends, color=ORANGE, lw=1.8)
+inside = np.array([-0.4, 0.4])
+ax.plot(inside, c_twoway.params["l_police"] * inside, color=BLUE, lw=2)
+ax.text(police_left[odd][0] - 0.03, homicide_left[odd][0] + 0.12, "西弗吉尼亚 2008", color=ORANGE,
+        fontsize=9)
+ax.text(0.43, by_hand[0] * 0.4 - 0.06, f"全部 550 行：{by_hand[0]:.2f}", color=ORANGE, fontsize=9, va="center")
+ax.text(0.43, c_twoway.params["l_police"] * 0.4 + 0.08, f"去掉该行：{c_twoway.params['l_police']:.2f}",
+        color=BLUE, fontsize=9, va="center")
+ax.set_xlim(-1.4, 0.75)
+ax.set_xlabel("对数警力，剔除固定效应和控制变量后的剩余部分")
+ax.set_ylabel("对数凶杀率，同样处理")
+fig.tight_layout()
+plt.show()
+```
+
+550 行中的一行，占了一半以上的权重。按文件的记录，西弗吉尼亚州 2008 年每十万居民有 55 名警察，而 2007 年是 233 名，2009 年是 246 名。没有哪个州的警察会只在一年里少掉四分之三。这个数几乎可以肯定是记录错误，而文件中没有任何标记。在混合回归里，各州之间本来就相差很大，这一行不过是其中一个偏低的数值。减去州均值之后，留下的只有该州自身的变动，这一行就格外突出：对数值比上一年低了 1.4，而平常年份的变动只有百分之几。
+
+这一行起了两个作用，在 @fig-zh-fe-one-row 中都看得到。西弗吉尼亚州那一年的凶杀率很平常，所以这个点把斜率拉向零。离得这么远的点又会把直线牢牢拴住，所以标准误很小。去掉它，双向固定效应的系数是 0.167，标准误是 0.229，为原来的两倍多。第一张表给出的是一个很精确的零。第二张表说的却是，五十个州十一年的数据，分辨不出弹性是 $-0.3$ 还是 $0.6$。每做一次固定效应回归，都要打印出最大的几个权重；哪一行的权重超过百分之几，就去查证哪一行。
+
+所以，应当读的是第二张表。在各州之间，警力越多、贫困越严重，凶杀就越多，混合回归的系数也很大。加入州效应后，警力的系数从 1.36 降到 0.14，贫困的系数从 0.082 降到 0.006：混合回归发现的，主要是各州之间的比较。只加州效应时，失业的系数为负，加入年份效应后这个负值就消失了。2009 年每个州的失业率都上升了，2010 年仍居高不下，而凶杀率却在下降；所有州共有的冲击，正是年份效应所吸收的东西。在第三列中，没有一个系数能与零区分开。标准误按州聚类，原因见聚类那一节。
 
 三列中没有一列是因果效应的估计值。警力会对凶杀作出反应，这就是上一节所说的反馈；失业和贫困又与其他许多因素一起变动。固定效应改变的是系数所描述的比较。这个比较是否具有因果含义，是另一个需要单独论证的问题。
 
@@ -703,7 +762,7 @@ plt.show()
 
 ![Griliches 和 Hausman（1986）的表 3：企业就业对其产出的斜率，分别在企业之间、企业内部、一阶差分和长差分中估计。](../figures/papers/griliches1986errors-tab3.png){.lightbox fig-alt="论文的表 3，“Estimates of the employment-output relationship for 1,242 U.S. manufacturing firms, 1972-77”（1972—77 年 1,242 家美国制造业企业就业与产出关系的估计），对应的方程是 l 下标 it 等于 alpha 下标 i 加 beta 乘以 q 下标 it 加 d 下标 t。四行分别给出估计方法及其自由度、产出 q 的净方差、最小二乘的 beta 及其标准误和均方误差，以及工具变量法的 beta 和均方误差。第 1 行，总体，自由度 7,425：净方差 2.265，beta 0.966（0.003），工具变量 0.994。第 2 行，组内，6,203：净方差 0.0313，beta 0.643（0.008），未计算工具变量估计。第 3 行，一阶差分，6,204：净方差 0.0246，beta 0.480（0.010），工具变量 0.868（0.153）。第 4 行，长差分，1,240：净方差 0.1359，beta 0.731（0.016），工具变量 1.063（0.039）。脚注说，工具变量是净厂房资产的对数、它的一阶差分和它的长差分。"}
 
-@griliches1986errors 的表 3 用四个数字说明了这一论点。它针对 1972 至 1977 年的 1,242 家美国制造业企业，把企业的就业对其产出做回归，理论预期斜率接近 1。在企业之间，斜率是 0.966。在企业内部，它降到 0.643，在一阶差分中降到 0.480。净方差那一列说明了原因：去掉企业均值之后，产出的方差只剩下约 1.4%（2.265 中的 0.0313），而逐年变化的误差却一点也没有去掉。整个时期上的差分，即 1977 年减 1972 年，其变异是一年差分的五倍多（0.1359 对 0.0246），斜率也回升到 0.731。这正是 @fig-zh-fe-attenuation 中的模式，只不过是从真实数据中读出的。它还提示了一个快速的检查：如果把差分的间隔拉大，固定效应估计值随之变大，那么噪声就是原因的一部分。
+@griliches1986errors 的表 3 用四个数字说明了这一论点。它针对 1972 至 1977 年的 1,242 家美国制造业企业，把企业的就业对其产出做回归，理论预期斜率接近 1。在企业之间，斜率是 0.966。在企业内部，它降到 0.643，在一阶差分中降到 0.480。净方差那一列说明了原因：去掉企业均值之后，产出的方差只剩下约 1.4%（2.265 中的 0.0313），而逐年变化的误差却一点也没有去掉。整个时期上的差分，即 1977 年减 1972 年，其变异是一年差分的五倍多（0.1359 对 0.0246），斜率也回升到 0.731。这正是 @fig-zh-fe-attenuation 中的模式，只不过是从真实数据中读出的。它还提示了一个快速的检查：如果把差分的间隔拉大，固定效应估计值随之变大，那么噪声可能是原因的一部分。需要若干年才能显现的效应，也会留下同样的痕迹（见[下文](#sec-zh-two-clocks)）。
 :::
 
 ## 固定效应回归所模仿的实验
@@ -805,6 +864,62 @@ print(f"\n5 期，1,000 个单位：组内 {within(short[:, :-1], short[:, 1:]):
 @arellano1991some 给出了通常的补救办法。先取差分，去掉单位效应，再用两年或更早之前的结果作为差分后滞后项的工具变量。`sp.xtabond` 就是这样做的，与 Stata 的 `xtabond` 相同，在最后一行中它接近 0.5。它假定冲击在时间上互不相关；当序列变动缓慢时，它还会遇到弱工具变量的常见麻烦（[第 20 章](20-instrumental-variables.qmd)）。
 
 所以必须作出选择。单位效应适合这样的情形：单位之间存在永久的差别。滞后结果适合另一种情形：决定由去年的结果引起。在短面板中，把两者放进同一个 OLS 回归，哪一个也估计不出来。
+
+### 无法取舍时，两个都报告 {#sec-zh-bracket}
+
+如果处理前后各只有一期，上面两种情形就对应两个回归，而这两个回归的关系比看上去更近。假设受训者之前挣 300，之后挣 500；未受训者之前挣 1,000，之后挣 1,100。双重差分从后来的差距中减去起点上的全部差距 $-700$：$-600 + 700 = 100$。把上一期结果作为控制变量的回归，只减去起点差距中会延续下来的那一部分。如果上一期结果的系数估计为 0.7，它给出的就是 $-600 + 0.7 \times 700 = -110$。在任何样本中都有
+
+$$
+\hat\tau_{\text{滞后}} \;=\; \hat\tau_{\text{DiD}} + (1 - \hat\theta)\,(\bar Y^{\text{处理组}}_{\text{前}} - \bar Y^{\text{对照组}}_{\text{前}}) ,
+$$
+
+其中 $\hat\theta$ 是上一期结果的系数。用文字表述：两个估计值之差，等于基线差距乘以其中会消退的份额。当 $\hat\theta < 1$ 且处理组起点较低时，双重差分是两者中较大的一个。处理组起点较高时，它是较小的一个。
+
+在 $\hat\theta < 1$ 时，误差的方向也是已知的。如果单位之间存在永久的差别，而处理组起点较低，控制滞后结果就调整得不够，估计值偏低。如果处理是由上一期结果引起的，那么一部分差距本来就会自行缩小，双重差分就偏高。所以，只要两种情形中有一种成立，两个估计值就把真值夹在中间，而且真值就在其中一端。@angrist2009mostly 对线性模型说明了这一点。@ding2019bracketing 去掉了线性的要求，代之以两个可以用数据检查的条件。第一，在对照组中，上一期结果较高的单位，后一期结果的预测值也较高，但高出的幅度要小一些，而且在每一个水平上都是如此。第二，其中一组的上一期结果要在整个分布上都更低，这比均值更低的要求更强。下一个单元格先模拟这两种情形，真实效应都是 1；然后取一个有实验给出答案的例子：把 @lalonde1986evaluating 的受训男性与两个调查样本比较，与[第 13 章](13-experimental-benchmark.qmd)相同。
+
+```{python}
+#| label: bracket
+def did_and_lag(before, after, treated):
+    """双重差分、控制滞后结果的估计值、theta 和基线差距。"""
+    head_start = before[treated].mean() - before[~treated].mean()
+    did = (after - before)[treated].mean() - (after - before)[~treated].mean()
+    X = np.column_stack([np.ones(len(before)), treated, before])
+    _, lag, theta_hat = np.linalg.lstsq(X, after, rcond=None)[0]
+    assert np.isclose(lag, did + (1 - theta_hat) * head_start)            # 上面的恒等式
+    return {"DiD": did, "滞后结果": lag, "theta": theta_hat, "基线差距": head_start}
+
+gen_b = np.random.default_rng(2216)
+lasting, e1, e2, luck = gen_b.normal(0, 1, (4, 200_000))
+stories = {}
+for story, low in [("单位有永久差别", lasting), ("按去年的结果选择", lasting + e1)]:
+    joins = low + 0.5 * luck < 0                                 # 数值低的人参加
+    stories[story] = did_and_lag(lasting + e1, lasting + e2 + 1.0 * joins, joins)
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(pd.DataFrame(stories).T.round(2).to_string(), "\n")
+
+nsw_long = sp.load_dataset("lalonde_panel")
+men = nsw_long.pivot(index="id", columns="year", values="re").join(
+    nsw_long[nsw_long.year == 1975].set_index("id")[["treated", "sample"]])
+trial = men[men["sample"] == 1]
+truth = trial[trial.treated == 1][1978].mean() - trial[trial.treated == 0][1978].mean()
+se_of = lambda *samples: np.sqrt(sum(s.var(ddof=1) / len(s) for s in samples))   # 各样本相互独立
+trained, controls_b = trial[trial.treated == 1], trial[trial.treated == 0]
+rows_b = {}
+for survey, code in [("CPS", 2), ("PSID", 3)]:
+    sampled = men[men["sample"] == code]
+    both = pd.concat([trained, sampled])
+    pair_b = did_and_lag(both[1975].to_numpy(), both[1978].to_numpy(), (both.treated == 1).to_numpy())
+    # 受训者 1978 年的收入同时出现在两个估计值中，相减时抵消
+    rows_b[f"受训者，{survey}"] = {**pair_b, "DiD - 实验": pair_b["DiD"] - truth,
+                                  "其标准误": se_of(trained[1975], controls_b[1978], sampled[1978] - sampled[1975])}
+print(f"实验：{truth:,.0f} 美元（标准误 {se_of(trained[1978], controls_b[1978]):,.0f}）")
+with pd.option_context("display.unicode.east_asian_width", True):
+    print(pd.DataFrame(rows_b).T.round(2).to_string())
+```
+
+在两种模拟情形中，都是一个估计值正确，另一个按预计的方向偏离。真实数据则显示了这一对估计值究竟有多大用处。以 CPS 为对照时，两个估计值是 1,714 美元和 $-1{,}543$ 美元，实验给出的 886 美元（标准误 488）落在两者之间。可是这个区间仍然毫无用处：它宽达 3,258 美元，因为受训者的起点低了 10,585 美元。真值落在中间，也不能支持其中任何一种情形，因为按每一种情形，真值都应当在一端。离实验结果较近的一端高出 828 美元，约为这一差值标准误的两倍。以 PSID 为对照时，两个估计值是 420 美元和 $-2{,}380$ 美元，都低于实验的数字。420 与实验结果相差 467 美元，约为一个标准误，所以可能出于偶然。如果不是偶然，那么两种情形都不成立，而单看这两个数，什么也看不出来。
+
+把两个估计值连同基线差距一起报告。如果两者符号相同、大小相近，选哪种情形就不影响结论。如果两者相距很远，说明比较组与处理组差别太大，哪一个回归都定不了案，该下功夫的是比较组。
 
 ### 这是谁的效应
 
@@ -1282,6 +1397,71 @@ for name, how in [("默认", {}), ("稳健（HC1）", {"vcov": "HC1"}),
 
 50 个州中有 21 个采用政策时，聚类标准误在 4% 的情况下拒绝一个正确的原假设。采用的州为 8 个时，这一比例为 8%；4 个时为 15%；2 个时为 31%。当回归元只在其中两个聚类中变动时，五十个聚类是不够的。表格下方的四行就是这样的一次抽取，有两个州采用政策：聚类 p 值为 0.22，是四个之中最小的。`vce="wild"` 让 `sp.feols` 使用[第 7 章](07-cluster-block-power.qmd)介绍的野聚类自助法（wild cluster bootstrap），在这里它给出 0.42。一次抽取说明不了什么。在那一章的模拟中，当受处理的聚类很少时，自助法更好地保持了检验水平；而当受处理的聚类极少时，它的问题变成拒绝得太少，而不是太多。要紧的数目是处理发生变化的单位个数，本章最后一节还会回到这一点。
 
+### 只有一个州受处理：去掉它，看会怎样 {#sec-zh-one-treated}
+
+把这个数目减到一。佐治亚州独自在 2006 年采用一项虚构的法律。接着让其他 49 个州也各自单独这样做一次。然后重做安慰剂检验，采用政策的州分别为一个、两个、四个和 21 个。这里每种数目只抽取 400 次，所以拒绝率可能与上面的相差几个百分点。
+
+```{python}
+#| label: one-treated
+def leave_out(Y, d):
+    """双向固定效应斜率、聚类标准误，以及按州的刀切法标准误。"""
+    n, T = Y.shape
+    dd, yy = twoway(d), twoway(Y)
+    b = (dd * yy).sum() / (dd ** 2).sum()
+    score = (dd * (yy - b * dd)).sum(1)
+    clustered = np.sqrt((score ** 2).sum() * n / (n - 1) * (n * T - 1) / (n * T - T - 1)) / (dd ** 2).sum()
+    others_of = np.array([np.delete(np.arange(n), i) for i in range(n)])       # 第 i 行：除 i 以外的所有州
+    d_i, y_i = twoway(d[others_of]), twoway(Y[others_of])                     # n 个面板，每个有 n - 1 个州
+    top_i, bottom_i = (d_i * y_i).sum((1, 2)), (d_i ** 2).sum((1, 2))
+    without = np.divide(top_i, bottom_i, out=np.zeros(n), where=bottom_i > 1e-9)  # 没有受处理的州剩下时取 0
+    return b, clustered, np.sqrt(((without - b) ** 2).sum())
+
+sids, from_2006 = np.sort(castle.sid.unique()), np.arange(2000, 2011) >= 2006
+lone = castle.sid[castle.state == "Georgia"].iloc[0]
+alone = {s: leave_out(Y, np.outer(sids == s, from_2006).astype(float)) for s in sids}
+b1, clus1, jack1 = alone[lone]
+print(f"只有佐治亚州：系数 {b1:.3f}")
+print(f"  按州聚类           标准误 {clus1:.3f}   t = {b1 / clus1:5.1f}")
+print(f"  刀切法，手工计算   标准误 {jack1:.3f}   t = {b1 / jack1:5.1f}")
+one_law = castle.assign(policy=((castle.sid == lone) & (castle.year >= 2006)).astype(int))
+packaged = sp.feols("l_homicide ~ policy | sid + year", one_law, vce="jackknife", cluster="sid")
+print(f"  vce='jackknife'    标准误 {packaged.std_errors['policy']:.3f}   t = {packaged.tvalues['policy']:5.1f}")
+limit = stats.t.ppf(0.975, len(Y) - 1)
+print("每个州各自单独采用，结果显著的："
+      f"聚类标准误，50 个中有 {sum(abs(b / c) > limit for b, c, _ in alone.values())} 个；"
+      f"刀切法，50 个中有 {sum(abs(b / j) > limit for b, _, j in alone.values())} 个\n")
+
+gen_j, rows_j = np.random.default_rng(2214), {}
+for k in (1, 2, 4, 21):
+    draws = []
+    for _ in range(400):
+        d_k = np.zeros(Y.shape)
+        for i in gen_j.choice(len(Y), k, replace=False):
+            d_k[i, gen_j.integers(2, Y.shape[1] - 1):] = 1
+        draws.append(leave_out(Y, d_k))
+    b_k, clus_k, jack_k = np.array(draws).T
+    rows_j[k] = {"估计值的标准差": b_k.std(), "聚类标准误的均方根": np.sqrt((clus_k ** 2).mean()),
+                 "刀切法标准误的均方根": np.sqrt((jack_k ** 2).mean()),
+                 "拒绝率，聚类": (np.abs(b_k / clus_k) > limit).mean(),
+                 "拒绝率，刀切法": (np.abs(b_k / jack_k) > limit).mean()}
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(pd.DataFrame(rows_j).rename_axis(columns="采用政策的州数").round(3).to_string())
+```
+
+按州聚类时，佐治亚州这项虚构的法律高度显著。州效应和政策虚拟变量合在一起，把佐治亚州自己的各年拟合得太好：它的残差在 2006 年及以后各年之和为零，在此前各年之和也为零。聚类公式恰恰就用这些和来衡量噪声，全部不确定性都在这一个州，公式却偏偏在这里看不到一点噪声。它报告的数字来自另外 49 个州。50 个州中，有 33 个州的虚构法律会是显著的。
+
+**刀切法**（jackknife）问的是另一个问题：去掉一个州，估计值会变动多少？刀切法的方差就是各次变动的平方和，
+
+$$
+\hat V_{\text{jack}} = \sum_g \bigl(\hat\beta_{(-g)} - \hat\beta\bigr)^2 .
+$$
+
+去掉佐治亚州，就没有任何数据可以用来估计这项法律的效应，$\hat\beta_{(-g)}$ 取为零，变动的幅度就是整个系数。于是标准误至少是 $|\hat\beta|$，t 的绝对值不可能超过 1。这才是正确的回答：只有一个州，就无法把效应与同样大小、恰好在同样几年落到这个州的冲击区分开。@hansen2025standard 转述了作者本人更早的一项结果：无论聚类的规模、杠杆值或受处理聚类的个数如何，这个方差平均而言都不会偏小。
+
+三个标准误中的最后一个是陷阱。`vce="jackknife"` 返回的，就是聚类标准误的那个数。去掉佐治亚州的那一次，估计值算不出来，它就把这一次舍弃了；Hansen 说，最常见的软件实现就是这样做的。可是唯一要紧的恰恰是这一次。只有一个受处理单位时，不要依赖软件包里现成的刀切法。要么手工逐一剔除，要么使用[第 25 章](25-synthetic-control.qmd)的置换方法。
+
+表格显示了刀切法的局限。表中给出的是均方根，因为 Hansen 的结果说的是方差的平均，而不是标准误的平均。在每一列中，刀切法都达到或超过了估计值真实的离散程度；聚类标准误在只有一个州采用时只有真实离散程度的六分之一，在四个州采用时仍然偏小。尽管如此，两个州采用时，刀切法仍在六次抽取中拒绝约一次，拒绝率是聚类标准误的一半，因为只有两个州受处理时，不应当用自由度为 49 的 t 分布作标准。Hansen 的论文为此给出了调整后的自由度。有 21 个州采用时，两者一致。如果一个结果依赖于少数几个受处理的州，就把其中每一个依次去掉，并报告估计值的范围。
+
 ## 随机效应与 Hausman 检验
 
 ### 组内与组间的加权平均
@@ -1491,7 +1671,7 @@ alternative hypothesis: one model is inconsistent
 
 这一拒绝能说明的东西是有限的，两个方向都是如此。
 
-- **拒绝原假设**说明组内估计值与随机效应估计值之差超出了偶然。通常的解读是，服务提供者效应与回归元相关，所以对于服务提供者内部的系数，随机效应、混合 OLS 和组间回归都有偏。回归元的测量误差或者反馈，也会导致拒绝。拒绝原假设并没有说明组内估计值具有因果含义。两个估计量都假定不存在随时间变化的混杂因素，也不存在反馈；检验只是把两者相互比较，从来不与真值比较。在年度冲击同时驱动警察人数和入室盗窃的那个情景中，两者会彼此一致，却同样错误。
+- **拒绝原假设**说明组内估计值与随机效应估计值之差超出了偶然。通常的解读是，服务提供者效应与回归元相关，所以对于服务提供者内部的系数，随机效应、混合 OLS 和组间回归都有偏。回归元的测量误差、反馈，或者需要时间才能显现的效应（见[下一小节](#sec-zh-two-clocks)），也会导致拒绝。拒绝原假设并没有说明组内估计值具有因果含义。两个估计量都假定不存在随时间变化的混杂因素，也不存在反馈；检验只是把两者相互比较，从来不与真值比较。在年度冲击同时驱动警察人数和入室盗窃的那个情景中，两者会彼此一致，却同样错误。
 - **未能拒绝原假设**说明两个估计值彼此相差在噪声范围之内。如果回归元在单位内部几乎不变，组内估计值会非常不精确，几乎什么都拒绝不了。这时检验给出的“使用随机效应”的建议，反映的是统计功效。
 - **经典统计量假定随机效应模型完全正确**，冲击在时间上相互独立且方差相等。聚类那一节已经给出了理由，让人怀疑任何面板都未必满足这一点。
 
@@ -1510,11 +1690,138 @@ print(sp.regtable(fits["pooled"], re, fe_sasp, stats=["N"], digits=3,
 
 前三个系数就是上表中的组内估计值。`llength` 均值的系数为 0.277，等于组间斜率 $-0.152$ 减去组内斜率 $-0.430$。聚类检验仍然拒绝原假设，统计量为 22，而经典统计量为 42。`sp.regtable` 这一调用把三个估计量像论文中那样并排列出。
 
+### 组间与组内反映的时间跨度可能不同 {#sec-zh-two-clocks}
+
+两个斜率不同，未必说明存在混杂。假设价格上涨一个单位，最终会使消费减少 1，但人们会继续使用手头的汽车和锅炉，所以每年只走完剩余距离的五分之一。在价格一向很高的国家，看得到全部降幅 1。在今年才涨价的国家，只看得到 0.2。组间斜率比较的是第一类国家。组内斜率依靠的是近期的变化，反映的主要是第二类国家的情形。
+
+```{python}
+#| label: two-clocks
+def slow_effect(T, reps=200, n=200, seed=2218):
+    """长期效应为 -1；每年走完剩余距离的五分之一。没有混杂。"""
+    g = np.random.default_rng(seed)
+    level, wave, unit_eff = g.normal(0, 1, (3, reps, n))        # 单位效应与 x 无关
+    felt, xs_, ys_ = level.copy(), [], []
+    for t in range(60 + T):                                     # 先用 60 年达到稳定状态
+        wave = 0.7 * wave + np.sqrt(1 - 0.7 ** 2) * g.normal(0, 1, (reps, n))
+        price = level + wave
+        felt = 0.8 * felt + 0.2 * price
+        if t >= 60:
+            xs_.append(price)
+            ys_.append(unit_eff - felt + g.normal(0, 0.3, (reps, n)))
+    return np.stack(xs_, -1), np.stack(ys_, -1)
+
+rows_c = {}
+for T in (10, 40):
+    x_c, y_c = slow_effect(T)
+    apart = lambda k: ((x_c[..., k:] - x_c[..., :-k]) * (y_c[..., k:] - y_c[..., :-k])).sum((1, 2)) \
+        / ((x_c[..., k:] - x_c[..., :-k]) ** 2).sum((1, 2))
+    rows_c[f"{T} 年"] = {
+        "组间": np.mean([slope(a, b) for a, b in zip(x_c.mean(-1), y_c.mean(-1))]),
+        "组内": within(x_c, y_c).mean(),
+        **{f"相隔 {k} 年的差分": apart(k).mean() for k in (1, 3, 9)}}
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(pd.DataFrame(rows_c).T.round(2).to_string())
+
+x_c, y_c = slow_effect(10)
+one_world = pd.DataFrame({"id": np.repeat(np.arange(200), 10), "t": np.tile(np.arange(10), 200),
+                          "x": x_c[0].ravel(), "y": y_c[0].ravel()})
+clock = sp.panel(one_world, "y ~ x", entity="id", time="t", method="mundlak", cluster="id")
+print(f"\n第一个面板，Mundlak：单位均值的系数 {clock.params['_mean_x']:.2f}"
+      f"（聚类标准误 {clock.std_errors['_mean_x']:.2f}）")
+```
+
+这个世界里没有混杂。单位效应的抽取与价格无关。可是用十年的数据，组间斜率是 $-0.92$，组内斜率是 $-0.25$，Mundlak 检验也十分明确地拒绝原假设。在这里，接近长期效应的是组间斜率。@baltagi1984short 和 @pirotte1999convergence 讨论的，正是静态面板估计值与长期效应之间的这种关系。
+
+第三到第五列提醒我们，前面的一条建议要小心使用。差分的间隔越大，斜率的绝对值就越大，从 $-0.15$ 到 $-0.36$，与 Griliches 和 Hausman 的表 3 一样。噪声会造成这种模式，缓慢的效应也会，而单凭这一模式无法把两者区分开。
+
+在断定组间斜率受到混杂、组内斜率干净之前，先问两件事：效应需要多长时间，回归元的变化又能持续多长时间。如果效应显现得比回归元的变化慢，组内估计值回答的就只是头一两年的效应有多大，论文正文应当说明这一点。
+
+### 让检验来选择
+
+通常的流程是先做 Hausman 检验，如果没有拒绝就保留随机效应，然后报告随机效应的区间，仿佛这个模型是事先选定的。这个流程可以在一个没有效应的回归元上检验。在下一个单元格中，$x$ 在单位之间的标准差为 1，在单位内部为 0.3，这正是随机效应最诱人的情形；单位效应随该单位平常的 $x$ 上升，上升多少由我们选定。
+
+```{python}
+#| label: hausman-pretest
+def test_then_choose(link, reps=4000, n=100, T=4, seed=2217):
+    """真实斜率为 0。每一种做法在 5% 水平上的拒绝率。"""
+    g = np.random.default_rng(seed)
+    usual = g.normal(0, 1, (reps, n, 1))
+    x = usual + 0.3 * g.normal(0, 1, (reps, n, T))
+    y = link * usual + g.normal(0, 1, (reps, n, 1)) + g.normal(0, 1, (reps, n, T))
+    x_w, y_w = x - x.mean(-1, keepdims=True), y - y.mean(-1, keepdims=True)
+    x_b, y_b = x.mean(-1), y.mean(-1)
+    x_b, y_b = x_b - x_b.mean(1, keepdims=True), y_b - y_b.mean(1, keepdims=True)
+    ss_w, ss_b = (x_w ** 2).sum((1, 2)), (x_b ** 2).sum(1)
+    b_w, b_b = (x_w * y_w).sum((1, 2)) / ss_w, (x_b * y_b).sum(1) / ss_b
+    v_w = ((y_w - b_w[:, None, None] * x_w) ** 2).sum((1, 2)) / (n * T - n - 1) / ss_w
+    v_b = ((y_b - b_b[:, None] * x_b) ** 2).sum(1) / (n - 2) / ss_b
+    v_r = 1 / (1 / v_w + 1 / v_b)                       # 随机效应：权重为方差的倒数
+    b_r = v_r * (b_w / v_w + b_b / v_b)
+    passes = (b_w - b_r) ** 2 / (v_w - v_r) < stats.chi2.ppf(0.95, 1)
+    fixed, random_ = np.abs(b_w) > 1.96 * np.sqrt(v_w), np.abs(b_r) > 1.96 * np.sqrt(v_r)
+    return {"Hausman 检验通过": passes.mean(), "固定效应": fixed.mean(),
+            "随机效应": random_.mean(), "随机效应，检验通过时": random_[passes].mean(),
+            "由检验选定的那一个": np.where(passes, random_, fixed).mean()}
+
+pd.DataFrame({k: test_then_choose(k) for k in (0, 0.1, 0.2, 0.4, 0.6, 0.8)}).rename_axis(
+    columns="平常的 x 每高 1，单位效应高出").round(2)
+```
+
+第一行之后的各行，都是效应实际为零却被判为显著的样本比例，都应当是 0.05。固定效应始终是 0.05。当 $x$ 每高 1、单位效应高出 0.2 时，检验放行了 86% 的样本，而在放行的样本中，随机效应有 33% 的次数“发现”了效应，与在全部样本中的比例差不多。高出 0.4 时，整个流程在 52% 的样本中出错。原因在于，这个检验依靠组内估计值，组内估计值有多少噪声，它就有多少噪声。如果 $x$ 在单位内部几乎不变，检验就只看得见比随机效应标准误大得多的差距。相当于两三个这种标准误的差距，多半能通过检验，却足以毁掉随机效应的区间。
+
+@guggenberger2010impact 证明，在实证中会遇到的参数取值下，这种两步检验的渐近检验水平为 1；他把原因归于第一步功效太低，并建议一律使用固定效应的 t 检验。实用的规则是：在做检验之前，先凭道理判断 $x$ 高的单位是否可能本来就不同。如果可能，就使用固定效应或 Mundlak 的回归，并接受更宽的区间。愿意的话，可以把随机效应估计值列在旁边，但检验通过并不是优先选它的理由。
+
+### 当单位离开面板 {#sec-zh-leavers}
+
+大多数面板都会有人流失。人们很容易以为固定效应会处理好这个问题，因为每个人只与自己比较。其实这取决于他们为什么离开。下一个单元格取一个没有任何人缺失的工资面板，即 1980 至 1987 年的 545 名美国男性。数据来自 @vella1998whose，随 Wooldridge 的教材发布。我们按三种已知的规则把一些人永久删去，每次都问：这七年里对数工资增长了多少？
+
+```{python}
+#| label: leavers
+wages = pd.read_csv("https://vincentarelbundock.github.io/Rdatasets/csv/wooldridge/wagepan.csv")
+W_full = wages.pivot(index="nr", columns="year", values="lwage").to_numpy()
+n_men, n_waves = W_full.shape
+usual_wage = W_full.mean(1)
+reasons = {"平常工资低的人": lambda t: usual_wage < np.median(usual_wage),
+           "去年工资低的人": lambda t: W_full[:, t - 1] < np.median(W_full[:, t - 1]),
+           "今年工资低的人": lambda t: W_full[:, t] < np.median(W_full[:, t])}
+
+def lose(reason, g):
+    """每一年，符合该原因的人以 0.35 的概率永久离开。"""
+    seen, gone = W_full.copy(), np.zeros(n_men, bool)
+    for t in range(1, n_waves):
+        gone |= reason(t) & (g.random(n_men) < 0.35)
+        seen[gone, t] = np.nan
+    return seen
+
+def growth(seen):
+    """三种估计量给出的最后一年虚拟变量的系数。"""
+    i, t = np.nonzero(~np.isnan(seen))
+    rows = pd.DataFrame({"man": i, "lwage": seen[i, t], **{f"y{s}": (t == s) * 1.0 for s in range(1, n_waves)}})
+    dums = [f"y{s}" for s in range(1, n_waves)]
+    f = "lwage ~ " + " + ".join(dums)
+    last = dums[-1]
+    return {"1987 年仍在面板中": (~np.isnan(seen[:, -1])).mean(), "混合": sp.regress(f, rows).params[last],
+            "固定效应": sp.feols(f + " | man", rows).params[last],
+            "随机截距，最大似然": sp.mixed(rows, "lwage", dums, "man", method="ml").params[last]}
+
+gen_l = np.random.default_rng(2219)
+left = {"没有人离开": growth(W_full)}
+for name, reason in reasons.items():
+    left[name] = pd.DataFrame([growth(lose(reason, gen_l)) for _ in range(80)]).mean()
+pd.DataFrame(left).T.rename_axis("谁离开").round(3)
+```
+
+真值是 0.473。平常工资低的人离开时，固定效应的估计值很接近它：每个人固有的差别，在比较中抵消了。人们因为去年不顺而离开时，固定效应偏低 0.09。留下来的人刚刚经历了好的一年，而好的一年之后，平均而言接着的是差一些的一年。用最大似然拟合的随机截距模型正好相反。它用一个人最后几次的工资去预测我们看不到的工资，所以，由去年不顺造成的流失，它几乎能纠正过来；由永久的原因造成的流失，它却纠正不了。如果离开的原因是今年那个没有被观测到的工资，随机效应就偏离 0.09。固定效应在这里只偏离 0.02，但换一个面板，就没有什么能保证这一点了。@rabehesketh2023ignoring 推导了每一类估计量可以忽略哪些类型的流失。
+
+一旦流失只发生在其中一组，这种误差就会变成“效应”。假设一个项目毫无作用，它的成员全都留在面板中，其他人则在糟糕的一年之后离开。这时固定效应比较的是 0.473 的增长和 0.379 的增长，于是这个项目把工资“提高”了约 9 个对数点。
+
+所以，在选择估计量之前，先问人们为什么离开。数据可以帮上忙：明年不在面板中的每一个人，今年都还接受了访问。把他们标出来，拿他们最后一次的结果，与他们自己更早的结果比较，也与留下来的人的结果比较。如果离开的人结果一向偏低，固定效应是更稳妥的选择。如果他们的结果是刚刚才下降的，就不是。而且，固定效应与随机效应之间的差距，反映的可能是哪些人离开了，而不只是混杂。
+
 ## 询问智能体，以及智能体在哪里出错：吸收了处理的固定效应
 
 固定效应素有“稳妥之选”的名声，被要求“控制一切”的智能体会毫不吝啬地加入它们：单位效应、时间效应、地区×年份效应、单位特定趋势。每加一个，都会在消除混杂的同时消除处理的一部分变异。回归从来不报告还剩下多少。无论处理还在两百个单位中变化，还是只在五个中变化，甚至一个都没有，它都照样打印出一个系数和一个标准误。
 
-把州面板交给一个智能体，让它在尽可能多地控制其他因素的前提下，估计城堡法对凶杀的效应。这些法律是否改变了凶杀率，是[第 24 章](24-staggered-did.qmd)的问题。在这里，这些法律只是一个处理的例子：50 个州中有 21 个采用了它，我们要看的是固定效应还给它留下了什么。下面是智能体可能做的两件事。
+把州面板交给一个智能体，让它在尽可能多地控制其他因素的前提下，估计城堡法对凶杀的效应。这些法律是否改变了凶杀率，是[第 24 章](24-staggered-did.qmd)的问题。在这里，这些法律只是一个处理的例子：50 个州中有 21 个采用了它，我们要看的是固定效应还给它留下了什么。下面是三种可能出现的失败。
 
 **在单位内部从不变化的处理。** 智能体把处理编码为“通过了该法律的州”，并加入州虚拟变量。
 
@@ -1643,14 +1950,57 @@ plt.show()
 
 表格的第一行是应当首先索要的数字：有 21 个州的处理状态发生过变化，所以这个设计充其量是一个有 21 个受处理单位的实验。州效应留下了 `post` 方差的 76%，州效应和年份效应留下 49%，州效应和地区×年份效应留下 37%；随着变异的减少，标准误从 0.049 增大到 0.056，再到 0.066。加入地区×年份效应后，有九个州完全没有剩余变异。@fig-zh-fe-regions 显示了是哪些州：东北部没有一个州采用该法律，所以在任何一年里，东北部内部都没有可比较的东西，这些州甚至连对照组都当不了。西部的比较依赖于三个采用该法律的州。再加上州特定趋势，还会失去更多变异。这些在回归表中都看不出来；在回归表里，“地区 × 年份固定效应：是”这一行读起来反倒像是严谨的体现。
 
-能够同时防止这两种失败的指令，要求在估计之前先给出这些计数。
+**没有人去改，却仍在变化的处理。** 计数本身也可能误导人。法律用美分规定啤酒税的税额，而放进回归的通常是以不变价美元计的税额。这样一来，立法机构什么也没做的每一年，它都会下降。这里的数据是 48 个州 1982 至 1988 年的交通死亡，来自 R 包 `AER`，其中的啤酒税以不变价美元计。如果一个州从未修改法律，它的实际税额就与物价水平严格按比例变动，因而也与其他每一个这样的州按比例变动。我们就用这一点来找出这些州；法律条文本身没有查证。
+
+```{python}
+#| label: real-tax
+crash = pd.read_csv("https://vincentarelbundock.github.io/Rdatasets/csv/AER/Fatalities.csv")
+crash["deaths"] = crash.fatal / crash["pop"] * 10_000
+crash["log_tax"] = np.log(crash.beertax)
+real_tax = crash.pivot(index="state", columns="year", values="beertax")
+yearly = (real_tax / real_tax.shift(axis=1)).iloc[:, 1:]            # 今年的税与去年的税之比
+untouched = (yearly / yearly.median() - 1).abs().max(axis=1) < 0.01
+price_only = pd.concat([pd.Series({1982: 1.0}), yearly.median().cumprod()])
+crash["untouched"] = crash.state.map(untouched)
+crash["eroded"] = crash.state.map(real_tax[1982]) * crash.year.map(price_only)   # 1982 年的法律，从未修改
+crash["law"] = crash.beertax - crash.eroded                                     # 立法机构所做的改变
+
+print(f"实际税额有变化的州：48 个中有 {(real_tax.nunique(axis=1) > 1).sum()} 个；"
+      f"法律有变化的州：{(~untouched).sum()} 个")
+print(f"从未修改的税在 1982 至 1988 年间的贬值：{1 - price_only[1988]:.0%}")
+tax_left = sp.demean(crash[["beertax", "eroded", "law"]].to_numpy(float), crash[["state", "year"]],
+                     drop_singletons=False)[0]                      # 三者都剔除州效应和年份效应
+whole, by_prices, by_law = (tax_left ** 2).sum(0)
+print(f"占税额双向变异的份额：被物价侵蚀的 1982 年法律 {by_prices / whole:.0%}，"
+      f"新法律 {by_law / whole:.0%}")
+for label, rhs, rows_t in [("全部 48 个州", "beertax", crash),
+                           ("法律从未改变", "beertax", crash[crash.untouched]),
+                           ("  其中去掉佐治亚州和南卡罗来纳州", "beertax",
+                            crash[crash.untouched & ~crash.state.isin(["ga", "sc"])]),
+                           ("法律有改变", "beertax", crash[~crash.untouched]),
+                           ("全部，取对数", "log_tax", crash), ("全部，拆成两部分", "eroded + law", crash)]:
+    fit_t = sp.feols(f"deaths ~ {rhs} | state + year", rows_t, vcov={"CRV1": "state"})
+    print(f"{label}：" + "，".join(f"{k} {fit_t.params[k]:.2f}（标准误 {fit_t.std_errors[k]:.2f}）"
+                                  for k in fit_t.params.index))
+print(f"检验两部分的系数相同：p = {fit_t.test('eroded = law')['pvalue']:.2f}")
+```
+
+数一数处理发生变化的州，得到 48 个。其中 28 个州的立法机构什么也没做。它们的税和别处一样，因通货膨胀损失了 19% 的价值，但税额越高，以美元计的损失就越大，而年份效应只消除平均损失。所以在这些州里，剩下的变异比较的是高税州与低税州的趋势。另外 20 个州也经历着同样的侵蚀。把全部 48 个州的税拆成两部分：被通货膨胀侵蚀的 1982 年法律，和立法机构此后所做的改变。这两部分几乎不相关，而回归所用的变异中，被侵蚀的那一部分占 39%。单用这 28 个州，系数是 $-1.20$；单用有新法律的 20 个州，系数是 0.08。
+
+这些数字的噪声很大。去掉税额最高的佐治亚州和南卡罗来纳州，从未修改法律的州给出 $-1.02$，标准误为 1.08；检验也无法把被侵蚀的部分与立法改变的部分区分开。这里的发现说的是设计：标着“啤酒税”的那个系数，背后的证据有三分之一以上与啤酒税法律无关。@ruhm2012what 对酒类税收整体提出了同样的看法：实际税率随时间的变动，大部分来自通货膨胀。
+
+取对数之后，这个问题就消失了，因为 $\log(\text{税}/\text{物价}) = \log\text{税} - \log\text{物价}$，而物价水平就是一个年份效应。于是，从未修改法律的州全都走同一条路径。它们充当比较组，其中的高税州与低税州没有任何区别。用水平值还是用对数，通常是看拟合得好不好来选的；在这里，它决定了通货膨胀算不算一项政策。最低工资、福利金、罚款和收费，都会遇到同样的问题。
+
+能够防止这些失败的指令，要求在估计之前先给出这些计数。
 
 ```text
 在用固定效应估计任何东西之前，先报告处理的以下情况：
 1. 有多少单位的处理状态曾经发生变化，有多少从未变化；
 2. 在你提议的每一组固定效应之后，处理的方差还剩下多少份额，
    通过把处理对这些固定效应做残差化来得到；
-3. 有多少单位、多少聚类的处理残差变异仍不为零。
+3. 有多少单位、多少聚类的处理残差变异仍不为零，并列出残差平方最大的五行；
+4. 如果处理经过价格平减、与某个指数挂钩，或者是比率或份额：它的变化有多少来自决策，
+   有多少来自物价水平或分母。
 如果有任何回归元被删除、省略或被标记为共线，请停下来，
 把提示信息原样展示给我。不要为了让模型跑起来而把被吸收的固定效应
 换成虚拟变量。在处理分配的层级上对标准误聚类，并说明有多少个聚类受到处理。
@@ -1662,6 +2012,7 @@ plt.show()
 
 - [ ] 已经比较了混合、组间和组内估计值，并说明了它们为何不同。
 - [ ] 报告了处理发生变化的单位数，以及固定效应之后剩余的处理方差份额。
+- [ ] 已经列出并查证了组内变异中权重最大的几行，并把没有人作出决定的变化（例如通货膨胀）与有人作出决定的变化分开。
 - [ ] 没有为在单位内部恒定的变量报告系数，并且每一条共线性或省略提示都已读过。
 - [ ] 已经指出了单位效应无法消除的随时间变化的混杂因素，主要的那些已经放入模型，或者已经论证排除。
 - [ ] 已经考虑了过去结果对处理的反馈，在短面板中、以及单位在糟糕时期之后选择接受处理时尤其如此。
@@ -1669,7 +2020,8 @@ plt.show()
 - [ ] 已经讨论了系数变小可能反映的是持久回归元中的测量误差。
 - [ ] 标准误在处理分配的层级上聚类，给出了聚类数和受处理的聚类数；聚类很少时使用野聚类自助法。
 - [ ] 观测数是去掉单例之后的数目，并注明了所用命令及其小样本校正。
-- [ ] 如果使用了随机效应，附有 Hausman 检验或 Mundlak 检验，并且没有把拒绝原假设当作组内估计值具有因果含义的证据。
+- [ ] 在做任何 Hausman 检验或 Mundlak 检验之前，就已经论证了选用固定效应还是随机效应。没有把检验通过当作选用随机效应的理由，也没有把拒绝原假设当作组内估计值具有因果含义的证据。
+- [ ] 已经知道有多少单位离开了面板，以及它们离开是因为自身固有的特点，还是因为上一期的境况。
 
 下一章研究最简单的面板：两个组、两个时期，一个组的处理开启，另一个组的处理从未开启；并追问在那里要使组内比较具有因果含义，需要什么条件成立。
 
@@ -1921,6 +2273,20 @@ print(pd.DataFrame({"系数": lead_fit.params, "聚类标准误": lead_fit.std_e
 \(b\) 入室盗窃冲击高的一年之后，警察会增加。所以，在今年的警察人数固定的情况下，*明年*警察多的城镇，就是*今年*入室盗窃多的城镇。入室盗窃不是由未来的警察造成的。两者都是被今年的冲击推动的。
 
 在这个世界里，把明年的警察人数放进模型，还使估计值回到了 $-2.000$。不要指望这一点。这里的反馈只经过一年，明年的警察人数恰好把惹麻烦的那个冲击吸收了。前导项是一种检验。没有通过这一检验的面板，需要一个允许处理对过去作出反应的设计，这是[第 26 章](26-g-methods.qmd)中针对时变处理的各种方法的主题。
+
+前导项也可能对一种反应视而不见。假设市议会根据准确的*预测*来招人：它预见到今年会出事，警察在同一年就增加了。这就是 @fig-zh-fe-scenarios 的第三种情景，这个检验也可以用在它上面。
+
+```{python}
+#| label: ex-lead-forecast
+x_f, y_f = town_panel(5, fixed=1.0, moving=1.0, seed=2207)
+center = lambda z: (z - z.mean(-1, keepdims=True)).reshape(len(z), -1)
+now_f, next_f, out_f = center(x_f[:, :, :-1]), center(x_f[:, :, 1:]), center(y_f[:, :, :-1])
+pair = np.array([np.linalg.lstsq(np.column_stack(xx), yy, rcond=None)[0]
+                 for *xx, yy in zip(now_f, next_f, out_f)]).mean(0)
+print(f"今年的警察 {pair[0]:.2f}（真值 -2），明年的警察 {pair[1]:.2f}")
+```
+
+前导项为零，估计值却只有真值的一半。明年的警察对明年的麻烦作出反应，而这丝毫不能说明今年的麻烦。这是因为在这里，麻烦每年都重新抽取。如果麻烦会从一年延续到下一年，明年的警察就会带有今年麻烦的信息，前导项也就会偏离零。前导项接近零，说明处理不大可能对过去作出了反应；至于处理是否对预见到的事情作出了反应，它可能什么也说明不了。
 
 \(c\) 明年法律的系数为 0.075，标准误为 0.057，而法律本身的系数降到了 0.012。按这个回归的说法，在法律生效的*前一年*，凶杀率就已经偏高，幅度与双向回归归给法律的差不多。有 21 个州采用法律时，这两个数都无法与零区分，所以这并不表明各州是因为凶杀上升才通过法律的。它确实表明，数据无法把法律的效应与一场先于法律的上升区分开。[第 23 章](23-difference-in-differences.qmd)的事件研究图，就是对每一个前导项和滞后项同时做这一检验，局限也相同：一个不显著的前导项系数并不是没有反馈的证据。
 

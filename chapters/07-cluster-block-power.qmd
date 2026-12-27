@@ -632,6 +632,87 @@ html`<div class="book-readout">
 ```
 :::
 
+### Where the effect size comes from
+
+The calculation needs an effect, and the usual source is an earlier study
+that found one. Suppose the earlier study was a trial exactly like ours: 40
+villages, a standard error of 0.117, a true effect of 0.25. Suppose also
+that we hear of it because it was significant. Its estimate then lies
+beyond the dashed line at 0.229 in the left panel of @fig-power-curves, and
+the average of the estimates out there is more than 0.25.
+
+```{python}
+#| label: curse-own-trial
+def villages_to_detect(effect):
+    """Villages of 25 for 80 per cent power, from the formula of the MDE."""
+    return np.ceil(multiplier**2 * 4 * deff / (m * effect**2))
+
+
+curse = sp.retrodesign(effect=0.25, se=se_cluster).table.iloc[0]
+published = 0.25 * curse["type_m"]
+print(f"share of such trials that are significant : {curse['power']:.2f}")
+print(f"average estimate among the significant    : {published:.3f}")
+print(f"villages, planned on that estimate        : {villages_to_detect(published):.0f}")
+print(f"villages, planned on the true effect      : {villages_to_detect(0.25):.0f}")
+```
+
+A team that takes the published 0.33 at its word and asks for 80 per cent
+power is told to use 40 villages. That is the trial we started from, with
+power of 57 per cent. The sample size goes with one over the effect
+squared, so an effect overstated by a third asks for little more than half
+of the villages.
+
+In real life the true effect behind a published one is unknown. How far to
+discount depends on how strong studies of the kind usually are, and for
+medicine this has been estimated. @vanzwet2021statistical took more than
+20,000 randomized trials from the Cochrane database and fitted the
+distribution of the ratio of true effect to standard error. Given the z
+statistic of a new estimate, their distribution says which true effects are
+likely to lie behind it. We size a second trial for 80 per cent power at
+the published number and average its true power over those true effects.
+
+```{python}
+#| label: curse-cochrane
+weight = np.array([0.32, 0.31, 0.30, 0.07])       # their Table 1: four normals
+spread = np.array([0.64, 1.38, 2.18, 5.56])       # SD of true effect / standard error
+truth = np.linspace(-15, 15, 60_000)              # possible true effects, in standard errors
+curse_rows = {}
+for z_pub in (1.96, 2.5, 3.0, 4.0):
+    # which of the four normals, and where the truth lies in each, given z
+    w_post = weight * stats.norm.pdf(z_pub, 0, np.sqrt(1 + spread**2))
+    pull = spread**2 / (1 + spread**2)
+    density = (w_post * stats.norm.pdf(truth[:, None], z_pub * pull, np.sqrt(pull))).sum(1)
+    density /= density.sum()
+    factor = z_pub / np.abs(truth)                # published over true, in absolute value
+    rank = np.argsort(factor)
+    median_factor = factor[rank][np.searchsorted(density[rank].cumsum(), 0.5)]
+    true_power = (density * power(truth * multiplier / z_pub, 1.0)).sum()
+    # if 0.25 is the published effect: a trial sized for the median true effect
+    n_median = villages_to_detect(0.25 / median_factor)
+    its_power = (density * power(0.25 * truth / z_pub, np.sqrt(4 * deff / (m * n_median)))).sum()
+    curse_rows[z_pub] = [median_factor, true_power, n_median, its_power]
+pd.DataFrame(curse_rows, index=["published / true effect, median",
+                                "average true power, planned at 0.80",
+                                "villages, for 80% power at the median true effect",
+                                "average true power with that many"]
+             ).T.rename_axis("published z").round(2).astype(
+                 {"villages, for 80% power at the median true effect": int})
+```
+
+An estimate that has just passed the test overstates the true effect by a
+factor of about 1.7, and the second trial has true power of 45 per cent on
+average. A z statistic of 3, which looks safe, still leaves only 53. If the
+ministry's quarter of a standard deviation came from one study with a z of
+2, 80 per cent power at the median true effect takes about 190 villages,
+not 69. Even then power averaged over the likely true effects is only 66
+per cent, because the true effect may be smaller still.
+
+The trials are medical, so the sizes of the factors are an analogy for
+economics. The direction is not: whatever was selected for being
+significant is too large on average. Plan on the smallest effect that would
+change the ministry's decision. If a published estimate has to serve,
+shrink it before it enters the formula.
+
 ### More villages or more children?
 
 As $m$ grows, the variance does not go to zero. It approaches
@@ -1028,6 +1109,202 @@ html`<div class="book-readout">
 </div>`
 ```
 :::
+
+### When villages differ in size
+
+So far every village had 25 children. Take four villages with 10, 10, 10
+and 50, and a programme that adds 10 points to the score of every child in
+the large village and nothing elsewhere. The effect per child is $500/80 =
+6.25$. Treat two villages, each of the six ways equally likely. In three of
+them the large village is treated, its arm has 60 children, and the
+difference in means is $500/60 = 8.33$. In the other three it is zero. The
+average over the lottery is 4.17. The lottery is perfect, and the estimate
+is a third too low on average.
+
+The reason is the denominator. The number of children in an arm is now
+drawn by lot too, and it is large exactly when the numerator is: the large
+village brings its 500 points and its 50 children together. The average of
+a ratio is not the ratio of the averages [@middleton2008bias]. If the arms
+have unequal numbers of villages and large villages score differently to
+begin with, even for a programme that does nothing the expected estimate is not zero. Let the children of the large village score 10 without any
+programme and the others 0, and treat one village of the four. The
+difference in means is $+10$ one time in four and $-500/70 = -7.14$ three
+times in four, $-2.86$ on average.
+
+In trials of realistic size the bias can be computed exactly, because the
+expected estimate depends only on how many large villages the lot puts in the
+treated arm. One village in five has 120 children here, the others 20.
+
+```{python}
+#| label: unequal-villages
+def lottery(n_vill, n_treat, y0_large=0.0, gain_large=0.0, large=120, small_=20):
+    """Mean and SD of the difference in means over the lottery and the children.
+    One village in five is large; y0 and the gain are zero in small villages."""
+    n_large = n_vill // 5
+    k_large = np.arange(min(n_large, n_treat) + 1)        # large villages treated
+    chance = stats.hypergeom(n_vill, n_large, n_treat).pmf(k_large)
+
+    def arm_parts(b, s, y):                               # b large and s small villages
+        kids = b * large + s * small_
+        noise = sum(count * (rho * size_**2 + (1 - rho) * size_)
+                    for count, size_ in ((b, large), (s, small_))) / kids**2
+        return b * large * y / kids, noise
+
+    mean1, noise1 = arm_parts(k_large, n_treat - k_large, y0_large + gain_large)
+    mean0, noise0 = arm_parts(n_large - k_large, n_vill - n_large - n_treat + k_large, y0_large)
+    gap_ = mean1 - mean0
+    centre_ = (chance * gap_).sum()
+    return centre_, np.sqrt((chance * (noise1 + noise0 + (gap_ - centre_) ** 2)).sum())
+
+
+unequal = {}
+for n_vill in (10, 20, 40, 100):
+    half = lottery(n_vill, n_vill // 2, gain_large=0.40)
+    fifth = lottery(n_vill, n_vill // 5, y0_large=0.40)
+    unequal[n_vill] = [*half, *fifth]
+pd.DataFrame(unequal, index=pd.MultiIndex.from_product(
+    [["true effect 0.24, half treated", "no effect, one in five treated"],
+     ["expected", "SD"]])).T.rename_axis("villages").round(3)
+```
+
+In the first pair of columns the programme adds 0.40 in the large villages,
+which is $0.40 \times 120/200 = 0.24$ per child. In the second it does
+nothing, and children in large villages score 0.40 higher to begin with.
+The bias shrinks as villages are added. Surveying more of each village in
+proportion does not touch it. It is also small beside the standard error,
+so it will seldom decide a single trial. With half the villages treated and
+the same effect on every child it is exactly zero, since swapping the arms
+turns each error into its mirror image.
+
+The remedy belongs before the lot, as @blair2023research advise: block or
+pair on size. If the same share of the large and of the small villages is
+treated, the denominators stop moving and the bias is gone. That takes
+enough large villages. The one large village among four cannot be split,
+and with one village in five treated, a trial of 40 would have to treat 1.6
+of its 8 large ones. One in four would do: 2 of the 8 and 8 of the other
+32. Where no such split exists, there is the difference between unweighted
+village means. It is unbiased, but for the effect in the average village:
+2.5 in the case of four, against 6.25 for the average child. When size and
+effect may go together, write down which of the two the trial is to
+estimate.
+
+### Redrawing until the arms are balanced
+
+Pairs are formed on one score. A team with several baseline measures
+sometimes does something else: it draws an assignment, looks at the
+balance, and draws again if the arms look different. Done by a fixed rule
+this is **rerandomization** [@morgan2012rerandomization]. The rule needs
+one number for the imbalance in all the measures together, the Mahalanobis
+distance
+
+$$
+M = \frac{n_1 n_0}{n}\; d'\, S^{-1} d ,
+$$
+
+where $d$ holds the gaps between the arms' means and $S$ is the covariance
+matrix of the measures. A draw is kept if $M$ is below a limit set in
+advance, for instance one that only the best 1 per cent of draws meet.
+
+We give 40 villages four baseline measures that explain half of the
+variance of the village means, leave the rest as in our design, and analyse
+every trial twice: by the difference in means, and by a regression on
+treatment and the four measures with robust standard errors.
+
+```{python}
+#| label: rerandomize-villages
+gen_re = np.random.default_rng(1207)
+measures = gen_re.normal(size=(40, 4))
+measures -= measures.mean(0)
+with_one = np.column_stack([np.ones(40), measures])
+rest = gen_re.normal(size=40)
+rest -= with_one @ np.linalg.lstsq(with_one, rest, rcond=None)[0]
+signal = measures.sum(1)
+sd_village = np.sqrt(rho + (1 - rho) / m)                 # as in our design
+quiet = sd_village * np.sqrt(0.5) * (signal / signal.std(ddof=1) + rest / rest.std(ddof=1))
+S_inv = np.linalg.inv(np.cov(measures.T))
+basis = np.linalg.qr(with_one)[0]
+
+
+def accepted_draws(share, reps=3000):
+    """Assignments of 20 of the 40 villages that the rule keeps."""
+    limit = stats.chi2.ppf(share, 4) if share < 1 else np.inf
+    kept = []
+    while sum(map(len, kept)) < reps:
+        draw = gen_re.random((40_000, 40)).argsort(1) < 20
+        d_gap = np.where(draw, 1.0, -1.0) @ measures / 20
+        kept.append(draw[10 * np.einsum("ij,jk,ik->i", d_gap, S_inv, d_gap) <= limit])
+    return np.vstack(kept)[:reps].astype(float)
+
+
+def two_analyses(arms, effect):
+    """Estimates and robust (HC2) standard errors, without and with the measures."""
+    y = quiet + effect * arms
+    for q_basis in (basis[:, :1], basis):                 # constant only; constant and measures
+        a_left = arms - arms @ q_basis @ q_basis.T        # sweep them out
+        y_left = y - y @ q_basis @ q_basis.T
+        ss = (a_left**2).sum(1)
+        coef = (a_left * y_left).sum(1) / ss
+        left_over = y_left - coef[:, None] * a_left
+        leverage = (q_basis**2).sum(1) + a_left**2 / ss[:, None]
+        se_ = np.sqrt((a_left**2 * left_over**2 / (1 - leverage)).sum(1)) / ss
+        yield coef, se_, stats.t.ppf(0.975, 39 - q_basis.shape[1])
+
+
+re_rows = {}
+for rule, share in (("every draw", 1), ("best 10 per cent", 0.10), ("best 1 per cent", 0.01)):
+    arms = accepted_draws(share)
+    for name, null, alt in zip(("difference in means", "regression"),
+                               two_analyses(arms, 0.0), two_analyses(arms, 0.25)):
+        re_rows[(name, rule)] = {
+            "true SE": alt[0].std(), "reported SE": alt[1].mean(),
+            "false positives": (np.abs(null[0] / null[1]) > null[2]).mean(),
+            "power at 0.25": (np.abs(alt[0] / alt[1]) > alt[2]).mean()}
+pd.DataFrame(re_rows).T.sort_index(level=0, sort_remaining=False).round(3)
+```
+
+Redrawing brings the true standard error of the difference in means down
+from 0.116 to 0.091. The rule can remove only the half of the variance that
+the measures explain, and the strict one removes most of that. The
+reported standard error knows nothing of it. It stays at 0.117, the
+false-positive rate falls to 1 per cent, and power stays near 55 per cent.
+The team has bought precision and left it out of its own table, as an
+analysis that ignores pairs does (@exr-cluster-ignore-pairs). The
+regression puts it back, with power of 78 per cent.
+@li2020rerandomization recommend this combination, with the interacted
+regression of @sec-regression-in-experiments; for arms of equal size the
+simpler one used here serves as well. In this set of 40 villages its test
+rejects a true null in 6 per cent of draws. We ran the cell again for 30
+other sets drawn the same way, with seeds 1 to 30, and there the rate
+averages 5.
+
+The first row of the regression block has no redrawing in it, and power is
+already 73 per cent. Redrawing and adjusting are two ways to spend the same
+covariates [@ding2024first, chapter 6], and after one of them the other
+adds little. If only one is done, it should be the adjustment.
+
+Redrawing also uses up the lottery. A randomization test has to compare the
+trial with the draws the rule would have kept, and with few villages they
+run out. Take eight villages with baseline scores 4, 6, 10, 12, 16, 20, 26
+and 34.
+
+```{python}
+#| label: draws-left
+score8 = np.array([4, 6, 10, 12, 16, 20, 26, 34])
+arms8 = np.array([np.isin(np.arange(8), pick) for pick in combinations(range(8), 4)])
+gap8 = np.abs(arms8 @ score8 - ~arms8 @ score8) / 4
+for limit8 in (np.inf, 6, 3, 1):
+    left = (gap8 <= limit8).sum()
+    print(f"gap in mean score at most {limit8:>3}: {left} of 70 draws left, "
+          f"smallest two-sided p-value {2 / left:.3f}")
+```
+
+A strict rule leaves ten draws, five and their mirror images, and no result
+can then have a p-value below 0.2. So fix the rule before the first draw,
+count what it leaves, and report it with the results. "We redrew until it
+looked fine" cannot be repeated by anyone, and without the rule there is no
+randomization test. `sp.randomize` takes the rule as `method="complete"`,
+`balance_vars=` and `rerand_accept=0.01`, for a table with one row per
+village, and keeps a record of the limit and the number of draws.
 
 ## In StatsPAI, Stata and R: sp.power_rct and sp.wild_cluster_bootstrap; power and boottest; feols and boottest {#in-statspai-and-in-stata-sp.power_rct-and-sp.wild_cluster_bootstrap-power-and-boottest}
 
@@ -1784,6 +2061,100 @@ mean of the treated arm and its variance are estimated from the treated
 villages alone, and ten of them among forty are still few. This is the
 usual position of a study of a policy adopted by a handful of states.
 
+### Testing several things at once
+
+The balance table of a village trial often ends with a joint test: do the
+ten baseline covariates together predict the arm? Clustering is supposed to
+have taken care of the villages. We draw correct lotteries, with 25
+children per village and covariates that have an intraclass correlation of
+0.10, regress the arm on the covariates with standard errors clustered by
+village, and test all coefficients at once. The F statistic is the one
+`test` reports after `sp.regress` or Stata's `regress`, with $q$ and $G -
+1$ degrees of freedom for $q$ covariates and $G$ villages.
+
+```{python}
+#| label: joint-test
+gen_joint = np.random.default_rng(1705)
+
+
+def draw_covariates(reps, G, q, icc=rho):
+    x = (np.sqrt(icc) * gen_joint.normal(size=(reps, G, 1, q))
+         + np.sqrt(1 - icc) * gen_joint.normal(size=(reps, G, m, q)))
+    return x - x.mean((1, 2), keepdims=True)
+
+
+def joint_f(G, q, icc=rho, reps=500):
+    """Clustered F statistics for 'no covariate predicts the arm'."""
+    x = draw_covariates(reps, G, q, icc)
+    arm = np.where(np.arange(G) < G // 2, 0.5, -0.5)
+    xx = np.einsum("rgiq,rgip->rqp", x, x)
+    xa = np.einsum("rgiq,g->rq", x, arm)
+    coef = np.linalg.solve(xx, xa[..., None])[..., 0]
+    resid = arm[None, :, None] - np.einsum("rgiq,rq->rgi", x, coef)
+    totals = np.einsum("rgiq,rgi->rgq", x, resid)              # one row per village
+    middle = np.einsum("rgq,rgp->rqp", totals, totals)
+    middle *= G / (G - 1) * (G * m - 1) / (G * m - q - 1)
+    return np.einsum("rq,rq->r", xa, np.linalg.solve(middle, xa[..., None])[..., 0]) / q
+
+
+def rejects_lottery(G, q, icc=rho):
+    f_stats = np.concatenate([joint_f(G, q, icc) for _ in range(4)])
+    return (stats.f.sf(f_stats, q, G - 1) < 0.05).mean()
+
+
+def rejects_shuffled(G, q, reps=500, shuffles=199):
+    """The same question, answered by reassigning whole villages."""
+    arm = np.where(np.arange(G) < G // 2, 0.5, -0.5)
+    count = 0
+    for x in draw_covariates(reps, G, q):
+        totals, flat_x = x.sum(1), x.reshape(-1, q)
+        fit = totals @ np.linalg.solve(flat_x.T @ flat_x, totals.T)
+        lots = np.vstack([arm] + [gen_joint.permutation(arm) for _ in range(shuffles)])
+        r2 = np.einsum("bi,ij,bj->b", lots, fit, lots)          # R-squared, up to a constant
+        count += (r2 >= r2[0] - 1e-12).mean() <= 0.05
+    return count / reps
+
+
+joint = pd.DataFrame({f"{q} tested": {G: rejects_lottery(G, q) for G in (20, 40, 80)}
+                      for q in (1, 3, 5, 10)}).rename_axis("villages")
+smallest = np.median([np.linalg.eigvalsh(np.cov(gen_joint.normal(size=(20, 10)).T))[0]
+                      for _ in range(2000)])
+print(joint.round(3))
+print(f"\n20 villages, 10 covariates, whole villages reassigned: {rejects_shuffled(20, 10):.3f}")
+print(f"smallest variance found in any direction when all are 1: {smallest:.2f}")
+print(f"80 villages, 20 covariates: {rejects_lottery(80, 20):.3f}")
+print(f"40 villages, 5 covariates measured once per village: {rejects_lottery(40, 5, 1):.3f}")
+```
+
+With 20 villages a test of one covariate rejects a correct lottery in 8 per
+cent of draws. The joint test of ten rejects in 56 per cent. More than half
+of these lotteries would be reported as failed, and none had failed.
+
+A joint test divides by the covariance matrix of the ten coefficients. That
+matrix is estimated from the 20 village totals, which sum to zero, so it
+rests on at most 19 independent pieces of information, and with more than
+19 covariates it has no inverse at all [@cameron2015practitioner]. Trouble
+starts long before. The line on the smallest variance takes ten unrelated
+variables, each with variance 1, observes them in 20 villages, and looks
+for the direction in which they seem to vary least. The variance found
+there is typically 0.12. The test divides by it, and so an ordinary
+deviation in that direction counts for eight times what it is worth.
+
+The rate falls as villages are added and rises with the number of
+coefficients tested, but a fixed ratio of the two is no protection. At four
+villages per covariate it is 20 per cent with 20 villages, 25 with 40 and
+34 with 80. It is also higher for covariates that differ more between
+villages. With 40 villages and five covariates it is 13 per cent here, at
+an intraclass correlation of 0.10, and 28 for covariates measured once per
+village. More children per village do not help. The same holds for a joint
+test of all the leads in an event study or of a set of interactions.
+
+In a trial the lottery itself supplies the repair. The omnibus test of
+@sec-randomized-experiments, with whole villages reassigned in place of
+people, rejects in 5 per cent of draws. Where there is no lottery to
+repeat, test one number in place of ten, such as the average of the leads,
+or bootstrap the whole statistic by cluster.
+
 ### Matched pairs
 
 `sp.cluster_matched_pair` analyses a trial that paired villages and
@@ -2020,7 +2391,7 @@ the rule is short:
 - cluster at the level at which treatment was **assigned**;
 - if treatment was assigned to individuals, as in Thornton's incentive, do
   not cluster on that account, even though the individuals live in
-  villages;
+  villages ([one exception](#who-delivers-the-treatment) follows below);
 - if units were **sampled** in clusters from a larger population and the
   results are meant for that population, clustering at the sampling level
   is warranted too.
@@ -2086,6 +2457,99 @@ def decision_diagram():
 
 decision_diagram()
 ```
+
+### Who delivers the treatment
+
+The rule has a gap. Patients can be assigned one by one and then be treated
+by six therapists. The patients of one therapist share whatever that
+therapist does well or badly, and the therapist arrived together with the
+treatment.
+
+Project STAR (@sec-regression-in-experiments) shows the size of the
+problem. Kindergarten pupils were assigned one by one, within their school,
+to classes, and each class had one teacher. We leave the small classes out.
+In 78 schools at least two classes remain. In each school we pick one of
+them at random and call it "treated". Nothing was done to it. (Some classes
+had a teacher's aide; our lot falls on them as on the others.)
+
+```{python}
+#| label: star-placebo
+from pathlib import Path
+from urllib.request import urlretrieve
+
+STAR = Path("star.dta")
+if not STAR.exists():                          # download once, then work offline
+    urlretrieve("http://www.principlesofeconometrics.com/poe5/data/stata/star.dta", STAR)
+star = pd.read_stata(STAR, convert_categoricals=False)
+star["score"] = (star.mathscore - star.mathscore.mean()) / star.mathscore.std()
+star = star[star.small == 0]
+star = star[star.groupby("schid").tchid.transform("nunique") >= 2]
+
+school = pd.factorize(star.schid)[0]
+klass = pd.factorize(star.tchid)[0]                       # one teacher, one class
+school_of = pd.Series(school).groupby(klass).first().to_numpy()
+n_school, n_class = school.max() + 1, klass.max() + 1
+
+
+def within_school(v):
+    return v - (np.bincount(school, v) / np.bincount(school))[school]
+
+
+gen_star = np.random.default_rng(2017)
+score_w = within_school(star.score.to_numpy())
+star_draws = []
+for _ in range(2000):
+    shuffled = gen_star.permutation(n_class)
+    chosen = np.zeros(n_class)
+    chosen[shuffled[np.unique(school_of[shuffled], return_index=True)[1]]] = 1
+    a_w = within_school(chosen[klass])                    # one class per school
+    ss = (a_w**2).sum()
+    b_star = (a_w * score_w).sum() / ss
+    pieces = a_w * (score_w - b_star * a_w)
+    star_draws.append([
+        b_star,
+        np.sqrt((pieces**2).sum()) / ss,
+        np.sqrt((np.bincount(klass, pieces) ** 2).sum() * n_class / (n_class - 1)) / ss,
+        np.sqrt((np.bincount(school, pieces) ** 2).sum() * n_school / (n_school - 1)) / ss])
+star_draws = np.array(star_draws)
+print(f"{len(star):,} pupils, {n_class} classes, {n_school} schools")
+print(f"SD of the placebo estimates: {star_draws[:, 0].std():.3f}")
+pd.DataFrame({"average standard error": star_draws[:, 1:].mean(0),
+              "placebos found significant":
+              (np.abs(star_draws[:, [0]] / star_draws[:, 1:]) > 1.96).mean(0)},
+             index=["robust, by pupil", "clustered by class", "clustered by school"]).round(3)
+```
+
+The robust standard error says 0.028 and the estimates scatter with a
+standard deviation twice that. Three placebo treatments in ten are
+significant. The pupils were assigned one by one, but the twenty in a class
+share a teacher, and the chance differences between teachers average out
+over the number of teachers, not over the number of pupils.
+
+Whether this is a mistake depends on the question. For the effect of having
+been taught by these particular teachers, the pupil-level standard error is
+right. An evaluation asks what the programme would do with other teachers,
+and then the teachers are a sample, as in the third line of the rule.
+@lee2005clustering read the 42 individually randomized trials that the BMJ
+published in 2002. In 17 of them each arm had its own health professionals.
+Of the 38 with clustering of any kind, six mentioned it. Trainers and
+caseworkers raise the same problem, and so do interviewers who each visit
+one arm only. That last case has a free remedy: give every interviewer both
+arms, and a constant habit cancels.
+
+The second row of the table is a trap of its own. Clustering by class still
+rejects in 14 per cent of draws, because the regression also estimates 78
+school effects from 197 classes. @dechaisemartin2024level show the same for
+matched pairs: with an indicator for each pair and clustering by the unit
+assigned, a 5 per cent test can reject a true null up to 16.5 per cent of
+the time. They recommend clustering by pair. Here clustering by school gives 5
+per cent.
+
+Count the people who deliver a treatment as you count villages, in the
+power calculation and in the notes to the table. Six trainers with a
+hundred trainees each are, at an intraclass correlation of 0.10, worth 55
+independent trainees and not 600, and the standard error has to be
+estimated from six clusters.
 
 ## Where this returns in observational data: clustering in panels and matched designs
 
@@ -2187,10 +2651,13 @@ Before the experiment:
   range.
 - **Compute the minimum detectable effect** for the budgeted number of
   clusters, across that range. Compare it with the smallest effect that
-  would matter.
+  would matter, or with a published estimate only after shrinking it.
 - **Add clusters before adding people per cluster.**
 - **Block or pair** on the baseline outcome, or on the best predictor of
-  the outcome that is available.
+  the outcome that is available, and on village size where sizes differ
+  much. If assignments may be redrawn, write the rule down first.
+- **Count the people who deliver the treatment.** If each works in one arm
+  only, they are clusters.
 - **Check the plan by simulation** if clusters are fewer than about 30.
 
 After it:
@@ -2200,6 +2667,8 @@ After it:
   randomization.
 - **With few clusters**, report a wild cluster bootstrap or a randomization
   p-value alongside the clustered standard error.
+- **Before reading a joint test** with clustered standard errors, find out
+  how often it rejects when whole clusters are reassigned.
 - **Report the number of clusters** next to the number of observations.
 
 ## Exercises
@@ -2839,9 +3308,12 @@ print(f"villages needed: {sp.power('cluster_rct', effect_size=0.25, power_target
    randomization, so they belong in it; leaving them out gives a standard
    error that is too large (@exr-cluster-ignore-pairs). Here the error
    happens to run against the previous one, which is no reason to make it.
-5. **Villages were dropped after the outcome data came in.** Unequal
-   cluster sizes are not a problem that needs solving: clustered standard
-   errors do not require balance. Dropping a village breaks its pair, and
+5. **Villages were dropped after the outcome data came in.** Clustered
+   standard errors do not require villages of equal size. The estimate is
+   another matter: unequal sizes can bias it a little
+   ([when villages differ in size](#when-villages-differ-in-size)), but the
+   cure is pairing on size before the lot is drawn, and dropping villages
+   afterwards cures nothing. Dropping a village breaks its pair, and
    the number of children found at endline is measured after treatment and
    may depend on it, so the remaining villages are no longer two randomized
    groups (@sec-broken-experiments takes up attrition).

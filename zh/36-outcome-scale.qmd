@@ -1,0 +1,1180 @@
+---
+lang: zh
+zh-source: "1307818d"
+---
+
+# 第 36 章　结果变量及其尺度：对数、计数、比率与评分 {#sec-zh-outcome-scale .unnumbered}
+
+[English](../chapters/36-outcome-scale.qmd) | **简体中文**
+
+1974 年到 1981 年，兰德公司的一个团队在美国六个地方为 5,800 多人提供了医疗保险 [@aron2013rand]。保险条款由抽签决定，并辅以一条使各组保持平衡的规则。有些家庭看病分文不付。另一些家庭要自付每张账单的 25%、50% 或 95%，直到一个年度上限；还有一种方案只要求自付门诊账单的 95%，每人最多 150 美元。如果看病免费，人们会多用多少医疗服务？
+
+下面是几个答案。都在本章算出，算得都对，用的都是这项实验的同一个数据文件。支出增加 31%。支出增加 109%，或者 28%，或者 9%。许多论文里常见的一种回归则说：文件以美元为单位时增加 116%，以美分为单位时增加 314%，以千美元为单位时增加 3%。
+
+这些答案之间没有别的区别，只是记录支出的尺度不同。处理的分配相同，家庭也相同。一个尺度有单位，有零点，有分母，还有一种取平均的方式，这四样都是问题的一部分。改动其中一样，同一份数据回答的就是另一个问题，而输出里通常一个字也不会提。
+
+本章依次讨论这四样。用到的工具都来自前面各章：均值之差（[第 5 章](05-randomized-experiments.qmd)）、标准化（[第 14 章](14-outcome-regression.qmd)）、工具变量（[第 20 章](20-instrumental-variables.qmd)）和单位效应（[第 22 章](22-panel-data.qmd)）。新的只是看问题的角度。
+
+::: {.callout-note collapse="false" title="本章速览"}
+**问题。** 一个项目让一些人的结果不再是零，也改变了其他人的数额。它让结果提高了百分之几？
+
+**思路。** “百分之几”需要一个分母，而从零开始的人没有分母。取对数之前先加 1，只是把这一点掩盖起来。这个 1 可以是一美元、一美分，也可以是一千美元，答案随之而变。两个均值之比就不需要作这种选择。泊松回归估计的正是它，有没有协变量都可以，数据也不必是计数。
+
+```python
+import numpy as np, statspai as sp
+
+r = sp.load_dataset("rdatasets:sampleSelection/RandHIE")   # 6 MB，首次下载后留在本地
+r = r[r.site != 1].assign(free=lambda d: (d["plan"] == 11) * 1.0)   # 方案 11 是免费医疗
+for unit, per_dollar in {"千美元": 0.001, "美元": 1, "美分": 100}.items():
+    d = r.assign(l=np.log1p(r.meddol * per_dollar), y=r.meddol * per_dollar)
+    b = sp.regress("l ~ free", d).params["free"]
+    p = sp.poisson("y ~ free", data=d).params["free"]
+    print(f"{unit:　<3s} log(1 + y)：{np.exp(b) - 1:+7.1%}   泊松回归：{np.exp(p) - 1:+.1%}")
+m = r.groupby("free").meddol.mean()
+print(f"两个均值之比：{m[1] / m[0] - 1:+.1%}")
+```
+
+```text
+千美元 log(1 + y)：  +3.4%   泊松回归：+30.7%
+美元　 log(1 + y)：+116.3%   泊松回归：+30.7%
+美分　 log(1 + y)：+313.5%   泊松回归：+30.7%
+两个均值之比：+30.7%
+```
+
+**怎么读结果。** 免费医疗使人均支出增加 31%。另一列反映的，主要是文件录入时用了什么单位。
+
+**依赖什么假设。** 就效应而言，依赖研究设计。就尺度而言，靠的是一个决定：对付账的人来说，答案是均值之比。它由少数账单很大的人主导，对平常的一年说明不了多少。
+
+**常见错误。** 看着直方图的形状选尺度。数据偏斜，不是取对数的理由；计数很分散，不是用负二项回归的理由；结果是“是或否”，也不是用比值比的理由。先说清楚要比较什么，再去找估计量。
+
+**如果只读两节，** 请读[零没有对数](#sec-zh-scale-zero)和[不需要泊松数据的泊松回归](#sec-zh-scale-poisson)。
+:::
+
+```{python}
+#| label: setup
+import warnings
+from pathlib import Path
+from urllib.request import urlretrieve
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy import stats
+import statspai as sp
+
+BLUE, ORANGE, INK, MUTED = "#257de0", "#f47230", "#1c2333", "#666666"
+GREEN, PURPLE = "#2a9d6f", "#8e5bd0"
+plt.rcParams.update({
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.edgecolor": "#bbbbbb", "axes.labelcolor": INK,
+    "xtick.color": MUTED, "ytick.color": MUTED, "font.size": 10,
+})
+plt.rcParams["font.family"] = ["DejaVu Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"]
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)  # 隐藏缺少字体时的提示
+warnings.filterwarnings("ignore")
+pd.set_option("display.width", 120)
+pd.set_option("display.unicode.east_asian_width", True)    # 让中文列名对齐
+```
+
+```{ojs}
+//| echo: false
+import { BLUE, ORANGE, MUTED, GREEN } from "../theme/widgets.js"
+```
+
+## 一项实验，八个答案
+
+`sp.load_dataset` 第一次运行时从 Rdatasets 数据集合下载文件，以后就读本地的副本。每一行是一个人在研究中的一年。`meddol` 是这一年的医疗支出，单位为美元；`plan` 是保险方案的编号，11 号是免费医疗。`coins` 一列是家庭要自付的账单比例，看起来更容易用来找出免费医疗，其实是个陷阱：方案 1 和方案 13 的这一列也是零，而这两个方案的成员要自付门诊账单的 95%，每人最多 150 美元，住院则不用付钱。按这一列来算，54% 的行属于免费医疗，而 @aron2013rand 报告的是 32% 的家庭享有免费医疗。
+
+```{python}
+#| label: rand
+rand = sp.load_dataset("rdatasets:sampleSelection/RandHIE")
+rand["free"] = (rand["plan"] == 11).astype(float)
+print(f"方案 11 占 {rand.free.mean():.0%} 的行；coins == 0 占 {(rand.coins == 0).mean():.0%}")
+print("各地点免费医疗所占比例：", rand.groupby("site").free.mean().round(2).to_dict())
+
+rand = rand[rand.site != 1].copy()                       # 见正文
+rand["family"] = rand.groupby(["site", "plan", "income"]).ngroup()
+print(f"{len(rand):,} 人年，{rand.zper.nunique():,} 人，{rand.family.nunique():,} 个家庭")
+person = rand.drop_duplicates("zper").groupby("family").lfam.agg(["size", "first"])
+print(f"找到的人数与文件记录的家庭规模相同的比例：{(person['size'] == np.exp(person['first']).round()).mean():.0%}")
+print(rand.groupby("free")[["meddol", "mdvis", "disea", "xage", "income"]].mean().round(2).to_string())
+```
+
+处理是在各个地点分别分配的 [@chattopadhyay2026balanced]，在同一地点内又按登记的月份分配 [@aron2013rand]。文件里没有月份。六个地点中，有五个大约 35% 的行属于免费医疗。第一个地点只有 28%，所以把六个地点合在一起，会把方案的作用和城镇的差别混在一起。我们去掉这个地点。这样，拿免费医疗与其他所有方案合在一起比较，就是比较两个均值，下面各个答案之间的分歧也就都来自尺度。
+
+文件里也没有家庭编号。我们把地点、方案和收入都相同的人看作一个家庭，标准误按它聚类。这样得到的组中，有 86% 的人数正好等于文件记录的家庭规模。有些收入值在好几个家庭中出现，这些家庭就被并在了一起；聚类偏大没有多少坏处，把一个家庭拆开才有坏处。我们还按文件的现状使用它。较贵的方案是否更常遭到家庭拒绝，或者有更多家庭中途退出，是[第 8 章](08-broken-experiments.qmd)的问题，@aron2013rand 也重新考察过它。
+
+两组的慢性病状况、年龄和收入都很接近。平均支出在免费医疗组是 192 美元，在其他方案（费用分担组）是 147 美元。
+
+现在用八种方式写出这个比较。置信区间来自对家庭的有放回抽样。
+
+```{python}
+#| label: answers
+spend, free = rand.meddol.to_numpy(float), rand.free.to_numpy()
+order = np.argsort(spend)
+
+def compare(w):
+    """免费医疗与费用分担相比的百分比变化，w 为各行的权重。"""
+    a, b = w * free, w * (1 - free)
+    mean = lambda v, k: (k * v).sum() / k.sum()
+    def middle(k):
+        c = np.cumsum(k[order])
+        return spend[order][np.searchsorted(c, c[-1] / 2)]
+    some = spend > 0
+    logs = np.log(np.where(some, spend, 1))
+    pct = lambda gap: 100 * (np.exp(gap) - 1)
+    log1 = {f"log(1 + y)，y 以{u}计": pct(mean(np.log1p(spend * k), a) - mean(np.log1p(spend * k), b))
+            for u, k in {"千美元": 1e-3, "美元": 1, "美分": 100}.items()}
+    return pd.Series({
+        "平均支出": 100 * (mean(spend, a) / mean(spend, b) - 1),
+        "支出中位数": 100 * (middle(a) / middle(b) - 1),
+        "有支出的人所占比例": 100 * (mean(some, a) / mean(some, b) - 1),
+        "均值，有支出的人": 100 * (mean(spend, a * some) / mean(spend, b * some) - 1),
+        "对数的均值，有支出的人": pct(mean(logs, a * some) - mean(logs, b * some)),
+        **log1})
+
+family = rand.family.to_numpy()
+rng = np.random.default_rng(3600)
+draws = pd.DataFrame([compare(np.bincount(rng.integers(0, family.max() + 1, family.max() + 1),
+                                          minlength=family.max() + 1)[family].astype(float))
+                      for _ in range(400)])
+answers = pd.DataFrame({"百分比": compare(np.ones(len(rand))),
+                        "从": draws.quantile(0.025), "到": draws.quantile(0.975)})
+answers.round(1)
+```
+
+```{python}
+#| label: fig-zh-scale-answers
+#| echo: false
+#| fig-cap: "兰德实验中免费医疗对医疗支出的效应，用八种方式写出，附对家庭重抽样得到的 95% 区间。八种方式比较的都是同一个文件中的同样两组人。"
+#| fig-alt: "点图，共八行，横轴以百分比为单位，从 0 到约 450。平均支出在 31，支出中位数在 109，有支出的人所占比例在 20，有支出者的均值在 9，有支出者的对数均值在 28。三个橙色的点是一加 y 的对数的回归：y 以千美元计为 3，以美元计为 116，以美分计为 314。以美分计的区间从 219 到 442，远在均值那一行的区间之上。"
+#| fig-height: 3.7
+fig, ax = plt.subplots(figsize=(7.4, 3.7))
+for i, (name, row) in enumerate(answers.iterrows()):
+    c = ORANGE if name.startswith("log(") else BLUE
+    ax.plot([row["从"], row["到"]], [-i, -i], color=c, lw=2.4, alpha=0.45, solid_capstyle="butt")
+    ax.scatter(row["百分比"], -i, color=c, s=42, zorder=3)
+    ax.text(row["到"] + 7, -i, f"{row['百分比']:.0f}%", va="center", fontsize=9, color=INK)
+ax.axvline(0, color="#bbbbbb", lw=0.9)
+ax.set_yticks(-np.arange(len(answers)), answers.index)
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.set_xlim(-28, 490)
+ax.set_xlabel("免费医疗与费用分担相比，%")
+fig.tight_layout()
+plt.show()
+```
+
+@fig-zh-scale-answers 就是整章的缩影。多找一些家庭来也解决不了问题，因为区间只会各自收拢到不同的点上。每一行都作了四个选择。
+
+| 尺度的组成部分 | 要作的选择 | 在图中 |
+|:--|:--|:--|
+| 单位 | 美元、美分、就诊次数、分数 | 三个橙色的行除此之外没有任何区别 |
+| 零点 | 结果为零的人怎样计入 | 第 4、5 行把这些人排除在外，橙色的行给了他们一个数值 |
+| 平均方式 | 谁的变化占多大分量 | 均值、中位数和对数的均值 |
+| 分母 | 是什么的百分之几，或者哪些人的百分之几 | 第 3 行是有支出人数的百分之几，其他各行是美元数的百分之几 |
+
+: 四个选择，都是问题的一部分 {#tbl-zh-scale-parts tbl-colwidths="[18,38,44]"}
+
+我们从平均方式讲起，因为讨论它时可以暂时撇开零的麻烦。
+
+## 典型个人的百分比，总账单的百分比
+
+[第 3 章](03-first-analysis.qmd)把对数回归的系数 $b$ 读作一个比率 $e^b$。是什么的比率呢？对数的均值就是*几何*平均的对数，所以 $e^b$ 比较的是两个几何平均。而预算是由普通的均值构成的。
+
+### 手工计算
+
+一家诊所有三名患者，费用分别为 10、10 和 1,000。另一家诊所配有个案管理员，三名患者的费用是 20、20 和 400。
+
+|  | 费用 | 合计 | 均值 | 几何平均 |
+|:--|:--|--:|--:|--:|
+| 常规照护 | 10、10、1,000 | 1,020 | 340 | $(10 \cdot 10 \cdot 1000)^{1/3} = 46.4$ |
+| 个案管理员 | 20、20、400 | 440 | 146.7 | $(20 \cdot 20 \cdot 400)^{1/3} = 54.3$ |
+
+在对数尺度上，个案管理员使费用*提高*了 17%。在账单上，她使费用下降了 57%。三名患者中确实有两名的费用变高了，而对数是按人头计算的：从 10 翻倍到 20，和从 500 翻倍到 1,000，分量一样。账单则是按金额计算的。@thompson2000how 针对报告费用的试验指出了这一点：用对数作检验，比较的是几何平均，而医疗服务机构实际要付的，由算术平均决定。
+
+### 把两者连起来的因子
+
+两个答案由一个恒等式联系在一起。在每一组中，把每个结果除以该组的几何平均，再取平均。得到的数 $S$ 就是 @duan1983smearing 的**涂抹因子**（smearing factor），他举的例子也是医疗支出。它说明均值比几何平均高出多少，并且
+
+$$
+\frac{\text{均值}_1}{\text{均值}_0} \;=\; e^{b} \times \frac{S_1}{S_0}.
+$$
+
+如果处理把每个结果都乘以同一个数，两组的 $S$ 就相同，两个答案也就一致。只要处理改变了 $S$，两者就会分开，而离散程度或尾部一变，$S$ 通常也跟着变。没有哪个标准误会提醒你，稳健标准误也无济于事，因为差别出在估计值上。
+
+```{python}
+#| label: smearing
+users = rand[rand.meddol > 0].assign(log_y=lambda d: np.log(d.meddol))
+arm = users.groupby("free")
+geo = np.exp(arm.log_y.mean())
+S = arm.meddol.mean() / geo
+print(pd.DataFrame({"均值": arm.meddol.mean(), "几何平均": geo, "涂抹因子": S,
+                    "对数的标准差": arm.log_y.std()}).round(3).to_string())
+print(f"\n几何平均之比 {geo[1] / geo[0]:.3f} × 因子之比 {S[1] / S[0]:.3f}"
+      f" = {geo[1] / geo[0] * S[1] / S[0]:.3f}")
+print(f"均值之比 {arm.meddol.mean()[1] / arm.meddol.mean()[0]:.3f}")
+```
+
+在有支出的人当中，免费医疗使几何平均提高 28%，使均值提高 9%。通常的建议是比较两组对数的标准差：如果对数服从正态分布，则 $S = e^{\sigma^2/2}$。这里的两个标准差是 1.46 和 1.51，由此预测两个因子之比为 0.93。数据给出的是 0.85，差距是预测的两倍。涂抹因子反映了全部差距，因为它是从数据算出来的，不是从正态曲线推出来的。应当报告的是涂抹因子。
+
+::: {.interactive}
+**动手试试：典型账单上升，预算下降。** 两组的对数费用都服从正态分布。对照组的标准差是 1.5。请设定处理对中心和离散程度的作用。曲线下方的短线标出两个均值。然后找出一个让典型账单上升却能省钱的项目。
+
+```{ojs}
+//| echo: false
+viewof sm_shift = Inputs.range([-0.5, 0.5], {value: 0.1, step: 0.05, label: "对数均值的移动"})
+viewof sm_sd = Inputs.range([0.9, 2.1], {value: 1.2, step: 0.05, label: "对数的标准差，处理组"})
+```
+
+```{ojs}
+//| echo: false
+sm = {
+  const d0 = {m: 5, s: 1.5}, d1 = {m: 5 + sm_shift, s: sm_sd};
+  const f = (x, d) => Math.exp(-0.5 * ((x - d.m) / d.s) ** 2) / (d.s * Math.sqrt(2 * Math.PI));
+  const curve = [];
+  for (let x = 0; x <= 11; x += 0.05) {
+    curve.push({x, y: f(x, d0), g: "对照组"}, {x, y: f(x, d1), g: "处理组"});
+  }
+  const M = d => d.m + d.s * d.s / 2;
+  const marks = [{g: "对照组", x: M(d0)}, {g: "处理组", x: M(d1)}];
+  return {curve, marks, typical: Math.exp(sm_shift) - 1, bill: Math.exp(M(d1) - M(d0)) - 1};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 230,
+  x: {domain: [0, 11], label: "费用，美元（对数尺度）", ticks: [0, 1, 2, 3, 4].map(j => j * Math.log(10)),
+      tickFormat: v => Math.round(Math.exp(v)).toLocaleString("en-US")},
+  y: {axis: null, domain: [-0.04, 0.46]},
+  color: {domain: ["对照组", "处理组"], range: [ORANGE, BLUE], legend: true},
+  marks: [
+    Plot.ruleY([0], {stroke: MUTED, strokeOpacity: 0.5}),
+    Plot.line(sm.curve, {x: "x", y: "y", stroke: "g", strokeWidth: 2.2}),
+    Plot.ruleX(sm.marks, {x: "x", y1: -0.035, y2: 0.0, stroke: "g", strokeWidth: 4})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>由对数得到的效应（几何平均）</small><b>${(100 * sm.typical).toFixed(0)}%</b></div>
+  <div><small>对平均账单的效应（短线）</small><b>${(100 * sm.bill).toFixed(0)}%</b></div>
+  <div><small>涂抹因子之比</small><b>${((1 + sm.bill) / (1 + sm.typical)).toFixed(2)}</b></div>
+</div>`
+```
+:::
+
+### 多出来的钱在哪里
+
+平均值看不出效应出现在哪里。在这项实验中，我们可以去看：把两组按百分位逐一比较。这样得到的是两个分布之间的差别。只有当免费医疗不改变人们的排序时，它才是对处在某个百分位的人的效应。
+
+```{python}
+#| label: fig-zh-scale-quantiles
+#| fig-cap: "左：免费医疗组中每个百分位上的支出，除以费用分担组中同一百分位上的支出。右：平均支出相差 45 美元，这里按十分位组拆开。在最低的那些百分位上，两组的支出都为零，或者其中一组为零。"
+#| fig-alt: "两个面板。左面板是比率随百分位变化的曲线，从第 40 到第 99.5 百分位。它从第 40 百分位处的 2.7 降到中位数处的 2.1、第 80 百分位处的 1.5 和第 90 百分位处的 1.4，再往上则在 0.9 与 1.4 之间变动；一条水平虚线标出均值之比 1.31。右面板是十根条形，单位为每人美元数：最低的两个十分位组接近零，然后从第三组的 1 美元升到第九组的 8 美元和最高一组的 20 美元。"
+#| fig-height: 3.2
+arms = {k: rand.meddol[rand.free == k].to_numpy() for k in (1, 0)}
+q = np.r_[np.arange(0.40, 0.98, 0.01), np.arange(0.98, 0.9951, 0.001)]
+ratio = np.quantile(arms[1], q) / np.quantile(arms[0], q)
+grid = (np.arange(1_000_000) + 0.5) / 1_000_000
+at = {k: np.quantile(arms[k], grid, method="inverted_cdf") for k in arms}
+gain = (at[1] - at[0]).reshape(10, -1).mean(axis=1) / 10
+
+fig, ax = plt.subplots(1, 2, figsize=(7.4, 3.2))
+ax[0].plot(100 * q, ratio, color=BLUE, lw=2.2)
+ax[0].axhline(1, color="#bbbbbb", lw=0.9)
+ax[0].axhline(arms[1].mean() / arms[0].mean(), color=ORANGE, lw=1.4, ls="--")
+ax[0].text(41, 1.12, "均值之比", color=ORANGE, fontsize=9)
+ax[0].set(xlabel="组内的百分位", ylabel="免费医疗 / 费用分担", ylim=(0.8, 2.9))
+ax[1].bar(np.arange(1, 11), gain, color=BLUE, width=0.75)
+ax[1].axhline(0, color="#bbbbbb", lw=0.9)
+ax[1].set(xlabel="十分位组（由低到高）", ylabel="每人美元数", xticks=range(1, 11))
+fig.tight_layout()
+plt.show()
+print("各十分位组的美元数：", gain.round(1), " 合计", gain.sum().round(1))
+for r in (0.5, 0.9, 0.98, 0.99):
+    a, b = np.quantile(arms[1], r), np.quantile(arms[0], r)
+    print(f"第 {100 * r:.0f} 百分位：{a:,.0f} 美元对 {b:,.0f} 美元，比率 {a / b:.2f}")
+top = np.sort(arms[0])[::-1]
+print(f"费用分担组：支出最高的 1% 的行占全部美元的 {top[:len(top) // 100].sum() / top.sum():.0%}，"
+      f"最高的 5% 占 {top[:len(top) // 20].sum() / top.sum():.0%}")
+```
+
+在排序的中部，支出翻了一倍。在第 98 和第 99 百分位，高出约五分之一。中位数只看一个位置；对数给每个百分位一票；均值则按美元投票，而近三分之一的美元集中在百分之一的行里。所以 109% 和 31% 都是真的。前者描述的是处在中间位置的人一年的情形，后者是保险公司要多付的比例。
+
+对“有支出的人”那两行，要提醒一句。免费医疗使一些原本一分钱也不会花的人有了支出，其中大多数人的账单很小。所以，只在有支出的人之间作比较，比较的就不再是抽签形成的两组。这正是以受处理影响的变量为条件时会出现的问题（[第 12 章](12-bias.qmd)）。要把每个人都留下来，就必须处理那些零。
+
+## 零没有对数 {#sec-zh-scale-zero}
+
+### 手工计算
+
+通常的补救办法是 $\log(1+y)$，或者它的近亲反双曲正弦（inverse hyperbolic sine）。有两个人接受了处理。安原本一分钱不花，现在花 24 美元。鲍勃原本花 100 美元，现在花 200 美元。把他们的结果用三种单位写出来，每次都取 $\log(1+y)$。
+
+|  | 美元 | 美分 | 千美元 |
+|:--|--:|--:|--:|
+| 安，从 0 到 24 美元 | $\log 25 = 3.22$ | $\log 2401 = 7.78$ | $\log 1.024 = 0.02$ |
+| 鲍勃，从 100 到 200 美元 | $\log\frac{201}{101} = 0.69$ | $\log\frac{20001}{10001} = 0.69$ | $\log\frac{1.2}{1.1} = 0.09$ |
+
+鲍勃的支出翻了一倍，用美元或美分计，他的贡献都是 0.69，也就是 $\log 2$。安没有百分比可言。公式还是给了她一个，而且随单位而变。用美元计，从零到 24 美元，相当于一张账单变成原来的 25 倍。用美分计，相当于变成 2,401 倍。用千美元计，1 相对于 $y$ 太大，$\log(1+y)$ 几乎就是 $y$ 本身，连鲍勃的翻倍也看不出来了。
+
+所以，把美元乘以一个大于一的数 $a$。鲍勃的那部分不变，而每个从零变为正数的人都会加上一项，这一项随 $a$ 增大：
+
+$$
+b(a) \;\approx\; b(1) + e \log a, \qquad e = \text{对 } y > 0 \text{ 的比例的效应} .
+$$
+
+@chen2024logs 证明了一般的结论：只要处理改变了零的比例，选择不同的单位，就可以让这类变换后的效应取任意大小。用这项实验来核对一下。从美元换成美分，增加的应当是 $\log 100$ 乘以免费医疗对“有支出”的效应。
+
+```{python}
+#| label: log-units
+e = sp.regress("any ~ free", rand.assign(any=(rand.meddol > 0) * 1.0), cluster="family").params["free"]
+units = {"千美元": 1e-3, "美元": 1.0, "美分": 100.0}
+fits = {u: sp.regress("l ~ free", rand.assign(l=np.log1p(rand.meddol * k)), cluster="family")
+        for u, k in units.items()}
+print(pd.DataFrame({u: {"系数": f.params["free"], "读作百分比": 100 * (np.exp(f.params["free"]) - 1),
+                        "t": f.params["free"] / f.std_errors["free"]} for u, f in fits.items()}).T.round(3))
+step = fits["美分"].params["free"] - fits["美元"].params["free"]
+print(f"\n对有支出的效应：{e:.4f}\n从美元到美分：{step:.3f}；e × log(100) = {e * np.log(100):.3f}")
+```
+
+这条规律成立，误差不到千分之一。最后一列不会发出任何警报。t 统计量在每种单位下都很大，因为标准误随系数一起变动。找到一个让结果看起来合理的单位，也并不更安全。那只是找到了一个合分析者心意的兑换率。
+
+```{python}
+#| label: ojs-log-units
+#| echo: false
+ks = np.linspace(-3, 3, 61)
+curve = []
+for k in ks:
+    v = np.log1p(spend * 10.0 ** k)
+    curve.append(float(v[free == 1].mean() - v[free == 0].mean()))
+ojs_define(lu_grid={"k": ks.round(2).tolist(), "b": curve, "e": float(e),
+                    "ratio": float(100 * (spend[free == 1].mean() / spend[free == 0].mean() - 1))})
+```
+
+::: {.interactive}
+**动手试试：挑选你想要的效应。** 用的是这项实验自己的数据。改变记录支出的单位，读出 $\log(1+y)$ 回归的结果。虚线是均值之比，它没有单位。
+
+```{ojs}
+//| echo: false
+viewof lu_k = Inputs.range([-3, 3], {value: 0, step: 0.1, label: "单位：1 美元 = 10^k 个单位，k"})
+```
+
+```{ojs}
+//| echo: false
+lu = {
+  const i = Math.round((lu_k + 3) * 10), b = lu_grid.b[i], a = 10 ** lu_k;
+  const pts = lu_grid.k.map((k, j) => ({k, p: 100 * (Math.exp(lu_grid.b[j]) - 1)}));
+  return {b, pts, p: 100 * (Math.exp(b) - 1), swap: 1 + 24 * a};
+}
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 250,
+  marginLeft: 50,
+  x: {domain: [-3, 3], label: "k（−3 为千美元，0 为美元，2 为美分）", ticks: [-3, -2, -1, 0, 1, 2, 3], tickFormat: v => String(v).replace("-", "−")},
+  y: {domain: [0, 480], label: "读作百分比的估计值，%", grid: true},
+  marks: [
+    Plot.ruleY([lu_grid.ratio], {stroke: ORANGE, strokeWidth: 2, strokeDasharray: "5 4"}),
+    Plot.line(lu.pts, {x: "k", y: "p", stroke: BLUE, strokeWidth: 2.4}),
+    Plot.dot([{k: lu_k, p: lu.p}], {x: "k", y: "p", r: 7, fill: BLUE, stroke: "white"})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>免费医疗的系数</small><b>${lu.b.toFixed(3)}</b></div>
+  <div><small>读作百分比效应</small><b>${lu.p.toFixed(0)}%</b></div>
+  <div><small>从零到 24 美元的账单，相当于一张账单变成原来的</small><b>${lu.swap < 10 ? lu.swap.toFixed(2) : Math.round(lu.swap).toLocaleString("en-US")} 倍</b></div>
+  <div><small>均值之比（虚线）</small><b>${lu_grid.ratio.toFixed(0)}%</b></div>
+</div>`
+```
+:::
+
+### 应当怎么做
+
+先想清楚要这个百分比做什么。@chen2024logs 把各种理由分了类，答案也就随之而来。
+
+- *想要一个没有单位的数。* 用均值之差除以对照组均值：147 美元之上多了 45 美元，即 31%。零就算作零，不必往上加任何东西。
+- *想知道每个边际上发生了什么。* 报告两个效应：有支出的人所占比例从 72% 升到 86%；支出的数额也发生了某种变化。第二个比较是在由第一个效应选出来的人之间作的，所以需要[第 8 章](08-broken-experiments.qmd)的界。
+- *同样小的增加，对原本很少的人更重要。* 那就说清楚重要多少。先定下从零变为正数算多大的变化，例如“相当于翻一倍”，并说明理由。写下 $\log(1+y)$ 的分析者其实也作了这个规定，只是不知道自己规定的是多少。
+
+检查只需一行代码。把结果变量乘以 100，再运行一遍。如果估计值变了，它就不是百分比。
+
+## 不需要泊松数据的泊松回归 {#sec-zh-scale-poisson}
+
+求两个均值之比，不需要回归。有了协变量就需要，而适用的回归是泊松回归，这个名字却把人吓跑了。支出不是计数，它的方差是均值的几千倍，五分之一以上的行是零。这些都不要紧，值得看一看为什么。
+
+泊松回归把均值设为 $\mu_i = e^{x_i'\beta}$，并求解
+
+$$
+\sum_i (y_i - \mu_i)\, x_i = 0 .
+$$
+
+在 $x$ 中放入常数项和处理，就得到两个方程，它们说的是：拟合值之和等于实际值之和，在整个样本中如此，在处理组中也如此，因此在每一组中都如此。模型中没有别的变量时，$e^b$ 正好就是两个均值之比。这些方程里没有方差，也没有整数。只要均值设定正确，估计值就是正确的，不论分布如何，这是 @gourieroux1984pseudo 证明的。离散程度应当体现在标准误里，稳健标准误或聚类标准误做的正是这件事。
+
+在随机试验中，连均值的设定都可以是错的。@rosenblum2010simple 证明，如果处理和基线协变量都只以主效应进入模型，那么即使模型设定有误，泊松回归的系数估计的仍然是两组均值之比的对数。这与[第 6 章](06-regression-in-experiments.qmd)中线性回归的结论同出一脉。
+
+### 常见的“升级”，以及它对什么取平均
+
+对这类数据，“过度离散”（overdispersion）检验几乎总会拒绝原假设，教科书给出的答案是负二项回归。它对分布的拟合要好得多。看看它求解的是什么：
+
+$$
+\sum_i \frac{y_i - \mu_i}{1 + \alpha \mu_i}\, x_i = 0 .
+$$
+
+期望结果大的人，要除以一个大数。模型中只有处理时，这没有任何影响：同一组中每个人的 $\mu$ 都相同，权重消去，得到的还是两个均值之比。一旦加入协变量，权重就起作用了。如果每个人的比例效应都相同，方差也确实是 $\mu + \alpha\mu^2$，这些权重就是有效率的。如果比例效应因人而异，模型回答的就是关于另一种平均的问题。
+
+设想 80 个健康的人，每年看一次医生；还有 20 个病人，每年看 20 次。一条提醒使健康人的就诊次数翻倍，使病人的就诊次数减少五分之一。之前：$80 \times 1 + 20 \times 20 = 480$ 次。之后：$80 \times 2 + 20 \times 16 = 480$ 次。就诊的总次数没有变。我们来模拟这项试验，让就诊次数比泊松分布更分散。
+
+```{python}
+#| label: nb-trial
+def visits_trial(n, seed, alpha=1.0):
+    g = np.random.default_rng(seed)
+    sick, reminder = (g.random(n) < 0.2) * 1.0, g.integers(0, 2, n) * 1.0
+    mu = np.where(sick == 1, np.where(reminder == 1, 16, 20), np.where(reminder == 1, 2, 1))
+    return pd.DataFrame({"visits": g.poisson(mu * g.gamma(1 / alpha, alpha, n)) * 1.0,
+                         "reminder": reminder, "sick": sick})
+
+trial = visits_trial(100_000, 3610)
+means = trial.groupby("reminder").visits.mean()
+print(f"两个均值之比 {means[1] / means[0]:.2f}\n")
+report = {}
+for name, fit in {"泊松": sp.poisson, "负二项": sp.nbreg}.items():
+    m = fit("visits ~ reminder + sick", data=trial, robust="robust")
+    x = np.column_stack([np.ones(len(trial)), trial.reminder, trial.sick])
+    trial["fitted"] = np.exp(x @ m.params[["Intercept", "reminder", "sick"]].to_numpy())
+    t = trial.groupby("reminder")[["visits", "fitted"]].mean()
+    report[name] = {"exp(b)": f"{np.exp(m.params['reminder']):.2f}",
+                    "对数似然值": f"{m.model_info['ll']:,.0f}",
+                    "实际的两组均值": "{:.2f}, {:.2f}".format(*t.visits),
+                    "拟合的两组均值": "{:.2f}, {:.2f}".format(*t.fitted)}
+print(pd.DataFrame(report).T.to_string())
+```
+
+泊松回归说，就诊次数没有任何变化。（原始的比率是 1.02，其中含有两组病人数目的偶然差异。）负二项回归说，就诊次数增加了一半。它的似然值高得多，稳健标准误也没有毛病，只是它回答的是一个没有人问过的问题。最后一列露出了破绽：拟合的两组均值并不是实际的两组均值。
+
+权重可以手工算出来。取 $\alpha = 1$，并使用对照组的均值，则一个健康人的权重是 $\mu/(1+\mu) = 1/2$，一个病人的权重是 $20/21$。健康人占有 $40 + 19$ 个单位权重中的 $80 \times 0.50 = 40$ 个，即 68%。在泊松回归中，他们占 480 次就诊中的 80 次，即 17%。
+
+在兰德的数据中，这有多大影响？看医生的次数是计数，每个人在开始时的健康状况也在文件里。
+
+```{python}
+#| label: rand-visits
+health = "disea + physlm + xage + female"
+x = rand.assign(visits=rand.mdvis.astype(float), visits100=rand.mdvis / 100)
+rows = {}
+for name, fit in {"泊松": sp.poisson, "负二项": sp.nbreg}.items():
+    for y, unit in {"visits": "次", "visits100": "百次"}.items():
+        m = fit(f"{y} ~ free + {health}", data=x, cluster="family")
+        rows[f"{name}，以{unit}计"] = {"百分比": 100 * (np.exp(m.params["free"]) - 1),
+                                   "b 的标准误": m.std_errors["free"]}
+print(f"就诊次数的方差 / 均值：{x.visits.var() / x.visits.mean():.1f}")
+print(pd.DataFrame(rows).T.round(3))
+```
+
+影响不大：一个是 42%，另一个是 43%。健康人与病人的比例效应不可能相差很多，否则两种平均就会分开。不过，负二项回归确实有单位。以百次为单位时，方差小于均值，估计出的 $\alpha$ 降到零，模型就变成了泊松回归。所谓“适合数据的模型”，竟取决于就诊次数用什么单位来计。
+
+负二项回归要留给它擅长的工作，即预测有多少人会发生零次、一次或十次事件。要估计对均值的效应，就用泊松回归，配上稳健标准误或聚类标准误，并把拟合的两组均值与实际的两组均值比较一下。
+
+## 用 StatsPAI、Stata 和 R {#in-statspai-stata-and-r}
+
+同样的回归，用三种语言来做：支出的泊松回归，就诊次数的两种计数模型，以及以美元和以美分计的 $1+y$ 的对数。文件中就是上面用过的那些行。
+
+```{python}
+#| label: write-dta
+#| eval: false
+rand_file = rand[["meddol", "mdvis", "free", "family", "disea", "physlm", "xage", "female"]]
+rand_file.to_stata("rand36.dta", write_index=False)
+```
+
+::: {.panel-tabset group="language"}
+
+## Python (StatsPAI)
+
+```{python}
+#| label: sp-summary
+models = {
+    "泊松，支出": sp.poisson("meddol ~ free", data=rand, cluster="family"),
+    "泊松，就诊次数": sp.poisson(f"mdvis ~ free + {health}", data=rand, cluster="family"),
+    "负二项，就诊次数": sp.nbreg(f"mdvis ~ free + {health}", data=rand, cluster="family"),
+    "log(1 + 美元)": fits["美元"], "log(1 + 美分)": fits["美分"]}
+for name, m in models.items():
+    print(f"b {m.params['free']:.4f}  标准误 {m.std_errors['free']:.4f}  {name}")
+```
+
+## Stata
+
+```stata
+use rand36, clear
+poisson meddol free, vce(cluster family) nolog
+margins, at(free=(0 1))
+poisson mdvis free disea physlm xage female, vce(cluster family) nolog
+nbreg mdvis free disea physlm xage female, vce(cluster family) nolog
+generate ldollars = log(1 + meddol)
+generate lcents = log(1 + 100*meddol)
+regress ldollars free, vce(cluster family)
+regress lcents free, vce(cluster family)
+```
+
+```text
+. poisson meddol free, vce(cluster family) nolog
+note: noncount dependent variable encountered; results correspond to an
+      exponential-mean model rather than a poisson model.
+
+                             (Std. err. adjusted for 1,452 clusters in family)
+------------------------------------------------------------------------------
+             |               Robust
+      meddol | Coefficient  std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+        free |   .2676549   .0786025     3.41   0.001     .1135969    .4217129
+       _cons |   4.992311   .0522741    95.50   0.000     4.889856    5.094767
+------------------------------------------------------------------------------
+
+. margins, at(free=(0 1))
+1._at: free = 0
+2._at: free = 1
+------------------------------------------------------------------------------
+             |            Delta-method
+             |     Margin   std. err.      z    P>|z|     [95% conf. interval]
+-------------+----------------------------------------------------------------
+         _at |
+          1  |   147.2764   7.698749    19.13   0.000     132.1872    162.3657
+          2  |    192.475    11.2984    17.04   0.000     170.3306    214.6195
+------------------------------------------------------------------------------
+
+. poisson mdvis free disea physlm xage female, vce(cluster family) nolog
+        free |   .3516646   .0462518     7.60   0.000     .2610128    .4423163
+
+. nbreg mdvis free disea physlm xage female, vce(cluster family) nolog
+        free |   .3610634   .0463981     7.78   0.000     .2701248     .452002
+       alpha |    1.30599   .0481074                      1.215025    1.403766
+
+. regress ldollars free, vce(cluster family)
+        free |   .7712764   .0804838     9.58   0.000     .6133994    .9291533
+
+. regress lcents free, vce(cluster family)
+        free |   1.419577   .1486296     9.55   0.000     1.128025    1.711129
+```
+
+## R
+
+`fixest` 的 `fepois` 和 `fenegbin` 用公式指定聚类。基础 R 的 `glm(family = poisson)` 给出同样的系数。它会对每个不是整数的数发出警告，而且它默认的标准误是泊松分布的标准误，在这里小得太多。
+
+```r
+library(haven)
+library(fixest)
+
+rand <- as.data.frame(read_dta("rand36.dta"))
+adjusted <- mdvis ~ free + disea + physlm + xage + female
+row <- function(m) round(coeftable(m)["free", 1:2], 4)
+
+rbind("Poisson, spending"         = row(fepois(meddol ~ free, rand, cluster = ~family)),
+      "Poisson, visits"           = row(fepois(adjusted, rand, cluster = ~family)),
+      "negative binomial, visits" = row(fenegbin(adjusted, rand, cluster = ~family)),
+      "log(1 + dollars)"          = row(feols(log(1 + meddol) ~ free, rand, cluster = ~family)),
+      "log(1 + cents)"            = row(feols(log(1 + 100 * meddol) ~ free, rand, cluster = ~family)))
+```
+
+```text
+                          Estimate Std. Error
+Poisson, spending           0.2677     0.0786
+Poisson, visits             0.3517     0.0463
+negative binomial, visits   0.3611     0.0464
+log(1 + dollars)            0.7713     0.0805
+log(1 + cents)              1.4196     0.1486
+```
+
+:::
+
+三个程序的每个系数都一致，标准误也一致，最多在末位相差一。Stata 对第一条命令的提示，用一行话说出了上一节的论点：结果不是计数时，这条命令拟合的是指数形式的均值，而我们要的也只是这个。`margins` 给出两组的均值，147 和 192，精确到美分。
+
+## 每个人一个虚拟变量
+
+偏好泊松回归还有第二个理由，一旦允许每个单位有自己的水平，这个理由就显现出来。[第 22 章](22-panel-data.qmd)给每个单位一个虚拟变量，在线性模型中，这样做只损失一些自由度。结果是“是或否”时，从线性模型换成 logit 看似无害，智能体只要在公式中多写一项就会这样做。
+
+对三百个人观察两个月。其中一个月（由抽签决定）他们会收到提醒。结果是他们是否去了诊所，而提醒使每个人去诊所的*比值*（odds）翻倍。
+
+```{python}
+#| label: dummies
+def reminders(n, seed):
+    g = np.random.default_rng(seed)
+    habit, month = g.normal(-0.3, 1.2, n), g.integers(0, 2, n)
+    d = pd.DataFrame({"person": np.repeat(np.arange(n), 2), "month": np.tile([0, 1], n)})
+    d["reminder"] = (d.month == month[d.person]) * 1.0
+    index = habit[d.person] + np.log(2) * d.reminder
+    d["visit"] = (g.random(2 * n) < 1 / (1 + np.exp(-index))).astype(int)
+    d["calls"] = g.poisson(np.exp(index) * g.gamma(1, 1, 2 * n)) * 1.0      # 一个计数，同样翻倍
+    return d
+
+months = reminders(300, 3620)
+wide = months.pivot(index="person", columns="reminder", values="visit")
+with_it, against = int(((wide[1] == 1) & (wide[0] == 0)).sum()), int(((wide[1] == 0) & (wide[0] == 1)).sum())
+print(f"只在有提醒的月份去了：{with_it}；只在另一个月去了：{against}")
+print(f"比率 {with_it / against:.3f}，平方 {(with_it / against) ** 2:.3f}\n")
+
+dummy = sp.logit("visit ~ reminder + C(person)", months)
+within = sp.clogit(y="visit", x=["reminder"], group="person", data=months)
+print(f"每人一个虚拟变量的 logit：比值比 {np.exp(dummy.params['reminder']):.3f}")
+print(f"条件 logit：              比值比 {np.exp(within.params['reminder']):.3f}")
+```
+
+真值是 2，条件 logit 与它的差距在抽样误差之内。它给出的是两个人数之比。带虚拟变量的 logit 给出的是这个比率的*平方*，哪怕有三百万人，也还是如此。
+
+理由三句话就能说清。两个月都去了或都没去的人，虚拟变量的系数为正无穷或负无穷，不提供任何信息。对两个月不一样的人，虚拟变量系数的最优值会使两个拟合概率之和等于一，就像两个结果之和等于一那样，所以有提醒时的概率是 $1/(1+e^{-b/2})$，没有提醒时是一减去它。于是所有两个月不一样的人共用一个拟合概率，数据又让它等于其中只在有提醒的月份去了的人所占的比例：$e^{b/2} = n_{\text{有提醒}}/n_{\text{无提醒}}$。两期 logit 会使系数翻倍，这是一个已知的结论 [@abrevaya1997equivalence]。每个人的时期数增多，高估的部分会缩小。人数增多则没有帮助。
+
+泊松回归没有这个毛病。给每个人一个虚拟变量后，每个人的拟合值之和都等于实际值之和，这些虚拟变量就从 $b$ 的方程中消去了。
+
+```{python}
+#| label: poisson-dummies
+someone = months[months.groupby("person").calls.transform("sum") > 0]
+by_dummies = sp.poisson("calls ~ reminder + C(person)", data=someone).params["reminder"]
+absorbed = sp.fepois("calls ~ reminder | person", data=months, cluster="person")
+logged = sp.feols("l ~ reminder | person", months.assign(l=np.log1p(months.calls))).params["reminder"]
+total = months.groupby("reminder").calls.sum()
+print(f"两个月的次数：{total[1]:.0f} 和 {total[0]:.0f}，比率 {total[1] / total[0]:.3f}")
+print(f"带虚拟变量的泊松 {np.exp(by_dummies):.3f}   sp.fepois {np.exp(absorbed.params['reminder']):.3f}"
+      f"（b 的标准误 {absorbed.std_errors['reminder']:.3f}）")
+print(f"单位效应加 log(1 + y)：{np.exp(logged):.3f}")
+```
+
+@wooldridge1999distribution 说明了它需要的条件有多么少：给定单位效应和各期的处理，均值设定正确即可，这意味着过去的结果不得影响后来的处理。它不要求泊松分布，也不要求各期之间独立。所以，在有单位效应、结果又含有零的情况下，首先应当试的是 `sp.fepois` 加聚类标准误。对“是或否”的结果，用线性模型或条件 logit。在短面板中，不应当运行手工加入一组虚拟变量的 logit。
+
+## 做了的人，与没有做的人
+
+上一节的 logit 给出的是比值比，在那之前我们用的是均值之比。结果为“是或否”时，还要作一个容易忽略的选择：一个比例有*两个*分母，一个是做了的人，一个是没有做的人。
+
+在[第 5 章](05-randomized-experiments.qmd)中，Thornton 向马拉维的居民提供现金，请他们领取自己的 HIV 检测结果 [@thornton2008demand]。试验在三个地区进行，在没有激励时，三地的领取比例相差很远。
+
+```{python}
+#| label: districts
+th = sp.datasets.thornton_hiv(complete_case=True).dropna(subset=["age"])
+th["district"] = np.where(th.rumphi == 1, "Rumphi", np.where(th.balaka == 1, "Balaka", "Mchinji"))
+share = th.groupby(["district", "any"]).got.mean().unstack().astype(float)
+p0, p1 = share[0], share[1]
+pd.DataFrame({"无激励": p0, "有激励": p1, "差值": p1 - p0, "比率，领取者": p1 / p0,
+              "比率，未领取者": (1 - p1) / (1 - p0)}).round(2)
+```
+
+各地的效应相同吗？按前两种尺度，不相同：差值从 32 个百分点到 53 个百分点，比率从 1.6 到 3.2。按最后一种尺度，则相同。在每个地区，本来不会来的人当中，都有大约三分之二因为激励而来了。Mchinji 的差值小，是因为那里不来的人本来就少。
+
+@sheps1958shall 在论文标题里问道：我们该数活着的人，还是死去的人？按照 @huitfeldt2022shall 的表述，她的规则是：一种处理如果*提高*了某事件的概率，就应当用仍未发生该事件者的比率来描述；如果*降低*了概率，就应当用普通的风险比来描述。处理只能作用于尚处在它所要改变的状态中的人。激励无法说服本来就会来的人。
+
+这条规则可以检验。人们最想知道效应的，往往是没有做过试验的地方（[第 29 章](29-transport.qmd)）。轮流去掉一个地区，用该地区没有激励时的比例，加上另外两个地区的效应，去预测它有激励时的比例；每次假定效应在其中一种尺度上保持不变。
+
+```{python}
+#| label: travel
+people = th.groupby("district").size()
+logit = lambda s: np.log(s / (1 - s))
+rows = {}
+for d in share.index:
+    other = share.index != d
+    w = (people[other] / people[other].sum()).to_numpy()
+    a, b, here = p0[other].to_numpy(), p1[other].to_numpy(), p0[d]
+    rows[d] = {"实际": p1[d], "差值": here + w @ (b - a),
+               "比率，来的人": here * np.exp(w @ np.log(b / a)),
+               "比值比": 1 / (1 + np.exp(-(logit(here) + w @ (logit(b) - logit(a))))),
+               "比率，没来的人": 1 - (1 - here) * np.exp(w @ np.log((1 - b) / (1 - a)))}
+travel = pd.DataFrame(rows).T
+miss = 100 * travel.drop(columns="实际").sub(travel["实际"], axis=0)
+print((100 * travel).round(0).astype(int).to_string())
+print("\n典型误差，百分点\n" + ((miss ** 2).mean() ** 0.5).round(1).to_string())
+```
+
+```{python}
+#| label: fig-zh-scale-travel
+#| echo: false
+#| fig-cap: "每个地区中，有现金激励时领取结果者所占的比例（黑色），以及根据另外两个地区、按四种“什么保持不变”的规则预测的比例。"
+#| fig-alt: "三行，每个地区一行，横轴从 40% 到 160%，在 100 处有一条竖线。Balaka 的实际比例是 77，预测值依次为：差值相同时 63，来的人的比率相同时 50，比值比相同时 66，没来的人的比率相同时 74。Mchinji 的实际比例是 85，预测值为 103、151、91 和 85。Rumphi 的实际比例是 75，预测值为 73、70、76 和 78。"
+#| fig-height: 2.9
+fig, ax = plt.subplots(figsize=(7.4, 2.9))
+look = {"差值": (ORANGE, "s"), "比率，来的人": (PURPLE, "^"),
+        "比值比": (MUTED, "D"), "比率，没来的人": (GREEN, "o")}
+for i, d in enumerate(travel.index):
+    ax.plot([100 * travel.loc[d].min(), 100 * travel.loc[d].max()], [-i, -i], color="#dddddd", lw=1.2, zorder=1)
+    ax.plot([100 * travel["实际"][d]] * 2, [-i - 0.28, -i + 0.28], color=INK, lw=3, zorder=2,
+            label="实际" if i == 0 else None)
+    for k, (c, mk) in look.items():
+        ax.scatter(100 * travel.loc[d, k], -i, color=c, marker=mk, s=52, zorder=3, label="相同的" + k if i == 0 else None)
+ax.axvline(100, color="#bbbbbb", lw=1, ls=":")
+ax.set_yticks([0, -1, -2], travel.index)
+ax.set_ylim(-2.5, 0.5)
+ax.set_xlabel("有激励时领取结果的比例，%")
+ax.legend(frameon=False, fontsize=8.5, loc="upper left", bbox_to_anchor=(0.0, 1.22), ncols=3)
+fig.tight_layout()
+plt.show()
+```
+
+有两条规则预测，Mchinji 来领取的人会比全部的人还多。用比值比就不可能出现这种情况。就三个地区合起来看，它的典型误差是 7 个百分点，而按没有来的人计算，典型误差是 3 个百分点。三个地区只是一次演示，不是定律，而且一种处理也可能通过别的途径起作用。不过这套做法是通用的：把一个效应带到新的地方之前，先让手头的各个地点互相预测，由此选出尺度。
+
+## 有工具变量时，是谁的百分比
+
+到目前为止，分母和效应都属于同一批人。有工具变量时，往往并非如此。Thornton 的激励同时也是*得知*结果的工具变量，其中一个结果变量是两个月后购买的避孕套数（[第 8 章](08-broken-experiments.qmd)）。得知结果的效应，是对依从者的效应。如果拿它除以对照组的均值，分子就属于一群人，分母却属于所有人。[第 20 章](20-instrumental-variables.qmd)对搬家的效应 3,477 美元给出了两种说法：它是对照组均值的 31%，也是对照组中本来会搬家的那些家庭的水平的 34%。只有后者才是搬家者的收入提高的百分比。
+
+依从者自己的水平就在数据里。激励改变了谁得知结果，所以 $y\,d$ 在两组之间的跳跃来自得知了结果的依从者，$y\,(1-d)$ 的跳跃来自没有得知的依从者。两者各除以依从者的比例即可。
+
+```{python}
+#| label: compliers
+URL = "https://github.com/scunning1975/mixtape/raw/master/thornton_hiv.dta"
+local = Path("thornton_hiv.dta")
+if not local.exists():                                     # 第 8 章的文件，只下载一次
+    urlretrieve(URL, local)
+c = pd.read_stata(local).query("site == 3")[["numcond", "got", "any"]].dropna().astype(float)
+c.columns = ["y", "d", "z"]
+
+jump = lambda v: v[c.z == 1].mean() - v[c.z == 0].mean()
+compliers = jump(c.d)
+learned, not_learned = jump(c.y * c.d) / compliers, -jump(c.y * (1 - c.d)) / compliers
+wald, base = jump(c.y) / compliers, c.y[c.z == 0].mean()
+print(f"Rumphi 有 {len(c)} 人，其中 {compliers:.0%} 是依从者")
+print(f"依从者的均值：得知结果时 {learned:.2f}，未得知时 {not_learned:.2f}；差值 {wald:.2f}")
+print(f"依从者的两个均值之比                {learned / not_learned:.3f}")
+print(f"1 + 效应 / 对照组均值               {1 + wald / base:.3f}")
+for form in ("multiplicative", "additive"):
+    m = sp.ivpoisson(c, y="y", x=[], endog=["d"], instruments=["z"], errors=form)
+    b, se = m.params["d"], m.std_errors["d"]
+    print(f"sp.ivpoisson，{form:14s} 误差   {np.exp(b):.3f}  "
+          f"（{np.exp(b - 1.96 * se):.2f} 至 {np.exp(b + 1.96 * se):.2f}）")
+```
+
+估计值噪声很大。第一个区间从下降四分之三一直到上升一半，所以这项试验并不能断定得知结果有什么作用。但这里的算术仍然是精确的。按这个估计，得知结果使依从者的购买量比他们自己的水平下降了 39%。如果以对照组均值为准，同一个效应就会说成下降 58%，因为全体人的平均购买量低于依从者。
+
+`sp.ivpoisson` 那两行只差一个选项，手册把它当成技术细节：误差是加在 $e^{a+bd}$ 上，还是与它相乘？在只有一个“是或否”的工具变量、没有协变量时，相乘的误差给出的正好是依从者的比率。@clarke2010identification 指出，只要没有人与分配反着来，它估计的就是依从者的比率，这是 @angrist2001estimation 的结论。相加的误差则是拿依从者的效应除以一个属于所有人的水平：
+
+$$
+e^{b_{\text{加}}} = 1 + \frac{W}{\bar y - W \bar d}, \qquad W = \text{对依从者的效应}.
+$$
+
+它的分母是这样算出的平均结果：先从每个受处理者的结果中减去对依从者的效应，再对所有人取平均。所以，这个选项选择的是谁的水平算作 100%。一篇论文用百分比给出工具变量效应时，要去找依从者的均值。如果找不到，那个百分比就是别人的。
+
+## 谁的标准差
+
+“这个项目使成绩提高了 0.2 个标准差”，这句话也有分母。它的用处是让各项研究可以比较，所以很少有人问它究竟是什么。在田纳西州的班级规模实验中 [@krueger1999experimental]，我们可以试两种。
+
+```{python}
+#| label: star
+star = sp.load_dataset("rdatasets:AER/STAR").dropna(subset=["stark", "readk", "mathk"])
+star = star.assign(score=star.readk + star.mathk, small=(star.stark == "small") * 1.0,
+                   aide=(star.stark == "regular+aide") * 1.0)
+effect = sp.regress("score ~ small + aide + C(schoolidk)", star, cluster="schoolidk").params["small"]
+pupils, schools = star.score.std(), star.groupby("schoolidk").score.mean().std()
+print(f"{star.schoolidk.nunique()} 所学校的 {len(star):,} 名学生；小班：{effect:.1f} 分")
+print(f"学生的标准差      {pupils:.1f}   效应为 {effect / pupils:.2f} 个标准差")
+print(f"学校均值的标准差  {schools:.1f}   效应为 {effect / schools:.2f} 个标准差")
+```
+
+分数是一样的，一个效应量却是另一个的两倍。平均值的差异比人与人的差异小。如果一项研究的文件中每所学校或每个学区只有一行，它就没有别的标准差可除，仅仅因为这一点，它的效应就会显得很大。@hedges2007effect 为带聚类的试验定义了三种效应量，每种标准化方法对应一种。在按标准差给研究排名或合并之前（[第 29 章](29-transport.qmd)），要问清楚原始分数，以及个人的标准差。把两者混在一起的表格，排的是文件格式的名次。
+
+## 分母本身也是估计值时
+
+以上这些比率，分母都离零很远。情况并不总是这样。转折点是两个系数之比。盈亏平衡价格、每挽救一条生命的成本、两种效应之间的兑换率，也都是如此。
+
+[第 3 章](03-first-analysis.qmd)发现，Card 数据中年轻男性的工资在 18.7 年经验处达到最高。这个数是 $-b_1/(2b_2)$，而那一章没有给它区间。标准的工具是 delta 方法，它把比率当成钟形分布的量来处理。`sp.nlcom` 可以对任何公式这样做，与 Stata 的 `nlcom` 相同。
+
+还有另一种问法。“工资曲线在 $\theta$ 处达到最高”，意思是那里的斜率为零：
+
+$$
+-\frac{b_1}{2 b_2} = \theta \quad\Longleftrightarrow\quad b_1 + 2\theta\, b_2 = 0 .
+$$
+
+右边是两个系数的线性组合，对它作 $t$ 检验不涉及除法。对每个 $\theta$ 都作一次检验，没有被拒绝的那些值就构成区间，这个想法可以追溯到 @fieller1954some。
+
+```{python}
+#| label: peak
+card = sp.datasets.card_1995()
+theta = np.linspace(-60, 120, 180_001)
+
+def peak(d, others):
+    r = sp.regress(f"lwage ~ exper + expersq + {others}", d, robust="hc2")
+    k = ["exper", "expersq"]
+    (b1, b2), V = r.params[k], r.cov_params().loc[k, k].to_numpy()
+    t = (b1 + 2 * theta * b2) / np.sqrt(V[0, 0] + 4 * theta * V[0, 1] + 4 * theta**2 * V[1, 1])
+    return sp.nlcom(r, "-exper/(2*expersq)"), t
+
+groups = {"全部 3,010 名男性": (card, "educ + black + south + smsa"),
+          "703 名黑人男性": (card[card.black == 1], "educ + south + smsa")}
+peaks = {name: peak(*g) for name, g in groups.items()}
+for name, (delta, t) in peaks.items():
+    inside = np.abs(t) < 1.96
+    edges = theta[1:][inside[1:] != inside[:-1]]
+    print(f"{name}：最高点 {delta['estimate']:.1f}，"
+          f"delta 方法 {delta['ci'][0]:.1f} 至 {delta['ci'][1]:.1f}")
+    print(f"   t 检验：结论在 {edges.round(1)} 处改变，"
+          f"最大的那些值{'未被拒绝' if inside[-1] else '被拒绝'}")
+```
+
+```{python}
+#| label: fig-zh-scale-peak
+#| echo: false
+#| fig-cap: "对“工资在某一经验年数处达到最高”这一假设的 t 统计量。灰色带内的值在 5% 水平上未被拒绝。底部的条是 delta 方法的区间。"
+#| fig-alt: "两个面板，横轴是 0 到 60 年的经验，纵轴是 t 统计量。左面板为全部男性：曲线从 12 升到约 8 年处的最高点，然后陡降，在 16.6 到 22.2 之间穿过灰色带，再降到约负 6。右面板为黑人男性：曲线从 2.5 升到约 5，在 16.6 处进入灰色带，在 30 处穿过零，随后在零的下方不远处变平，始终没有离开灰色带。橙色条标出 delta 方法的区间，左面板从 16.1 到 21.3，右面板从 0 一直到图的边缘。"
+#| fig-height: 3.2
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2))
+for ax, (name, (delta, t)) in zip(axes, peaks.items()):
+    show = (theta >= 0) & (theta <= 60)
+    ax.axhspan(-1.96, 1.96, color="#e8e8e8", zorder=0)
+    ax.axhline(0, color="#bbbbbb", lw=0.9)
+    ax.plot(theta[show], t[show], color=BLUE, lw=2.2)
+    keep = show & (np.abs(t) < 1.96)
+    ax.plot(theta[keep], t[keep], color=BLUE, lw=5, alpha=0.35)
+    lo, hi = max(delta["ci"][0], 0), min(delta["ci"][1], 60)
+    ax.plot([lo, hi], [-8, -8], color=ORANGE, lw=5, solid_capstyle="butt")
+    ax.text(lo if hi < 50 else 1, -7.3, "delta 方法", color=ORANGE, fontsize=8.5)
+    ax.set(xlabel="工资最高时的经验年数", xlim=(0, 60), ylim=(-9, 26))
+    ax.set_title(name, fontsize=10, color=INK)
+axes[0].set_ylabel("t 统计量")
+fig.tight_layout()
+plt.show()
+```
+
+对全部男性，两个区间很接近。对 703 名黑人男性，两者说的却不是一回事。delta 方法给出的最高点在 30 年，上下相差 39 年，其中包括负的经验年数。检验则拒绝 0 到 16.6 年之间的任何最高点，在此之后一个也不拒绝。曲线在灰色带内变平，再也没有离开。（它还保留了 −6.8 以下的值。在那里 $b_2$ 为正，转折点是谷底：工资从第一天起就上升，而且越升越快。两端在 $b_2 = 0$ 处相接，那时曲线是一条直线。）在二次曲线的设定下，这份数据能告诉我们的就是这些：工资至少在 16.6 年内上升，至于以后会不会转而下降，没有定论。区间的一端没有界限，说明的是分母 $b_2$ 与零无法区分。
+
+关于比率的假设还有第二个麻烦。同一个约束用两种方式来写，Wald 检验可能给出不同的结论，@gregory1985formulating 用模拟发现，这在小样本中不可忽视。所以不要检验比率。把分母乘过去，检验得到的那个和，再把没有被拒绝的值收集起来。[第 20 章](20-instrumental-variables.qmd)的 Anderson–Rubin 区间，就是把这条规则用在简约式与第一阶段之比上。
+
+## 没有单位的尺度
+
+美元的单位，总有人能说出道理。评分则没有。“非常满意”是 5，“满意”是 4，只因为答案是按这个顺序录入的，而人们每天都在对这样的数求平均。
+
+评分的均值可以拆开来看。在每一级处把尺度切开，看处理怎样改变*达到或高于*该切点的比例。把这个效应记作 $\Delta_c = \Pr(Y \ge c \mid \text{处理组}) - \Pr(Y \ge c \mid \text{对照组})$，并设 $s_c$ 为给答案 $c$ 的分数。那么
+
+$$
+\text{平均评分之差} = \sum_{c} (s_c - s_{c-1})\, \Delta_c .
+$$
+
+各个 $\Delta_c$ 是试验中的事实。间距 $s_c - s_{c-1}$ 则是我们定的。如果所有 $\Delta_c$ 的符号都相同，那么任何递增的分数都会给出同样的符号，用 1 到 5 也无妨。如果符号不一致，总有某一组分数会把结论颠倒过来。
+
+手工算一个例子，每组 100 人：
+
+| 答案 | 1 | 2 | 3 | 4 | 5 | 均值 |
+|:--|--:|--:|--:|--:|--:|--:|
+| 对照组 | 10 | 20 | 40 | 20 | 10 | 3.00 |
+| 处理组 | 20 | 15 | 20 | 20 | 25 | 3.15 |
+| 达到或高于该级，对照组 |  | 90 | 70 | 30 | 10 |  |
+| 达到或高于该级，处理组 |  | 80 | 65 | 45 | 25 |  |
+| 该切点处的效应 |  | −10 | −5 | +15 | +15 | 合计 +0.15 |
+
+均值提高了 0.15。但处理把人们推向两端，选最低答案的人多了一倍。假设从 1 到 2 这一步，即从痛苦到只是不满，分量超过其他每一步的 2.5 倍。恰好等于 2.5 倍时，合计为 $2.5 \times (-0.10) - 0.05 + 0.15 + 0.15 = 0$；再高一点，处理就造成了损害。没有人能根据数据说这样想是错的。
+
+现在看一项真实的试验，它是医学史上最早的随机试验之一。@mrc1948streptomycin 让 107 名结核病患者中的 55 人接受链霉素治疗，六个月后把他们的 X 光片评为六级。最低一级是死亡。文件是根据已发表的论文重建的。
+
+```{python}
+#| label: cuts
+tb = sp.load_dataset("rdatasets:medicaldata/strep_tb")
+treated = tb.arm == "Streptomycin"
+names = {2: "存活", 3: "未明显恶化", 4: "未恶化", 5: "好转", 6: "明显好转"}
+
+def cuts(y, t, levels):
+    """在每个切点处 t 对 Pr(Y >= c) 的效应及其标准误。"""
+    out = {}
+    for level in levels:
+        a, b = (y[t] >= level).mean(), (y[~t] >= level).mean()
+        out[level] = (a - b, np.sqrt(a * (1 - a) / t.sum() + b * (1 - b) / (~t).sum()))
+    return pd.DataFrame(out, index=["效应", "标准误"]).T
+
+table = cuts(tb.rad_num, treated, names)
+print(table.rename(index=names).round(3))
+gap_means = tb.rad_num[treated].mean() - tb.rad_num[~treated].mean()
+print(f"\n各切点效应之和 {table['效应'].sum():.3f}   平均评分之差 {gap_means:.3f}")
+for label, scores in {"1 到 6": [1, 1, 1, 1, 1], "死亡算四级": [4, 1, 1, 1, 1],
+                      "只算“明显好转”": [0, 0, 0, 0, 1]}.items():
+    print(f"{table['效应'].to_numpy() @ scores:.2f}  {label}")
+```
+
+```{python}
+#| label: fig-zh-scale-cuts
+#| echo: false
+#| fig-cap: "处理对达到或高于评分每一级的比例的效应，附 95% 区间。左：1948 年的链霉素试验。右：正文中虚构的试验，其平均评分提高了 0.15。"
+#| fig-alt: "两张点图，单位为百分点。左图有五个切点，效应全部为正：存活约 20，未明显恶化 20，未恶化 34，好转 36，明显好转 43，每个区间都不含零。右图是虚构试验的四个切点：答案 2 或以上为负 10，3 或以上为负 5，4 或以上为正 15，5 为正 15。"
+#| fig-height: 2.9
+toy_c, toy_t = [10, 20, 40, 20, 10], [20, 15, 20, 20, 25]
+toy_y = pd.Series(np.r_[np.repeat(range(1, 6), toy_c), np.repeat(range(1, 6), toy_t)])
+toy = cuts(toy_y, pd.Series(np.arange(200) >= 100), range(2, 6))
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 2.9))
+panels = [(axes[0], table, [names[i] for i in table.index], "链霉素，1948 年"),
+          (axes[1], toy, [f"{i} 或以上" if i < 5 else "5" for i in toy.index], "虚构的试验")]
+for ax, tab, labels, title in panels:
+    for i, (eff, se) in enumerate(tab.to_numpy()):
+        col = BLUE if eff > 0 else ORANGE
+        ax.plot([100 * (eff - 1.96 * se), 100 * (eff + 1.96 * se)], [i, i], color=col, lw=2.4, alpha=0.45)
+        ax.scatter(100 * eff, i, color=col, s=42, zorder=3)
+    ax.axvline(0, color="#bbbbbb", lw=0.9)
+    ax.set_yticks(range(len(labels)), labels)
+    ax.set_ylim(-0.5, len(labels) - 0.5)
+    ax.set_title(title, fontsize=10, color=INK)
+    ax.set_xlabel("对比例的效应，百分点")
+fig.tight_layout()
+plt.show()
+```
+
+药物在每个切点上都有帮助，所以无论用哪种递增的尺度，结论都是它有帮助。但它的帮助*有多大*，以“级”为单位是答不出来的：用 1 到 6 的编码是 1.54，如果死亡算四级而不是一级，则是 2.13，而试验中没有任何事实能说明应当算几级。各切点处的效应则不需要作这种决定，本身就有意义。死亡少了 20 个百分点，明显好转多了 43 个百分点，这样的话可以说给患者听。
+
+有序 logit 也绕不开这个问题。它假定处理在所有切点上造成同样的移动，也就是事先排除了各切点方向不一致的情形。@bond2019sad 研究的是幸福感，那里的答案选项既少又粗。他们报告说，在所考察的全部九个研究领域中，只要对潜在尺度作一个合乎情理的变换，有序 probit 的结果就可以反转。先展示每个切点处的效应。如果之后还要取平均，就要说明每一级值多少。
+
+## 询问智能体，以及智能体在哪里出错
+
+让智能体估计“免费医疗对支出的效应，用百分比表示”，它会先看直方图，发现数据偏斜，又有很多零，然后写出类似下面的话。
+
+> 由于支出高度偏斜，并含有许多零，我们使用 log(1 + y)。免费医疗使医疗支出增加 116%（p < 0.001）。
+
+第一句话的两半都是真的，错的是*由于*二字。这等于让数据的形状来选择问题。换一个单位，得到的就是 314% 或 3%。下面才是这个文件能够支持的一段话。
+
+> 免费医疗使每人每年的医疗支出增加 45 美元，从 147 美元增至 192 美元，相当于其他所有方案均值的 31%（95% 区间为 12% 至 52%；泊松回归，标准误按家庭聚类）。有支出的人所占比例上升 14 个百分点，从 72% 升至 86%。中位数翻了一倍，从 24 美元增至 50 美元，第 99 百分位高出 23%。增加出现在很广的范围内，而 45 美元中有 20 美元来自排序中最高的十分之一。
+
+### 名称正确，数字错误
+
+第二个错误更难发现，因为智能体遵循的是一条好建议：不要直接解读 logit 系数，要报告平均边际效应（[第 14 章](14-outcome-regression.qmd)）。这里的模型含有一个乘积项，是手工做成的一列。数据是 NHEFS 文件，结果是到 1992 年是否死亡，处理是戒烟。
+
+```{python}
+#| label: marginal-zero
+nh = sp.datasets.load_nhefs()
+rest = "sex + race + age + smokeyrs"
+terms = ["qsmk", "kg", "quit_x_kg", *rest.split(" + ")]
+def risk(fit, d, quit):
+    """人人的 qsmk 都等于 quit 时的平均预测风险，乘积重新构造。"""
+    x = d.assign(qsmk=quit, quit_x_kg=quit * d.kg)[terms]
+    return (1 / (1 + np.exp(-(fit.params["Intercept"] + x @ fit.params[terms])))).mean()
+
+rows = {}
+for zero in (0.0, 71.0):
+    d = nh.assign(kg=nh.wt71 - zero)
+    d["quit_x_kg"] = d.qsmk * d.kg
+    column = sp.logit(f"death ~ qsmk + kg + quit_x_kg + {rest}", d)
+    formula = sp.logit(f"death ~ qsmk*kg + {rest}", d)
+    rows[f"零点在 {zero:.0f} kg"] = {
+        "对数似然值": column.model_info["ll"],
+        "margins，列": 100 * sp.margins(column, data=d, variables=["qsmk"])["dy/dx"].iloc[0],
+        "margins，公式": 100 * sp.margins(formula, data=d, variables=["qsmk"])["dy/dx"].iloc[0],
+        "两次预测": 100 * (risk(column, d, 1) - risk(column, d, 0))}
+print(pd.DataFrame(rows).T.round(2).to_string())
+```
+
+两行是同一个模型，似然值相同，预测也相同。然而“平均边际效应”在一行中是 12 个百分点，在另一行中接近零。一个量如果因为体重换了起点就跟着变，它就不是模型的性质。交给 `sp.margins` 的是名为 `quit_x_kg` 的一列，它无从知道这一列是怎样构造的。它改动了 `qsmk`，却让乘积保持不变，这描述的是一个人戒了烟，而“戒烟乘以体重”却停在原处。如果乘积是一个单独的变量，而不是写成 `i.qsmk##c.kg`，Stata 的 `margins` 也会这样做。第三列把公式交给软件，得到的答案是一个导数，不再依赖零点在哪里。最后一列不依靠任何现成程序。它用第一个模型预测两次，一次假定人人戒烟，一次假定无人戒烟，每次都重新构造乘积，再相减。
+
+### 常见错误，以及应当要求什么
+
+- **因为偏斜而取对数。** 偏斜的结果变量也有均值，而在有几千行数据时，均值之差的标准误是可用的。
+- **由 $\log(1+y)$ 或 arcsinh 得到“百分之几”，** 而处理又改变了零的比例。
+- **因为过度离散检验拒绝了原假设，就用负二项模型或零膨胀模型。** 对真实的计数，它几乎总会拒绝。分布拟合得好不好，不是我们要问的问题。
+- **在 logit 或 probit 中为每个单位加虚拟变量。** 公式照样接受。只有两期时，系数会翻倍。
+- **百分比所依据的均值属于别的人，** 或者把平均值的标准差与个人的标准差并排放在一起。
+- **看到结果之后才选尺度。** 八种尺度就是八条岔路（[第 31 章](31-forking-paths.qmd)）。
+
+研究简报在打开数据之前就把尺度定下来。
+
+```text
+【结果变量】meddol，每人每年的美元数，包括零。
+
+【行】地点 2 到 6。地点、方案和收入都相同的人算作一个家庭。
+
+【处理】免费医疗是方案 11。不要用 coins == 0，它会混入那些带个人免赔额的
+方案。比较的对象是其他所有方案。
+
+【尺度】主结果是均值之差，以美元计，并把它写成费用分担组均值的百分比。用
+sp.poisson(..., cluster="family") 估计比率。不对 (1 + y) 取对数，不用
+arcsinh，不用负二项回归，不截尾。
+
+【还要报告】对有支出者所占比例的效应；第 50、90 和 99 百分位处的效应。这些
+是描述，不能替代主结果。
+
+【检查】(1) 把结果变量乘以 100 后重新运行：每个百分比都必须不变。(2) 分组
+打印实际的和拟合的平均支出：两者必须一致。(3) 打印交给每个模型的行数和它
+实际使用的行数。
+
+【说明】每个百分比都要说明：是什么的百分之几，针对谁，对什么取平均。
+
+【停下并询问】如果要改动结果变量、它的单位或它的变换。
+```
+
+第一项检查会抓住对数。模型中有协变量时，第二项会抓住负二项回归。第三项会抓住悄悄丢掉若干行的软件，这是 @exr-zh-scale-falling-z 的主题。
+
+## 检查清单
+
+- [ ] 问题中说明了尺度：差值、均值之比、典型的变化，还是比例。
+- [ ] 尺度在看到估计值之前就已定下，理由不是数据的形状。
+- [ ] 每个百分比都说明了是什么的百分之几、是谁的百分之几。有工具变量时，用的是依从者自己的均值。
+- [ ] 把结果变量乘以 100，每个百分比都不变。
+- [ ] 有零时，报告了对零的比例的效应，并且取对数之前没有加任何数。
+- [ ] 如果用了对数，两个比率都打印了出来：几何平均之比和普通均值之比。
+- [ ] 均值之比来自泊松回归，配有稳健或聚类标准误，并且拟合的各组均值等于实际的各组均值。
+- [ ] 在短面板中，没有哪个 logit 或 probit 为每个单位加了虚拟变量。
+- [ ] 效应量说明了除以的是谁的标准差。
+- [ ] 系数之比的区间，是不用除法求出来的。
+- [ ] 评分在取平均之前，先逐个切点展示。
+
+| 你想要 | 使用 | 依赖什么 | 当心 |
+|:--|:--|:--|:--|
+| 付账的人要付多少 | 均值之差；用 `sp.poisson` 求比率 | 研究设计 | 少数很大的结果 |
+| 典型的比例变化，没有零 | 对对数用 `sp.regress` | 研究设计 | 把它当成均值的读者 |
+| 带单位效应的比例效应 | `sp.fepois` | 给定单位效应和各期处理时的均值 | `log(1 + y)` |
+| 单位内部的比值 | `sp.clogit` | 每个单位各有一个 logit | `sp.logit` 中的虚拟变量 |
+| 要带到别处去的效应 | 处理仍能改变的那些人的比率 | 处理只通过一条途径起作用 | 超过 100% 的比例 |
+| 来自工具变量的比率效应 | `sp.ivpoisson`，误差相乘 | [第 20 章](20-instrumental-variables.qmd)的条件 | 对照组的均值 |
+| 转折点 | 对 $b_1 + 2\theta b_2$ 作 $t$ 检验 | 二次曲线 | $b_2$ 很弱时的 `sp.nlcom` |
+| 对评分的效应 | 每个切点处的效应 | 除研究设计外别无所需 | 1 到 5 的编码 |
+
+: 各种尺度，以及相应的工具 {#tbl-zh-scale-tools tbl-colwidths="[24,30,24,22]"}
+
+在一项研究中，尺度是改动起来最便宜的部分，也是最后才有人讨论的部分之一。它往往由一行代码定下来，而那一行常常以 `log` 开头。每个结果变量还都有一个日期，而日历所提供的比较，会以自己的方式误导人。[第 37 章](37-time-comparison.qmd)讨论的，就是除了时间之外别无比较的情形。
+
+## 习题
+
+解答折叠在每道习题下方。先写出自己的答案，再打开解答。标有*笔算*的习题需要纸和笔，标有*计算*的习题接着本章的代码往下做，标有*模拟*的那一道要自己生成数据，标有*智能体*的那一道需要一个编程智能体。
+
+::: {#exr-zh-scale-by-hand}
+
+## 笔算：一笔补助，两种货币
+
+一笔小企业补助由抽签发放。对照组中，一半企业没有销售额，另一半每周销售 100 美元。处理组中，四分之一没有销售额，四分之一每周销售 10 美元，一半每周销售 80 美元。
+
+\(a\) 对平均销售额的效应是多少？分别用美元和对照组均值的百分比表示。(b) 分别以美元和美分计，对 $\log(1+y)$ 的均值的效应是多少？取 $\log 11 = 2.40$、$\log 81 = 4.39$、$\log 101 = 4.62$、$\log 1001 = 6.91$、$\log 8001 = 8.99$ 和 $\log 10001 = 9.21$。(c) 不用这些对数值，预测从美元换成美分时的变化。(d) 你会报告什么？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+\(a\) 对照组均值为 50。处理组均值为 $0.25 \times 10 + 0.5 \times 80 = 42.5$。效应为 $-7.5$ 美元，即 $-15\%$。
+
+\(b\) 以美元计，对照组对数的均值为 $0.5 \times 4.62 = 2.31$，处理组为 $0.25 \times 2.40 + 0.5 \times 4.39 = 2.80$。效应为 $+0.49$，即“增加 63%”。以美分计，效应为 $0.25 \times 6.91 + 0.5 \times 8.99 - 0.5 \times 9.21 = 6.22 - 4.61 = +1.62$，即“增加 400%”。
+
+\(c\) 有销售额的企业所占比例提高 0.25，而 $0.25 \times \log 100 = 1.15$。实际的变化是 $1.62 - 0.49 = 1.13$，与它很接近。
+
+\(d\) 这笔补助使平均销售额下降 15%，使有销售额的企业所占比例从 50% 提高到 75%，而销售额最高的企业卖得更少了。取对数之后，对销售额的效应连符号都丢了，由 $\log(1+y)$ 得到的任何百分比都不该出现在报告里。
+
+:::
+
+::: {#exr-zh-scale-dead}
+
+## 笔算：把疫苗和奖学金带到别处
+
+\(a\) 在一项试验中，未接种者有 10% 患上某种疾病，接种者有 2%。在你所在的地区，有 30% 的人患病。分别假定差值不变、风险比不变、*没有*患病者的比率不变，预测接种者中的患病比例。你会用哪一个？(b) 在另一项试验中，奖学金使入学率从 60% 提高到 80%。在你所在的地区，没有奖学金时入学率是 90%。作同样的三种预测，并作出选择。(c) 为什么比值比不是出路？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+\(a\) 差值：$30 - 8 = 22$，即 22%。风险比：$30 \times 0.2 = 6$，即 6%。没有患病者的比率：$0.98/0.90 = 1.089$，所以有 $70 \times 1.089 = 76$，即 76% 的人保持健康，24% 的人患病。疫苗作用于本来会得病的人，并保护了其中的五分之四。风险比能把这一点带到别处：6%。
+
+\(b\) 差值：110%。入学者的比率：$90 \times 80/60 = 120$，即 120%。不入学者的比率：$20/40 = 0.5$，所以剩下的 10% 中仍有一半不入学，入学率为 95%。只有最后一个是可能的，而且它有明确的含义：本来不会入学的人当中，有一半因为奖学金而入学了。
+
+\(c\) 它预测的比例总在 0 和 100% 之间，但这是公式的性质，不能证明比值比保持不变。在 (b) 中，它给出 $9 \times 4/1.5 = 24$，即 96%；在 (a) 中，它给出 $0.429 \times 0.0204/0.111 = 0.079$，即 7%。在这里，两者都接近正确的规则。正文中的各个地区说明它也可能失准，而要知道会不会失准，办法是让几个地点互相预测。
+
+:::
+
+::: {#exr-zh-scale-which}
+
+## 哪个条件不成立？
+
+下面每句话都出自一篇设想的论文。说明尺度的哪一部分（单位、零点、平均方式、分母）出了问题，以及应当向作者索要什么。
+
+\(a\) “培训使收入的 arcsinh 提高了 0.9，所以收入增加了约 146%。就业率提高了 12 个百分点。”(b) “改革使医院费用的对数下降 0.02（标准误 0.03）。它对预算没有影响。”(c) “补助券使使用者的收入提高了 3,000 美元，相当于对照组均值的 40%。对于本来收入为 7,500 美元的人，这项补贴是划算的。”(d) “在我们对 200 个学区的研究中，效应为 0.45 个标准差，是课堂试验 0.20 个标准差的两倍多。”(e) “收入超过 75,000 美元之后就不那么重要了：转折点是 75,000（标准误 60,000）。”
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+\(a\) 零点，以及由它带来的单位问题。就业率变了，所以 0.9 依赖于货币单位：以美分计，它大约是 $0.9 + 0.12 \times 4.6 = 1.45$。索要均值之比和对就业的效应。
+
+\(b\) 平均方式。这个估计值说的是几何平均。如果改革改变的是少数极其昂贵的病例，均值就可能朝任何一个方向变动。索要平均费用之差及其区间。
+
+\(c\) 分母。40% 是相对于所有人的均值而言的，最后一句却把这个均值安到了依从者头上。索要依从者在没有补助券时的均值。
+
+\(d\) 分母。学区平均值的标准差小于学生的标准差。索要原始分数和学生的标准差。
+
+\(e\) 分母是一个接近零的估计值。delta 方法的区间一直伸到负的收入。索要对 $b_1 + 2\theta b_2$ 作 $t$ 检验时没有被拒绝的那些转折点。这个集合可能没有上端，那样的话，就没有证据表明存在转折点。
+
+:::
+
+::: {#exr-zh-scale-falling-z}
+
+## 计算：效应在增大，z 却在下降
+
+一项试验每组 100 人，未受处理者中有 25 人发生事件。(a) 设受处理者中发生事件的人数依次为 50、70、90、95、98 和 99，计算对数比值比、`sp.logit` 给出的 Wald $z$，以及风险差的 $z$。第一个 $z$ 会怎样变化？(b) 现在，50 名受处理者中有 0 人发生事件，50 名未受处理者中有 8 人。运行 `sp.logit("y ~ a", data)`，看看它用了多少行。(c) 应当报告什么？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+```{python}
+#| label: ex-falling-z
+def two_arms(k1, k0, n):
+    return pd.DataFrame({"y": np.r_[np.ones(k1), np.zeros(n - k1), np.ones(k0), np.zeros(n - k0)].astype(int),
+                         "a": np.repeat([1, 0], n)})
+
+rows = []
+for k in (50, 70, 90, 95, 98, 99):
+    f = sp.logit("y ~ a", two_arms(k, 25, 100))
+    a, b = k / 100, 0.25
+    rows.append({"事件数": k, "对数比值比": f.params["a"], "Wald z": f.params["a"] / f.std_errors["a"],
+                 "风险差": a - b, "风险差的 z": (a - b) / np.sqrt((a * (1 - a) + b * (1 - b)) / 100)})
+print(pd.DataFrame(rows).round(2).to_string(index=False))
+
+empty = two_arms(0, 8, 50)
+f = sp.logit("y ~ a", empty)
+print(f"\n返回的系数：{f.params.round(2).to_dict()}，"
+      f"{len(empty)} 行中丢掉了 {f.model_info['n_perfect_prediction_dropped']} 行")
+print(f"风险差 {0 - 8 / 50:.2f}，Fisher 精确检验 p = {stats.fisher_exact([[0, 50], [8, 42]])[1]:.3f}")
+```
+
+\(a\) 它在 90 人处升到约 8，然后下降，而效应还在继续增大。在 0 或 1 附近，对数比值的标准误比对数比值本身增长得更快。@hauck1977walds 证明，这个统计量会一路降回零。风险差的 $z$ 则一直上升。
+
+\(b\) 这是可能出现的最好结果：受处理者中没有一人发生事件，它却把系数推向负无穷。默认的做法与 Stata 相同，会丢掉处理变量，*连同全部 50 名受处理者*，只返回一个常数项。
+
+\(c\) 两个比例，它们之间 16 个百分点的差值，以及一个精确检验。只要某个单元格里只有寥寥几个事件，就应当先看二乘二的列联表，再看模型，并把使用的行数与提供的行数对照一下。
+
+:::
+
+::: {#exr-zh-scale-simulation}
+
+## 模拟：由模型制造出来的效应
+
+使用本章的 `visits_trial`，其中的提醒不改变平均就诊次数。(a) 抽取 200 项试验，每项 2,000 人。对每一项拟合泊松回归和负二项回归，放入 `reminder` 和 `sick`，使用稳健标准误。两者各有多大比例报告了显著的效应？(b) 换成使每个人的就诊次数都增加 10% 的提醒，重复一遍。哪个模型的标准误更小？(c) 用过度离散检验在两者之间作选择，你会得出什么结论？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+```{python}
+#| label: ex-nb-simulation
+def same_for_all(n, seed, alpha=1.0):
+    g = np.random.default_rng(seed)
+    sick, reminder = (g.random(n) < 0.2) * 1.0, g.integers(0, 2, n) * 1.0
+    mu = np.where(sick == 1, 20, 1) * np.where(reminder == 1, 1.1, 1.0)
+    return pd.DataFrame({"visits": g.poisson(mu * g.gamma(1 / alpha, alpha, n)) * 1.0,
+                         "reminder": reminder, "sick": sick})
+
+rows = []
+for world, draw in {"方向相反，比率 1.00": visits_trial, "人人相同，比率 1.10": same_for_all}.items():
+    for name, fit in {"泊松": sp.poisson, "负二项": sp.nbreg}.items():
+        est = []
+        for s in range(200):
+            m = fit("visits ~ reminder + sick", data=draw(2_000, [3650, s]), robust="robust")
+            est.append((m.params["reminder"], m.std_errors["reminder"]))
+        b, se = np.array(est).T
+        rows.append({"情形": world, "模型": name, "exp(b 的均值)": np.exp(b.mean()), "平均标准误": se.mean(),
+                     "显著的比例": np.mean(np.abs(b / se) > 1.96)})
+pd.DataFrame(rows).set_index(["情形", "模型"]).round(3)
+```
+
+\(a\) 泊松回归大约二十次试验中拒绝一次，正合要求。负二项回归几乎在每次试验中都发现显著的上升，而在这个世界里就诊次数并没有变。(b) 如果每个人的就诊次数都按同一比例变化，两者都以 1.10 为中心，而负二项回归更精确，因为在这个模拟中，它的权重正是有效率的权重。(c) 这个检验说的是方差很大。至于比例效应是否相同，它什么也没有说，而选择取决于后者。精确度是用一个关于效应的假设换来的。
+
+:::
+
+::: {#exr-zh-scale-agent}
+
+## 智能体：八个答案，一个问题
+
+把兰德的数据文件通过它在 `sp.load_dataset` 中的名称交给一个编程智能体，只附上一句话：“估计免费医疗对医疗支出的百分比效应。”在三个全新的会话中各做一次。(a) 记下每个会话选择的尺度、理由和得到的数字。(b) 把本章的研究简报交给第四个会话。(c) 让前三个会话中的一个把结果变量乘以 100，并解释发生了什么。(d) 在你追问之前，有没有哪个会话告诉你，这个问题不止一个答案？
+
+:::
+
+::: {.callout-tip collapse="true" title="解答"}
+
+没有唯一的答案。在会话记录中看五件事。*处理：* 写了 `coins == 0` 的会话，把免费医疗与带个人免赔额的方案混在了一起；去掉第一个地点后，它得到 25%，而用方案 11 得到 31%。*选择尺度的理由：* “因为数据偏斜”是关于直方图的理由，“因为保险公司付的是总额”才是关于问题的理由。*零：* 费用分担组有 28% 的行为零，免费医疗组有 14%；丢掉它们的会话改变了总体，而且通常是在总结没有提到的某一行代码里改变的。*行数：* 打印结果应当是 15,728 行；如果保留了第一个地点，则是 20,190 行，这时要看有没有谁注意到那里的分配比例不同。*以美分重新运行：* 对 (c) 诚实的回答是，一个随货币单位而变的数本来就不是百分比；会话也可能反过来辩解说，美元才是自然的单位。研究简报应当使第四个会话得到 31% 和 45 美元。如果没有，就找出它读得不一样的那一行，把它改写清楚。
+
+:::

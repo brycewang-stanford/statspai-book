@@ -589,6 +589,71 @@ dealt with as usual. It also answers a narrower question than the one
 asked, about people who survived six months, and it calls a patient who
 starts in month 7 untreated.
 
+### The never treated are known only afterwards
+
+A third repair sounds the most careful. Compare each person who starts with
+people at the same point who never start, so that nobody in the control
+group is treated later. In the cohort that picks out the patients who died
+first. Elsewhere it picks out the ones who did well.
+
+Eighty people are unemployed and all alike. A course may be joined at the
+start of each month by anyone still out of work, and half of them join. It is
+useless: with or without it, half of those still looking find a job during
+the month. Forty join now. Twenty of them have a job after one month and ten
+more after two, which makes 75 per cent. The other forty do exactly as well.
+But ten of those forty join the course in month 2. Take them out, to keep the
+controls clean, and 30 people are left, 25 of them with a job: 83 per cent.
+The useless course now seems to cost eight points. All ten who were removed
+had failed to find a job in month 1.
+
+@sianesi2004evaluation met this in Sweden, where in principle anyone
+unemployed for long enough joins a programme. A person never seen in one is
+likely to have found a job before their turn came. Choosing such people as
+controls, she writes, conditions on their future and successful outcomes. We
+simulate 40,000 spells with a useless course. Half of the people find work
+easily, and each comparison is made within the same month of unemployment.
+
+```{python}
+#| label: never-begin
+r_job, m_job, year = np.random.default_rng(1010), 40_000, 12
+easy = r_job.random(m_job) < 0.5
+job = r_job.geometric(np.where(easy, 0.15, 0.03))        # month a job is found; the course plays no part
+course = r_job.geometric(0.05, m_job)                    # month the course would begin
+begins = (course <= job) & (course <= 24)                # it does only if the person is still unemployed
+
+def course_effect(never, who):
+    """Share with a job a year later: those who begin in month t minus controls unemployed in month t."""
+    gaps, size = [], []
+    for t in range(1, 13):
+        now = who & begins & (course == t)
+        controls = who & (job >= t) & (~begins if never else course > t)
+        gaps.append((job[now] < t + year).mean() - (job[controls] < t + year).mean())
+        size.append(now.sum())
+    return np.average(gaps, weights=size)
+
+kinds = {"everyone": np.full(m_job, True), "finds work easily": easy, "does not": ~easy}
+print(pd.DataFrame({"controls never begin": {k: course_effect(True, who) for k, who in kinds.items()},
+                    "controls have not begun yet": {k: course_effect(False, who) for k, who in kinds.items()}})
+      .round(3))
+```
+
+With controls who never begin, the useless course cuts the chance of a job
+within a year by 16 points. Those controls were unemployed in exactly the same
+month. Holding fixed how easily a person finds work, the only trait that
+matters here, leaves 6 points in one group and 15 in the other. With controls
+who have not begun yet the difference is a tenth of a point in every row.
+
+The control for someone who starts in month $t$ is anyone like them at $t$
+who has not started, whatever that person does later. Matching on this
+principle is called risk set matching [@li2001balanced]. It changes the
+question too. The answer is the effect of starting now against waiting, and
+some of those who wait will start later.
+
+In the staggered designs of @sec-staggered-did a state that never adopts is
+often a safe control, because a state does not lose its chance to adopt
+by doing well. So before using the never treated, ask what ended their chance
+of being treated. If the outcome did, they cannot be the control group.
+
 ### Doing it by hand: put person-time where it belongs
 
 The classical repair is to classify time and not people. A patient who
@@ -1497,6 +1562,121 @@ It lists exchangeability and positivity, as above, and no interference.
 It leaves consistency out, and it does not ask about time zero. For that
 the seven-part protocol is the right tool.
 
+### When time zero could be any month
+
+Every patient in the cohort became eligible once, at discharge. A woman who
+has not used hormone therapy in the past two years can start it now, or in two
+years, or in ten. Which date is her time zero?
+
+Published analyses of the Nurses' Health Study compared current users of
+hormones with women who had never used them. Done that way, the hazard ratio
+for coronary heart disease over two years is 0.67, and hormones look
+protective. @hernan2008observational went back to the same nurses, took those
+with no use in the past two years, and compared the women who then started
+with those who did not, from the start of treatment. They did this for each of
+eight two-year periods, so a woman could enter more than once, and pooled the
+results. The ratio over the first two years is 1.42 (0.92 to 2.20). The randomized trial of the therapy had found
+1.68. Covariates and eligibility differ a little between the two analyses, but
+by the paper's own steps most of the distance comes from comparing users
+instead of starters and from starting the clock late. A current user has
+already come through the first months, and a harm done in those months is
+missed (@exr-tt-prevalent).
+
+The reason for many trials is that one has few starters. When
+@danaei2013observational emulated a trial of statins from January 2000, they
+had 18, and one case of heart disease among them. They began another trial
+every month until November 2006, and the 83 trials together had 13,599
+starters, with 117 cases among them. The recipe, which
+the authors' online version of @hernan2020causal gives in section 22.4, is
+short. Each month, enrol everybody who is alive and has not started. Compare
+those who start that month with those who do not, given their covariates at
+that date, over the same length of time. Stack the trials. A patient who starts
+in month 9 is a control in trials 0 to 8 and treated in trial 9. The Israeli
+vaccine study did this by the day.
+
+```{python}
+#| label: monthly-trials
+def trial_from(m, follow=12):
+    """Everyone alive and not yet on the drug at month m, followed for a year."""
+    e = cohort[(cohort.fu > m) & ~(cohort.start < m)]
+    return pd.DataFrame({"id": e.id, "trial": m, "frail": e.frail, "ever": e.ever,
+                         "starts_now": (e.start == m).astype(int),
+                         "starts_later": ((e.start > m) & (e.start < m + follow)).astype(int),
+                         "dead": ((e.died == 1) & (e.fu <= m + follow)).astype(int)})
+
+stack = pd.concat([trial_from(m) for m in range(13)], ignore_index=True)
+stack["cell"] = 2 * stack.trial + stack.frail                      # frailty within trial
+
+versions = {"one trial, month 0": stack[stack.trial == 0],
+            "13 monthly trials": stack,
+            "13 trials, controls never start": stack[(stack.starts_now == 1) | (stack.ever == 0)],
+            "one of the patient's dates, at random": stack.groupby("id").sample(1, random_state=1011)}
+rows = {}
+for name, d in versions.items():
+    fit = sp.feols("dead ~ starts_now | cell", d, vcov={"CRV1": "id"})
+    rows[name] = {"rows": len(d), "patients": d.id.nunique(), "starters": d.starts_now.sum(),
+                  "difference in 12-month risk": fit.params["starts_now"], "SE": fit.std_errors["starts_now"]}
+print(pd.DataFrame(rows).T.astype({"rows": int, "patients": int, "starters": int}).round(4).to_string())
+print(f"\ncontrols who start within the year: {stack.starts_later[stack.starts_now == 0].mean():.0%}")
+```
+
+The drug does nothing, and the first two rows are zero within their errors.
+The standard error falls from 1.6 points to 0.7, which would otherwise have taken a cohort about six
+times as large. No patient was added. The stack uses 3,718 starts where the
+single trial used 595. A patient sits in seven trials on average, so the
+standard error is clustered by patient. The third row changes only the
+controls, and a useless drug saves 29 points: the never treated again, who
+here are mostly the dead.
+
+The last row keeps one of each patient's dates, drawn at random. It looks
+harmless, and the useless drug saves 6 points. A patient's list of dates ends when they start or
+die. A control who dies next month has a short list, so this month is likely to
+be the one drawn. A control who lives on has a long list, and it seldom is. The
+controls fill up with coming deaths. Weighting each patient by the number of
+their dates undoes this. So does drawing a month for each patient without
+looking at the record and leaving out those no longer eligible in it.
+
+This is close to the stacked regression of @sec-staggered-did: a data set for
+each starting date, and fixed effects within each. Two things differ. There the
+controls stay untreated through the whole window. Here they are untreated on
+the day the trial begins and may start later, because dropping those who do
+would select on their future. And there the two groups are assumed to move in
+parallel. Here they must be alike, given frailty, on the day the trial begins.
+
+The regression also chooses its own average. It weights each cell, a frailty
+group in one trial, by $n\,p(1-p)$, with $n$ its rows and $p$ the share who
+start. With no effect that is harmless. With one it matters:
+
+```{python}
+#| label: stack-weights
+cell_sizes = stack.groupby("cell").agg(frail=("frail", "first"), n=("id", "size"), p=("starts_now", "mean"))
+cell_sizes["weight"] = cell_sizes.n * cell_sizes.p * (1 - cell_sizes.p)
+both = cell_sizes.groupby("frail")[["n", "weight"]].sum()
+print((both / both.sum()).round(2).rename(columns={"n": "share of rows", "weight": "share of weight"}))
+
+cell_risk = stack.groupby(["cell", "starts_now"]).dead.mean().unstack()
+print(f"\naverage over everyone enrolled: {np.average(cell_risk[1] - cell_risk[0], weights=cell_sizes.n):.4f}")
+```
+
+The frail seldom start, so they stay eligible and are 60 per cent of the rows,
+and they get 35 per cent of the weight. A drug that saved ten points among the
+frail and none among the others would be reported as saving 3.5, when the
+average over everyone enrolled is 6. For that average, take the difference in
+risk within each cell and weight it by the number of rows, as the last line
+does. Its standard error comes from resampling patients.
+
+The stack leaves two things undone. It compares starting now with not starting
+now, and 53 per cent of the controls start within the year, which dilutes the
+effect of a drug that works. For "start or never", censor the controls when
+they start and weight, as was done above for the grace period. Nor does it
+remove confounding. In the emulated statin trials the hazard ratio over the
+first six months was 1.61, at a time when randomized trials show no effect, and
+the authors take unmeasured confounding to be the likely reason.
+
+When a person could have started on many dates, the first on which they were
+eligible is a valid time zero. Using every such date is valid too and wastes
+less. What is not valid is a date that depends on what the person did later.
+
 ## In Stata and in R: splitting the follow-up {#in-stata-stset-and-stsplit-by-hand}
 
 For the person-time analysis Stata's survival commands do the work.
@@ -1615,8 +1795,8 @@ variable, or `stsplit` refuses to run.
 
 Give an agent the cohort file and ask whether the drug reduces mortality.
 Nothing in the request says when follow-up starts or what the comparison
-group is, so the agent chooses. We have now made that choice six ways on
-the same data. Three of them give a 24-month risk for each group:
+group is, so the agent chooses. The monthly trials aside, we have now made
+that choice six ways on the same data. Three of them give a 24-month risk for each group:
 
 ```{python}
 #| label: four-answers
@@ -1802,9 +1982,9 @@ fixed by whoever ran the experiment, and the agent could only analyse it
 badly. Here the agent is choosing the design, and it does so implicitly,
 while writing a `groupby`. The errors seen most often are these.
 
-- **Classifying by future behaviour.** "Ever treated", "treated for at
-  least a year" and "adherent" are all defined by looking forward from
-  time zero.
+- **Classifying by future behaviour.** "Ever treated", "never treated",
+  "treated for at least a year" and "adherent" are all defined by looking
+  forward from time zero.
 - **Starting follow-up at treatment for the treated and at eligibility for
   the untreated.** The groups then differ in how long they had already
   survived when follow-up began.
@@ -1847,10 +2027,14 @@ Before estimating anything from observational data:
   strategies, assignment, start and end of follow-up, outcome, contrast,
   analysis.
 - [ ] For each part, the emulation's version and the gap are stated.
-- [ ] Time zero is one date per person, and eligibility, assignment and the
+- [ ] Time zero is one date per person in each trial, and eligibility, assignment and the
   start of follow-up all fall on it.
 - [ ] No group is defined by anything that happens after time zero. If the
   strategy allows a grace period, the analysis clones and censors.
+- [ ] If people could start on many dates, time zero is the first eligible
+  date or every one of them. If every one, there is a trial for each date, its
+  controls are those not yet treated, and standard errors are clustered by
+  person.
 - [ ] Nobody is excluded for something that happened after time zero.
   Losses are treated as censoring and compared across groups.
 - [ ] People already on treatment at time zero are excluded, or the

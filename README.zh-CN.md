@@ -24,7 +24,7 @@
 | 从 Stata 或 R 转到 Python | [命令对照表](https://brycewang-stanford.github.io/statspai-book/zh/A-translation-table.html) |
 | 教课 | [教学计划、每周幻灯片和作业](https://brycewang-stanford.github.io/statspai-book/zh/F-course-plans.html) |
 
-全书 35 章和七个附录都已写完，中英文齐全。文字和代码由 AI 智能体起草，
+全书 37 章和八个附录都已写完，中英文齐全。文字和代码由 AI 智能体起草，
 作者负责规划，并逐一验证、运行和修改。本书尚未经过外部专家审阅，仍在修订之中。
 迄今发现的错误列在[更正](https://brycewang-stanford.github.io/statspai-book/zh/corrections.html)页上，发现新的错误请[提交 issue](https://github.com/brycewang-stanford/statspai-book/issues)。
 

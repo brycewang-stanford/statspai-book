@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "1307818d"
 ---
 
 # 第 29 章　从试验到目标总体 {#sec-zh-transport .unnumbered}
@@ -721,6 +721,94 @@ plt.show()
 
 这里主张什么，不主张什么。我们主张：这些数据不能支持关于 NSW 对 PSID 总体之效应的陈述，而权重表明了这一点。我们不主张那里的效应是 3,062，或 6,973，也不主张它与 1,794 不同。这种失败几乎是结构性的。NSW 面向的是就业记录很差的人，所以收入与 PSID 相当的男性在其中几乎不存在：445 人中，1974 年收入超过 19,000 美元的有 11 人，1975 年有两人，两年都超过的只有一人。这一个人是对照组成员，正是占了 73% 权重的那个人。正值性在实际中不成立，一个采用同样资格规则的更大实验也会遇到同样的问题。回归在这里同样会返回一个整齐的数字，办法是把一条在年收入 2,000 美元的男性身上拟合的直线，延伸到年收入 19,000 美元的男性身上。
 
+### 没有试验可以迁移时
+
+到目前为止，每一步都离不开某个地方做过的一项试验。假设某个政府部门打算发一种补助：家里每有一个孩子在校，就发一笔，而这件事从来没有人试过。如果一个项目是通过家庭的预算约束起作用的，未受处理的家庭有时可以代替受处理的家庭。
+
+设想一个收入为 10 的家庭，孩子去工作能挣 3，上学则可领补助 1。在这个项目下，孩子上学，家里有 11 可花；孩子工作，家里有 13。再看一个收入为 11 的家庭，孩子能挣 2，没有任何项目。孩子上学，家里有 11；孩子工作，家里有 13。两个家庭面对的是同一个选择，而第二个家庭在今天的数据里就能找到。
+
+对任意的收入 $y$、孩子的工资 $w$ 和补助 $s$，上学时家里有 $y + s$，工作时有 $y + w = (y + s) + (w - s)$。如果收入和工资不同的家庭，偏好的分布都相同，效应就是
+
+$$
+E[\text{在校} \mid y + s,\ w - s] - E[\text{在校} \mid y,\ w].
+$$
+
+用文字说：找到收入恰好高出一笔补助、孩子工资恰好低一笔补助的未受处理家庭，用这些家庭的在校率，减去未受处理家庭目前的在校率。这是 @todd2008ante 的论证。这也是匹配，只是匹配的是平移之后的取值，平移多少由预算约束决定。偏好取什么形式，这里没有作任何假设。我们模拟 40,000 个家庭，金额以每年千美元为单位，只用未受处理时的结果来预测。
+
+```{python}
+#| label: ex-ante
+from sklearn.neighbors import KNeighborsRegressor
+
+
+def families(pay=1.0, persuasion=0.0, wage_follows_taste=0.0, n=40_000):
+    """没有和有就学补助时的上学选择；偏好始终观测不到。"""
+    r = np.random.default_rng(2941)
+    income, taste = r.gamma(4, 2, n), r.normal(0, 1, n)
+    wage = (3 + 0.2 * (income - 8) + wage_follows_taste * taste + r.normal(0, 0.9, n)).clip(0.5)
+    goes = lambda y, w, extra=0.0: (1 + taste + extra + 4 * np.log(y) - 4 * np.log(y + w) > 0).astype(int)
+    return pd.DataFrame({"income": income, "wage": wage, "school": goes(income, wage),
+                         "school_paid": goes(income + pay, wage - pay, persuasion)})
+
+
+def ex_ante(d, d_income, d_wage):
+    """平移后的点附近 50 个最近的未受处理家庭的在校率，减去现在的在校率。"""
+    spread = d[["income", "wage"]].std().to_numpy()
+    here = d[["income", "wage"]].to_numpy()
+    shifted_to = (here + [d_income, d_wage]) / spread
+    nearest = KNeighborsRegressor(50).fit(here / spread, d.school)
+    matched = nearest.kneighbors(shifted_to)[0].max(axis=1) < 0.25      # 确保近邻真的很近
+    return {"预测值": nearest.predict(shifted_to[matched]).mean() - d.school[matched].mean(),
+            "真实值，同一批家庭": (d.school_paid - d.school)[matched].mean(), "匹配上的比例": matched.mean()}
+
+
+ex_ante_table = pd.DataFrame({
+    "补助 1": ex_ante(families(), 1, -1),
+    "补助 2": ex_ante(families(pay=2), 2, -2),
+    "补助 3": ex_ante(families(pay=3), 3, -3),
+    "补助 1，同时起到劝说作用": ex_ante(families(persuasion=0.4), 1, -1),
+    "补助 1，爱上学的孩子工资更高": ex_ante(families(wage_follows_taste=0.5), 1, -1),
+}).T
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print((ex_ante_table.round(2) + 0.0).to_string())
+print(f"\n同样一笔钱，不附带任何条件，预测值：{ex_ante(families(), 1, 0)['预测值']:.2f}")
+everyone = [(d.school_paid - d.school).mean() for d in (families(pay=p) for p in (1, 2, 3))]
+print("全部家庭的真实效应，补助依次为 1、2 和 3：", " ".join(f"{e:.2f}" for e in everyone))
+```
+
+```{python}
+#| label: fig-zh-tr-ex-ante
+#| fig-cap: "用从未接触过某个项目的家庭，预测这个项目的效应。颜色深浅表示未受处理的家庭中孩子在校的比例，按家庭收入和孩子能挣的工资划分，只画出模拟数据中有家庭的地方。就学补助使一个家庭在图上向右移动一笔补助的距离，再向下移动同样的距离。箭头终点处的在校率，就是对这个家庭在项目下如何选择的预测。黑色：补助为 1。橙色：补助为 3。"
+#| fig-alt: "一张图，横轴是家庭收入，从 2 到 18；纵轴是孩子可能的工资，从 0 到 6。收入低、工资高的地方颜色浅，很少有孩子在校；收入高、工资低的地方是深蓝色，多数孩子在校。四个家庭各有一条指向右下方的黑色短箭头，终点都在有颜色的区域内。从同样四个家庭出发的橙色长箭头终点在这片区域的下方，落在图中空白的部分。"
+#| fig-height: 3.3
+fam = families()
+inc_edges, wage_edges = np.arange(2, 18.1, 0.8), np.arange(0, 6.5, 0.4)
+n_cell = np.histogram2d(fam.income, fam.wage, [inc_edges, wage_edges])[0]
+in_school = np.histogram2d(fam.income, fam.wage, [inc_edges, wage_edges], weights=fam.school)[0]
+fig, ax = plt.subplots(figsize=(7, 3.3))
+shade = ax.pcolormesh(inc_edges, wage_edges, np.where(n_cell >= 20, in_school / np.maximum(n_cell, 1), np.nan).T,
+                      cmap="Blues", vmin=0, vmax=1, alpha=0.75, lw=0)
+for at in [(4, 2.6), (7, 3.2), (10, 3.0), (13, 4.0)]:
+    for pay, colour, width in [(3, ORANGE, 1.4), (1, INK, 2)]:
+        ax.annotate("", (at[0] + pay, at[1] - pay), xytext=at,
+                    arrowprops=dict(arrowstyle="-|>", color=colour, lw=width, shrinkA=0, shrinkB=0))
+    ax.scatter(*at, s=22, color=INK, zorder=4)
+ax.set_xlim(2, 18)
+ax.set_ylim(-0.6, 6.6)
+ax.set_xlabel("家庭收入，千美元")
+ax.set_ylabel("孩子能挣的工资")
+fig.colorbar(shade, ax=ax, pad=0.02).set_label("在校比例", color=INK)
+fig.tight_layout()
+plt.show()
+```
+
+补助为 1 时，预测值是 21 个百分点，真实值是 20。同样的方法也能预测别的方案。如果把钱直接发给家庭，不附带条件，要匹配的就是收入为 $y + s$、工资不变的家庭：预测在校率提高 5 个百分点。
+
+这个论证要求孩子的时间只有上学和工作两种用途。另外还有三种情况会使它失效，表中都有。第一，如果项目同时让家长相信上学很重要，项目改变的就不只是家庭负担得起什么，还有家庭想要什么。这时真实值是 35 个百分点，预测值仍是 21。第二，如果喜欢上学的孩子工资也更高，那么孩子工资较低的家庭，就是对上学不那么热心的家庭；这时真实值是 24，这个方法预测的效应却是零。第三，这个方法不作外推。在 @fig-zh-tr-ex-ante 中，补助为 3 的箭头终点处没有家庭，只有 7% 的家庭还能找到匹配。表中的 54 个百分点只是这少数家庭的真实值，全部家庭的真实值是 47。
+
+这个方法已经有人检验过。墨西哥的就学补助项目 PROGRESA 最初是一项随机实验，Todd 和 Wolpin 只用对照组来预测它的效应。对 12 至 15 岁的女孩，他们 2006 年的工作论文预测入学率提高 8.9 个百分点，实验得到的是 11.3。补助提高到原来的 1.5 倍时，38% 的女孩找不到匹配。正式发表的论文在摘要中说，对女孩的预测与实验结果相当接近，对男孩的预测则往往偏高。
+
+在断定一个项目非得有人试过才能评判之前，先写出它会带来的预算约束，再问一问：现在已经有谁面对着这样的预算约束？
+
 ## 试验与观察研究一致吗？sp.rwd_rct_concordance
 
 [第 13 章](13-experimental-benchmark.qmd)把观察性估计值与一项试验相比较，并用 `sp.rwd_rct_concordance` 概括这种比较。在它发现的局限中，有两个出在算术上：函数只用试验的标准误去除差距；当区间很宽时，“落在试验的区间之内”是一个很弱的检验。在那里，两项研究针对的是同一批男性。大多数这类比较并非如此，这就增加了一个比其他局限更靠前的局限。
@@ -1102,6 +1190,150 @@ for label, h in zip(["置信区间包含分布的均值",
 
 @meager2019understanding 把本节的随机效应模型用于七项小额信贷的随机评估，其中包括[第 7 章](07-cluster-block-power.qmd)的海得拉巴实验。她的贝叶斯分层模型同时估计平均效应和真实效应的离散程度。她发现，小额信贷对家庭生意和消费的效应不太可能是变革性的，而且可能微不足道；各项研究的估计值之间的差异，约有 60% 是抽样变异。剩下的是真正的异质性，程度中等：结果在各地点之间的可推广程度，要好于那些主要数字的离散程度所暗示的。
 
+### 关于表中已有的地点，该说什么
+
+均值和预测区间说的是效应的分布和一个新地点。但也会有人问起地点 A。它自己的估计值 0.96 是无偏的，但噪声很大。随机效应模型能给出更好的猜测，办法是把每个估计值拉向均值，噪声越大，拉得越多：
+
+$$
+\tilde\theta_i = \hat\mu + B_i\,(y_i - \hat\mu), \qquad
+B_i = \frac{\hat\tau^2}{\hat\tau^2 + s_i^2}.
+$$
+
+用文字说：一个地点与均值的距离只保留 $B_i$ 这么大的比例，也就是真实差异在方差中所占的份额。对地点 A，$B = 0.093/(0.093 + 0.0625) = 0.60$，于是 0.96 变成 $1.48 - 0.60 \times 0.52 = 1.17$。这样得到的就是**收缩估计**，也叫经验贝叶斯估计。
+
+接下来的问题通常是计数：项目在多少个地点收不回成本？原始估计值和收缩估计值，都不能直接拿来数。前者的方差约为 $\tau^2 + s^2$，太大；后者的方差约为 $B\tau^2$，太小。为了对照真实值看清这一点，我们让模拟世界中的项目在 80 个办事处实施，每处做一项 300 人的试验，并设每个名额的成本为 1.25 千美元。
+
+```{python}
+#| label: site-lists
+def offices(rng, n_sites=80, n=300):
+    """在人员构成不同的许多办事处做试验：每处的真实效应、估计值和标准误。"""
+    out = []
+    for _ in range(n_sites):
+        d = world(n, rng, rng.uniform(0.05, 0.95), rng.uniform(34, 46))
+        d["a"] = rng.binomial(1, 0.5, n)
+        d["y"] = np.where(d.a == 1, d.y1, d.y0)
+        out.append((d.tau.mean(), *diff_means(d)))
+    return np.array(out).T
+
+
+def site_lists(true, raw, se):
+    m = sp.meta_analysis(raw, se, method="DL")
+    keep = m.tau2 / (m.tau2 + se**2)
+    pull = lambda f: m.random_estimate + f * (raw - m.random_estimate)
+    return {"真实效应": true, "原始估计值": raw, "收缩，按 B": pull(keep),
+            "收缩，按 √B": pull(np.sqrt(keep))}, stats.norm.cdf((1.25 - m.random_estimate) / np.sqrt(m.tau2))
+
+
+office_rng, office_rows, from_curve = np.random.default_rng(2931), [], []
+for draw in range(100):
+    true, *measured = offices(office_rng)
+    lists, below = site_lists(true, *measured)
+    if draw == 0:
+        first_lists = lists
+    best = np.argsort(lists["原始估计值"])[-8:]
+    from_curve.append(below)
+    office_rows.append(pd.DataFrame({name: {
+        "离散（标准差）": v.std(), "低于 1.25 的比例": (v < 1.25).mean(),
+        "每个地点的误差": np.sqrt(np.mean((v - true) ** 2)), "原始排名前 8 名的均值": v[best].mean()}
+        for name, v in lists.items()}).T)
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print((sum(office_rows) / len(office_rows)).round(2).to_string())
+print(f"\n由正态曲线（用估计的均值和 tau）得到的低于 1.25 的比例：{np.mean(from_curve):.2f}")
+```
+
+```{python}
+#| label: fig-zh-tr-shrink
+#| fig-cap: "八十个办事处的效应，四组数值，取自 100 次模拟中的第一次。橙色：低于一个名额的成本，即 1.25 千美元。原始估计值太分散，完全收缩后的估计值太集中。按 B 的平方根收缩，离散程度大致正确。"
+#| fig-alt: "四行点，每行 80 个，横轴为效应，刻度从 0 到 3 千美元，在 1.25 处有一条竖直点线。真实效应大约从 0.9 到 2.5，有 8 个橙色点低于这条线。原始估计值从 0 到 2.7，有 14 个低于它。按 B 收缩的估计值聚集在 0.8 到 2.3 之间，有 3 个低于它。按 B 的平方根收缩的估计值从 0.5 到 2.5，有 6 个低于它。"
+#| fig-height: 2.7
+jitter = np.random.default_rng(2932).uniform(-0.2, 0.2, 80)
+fig, ax = plt.subplots(figsize=(7, 2.7))
+ax.axvline(1.25, color=MUTED, lw=1, ls=":")
+for row, (name, v) in enumerate(first_lists.items()):
+    ax.scatter(v, row + jitter, s=15, lw=0, alpha=0.75, c=np.where(v < 1.25, ORANGE, BLUE))
+    ax.text(3.75, row, f"低于：{(v < 1.25).sum()} 个", va="center", color=ORANGE, fontsize=9)
+ax.set_yticks(range(4), list(first_lists))
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(3.5, -0.6)
+ax.set_xlim(-0.1, 4.3)
+ax.set_xticks([0, 1, 2, 3])
+ax.set_xlabel("效应，千美元")
+fig.tight_layout()
+plt.show()
+```
+
+图中只是一次模拟，表中是 100 次的平均。实际上有 14% 的办事处收不回成本。按原始估计值数，是 20%；按收缩估计值数，是 7%。就单个办事处而言，收缩估计值仍是三种估计中最好的，误差为 0.28，而原始估计值为 0.37。要画直方图或计数，与均值的距离就应当改为保留 $\sqrt{B_i}$ 这么大的比例。这样得到的一组数值，方差是 $B(\tau^2 + s^2) = \tau^2$，正是应有的大小；按它来数是 13%，代价是误差略有增加。还可以完全不用各处的数值，只用估计的均值和 $\hat\tau$ 画一条正态曲线，得到的是 12%。@louis1984estimating 提出过大小与此相近的权重。没有哪一组数值能同时很好地满足单个地点、直方图和排名三种用途 [@shen1998triple]。最后一列是给打算效仿最好的八个办事处的人看的：这八处的效应看上去是 2.72，实际是 2.29，收缩估计值给出 2.32。
+
+真实的地点能告诉我们的，可能比这还少。在[第 4 章](04-potential-outcomes.qmd)介绍过的 @thornton2008demand 的试验中，每个村庄都有一部分人得到现金激励：去领取自己的 HIV 检测结果，就能拿到一笔钱。
+
+```{python}
+#| label: village-spread
+hiv = sp.datasets.thornton_hiv(complete_case=True)
+hiv = hiv.groupby(["villnum", "any"])["got"].agg(["mean", "var", "size"]).unstack("any")
+hiv = hiv[(hiv["size"] >= 5).all(axis=1)]                       # 每组至少五人
+raw_village = hiv["mean"][1] - hiv["mean"][0]
+se2_village = (hiv["var"] / hiv["size"]).sum(axis=1)            # 每个村庄的标准误的平方
+from_sampling = se2_village.mean()
+by_chance = stats.norm.cdf((0.2 - raw_village.mean()) / np.sqrt(se2_village)).sum()
+print(f"{len(hiv)} 个村庄，平均效应 {raw_village.mean():.2f}，{(raw_village.round(6) < 0.2).sum()} 个低于 0.20；"
+      f"如果各村的效应都等于均值，预期低于 0.20 的个数：{by_chance:.1f}")
+print(f"原始效应的离散程度 {raw_village.std():.3f}；仅由抽样造成的 {np.sqrt(from_sampling):.3f}；"
+      f"留给村庄间差异的 {np.sqrt(raw_village.var() - from_sampling):.3f}")
+picks = np.random.default_rng(2934).integers(0, len(hiv), (4000, len(hiv)))       # 以整个村庄为单位重抽样
+left = raw_village.to_numpy()[picks].var(axis=1, ddof=1) - se2_village.to_numpy()[picks].mean(axis=1)
+left_low, left_high = np.sqrt(np.quantile(left, [0.025, 0.975]).clip(0))
+print(f"对村庄重抽样，剩余离散程度的 95% 范围：{left_low:.2f} 至 {left_high:.2f}")
+arm_share = (hiv["mean"] * hiv["size"]).sum() / hiv["size"].sum()                 # 所有村庄合在一起，按组计算
+for name, se2 in {"各村自己的比例": se2_village,
+                  "所有村庄合并的比例": (arm_share * (1 - arm_share) / hiv["size"]).sum(axis=1)}.items():
+    m = sp.meta_analysis(raw_village, np.sqrt(se2), method="DL")
+    print(f"sp.meta_analysis，标准误来自{name}：tau {np.sqrt(m.tau2):.2f}，Q {m.q:.0f}，自由度 {len(hiv) - 1}")
+```
+
+47 个村庄中，有四个村庄的领取率似乎只因现金激励提高了不到 20 个百分点。可是，即使各村的效应都是 45 个百分点，以这样的样本量，也会有大约四个村庄低于 20。离散程度说的是同一件事：原始效应的标准差是 19 个百分点，单是抽样就会造成 18。留给村庄间差异的是 6 个百分点，而均值是 45。6 这个数字本身也很粗略，对村庄重抽样，得到的结果从 0 到 15 都有。名单上的这四个村庄，多半只是抽样时运气不好。
+
+不要把这样的村庄连同各自的标准误直接交给 `sp.meta_analysis`。那样它报告的 $\hat\tau$ 是 18 个百分点。如果一个村庄每组只有五到十人，而且几乎人人的选择都一样，估计的标准误就极小，这个村庄便凭运气得到很大的权重。改用所有村庄合起来的比例计算标准误，$\hat\tau$ 是 3 个百分点，$Q$ 也与单凭偶然会出现的值差不多。
+
+谈论某一个地点，用收缩估计。要说这样的地点有多少个，用 $\hat\tau$，或者用按 $\sqrt{B}$ 收缩的估计值。不要拿原始估计值来数。如果只有五个地点，两种计数都没有多大价值：这时 $\hat\tau$ 只是一个粗略的数字，即使各地点确有不同，它也可能算出来是零，那样每个地点就都落在均值上。这时应当报告预测区间。
+
+### 十项相同的试验，看上去却不同
+
+有些异质性是论文自己造出来的。设想一项试验，受试者分成人数相等的两层。在第一层，处理把找到工作的比例从 10% 提高到 25%；在第二层，从 75% 提高到 90%。比值分别从 1/9 变为 1/3，从 3 变为 9，所以两层的比值比都是 3。现在把两层合在一起。比例从 42.5% 变为 57.5%，比值比是 1.83。对分层变量作了调整的论文报告 3，没有调整的论文报告 1.83；人是同一批人，两篇都没有混杂。比例之差在每一层是 15 个百分点，合起来也是 15。
+
+这就是[第 14 章](14-outcome-regression.qmd)所说的不可压缩性。logit 系数是效应除以模型遗漏的一切因素的离散程度，所以在随机试验中，每加入一个好的预测变量，它就离零更远。在一项研究内部，这只是怎样正确解读数字的问题。可是，如果对调整后的比值比做元分析，收集来的论文各有各的协变量列表，列表之间的差别就会被报告成地点之间的差异。
+
+```{python}
+#| label: odds-pooling
+or_rng, papers = np.random.default_rng(2933), []
+for i in range(10):                                       # 一种处理，一个总体，十项 4,000 人的试验
+    x1, x2 = or_rng.normal(0, 1.5, (2, 4000))
+    d = pd.DataFrame({"a": or_rng.binomial(1, 0.5, 4000), "x1": x1, "x2": x2})
+    d["y"] = or_rng.binomial(1, 1 / (1 + np.exp(-(d.a + d.x1 + d.x2))))
+    adjusts = ["nothing", "x1", "x1 + x2"][i % 3]          # 每篇论文有自己的协变量列表；nothing 表示不调整
+    formula = "y ~ a" if adjusts == "nothing" else f"y ~ a + {adjusts}"
+    logit, linear, table = sp.logit(formula, d), sp.regress(formula, d, robust="hc2"), sp.logit("y ~ a", d)
+    papers.append({"调整的变量": adjusts, "调整后的对数比值比": logit.params["a"], "se1": logit.std_errors["a"],
+                   "风险差": linear.params["a"], "se2": linear.std_errors["a"],
+                   "原始的对数比值比": table.params["a"], "se3": table.std_errors["a"]})
+papers = pd.DataFrame(papers)
+measures = {"调整后的对数比值比": "se1", "原始的对数比值比": "se3", "风险差": "se2"}
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(papers.groupby("调整的变量")[list(measures)].mean().round(2).rename(index={"nothing": "无"}).to_string(), "\n")
+for measure, se_col in measures.items():
+    m = sp.meta_analysis(papers[measure], papers[se_col])
+    lo, hi = m.prediction_interval
+    print(f"{measure + '　' * (9 - len(measure))} Q {m.q:5.1f}，自由度 9   I 平方 {m.i2:4.0%}   预测区间 {lo:.2f} 至 {hi:.2f}")
+```
+
+这是来自同一个总体、接受同一种处理的十个样本。协变量列表越长，调整后的对数比值比越大，从 0.57 升到 1.06；$Q$ 是 68.8，而预期值是 9；$I^2$ 是 87%。读者看到这些数字，会去寻找各地点之间到底有什么不同。原始的四格表和风险差则没有显示任何异质性。
+
+即使协变量列表相同，也会出现这种情况。@train2009discrete 的教科书中有一个例子，在两个城市拟合同一个出行选择模型。波士顿的所有系数都比芝加哥的大约大一半，而时间系数与成本系数之比是一样的。不同的是，人们的选择中有多少是模型没有解释的。
+
+所以，在合并之前，要先把每项研究换算成一个边际度量：风险差、风险比或边际比值比。如果一项试验中每个人接受处理的机会相同，原始的四格表就能给出这三个量。在观察研究中，原始的表受到混杂，边际度量必须通过标准化从调整后的模型得到。@daniel2021making 说明了在手头有个体数据时，怎样把条件比值比换成边际比值比。如果一篇论文只报告了调整后的比值比，就把它的协变量列表作为这项研究的一个特征记录下来。
+
+边际度量在各地点之间仍然可能不同：风险差随基线风险而变，边际比值比随人员构成而变。这种差异来自人，下一节就试着解释它。
+
 ### 元回归：在研究层面上做迁移
 
 随机效应模型把地点之间的差异当作有一个方差的噪声。如果这些差异有一个研究报告了的原因，就可以对它建模。**元回归**（meta-regression）用同样的逆方差权重，把各研究的估计值对一个研究层面的协变量做回归：
@@ -1287,7 +1519,37 @@ html`<div class="book-readout">
 
 这道过滤器的大小已经有人测量过，因为有一方完全没有过滤。美国有两个机构为政府部门测试“助推”（nudge），例如改写一封提醒信，@dellavigna2022rcts 取得了它们做过的每一项试验的结果。用来比较的是其中 126 项，都经过随机分配，结果变量都是“是或否”，涉及 2,300 万人。平均而言，助推使参与率提高 1.4 个百分点。在学术期刊发表的助推试验中，平均为 8.7。作者的模型把差异的约 70% 归因于选择性发表，小样本又加重了它，其余大部分则来自助推本身的不同。如果只对已发表的试验做元分析，结果会很精确，但对正在筹划下一封信的政府来说，会高估到实际效应的六倍左右。
 
-对整项研究的选择只是两道过滤器之一。另一道作用在研究内部：分析者不断尝试各种设定，直到某个设定显著为止，它产生的是同样的漏斗。[第 31 章](31-forking-paths.qmd)有意地进行这种搜索，并对它加以度量。针对两者的防线，都是在结果出现之前留下的记录：针对前者的是试验注册，针对后者的是研究方案。
+### 研究是在哪里流失的
+
+说起这道过滤器，我们想到的是期刊，因为那里的论文数得出来。要看清研究是在哪里消失的，就需要一份名单，列出做过的每一项研究。@franco2014publication 就有这样一份：249 项调查实验，调查访问都由同一个项目经同行评审后批准提供。他们剔除了七项后来成为书中章节的研究，以及 21 项无法查明结果或去向的研究。其余 221 项要得到发表，须走两步：
+
+$$
+P(\text{发表}) = P(\text{写成论文}) \times P(\text{发表} \mid \text{写成论文}).
+$$
+
+下面的表把这两步分开来看，三行分别是无效（null）、不一致（mixed）和强（strong）的结果。计数取自这篇论文的表 3。
+
+```{python}
+#| label: file-drawer
+drawer = pd.DataFrame({"未写成": [31, 10, 4], "写成但未发表": [7, 32, 31], "已发表": [10, 40, 56]},
+                      index=["无效", "不一致", "强"])
+n_run, n_written = drawer.sum(axis=1), drawer.sum(axis=1) - drawer["未写成"]
+steps = pd.DataFrame({"研究数": n_run, "写成论文": n_written / n_run,
+                      "写成后发表": drawer["已发表"] / n_written, "发表": drawer["已发表"] / n_run})
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(steps.round(2).to_string())
+gap_log = np.log(steps.loc["强"] / steps.loc["无效"])
+print(f"\n强结果与无效结果相比：见诸刊物的可能性是 {np.exp(gap_log['发表']):.1f} 倍；"
+      f"这一差距（取对数）中来自是否写成论文的份额：{gap_log['写成论文'] / gap_log['发表']:.0%}")
+```
+
+强结果见诸刊物的可能性是无效结果的三倍。这一差距约有十分之九，在期刊看到任何稿件之前就已经形成。作者把 35% 的无效结果写成了论文，强结果则有 96%，差别之大，远非偶然所能解释。一旦写成，无效结果有 59% 得以发表，强结果有 64%。写成论文的无效结果总共只有 17 项，所以 59% 这个比率很粗略。期刊也不能因此免责。有 26 位作者解释了自己为什么放弃一个无效结果，其中 15 位说，它没有发表的希望。结果强不强，依据的是作者自己的描述；这些实验又都通过了对统计功效的审查，所以其他领域的情形可能不同。
+
+论文内部也有一道过滤器。还是这几位作者，把已发表实验的问卷与论文相对照，发现大约 60% 的论文所报告的结果变量少于问卷中问到的 [@franco2015underreporting]。
+
+因此，为元分析搜集研究，应当从已启动研究的名单入手，到注册平台和资助机构那里去找，并追问每一项的下落。只检索期刊和投稿，起点就已经在大部分流失之后了。在你自己的工作中，一得到无效结果就把它写出来：两页纸，写明设计、估计值和标准误，就足够别人拿去合并。
+
+对整项研究的选择只是两道过滤器之一。另一道作用在研究内部：有的结果变量被略去不报，或者分析者不断尝试各种设定，直到某个设定显著为止，由此产生的是同样的漏斗。[第 31 章](31-forking-paths.qmd)有意地进行这种搜索，并对它加以度量。针对两者的防线，都是在结果出现之前留下的记录：针对前者的是试验注册，针对后者的是研究方案。
 
 ## 用 StatsPAI、Stata 和 R 实现 {#用-statspai-和-stata-实现}
 
@@ -1584,7 +1846,9 @@ print(textwrap.fill(
 - [ ] 同时报告了加权和标准化的结果，标准误考虑了权重是估计出来的。
 - [ ] 只在同一个估计目标、同一个总体上，用两个标准误比较试验估计值和观察性估计值。
 - [ ] 元分析在合并均值旁边报告了 $\tau^2$ 和预测区间，并说明结论用的是两者中的哪一个。
-- [ ] 描述了研究的检索过程。没有把对称的漏斗图当作没有遗漏研究的证据。
+- [ ] 没有把调整了不同协变量的比值比原样合并。每项研究都先换算成边际度量。
+- [ ] 效应很小或为负的地点有多少个，是根据估计的分布得出的，而不是根据原始估计值数出来的。
+- [ ] 描述了研究的检索过程；如果有已启动研究的名单，检索就从名单入手。没有把对称的漏斗图当作没有遗漏研究的证据。
 
 下一章保留权重，但改变了搬运的东西。它不再把一个效应搬到新的总体，而是把数据搬到新的决策规则上：如果处理是按一项从未实施过的策略分配的，会发生什么。
 

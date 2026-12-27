@@ -77,6 +77,13 @@ An agent can run a hundred specifications in the time it takes to read one. This
 34. **Writing, Research Crews and Evaluating Agents**. Writing the paper with skills; Simulated referees, and keeping the agent's prose honest; From one agent to a crew: PI, research assistant, reviewer; Known-truth tasks: simulated data with a known effect; Scoring an agent: the estimate, the design choice and the report; Three real agents in the analyst's chair; What agents get right, and what they get wrong.
 35. **Machine-Made Data: Texts, Images and Language Models**. Four jobs for a model; Measurement before language models; A label that is 98 per cent right; When the errors follow the outcome; Which model, which prompt; The text as a confounder; Forecasting, or reciting; Simulated respondents; A model as the estimator; Asking an agent for a column.
 
+## Part 9. Scales and Clocks
+
+Every dataset has a unit of measurement and a calendar, and both can make an effect or hide one. This part is a second reading of the book's methods from those two sides: the scale the outcome is written on, and the case where time itself is the only comparison.
+
+36. **The Outcome and Its Scale: Logs, Counts, Ratios and Ratings**. One experiment, eight answers; Per cent for the typical person, per cent on the bill; Zero has no logarithm; Poisson without Poisson data; In StatsPAI, Stata and R; A dummy for every person; Those who did, and those who did not; Per cent for whom, when there is an instrument; Standard deviations of whom; When the denominator is itself an estimate; A scale with no unit; Asking the agent, and where agents go wrong; Checklist.
+37. **When Time Is the Only Comparison**. One series, before and after; Memory: why more years can make it worse; A counterfactual whose error grows; Hide the date; A window short enough; The date inside the average; One shock, many units; When the policy answers the problem; What one series can support; Asking the agent, and where agents go wrong; Checklist.
+
 ## Appendices
 
 A. **Stata, R and StatsPAI Translation Table**. How to read the table; Experiments and power; Regression and inference; Matching, weighting and doubly robust; Instrumental variables and regression discontinuity; Panel data, difference-in-differences and synthetic control; G-methods and survival; Post-estimation and tables; R equivalents; MCP tool names.
@@ -86,3 +93,4 @@ D. **StatsPAI MCP Tool Reference**. Data tools; Estimator tools; Diagnostic and 
 E. **Glossary**. Terms in English and Chinese, from A to W.
 F. **Course Plans**. Who the course is for; How a week works; Fifteen weeks; Ten weeks; Changes for other courses; Grading when every student has an agent; The project; Before the first class; A course description to copy.
 G. **The Laureates' Studies in This Book**. The prizes; Experiments; Natural experiments and other observational studies; Methods and arguments; What came after; Working with their data.
+H. **A Hundred Books, and What to Take from Each**. How the list was made; The shelf, by subject.

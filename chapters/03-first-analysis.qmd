@@ -45,7 +45,8 @@ the agent, which calls the same StatsPAI function.
 
 **What it rests on.** To call 0.074 the *effect* of schooling, you must
 believe that schooling was as good as random among men with the same
-experience, race and residence. There are reasons to doubt it: ability and
+experience, race and residence. (Among men of the same *age* the number is 0.034.)
+There are reasons to doubt it: ability and
 family background are not in the regression. Nothing in the printout tests
 it.
 
@@ -218,14 +219,106 @@ plt.show()
 
 @fig-binned-means shows that the means rise with schooling, and that between
 9 and 18 years, where almost all the men are, a straight line follows them
-closely. The slope is 0.052. Read it as a comparison of averages: men one
-year of schooling apart differ in their average log wage by 0.052. The
-handful of men with fewer than five years mostly sit far from the line and
+fairly closely. The slope is 0.052. Read it as a comparison of averages: along
+the line, men one year of schooling apart differ in their average log wage by
+0.052. The handful of men with fewer than five years mostly sit far from the line and
 barely move it: there are only nine of them among 3,010.
 
 A regression coefficient is a summary of how group averages differ. Nothing
 in the computation refers to what would happen to one man's wage if his
 schooling changed. The last section of the chapter returns to this.
+
+### Which men set the slope
+
+The slope of 0.052 is quoted per year of schooling. Men one year apart have
+almost no part in it. Go back to the five men. They form
+ten pairs, and each pair has a slope of its own: the men with 8 and 10 years
+give $0.1/2 = 0.05$, the men with 8 and 16 give $0.7/8 = 0.0875$. The
+least-squares slope is the average of the ten, each weighted by the square of
+the distance in schooling [@gelman2020regression, sec. 8.3]. The squared
+distances add up to 200. The pair at the two ends has 64 of them, 32 per cent
+of the weight, and a pair of neighbours has 4, which is 2 per cent.
+
+The average can also be taken over single steps, from 11 years to 12, from 12
+to 13 and so on [@yitzhaki1996using]. Each step's slope is the change in the
+mean log wage. The weight of the step up to $j$ years is
+
+$$
+w_j = \frac{\sum_{i:\,x_i \ge j} (x_i - \bar{x})}{\sum_i (x_i - \bar{x})^2} .
+$$
+
+There is no wage in this formula. How much each step counts is settled by the
+distribution of schooling alone.
+
+```{python}
+#| label: slope-weights
+levels, men = by_year["educ"].to_numpy(float), by_year["size"].to_numpy(float)
+lo, hi = np.triu_indices(len(levels), 1)
+apart = levels[hi] - levels[lo]
+n_pairs = men[lo] * men[hi]
+pair_weight = n_pairs * apart ** 2 / (n_pairs * apart ** 2).sum()
+pair_slope = (by_year["mean"].to_numpy()[hi] - by_year["mean"].to_numpy()[lo]) / apart
+all_pairs = len(df) * (len(df) - 1) / 2
+print(f"average of the pair slopes: {(pair_weight * pair_slope).sum():.4f}")
+print(f"equal schooling:       {1 - n_pairs.sum() / all_pairs:5.1%} of pairs,  0.0% of the weight")
+for label, pick in [("one year apart: ", apart == 1), ("2 to 4 years:   ", (apart > 1) & (apart < 5)),
+                    ("5 years or more:", apart >= 5)]:
+    print(f"{label}      {n_pairs[pick].sum() / all_pairs:5.1%} of pairs, "
+          f"{pair_weight[pick].sum():5.1%} of the weight")
+
+from_mean = df["educ"] - df["educ"].mean()
+steps = pd.DataFrame({
+    "to": levels[1:].astype(int),
+    "weight": [from_mean[df["educ"] >= j].sum() / (from_mean ** 2).sum() for j in levels[1:]],
+    "change in mean log wage": np.diff(by_year["mean"]),
+}).set_index("to")
+print(f"\naverage of the step slopes: {steps.prod(axis=1).sum():.4f}")
+var_mean = df.groupby("educ")["lwage"].var() / df.groupby("educ").size()
+steps["std. error"] = np.sqrt(var_mean + var_mean.shift())
+print(steps.loc[9:].round(3))
+```
+
+```{python}
+#| label: fig-slope-weights
+#| echo: false
+#| fig-cap: "What the slope of 0.052 is an average of. Top: the change in the mean log wage at each step of one year, with the least-squares slope as a dashed line. Bottom: the weight of each step in that slope. The steps up to 8 years, together 5 per cent of the weight, are not drawn."
+#| fig-alt: "Two bar charts sharing an axis of steps from 8 to 9 years up to 17 to 18 years. In the top chart the bars are tall at the steps to 11, 12, 16 and 18 years, between 0.12 and 0.18, and close to zero or negative at the others. In the bottom chart the weights form a smooth hill, about 0.04 at the ends and about 0.15 at the steps to 13, 14 and 15 years."
+shown = steps.loc[9:]
+fig, (top, low) = plt.subplots(2, 1, figsize=(7, 4.4), sharex=True)
+top.bar(shown.index, shown["change in mean log wage"], color=BLUE, width=0.7)
+top.axhline(0, color="#bbbbbb", lw=1)
+top.axhline(line[0], color=INK, lw=1.2, ls="--")
+top.text(8.45, line[0] + 0.008, f"slope {line[0]:.3f}", color=INK, fontsize=9)
+top.set_ylabel("Change in\nmean log wage")
+low.bar(shown.index, shown["weight"], color=ORANGE, width=0.7)
+low.set_ylabel("Weight in\nthe slope")
+low.set_xticks(shown.index, [f"{j - 1}–{j}" for j in shown.index])
+low.set_xlabel("Step in years of schooling")
+plt.tight_layout()
+plt.show()
+```
+
+Pairs of men one year apart carry 1.2 per cent of the weight, and pairs five
+or more years apart carry 69.4 per cent. "Per year" is mostly a wage gap over a
+long distance, divided by that distance. That is harmless if every year adds the same. In
+@fig-slope-weights they do not look the same. The mean log wage rises by 0.168
+on reaching 12 years and by 0.134 on reaching 16, where high school and
+college usually end in the United States, but also by 0.117 on reaching 11 and
+by 0.176 on reaching 18. From 12 to 15 years it hardly rises: the three steps
+together add less than 0.002, and they hold 44 per cent of the weight.
+Single steps are noisy, but the step to 12 is more than three of its standard
+errors above the line's 0.052.
+
+The weights depend on schooling only, so they can be printed before the
+outcome is opened. With controls in the regression, put the residual of
+schooling from a regression on the controls in place of $x_i - \bar{x}$ in both
+sums; the weights then depend on schooling and the controls, and still not on
+the wage. Print them when a coefficient per unit is going to inform a decision
+about one step. A law that keeps pupils in school from 11 years to 12 is a
+question about a step that has 9 per cent of the weight here, so the line says
+little about it. The gap between the means at 11 and 12 years is at least about
+that step, but it is still a comparison of different men and not the effect of
+the law.
 
 ### Least squares as a minimum
 
@@ -388,10 +481,10 @@ sp.regtable(short, ols)
 ```
 
 Column (1) is the line of @fig-binned-means. Column (2) is the regression
-with controls. The next three subsections read the printout of column (2)
-one number at a time, explain why the coefficient on schooling changed
-between the columns, and say what the standard error is a standard deviation
-of.
+with controls. The next subsections read the printout of column (2) one
+number at a time, explain why the coefficient on schooling changed between the
+columns and what it is then a comparison of, and say what the standard error
+is a standard deviation of.
 
 ### Reading the printout
 
@@ -667,13 +760,145 @@ six, so in a sample of men of similar age, those with more schooling have
 less experience: about one year less per year of schooling. More
 experience goes with a higher wage. The regression without controls therefore compares
 well-schooled men who are short of experience with less-schooled men who
-have more of it, and understates the schooling slope by 0.040. Race and
+have more of it, and its slope is 0.040 lower for that reason. Race and
 residence work the other way: men with more schooling are less often Black,
 less often Southern and more often urban, and each of these goes with a
-higher wage, so leaving them out overstates the slope by 0.018 in total.
+higher wage, so leaving them out raises the slope by 0.018 in total.
 
 This is the **omitted variable formula**. It will matter in the last section
 of the chapter, where the variable left out is one we do not have.
+
+### The same experience or the same age
+
+Two men are both 30. One left school after 12 years and has 12 years of
+potential experience, the other left after 13 and has 11. The regression does
+not compare these two. It holds experience fixed, and a man with a year more
+of schooling and the same experience is a year *older*. The coefficient of
+0.074 is the wage gap for a year of schooling and a birthday.
+
+The gap at the same age needs no new data. Experience is
+$\text{age} - \text{educ} - 6$. In a fit where it enters without its square,
+put that in place of experience and collect terms:
+
+$$
+b\,\text{educ} + g\,\text{exper}
+= (b - g)\,\text{educ} + g\,\text{age} - 6g .
+$$
+
+It is one regression written in two ways, with the same fitted value for every
+man. The coefficient on schooling is $b$ if experience is listed beside it and
+$b - g$ if age is.
+
+```{python}
+#| label: same-age
+aged = df.assign(age=df["exper"] + df["educ"] + 6)
+aged["agesq"] = aged["age"] ** 2
+print(f"ages {aged['age'].min():.0f} to {aged['age'].max():.0f}")
+held = {"experience": "exper", "age": "age",
+        "experience and its square": "exper + expersq", "age and its square": "age + agesq"}
+for what, terms in held.items():
+    fit_held = sp.regress(f"lwage ~ educ + {terms} + black + south + smsa", data=aged, robust="hc1")
+    extra = f"   (on {terms}: {fit_held.params[terms]:.4f})" if terms in ("exper", "age") else ""
+    print(f"educ, holding {what:<26} {fit_held.params['educ']:.4f} "
+          f"(se {fit_held.std_errors['educ']:.4f}){extra}")
+print("\nholding age and its square, by age:")
+for young, old in [(24, 26), (27, 30), (31, 34)]:
+    group = aged[aged["age"].between(young, old)]
+    fit_held = sp.regress("lwage ~ educ + age + agesq + black + south + smsa", data=group, robust="hc1")
+    print(f"  {young} to {old} ({len(group):,} men)   {fit_held.params['educ']:.4f} "
+          f"(se {fit_held.std_errors['educ']:.4f})")
+```
+
+The first two lines differ by exactly the coefficient on experience:
+$0.0738 - 0.0393 = 0.0345$. With squares, as in the chapter's regression, the
+pair is 0.0740 and 0.0341. More than half of the coefficient is the year of
+age.
+
+Both numbers are right, for different questions. *What do men with one more
+year of schooling earn at the same age?* That is 0.034: the extra year in
+school is a year not spent at work, and the number charges for it. It is an
+average over ages 24 to 34, and the gap is wider among the older men, 0.015 at
+24 to 26 and 0.045 at 31 to 34, as it would be if a year of work missed matters
+less the longer ago it was. *Does it pay to leave a year later?* Suppose each
+year of schooling raises log wages by $b$ at every level of experience. The man
+who stays then has the same career one year later, with every wage multiplied
+by $e^{b}$. At a discount rate of $r$ the delay costs a factor $e^{-r}$, so he
+breaks even at $r = b$. For that question, with careers of equal length and no
+fees, the coefficient at the same experience is the one to use, as a rate of
+return. Neither number is freed of ability, to which the last section comes.
+
+These men are 24 to 34, when wages rise quickly with age. Where wages hardly
+change with experience, $g$ is near zero and the two readings meet.
+
+So before reading any coefficient "holding the others fixed", ask whether one
+of the others was computed from the treatment: experience, tenure, time since
+an event, an amount per head. If so, say what else has to move for it to stay
+fixed.
+
+### Adjusting only the outcome
+
+Files often arrive with an outcome already cleaned: scores with class means
+taken out, returns net of the industry average, deseasonalized pollution. It
+looks careful to regress that column on the treatment. It is steps 1 and 3 of
+Frisch-Waugh-Lovell without step 2.
+
+```{python}
+#| label: one-side
+one_side = df.assign(lwage_adj=resid["lwage_resid"], educ_adj=resid["educ_resid"])
+for what, formula, name in [
+        ("both adjusted, or the full regression", f"lwage ~ educ + {controls}", "educ"),
+        ("only the wage adjusted", "lwage_adj ~ educ", "educ"),
+        ("only schooling adjusted", "lwage ~ educ_adj", "educ_adj"),
+        ("adjusted wage, controls in as well", f"lwage_adj ~ educ + {controls}", "educ")]:
+    fit_side = sp.regress(formula, data=one_side, robust="hc1")
+    print(f"{what:<38} {fit_side.params[name]:.4f} (se {fit_side.std_errors[name]:.4f})")
+kept_share = resid["educ_resid"].var() / df["educ"].var()
+print(f"variance of schooling left by the controls: {kept_share:.3f};  "
+      f"{ols.params['educ']:.4f} x {kept_share:.3f} = {ols.params['educ'] * kept_share:.4f}")
+
+panel = sp.load_dataset("castle_doctrine")            # 50 US states, 2000 to 2010, logs
+net = panel[["l_homicide", "l_prisoner"]] - panel.groupby("sid")[["l_homicide", "l_prisoner"]].transform("mean")
+print(f"\nhomicide on prisoners, state means removed from both: "
+      f"{np.polyfit(net['l_prisoner'], net['l_homicide'], 1)[0]:.4f}")
+print(f"state means removed from homicide only:               "
+      f"{np.polyfit(panel['l_prisoner'], net['l_homicide'], 1)[0]:.4f}")
+print(f"variance of prisoners left within states:             "
+      f"{net['l_prisoner'].var() / panel['l_prisoner'].var():.4f}")
+```
+
+With only the wage adjusted the coefficient is 0.039 in place of 0.074, and
+its standard error is smaller, so it looks like the better estimate. The
+reason is short. By the theorem the adjusted wage is $b$ times *residual*
+schooling, plus an error uncorrelated with both schooling and the controls. A slope on *raw* schooling divides
+the covariance by the variance of all schooling, and only the residual part
+covaries. The result is
+
+$$
+b \times \frac{\operatorname{Var}(\text{residual schooling})}{\operatorname{Var}(\text{schooling})}
+= b\,(1 - R^2),
+$$
+
+where $R^2$ is from the regression of schooling on the controls. This is for an
+adjustment fitted in the same data without the treatment, as here. A score
+adjusted with norms from another population is a different case, and the factor
+need not apply. A larger sample does not repair the shrinkage, and it is worst
+where the controls predict the treatment best. In the panel of states only 2.2
+per cent of the variance in prisoners is within states, so a slope of 0.237 (an
+association, no more) is printed as 0.005. @gormley2014common show that
+demeaning the outcome alone is inconsistent, and warn of it in finance, where
+outcomes are "industry-adjusted"; @chen2018incorrect show the bias from using
+residuals as outcomes in several settings of accounting research.
+
+The other half-measure is safer: adjusting only the treatment gives the right
+coefficient, with a standard error that is too large. And if the outcome comes
+adjusted and you cannot undo it, put the same controls in your own regression.
+That supplies the missing step 2, and the coefficient is 0.074 again.
+
+There is one place where adjusting the outcome alone does little harm, a
+randomized experiment. There the controls do not predict the treatment, $R^2$
+is close to zero, and @sec-online-experiments does it to gain precision.
+Anywhere else, when a treatment has a small and precise coefficient on an
+adjusted outcome, ask first what the outcome was adjusted for.
 
 ### What the standard error measures
 
@@ -1280,10 +1505,14 @@ us how to ask it.
 
 **The target trial.** Take a cohort of young men, assign each a number of
 years of schooling by lottery, and compare wages some years later. Nobody can
-run this trial.
+run this trial. It would compare men of the same age, so the coefficient that
+comes closest to it is the one
+[at the same age](#the-same-experience-or-the-same-age), 0.034 on average over
+ages 24 to 34; the answer of the trial would depend on the age at which wages
+are measured. What follows applies to that number and to 0.074 alike.
 
 **What replaces randomization.** The regression stands in for it under the
-assumption that, among men with the same experience, race and place of
+assumption that, among men with the same experience (or age), race and place of
 residence, schooling was as good as randomly assigned. There are reasons to
 doubt this. Men who stayed in school longer may differ in ability, in family
 background and in motivation, and each of these affects wages. None of them
@@ -1444,6 +1673,9 @@ the lottery was run, and builds the tools there.
 - The coefficient on schooling in a regression with controls is the slope of
   the leftover part of the log wage on the leftover part of schooling, after
   the controls have been removed from both.
+- If a control is computed from the treatment, as experience is from schooling,
+  holding it fixed changes the question: 0.074 at the same experience is 0.034
+  at the same age, on average over ages 24 to 34.
 - A standard error estimates how much the coefficient would vary across
   samples. The bootstrap shows that variation directly, and on the Card data
   it agrees with the robust standard error.
@@ -1827,6 +2059,17 @@ the first happens, which is the case of @exr-fa-five-statements (d). The
 smaller standard error here is no argument for the regression without
 controls. It is a precise estimate of a slope that mixes schooling with
 experience.
+
+Software reports what the controls take out of the spread of schooling as the
+*variance inflation factor*, here $(2.677/1.946)^2 = 1.89$, often with the advice to drop controls when it passes
+10. Read it as a sample size: these 3,010 men are as informative about the
+schooling slope as $3{,}010/1.89$, about 1,590, whose schooling had nothing to do
+with the controls. That is a fact about the data, and the standard error has
+already counted it. It is no reason to drop a control. A control raises the
+factor of schooling by predicting schooling. A confounder does that and
+predicts the wage as well, and the factor does not look at the wage. Dropping
+controls until the factor is small can therefore drop the confounders that the
+regression was run to hold fixed.
 
 \(c\) The sample size enters through its square root, so a quarter of the
 men should double the standard error, from 0.0036 to about 0.0073. It is

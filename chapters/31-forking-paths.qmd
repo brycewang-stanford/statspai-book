@@ -1104,6 +1104,81 @@ RMSE: 0.94286     Adj. R2: 0.550756
 
 :::
 
+### What a passed robustness check is worth {#sec-fork-check}
+
+A curve or a robustness table invites counting: the result held in fourteen
+rows of sixteen. But "it survives adding $x$" is the output of a procedure,
+and @blair2023research [ch. 9] ask of it what one asks of any test. How
+often does it say "robust" when the finding is right, and how often when the
+finding is wrong? The simulation below is ours. It runs 4,000 studies of 400
+people for each of five kinds of $x$, with a true effect of 0.3 and with
+none. Studies with $|t| > 1.96$ go on to the check. They pass if the
+estimate keeps its sign and its star once $x$ is added.
+
+```{python}
+#| label: check-rates
+rng_check = np.random.default_rng(3111)
+
+def pass_rate(kind, effect, n=400, studies=4000):
+    """Share of the significant findings that stay significant, with the same sign, once x is added."""
+    found = passed = 0
+    for _ in range(studies):
+        x, u = rng_check.normal(size=(2, n))
+        other = rng_check.normal(size=n) if kind == "one of two confounders" else 0.0
+        d = rng_check.random(n) < (1 / (1 + np.exp(-x - other)) if "confounder" in kind else 0.5)
+        if kind == "a consequence of both":
+            y = effect * d + u
+            x = 0.5 * d + 0.8 * y + rng_check.normal(size=n)
+        else:
+            y = effect * d + 0.5 * (x + other) + u
+        if kind == "a confounder, noisy":
+            x = x + rng_check.normal(size=n)                    # what is measured: half of the variance is noise
+        t = []
+        for X in (np.column_stack([d, np.ones(n)]), np.column_stack([d, np.ones(n), x])):
+            XX = np.linalg.inv(X.T @ X)
+            b = XX @ X.T @ y
+            t.append(b[0] / np.sqrt(XX[0, 0] * ((y - X @ b) ** 2).sum() / (n - X.shape[1])))
+        if abs(t[0]) > 1.96:
+            found += 1
+            passed += t[1] * np.sign(t[0]) > 1.96
+    return passed / found
+
+checks = pd.DataFrame({kind: {"pass, effect 0.3": pass_rate(kind, 0.3), "pass, no effect": pass_rate(kind, 0.0)}
+                       for kind in ("unrelated to treatment", "a confounder", "a confounder, noisy",
+                                    "one of two confounders", "a consequence of both")}).T
+checks["ratio"] = checks.iloc[:, 0] / checks.iloc[:, 1]
+checks.rename_axis("x is").round(2)
+```
+
+If $x$ is the only confounder and is measured without error, the check works.
+A finding that is really confounding passes 3 times in 100, a true one 78
+times. The ratio of the two, 27, says how far a pass should move us. That is
+the best case. Measure $x$ with noise as large as its own variation, and 54
+false findings in 100 pass. Leave a second confounder of the same strength
+unmeasured, and 94 do. A pass is then worth a factor of 1.8 or 1.1.
+
+If $x$ has nothing to do with the treatment, a pure chance finding still
+passes 58 times in 100, where a fresh sample would confirm it, with the same
+sign, in 2 or 3. The check reads the same draws again. Here $x$ explains a fifth of the variance of the outcome, so
+the two estimates have a correlation of $\sqrt{0.8} = 0.89$, and a pass is
+worth a factor of 1.7. If $x$ is a consequence of treatment and outcome
+(@sec-bias), as strong a one as here, practically every true finding fails
+and about half of the false ones pass. That table would have the researcher
+withdraw the result because it was right.
+
+The headline of this chapter's search passed fifteen checks of the weak
+kind. Its $p$ stayed at 0.002 or less in all the other control sets
+(@exr-fork-neighbourhood), and the four covariates have next to nothing to
+do with the policy. Fifteen rows, and hardly any evidence.
+
+The estimates cannot say which row of the table we are in.
+That has to come from how $x$ arose and when it was measured. The same book
+draws the consequence for reanalyses [ch. 23]: that a coefficient changes
+when $x$ is added does not show that the new specification is the better
+one. So write next to each planned check the error it would expose, and
+leave out the checks for which the line stays empty. What a robustness table
+is worth is the number of errors it could have caught.
+
 ## Honest p-values after a search
 
 A p-value answers a question about a procedure: if there were no effect,
@@ -1526,6 +1601,111 @@ every specification is a valid test, and neither holds here. Use it for
 intuition and the reshuffling for an answer.
 :::
 
+### One index in place of ten tests {#sec-fork-index}
+
+Another way out of ten tests is to run one, on an index of the ten outcomes.
+That moves the choice from the p-value to the weights, and the weights are
+seldom shown. Take nine outcomes that are nearly the same measurement
+(correlation 0.9) and a tenth that is unrelated to them. Three recipes are
+common: equal weights; the first principal component; and the index of
+@anderson2008multiple, which weights each outcome by its row sum in the
+inverse of the covariance matrix. We simulate 1,000 experiments with 1,000
+people for each of three truths.
+
+```{python}
+#| label: index-recipes
+rng_index = np.random.default_rng(3112)
+index_corr = np.eye(10)
+index_corr[:9, :9] = 0.9 + 0.1 * np.eye(9)
+index_root = np.linalg.cholesky(index_corr)
+
+def index_weights(z):
+    first = np.linalg.eigh(np.corrcoef(z.T))[1][:, -1]
+    recipes = {"equal weights": np.ones(10), "principal component": first,
+               "inverse covariance": np.linalg.inv(np.cov(z.T)).sum(axis=1)}
+    return {name: w / w.sum() for name, w in recipes.items()}
+
+def index_rejections(effects, reps=1000, n=1000):
+    """Share of experiments in which each index has |t| > 1.96, and the mean weight of the tenth outcome."""
+    rejected, tenth = {}, {}
+    for _ in range(reps):
+        d = rng_index.random(n) < 0.5
+        y = rng_index.normal(size=(n, 10)) @ index_root.T + np.outer(d, effects)
+        z = (y - y[~d].mean(axis=0)) / y[~d].std(axis=0, ddof=1)
+        for name, w in index_weights(z).items():
+            s = z @ w
+            t = (s[d].mean() - s[~d].mean()) / np.sqrt(s[d].var() / d.sum() + s[~d].var() / (~d).sum())
+            rejected[name] = rejected.get(name, 0) + (abs(t) > 1.96) / reps
+            tenth[name] = tenth.get(name, 0) + w[9] / reps
+    return rejected, tenth
+
+lone, lone_weight = index_rejections(np.r_[np.zeros(9), 0.5])
+nine, _ = index_rejections(np.r_[np.full(9, 0.15), 0.0])
+neither, _ = index_rejections(np.zeros(10))
+pd.DataFrame({"weight of the tenth": lone_weight, "0.5 on the tenth only": lone,
+              "0.15 on the nine only": nine, "no effect": neither}).round(2) + 0.0
+```
+
+All three are honest tests: with no effect they reject about 5 per cent of
+the time. They test different things. The principal component looks for what
+the outcomes share, gives the tenth no weight and misses a large effect on
+it. The inverse covariance pays for what is new. In the block of nine each
+row sum is $1/(1 + 8 \times 0.9) = 0.12$, for the tenth it is 1, and
+$1/(1 + 9 \times 0.12) = 0.48$ of the index is the tenth outcome (0.46 in the table,
+where the treatment effect adds to its variance). It cannot miss that
+effect, and it is the weakest of the three when the effect is on the nine.
+
+The same recipe has a trap. In the second study of @charness2009incentives
+one group of students had to go to the gym eight times in a month, a control
+group had no such duty, and body measurements were taken at the start and
+about five months later. Their table has seven, among them weight and BMI; a
+footnote says that both are there for convenience, since at a given height
+one is a function of the other. Put all seven into an index:
+
+```{python}
+#| label: index-gym
+gym = pd.read_stata("https://github.com/damiancclarke/microeconometrics-data/releases/download/"
+                    "data-v1/Charness_Gneezy_2009.dta", convert_categoricals=False)
+gym = gym[gym.one != 1].copy()                                  # eight required visits against none
+seven = ["bodyfat", "pulse", "waist", "bmi", "weight", "sbp", "dbp"]
+for v in seven:
+    gym[v] = gym[f"{v}1"] - gym[f"{v}3"]                        # first minus last: a fall counts as a gain
+
+gym_weights, gym_effects, gym_parts = {}, {}, {}
+no_duty = gym[gym.eight == 0]
+gaps = (gym.loc[gym.eight == 1, seven].mean() - no_duty[seven].mean()) / no_duty[seven].std()
+for name, items, method in (("equal, seven", seven, "klk"), ("inverse covariance, seven", seven, "anderson"),
+                            ("inverse covariance, without BMI", [v for v in seven if v != "bmi"], "anderson")):
+    built = sp.summary_index(gym, items, treat="eight", method=method, rescale="reference")
+    fit_index = sp.regress("built ~ eight", data=gym.assign(built=built.index), robust="hc1")
+    gym_weights[name] = built.components["share"]
+    gym_effects[name] = {"effect": fit_index.params["eight"], "s.e.": fit_index.std_errors["eight"]}
+    parts = built.components["share"] * gaps[items]              # weight times standardized gap, item by item
+    gym_parts[name] = parts / parts.sum() * fit_index.params["eight"]
+
+print(f"{len(gym)} students; correlation of the changes in BMI and weight: {gym.bmi.corr(gym.weight):.3f}\n")
+print(pd.DataFrame(gym_weights).reindex(seven).T.round(2).to_string(na_rep="-"), "\n")
+print(pd.DataFrame(gym_effects).T.round(2), "\n")
+print("gap between the groups in control standard deviations, and what each item adds to the effect")
+print(pd.DataFrame({"gap": gaps, **gym_parts}).reindex(seven).T.round(2).to_string(na_rep="-"))
+```
+
+The weight on BMI is $-2.89$. By this index a student whose BMI falls has
+got worse. Weight gets $+3.22$. The net weight on the pair, 0.33, looks
+harmless, close to the 0.37 that weight gets when BMI is left out. But the
+last table shows what the pair adds to the effect: $1.83 - 1.82 = 0.01$,
+where weight alone adds 0.20. The BMI of the gym group improved slightly
+more than its weight, by 0.30 against 0.27 standard deviations, a difference
+that comes from the students' heights. Multiplied by weights near 3 it wipes
+out the gain in body mass. The total hardly shows it, 0.67 against 0.72,
+because body fat happened to get a larger weight and adds 0.32 in place of
+0.17. A paper that reports "an index of seven health outcomes" would not
+have told its reader about the sign.
+
+Print the weights (`components` in `sp.summary_index`) before the effect,
+keep one of any pair of near-copies, and name the recipe in the plan. It
+decides which hypothesis is tested.
+
 ## Pre-registration and design cards as guardrails
 
 The trouble started because the analysis was chosen after the outcome was
@@ -1634,6 +1814,150 @@ entry "robust standard errors" for a panel with
 persistent shocks would have been struck out, and @fig-fork-axes says that
 most of the false positives would have gone with it.
 
+### A tenth of the data to look at {#sec-fork-tenth}
+
+A plan needs ideas, and ideas come from looking. Looking and testing can use
+different rows. Give the agent a random tenth of the sample and let it try
+whatever it likes there. Have it write down one hypothesis and one
+specification, and run that once on the other nine tenths. The p-value needs
+no correction, because the rows behind it had no part in the choice.
+
+The usual objection is lost power, and in an experiment it is a fair one.
+@heller2009split report that splitting is much more effective in
+observational studies, with 1,000 matched pairs cut into 100 for planning
+and 900 for analysis. In their section 3.3 they set the split against a
+Bonferroni correction on all pairs, with up to eight outcomes in the table.
+We repeat that comparison with more outcomes: 1,000 simulated pairs and 50
+outcomes, of which one responds, by 0.35 standard deviations of the pair
+difference. The question asked of the data is that of @sec-sensitivity:
+is the finding still significant if hidden bias could have shifted the odds
+of treatment within a pair by a factor $\Gamma$?
+
+```{python}
+#| label: fig-fork-tenth
+#| fig-cap: "Chance of establishing the one outcome in fifty that responds, by the hidden bias the finding has to withstand. Signed-rank test on 1,000 simulated matched pairs. Grey: all pairs, with a Bonferroni correction for fifty outcomes. Coloured: the outcome is chosen on a random tenth or fifth of the pairs and tested once, without correction, on the rest."
+#| fig-alt: "Three falling curves against Gamma from 1 to 2.2. The grey curve, all pairs with a correction for fifty outcomes, is at 1.0 until Gamma 1.4 and then falls steeply, to about 0.3 at 1.8 and near zero at 2. The blue curve, chosen on a tenth, is flat near 0.87 until 1.6, crosses above the grey curve just after 1.6, and is near 0.7 at 1.8 and 0.3 at 2. The orange curve, chosen on a fifth, starts at 0.99, crosses the grey curve at about 1.5 and lies above the blue one until the two meet near zero at 2.2."
+rng_split = np.random.default_rng(3113)
+gammas = np.linspace(1, 2.2, 25)
+
+def rank_share(d):
+    """Share of the signed-rank sum that is positive, by column."""
+    ranks = np.abs(d).argsort(axis=0).argsort(axis=0) + 1
+    return (ranks * (d > 0)).sum(axis=0) / ranks.sum(axis=0)
+
+def deviate(share, n):
+    """Standardized signed-rank statistic at the worst case for each Gamma."""
+    p = gammas / (1 + gammas)
+    return (share - p) * n * (n + 1) / 2 / np.sqrt(p * (1 - p) * n * (n + 1) * (2 * n + 1) / 6)
+
+split_reps, tried, n_pairs = 1000, 50, 1000
+found_all, found_split, right = np.zeros(25), {100: np.zeros(25), 200: np.zeros(25)}, {100: 0, 200: 0}
+for _ in range(split_reps):
+    d = rng_split.normal(size=(n_pairs, tried))
+    d[:, 0] += 0.35                                                    # one outcome of fifty responds
+    found_all += deviate(rank_share(d[:, 0]), n_pairs) > stats.norm.isf(0.05 / tried)
+    for look in found_split:
+        if rank_share(d[:look]).argmax() == 0:                         # the planning pairs point at the right one
+            right[look] += 1
+            found_split[look] += deviate(rank_share(d[look:, 0]), n_pairs - look) > stats.norm.isf(0.05)
+
+fig, ax = plt.subplots(figsize=(6.6, 3.2))
+ax.plot(gammas, found_all / split_reps, color=MUTED, lw=2)
+ax.plot(gammas, found_split[100] / split_reps, color=BLUE, lw=2.2)
+ax.plot(gammas, found_split[200] / split_reps, color=ORANGE, lw=2.2)
+ax.text(1.22, 1.03, "all pairs, corrected for 50", color=MUTED, fontsize=9)
+ax.text(1.03, 0.78, "chosen on a tenth", color=BLUE, fontsize=9)
+ax.text(1.83, 0.76, "chosen on a fifth", color=ORANGE, fontsize=9)
+ax.set_xlabel("hidden bias the finding has to withstand, Gamma")
+ax.set_ylabel("chance of establishing it")
+ax.set_ylim(0, 1.1)
+fig.tight_layout()
+plt.show()
+
+print("planning pairs point at the right outcome:", {k: round(v / split_reps, 2) for k, v in right.items()})
+print(pd.DataFrame({"all pairs, corrected": found_all, "chosen on a tenth": found_split[100],
+                    "chosen on a fifth": found_split[200]}, index=gammas.round(2)).loc[[1.0, 1.5, 1.8, 2.0]] / split_reps)
+```
+
+At $\Gamma = 1$, an experiment, the correction costs nothing here, and the
+split loses in the 13 cases of 100 in which the tenth points at the wrong
+outcome. At $\Gamma = 1.8$ the order is reversed, 0.33 against 0.74, the
+same reversal as in their table. An allowance for bias is taken off all
+fifty outcomes alike, so it leaves the choice on the planning pairs as good
+as it was. What it eats is the margin
+of the test, and there the correction for fifty asks for 3.09 standard
+errors where a single test asks for 1.64. A fifth does better than a tenth
+in this example. Where the best size lies depends on the effect, which is
+one more thing to settle beforehand.
+
+For an agent, enforce the split with files. Write the planning rows to one
+file and the rest to another, split by unit and not by row, keep the seed,
+and hand over the second file when the hypothesis is committed. An agent
+that never had the rows cannot have looked at them. The method needs many
+units. A tenth of the 60 in this chapter's panel is six, too few to choose
+anything on, and there the search has to be priced by reshuffling.
+
+### When the new study disagrees {#sec-fork-replicate}
+
+The surest protection against a search is somebody else's data. It brings a
+question that is mostly settled by habit: what counts as a failure? Four
+verdicts are in use. The new estimate is not significant. The old estimate
+lies outside the new interval. The new one lies outside the old interval.
+The two differ significantly. @blair2023research [ch. 23] compare the last
+three, and an equivalence test, as the new study grows. Our simulation adds
+the first, and it publishes the original only if it was positive and
+significant.
+
+```{python}
+#| label: replication-verdicts
+rng_repl = np.random.default_rng(3114)
+detectable = 1.96 + stats.norm.ppf(1 / 3)                        # effect with one-third power, in standard errors
+
+def verdicts(truth, n_old, times, draws=1_000_000):
+    """Share of new studies called a failure; n_old people per arm, outcome with variance 1."""
+    se_old, se_new = np.sqrt(2 / n_old), np.sqrt(2 / (n_old * times))
+    old = rng_repl.normal(truth, se_old, draws)
+    old = old[old > 1.96 * se_old]                               # published because significant
+    new = rng_repl.normal(truth, se_new, len(old))
+    return {"published": old.mean(), "new n.s.": (new < 1.96 * se_new).mean(),
+            "old outside new CI": (abs(old - new) > 1.96 * se_new).mean(),
+            "new outside old CI": (abs(old - new) > 1.96 * se_old).mean(),
+            "difference sig.": (abs(old - new) > 1.96 * np.hypot(se_old, se_new)).mean(),
+            "below detectable": (new + 1.645 * se_new < detectable * se_old).mean()}
+
+cases = [(0, 20, 1), (0, 20, 2.5), (0, 20, 10), (0.2, 20, 1), (0.2, 20, 10), (0.2, 200, 10)]
+pd.DataFrame({case: verdicts(*case) for case in cases}).T.rename_axis(["truth", "old n per arm", "times larger"]).round(2)
+```
+
+With no effect at all and a new study of the same size, the fourth verdict
+finds nothing wrong two times in three. The original's standard error sits in
+the denominator, and a new study of the same size adds as much again. A
+larger new study can remove only its own share. At ten times the size the
+verdict comes in 71 cases of 100 when there is no effect, and in 27 when the
+true effect is 0.2, although the published estimates average nearly four
+times that. The first verdict has the opposite fault: a true effect
+of 0.2 "fails" nine times in ten when the new study is as small as the old.
+Once the new study is large enough, the second condemns every inflated original,
+whether or not there is an effect. Published estimates that had to be
+significant are inflated (@sec-online-experiments): 0.77 here for a truth of
+0.2.
+
+@simonsohn2015small asks a question with a fixed meaning: is the effect big
+enough for the original study to have been able to detect it? The benchmark
+is the effect that gave the original one-third power,
+$(1.96 - 0.43) \times \text{SE}_{\text{old}} = 1.53 \times \text{SE}_{\text{old}}$,
+and the last column tests whether the new estimate is significantly below it. When there
+is no effect, a new study two and a half times as large says so 78 times in
+100. It is a verdict on the first study. In the fifth row it is given 88
+times in 100 although the effect is real: twenty people per arm had no
+business finding 0.2.
+
+An agent asked "did it replicate?" will use one of these and may not say
+which. Put the verdict and the size of the new study in the plan, and report
+the new interval on its own next to it. Success or failure is a coarse
+summary, and the same chapter of @blair2023research would rather hear how
+similar the two answers are.
+
 ### The software can count for you
 
 An agent session leaves a trail, and StatsPAI keeps a count of it. Each
@@ -1720,7 +2044,8 @@ and comes first, does not need to be told again each time.
    controls are.
 7. **Is "robust to" doing honest work?** Robustness checked only in the
    neighbourhood of the chosen specification is a description of the
-   neighbourhood.
+   neighbourhood. For each check, ask which error it could have caught
+   (@sec-fork-check).
 8. **Would the honest p-value change the conclusion?** If the reported
    result rests on $p = 0.03$ from one of forty regressions, it does.
 
@@ -1904,7 +2229,8 @@ selection. It does not repair a wrong standard error: if the headline used
 robust standard errors on a panel, the test is invalid on the new data for
 the same reason as on the old. A result that came from the search of this
 chapter would be expected to fail on new units with the planned standard
-errors, and that failure would be the evidence.
+errors, and that failure would be the evidence. What should count as a
+failure is the subject of @sec-fork-replicate.
 
 :::
 

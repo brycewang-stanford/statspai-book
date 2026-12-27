@@ -725,6 +725,113 @@ scientific judgement. It should be made on purpose, and for a causal
 question about a real treatment the cumulative incidence is usually the
 quantity that corresponds to something that could be observed in a trial.
 
+### Which of the drug's two actions did it
+
+The cumulative incidence charges the extra 12.5 points to the drug, and the
+cause-specific hazard says the drug leaves cancer alone. @stensrud2022separable
+ask a third question: a drug may act on the event of interest and on the
+competing event, so which action raised the share who die of cancer?
+
+Take two long periods. In each, cancer kills 20 per cent of those alive at the
+start, with or without the drug, and other causes kill 40 per cent without it
+and 20 per cent with it. Of 100 untreated patients 20 die of cancer in the
+first period, 40 are left, and 8 of those die of cancer in the second: 28 in
+all. With the drug 60 are left and 12 follow: 32. Now give the untreated the
+cancer hazards of the treated. Nothing moves, because the hazards are the same.
+Give them the other-death hazards of the treated instead and 28 becomes 32. All
+four points come from living longer.
+
+In general, imagine the drug taken apart into a component that acts on cancer,
+set as in arm $a$, and one that acts on the other causes, set as in arm $b$.
+The risk of cancer death is
+
+$$
+R(a, b) = \sum_{k=1}^{120} h^{C}_{a}(k) \prod_{j<k} \bigl[1 - h^{C}_{a}(j) - h^{O}_{b}(j)\bigr] ,
+$$
+
+where $h^{C}_{a}(k)$ is the share of those alive at the start of month $k$ in
+arm $a$ who die of cancer in that month, and $h^{O}_{b}(k)$ is the same for
+other causes in arm $b$. All four combinations need only the monthly hazards of
+the two arms.
+
+The total is $R(1,1) - R(0,0)$. We split it at $R(0,1)$: the part through cancer
+is $R(1,1) - R(0,1)$, and the part through living longer is $R(0,1) - R(0,0)$.
+The paper calls these separable direct and indirect effects. Splitting at
+$R(1,0)$ is as legitimate, and the answer differs when the drug acts on both
+causes. Let the drug in the two-period example also halve the cancer deaths,
+from 20 to 10 per cent. Living longer then adds $32 - 28 = 4$ points in our
+order and $17 - 15 = 2$ in the other, so say which was used.
+
+```{python}
+#| label: separable
+def cancer_risk(d, a, b):
+    """Ten-year risk of cancer death with the cancer hazards of arm a and the other-death hazards of arm b."""
+    h = {}
+    for arm, cause in [(a, 1), (b, 2)]:
+        g = d[d.drug == arm]
+        ended = np.bincount(g.month.astype(int), minlength=121)[1:]
+        deaths = np.bincount(g.month[g.cause == cause].astype(int), minlength=121)[1:]
+        h[cause] = deaths / ended[::-1].cumsum()[::-1]              # divided by those alive at the start
+    alive = np.r_[1, np.cumprod(1 - h[1] - h[2])[:-1]]
+    return (alive * h[1]).sum()
+
+def split_total(d):
+    r11, r01, r00 = cancer_risk(d, 1, 1), cancer_risk(d, 0, 1), cancer_risk(d, 0, 0)
+    return pd.Series({"total": r11 - r00, "through cancer": r11 - r01, "through living longer": r01 - r00})
+
+r_sep = np.random.default_rng(270)
+boot_sep = pd.DataFrame([split_total(cr.iloc[r_sep.integers(0, len(cr), len(cr))]) for _ in range(500)])
+print(pd.DataFrame({"points": split_total(cr), "low": boot_sep.quantile(0.025),
+                    "high": boot_sep.quantile(0.975)}).mul(100).round(1))
+```
+
+The total is the difference between the two cumulative incidences. Living
+longer adds 13.3 points and the cancer component $-0.7$, with an interval that
+contains the true zero. The extra cancer deaths are the other side of the
+deaths the drug prevented.
+
+Two assumptions carry the split, and randomizing the drug supplies neither.
+The first is that each component acts on one cause of death only. Argue it by
+naming the components. In the example of @stensrud2022separable, an oestrogen
+slows prostate cancer by suppressing testosterone and raises cardiovascular
+deaths through clotting, and castration does the first without the second. Where
+one mechanism serves both ends, as when statins lower cholesterol and with it
+the risks of dementia and of death, the two effects can still be defined. But
+with no practical way to separate the components, it is hard to judge whether
+the assumption holds.
+
+The second is that no unmeasured trait drives both causes of death. In the
+next simulation half of the patients are frail, with four times the hazard of
+the others for both causes, and the drug again does nothing to cancer.
+
+```{python}
+#| label: separable-frail
+r_fr = np.random.default_rng(2701)
+m = 200_000
+arm_fr, frail = r_fr.integers(0, 2, m), r_fr.integers(0, 2, m)
+speed = np.where(frail == 1, 4, 1)
+to_cancer = r_fr.exponential(200, m) / speed
+to_other = r_fr.exponential(np.where(arm_fr == 1, 240, 120), m) / speed
+ended_fr = np.minimum(to_cancer, to_other)
+fr = pd.DataFrame({"drug": arm_fr, "frail": frail, "month": np.ceil(np.minimum(ended_fr, 120)),
+                   "cause": np.where(ended_fr > 120, 0, np.where(to_cancer < to_other, 1, 2))})
+print(pd.DataFrame({"frailty ignored": split_total(fr),
+                    "within frail and robust, averaged": (split_total(fr[fr.frail == 0]) + split_total(fr[fr.frail == 1])) / 2})
+      .mul(100).round(1))
+```
+
+A quarter of the total is now charged to a component that does nothing. The
+drug keeps frail patients alive, so in later months the treated survivors
+include more of them and die of cancer at a higher rate. Computed within each
+half and then averaged, the split is right again. With real data that means
+putting the baseline covariates that predict both deaths into both hazard
+models.
+
+Report the total effect first; it needs neither assumption. Add the split if
+you can name the two components and have measured what drives both causes of
+death. A later trial that gave the components separately could prove it wrong,
+which no trial can do for a world where nobody dies of anything else.
+
 In the smoking example the outcome is death from any cause, and nothing can
 come first. That choice of outcome was deliberate.
 
@@ -1507,11 +1614,88 @@ small-sample factor of the robust variance.
 The three hazard ratios tell the story of the survival curves in one number
 each: 1.39 unadjusted, 1.06 with covariates, 1.00 with weights. Here the
 summary does little harm, because the adjusted curves are nearly the same.
-The next two sections are about why it should still not be the headline.
+Why it should still not be the headline is the subject of the two sections
+after this one, on what agents make of a hazard ratio and on a trial.
+
+### When the clock is age
+
+The three ratios count time from January 1983. The file could as well be
+analysed by age at death. Compute each person's age at death or at the end of
+1992, give it to the Cox model with nothing else, and the unadjusted 1.39
+becomes 0.91: quitting looks protective.
+
+```{python}
+#| label: age-clock
+by_age = nh.assign(age_in=nh.age + 11.5)                    # age in whole years in 1971, moved to January 1983
+by_age["age_out"] = by_age.age_in + by_age.survtime / 12
+
+five = ["sex", "race", "smokeintensity", "smokeyrs", "wt71"]
+fits_age = [("months since January 1983", dict(duration="survtime"), []),
+            ("months since January 1983", dict(duration="survtime"), ["age"]),
+            ("months since January 1983", dict(duration="survtime"), five + ["age"]),
+            ("age, counted from birth", dict(duration="age_out"), []),
+            ("age, counted from birth", dict(duration="age_out"), five),
+            ("age, at risk from January 1983", dict(duration="age_out", start="age_in"), [])]
+rows = []
+for clock, times, extra in fits_age:
+    c = sp.cox(data=by_age, event="death", x=["qsmk"] + extra, **times)
+    b_, se = c.params["qsmk"], c.std_errors["qsmk"]
+    rows.append({"clock": clock, "covariates": len(extra), "hazard ratio": np.exp(b_),
+                 "low": np.exp(b_ - 1.96 * se), "high": np.exp(b_ + 1.96 * se)})
+print(pd.DataFrame(rows).round(2).to_string(index=False))
+
+rows = []
+for a, label in [(0, "kept smoking"), (1, "quit")]:
+    g = by_age[by_age.qsmk == a]
+    until = g.age_out.clip(upper=75)
+    deaths = ((g.death == 1) & g.age_out.between(65, 75, inclusive="right")).sum()
+    watched = (until - g.age_in.clip(lower=65)).clip(lower=0).sum()
+    counted = (until - 65).clip(lower=0).sum()
+    rows.append({"ages 65 to 75": label, "deaths": deaths, "years watched": watched, "rate": 1000 * deaths / watched,
+                 "counted from birth": counted, "its rate": 1000 * deaths / counted})
+print("\n" + pd.DataFrame(rows).round(1).to_string(index=False))
+```
+
+The second table shows what went wrong. Between the ages of 65 and 75 the two
+groups died at nearly the same rate, 33 and 34 per 1,000 years under
+observation (`rate`). Counting from birth adds the years between 65 and a person's age
+in January 1983. Nobody in the file could have died in those years, because
+anyone who did is not in the file. The quitters were older when we met them,
+so they are credited with more such years in proportion, and their rate falls
+below that of the smokers, 19 against 21. This is immortal time (@sec-target-trial), and it
+comes from the way the sample was met. Any state that arrives with age, such
+as retirement or widowhood, tends to look protective in the same way. The five
+other covariates do not repair it: the ratio stays at 0.90.
+
+The repair is in the denominator. The hazard at age $t$ divides the deaths at
+that age by
+
+$$
+n(t) = \#\{i : \text{entry}_i < t \le \text{exit}_i\} ,
+$$
+
+the people being watched at age $t$, and leaves out those met later. This is
+called **delayed entry**: `start=` in `sp.cox` and `sp.kaplan_meier`, `enter()`
+in Stata's `stset`, `Surv(start, stop, event)` in R. The do-files of
+@jones2013applied declare it in every model of lifespan, as `enter(age)`.
+
+The last row of the first table is then 1.05 with no covariates at all. On the
+clock of the chapter, age as the only covariate gives 1.07 and all six give
+1.06. The two clocks agree because both now compare people of similar age. The
+age clock does it without a functional form: every death is compared with
+people of the same age who were under observation.
+@korn1997time recommend age as the time scale for surveys followed up for
+deaths, with examples from the NHEFS itself.
+
+Delayed entry corrects the count and nothing else. It does not bring back the
+people who died before 1983, and it takes those we met at 70 to be typical of
+everyone in their group who reached 70. For each person, write down when the
+clock starts, when we began to watch, and when we stopped. If the first two
+differ, the software has to be told. `sp.cox` gave us 0.91 without a warning.
 
 ### Competing events
 
-For the cancer example of the previous section, `sp.cuminc` gave the
+For the cancer example of the section on competing events, `sp.cuminc` gave the
 cumulative incidence in each arm. The regression counterparts are a Cox
 model with the other cause censored, for the cause-specific hazard, and the
 Fine–Gray model [@fine1999proportional], for the cumulative incidence.
@@ -2074,7 +2258,9 @@ it summarizes.
 1. **Time zero.** Eligibility, the start of the strategies and the start of
    follow-up fall on the same date for every person. If treatment is
    classified using information from after follow-up began, fix the design
-   before estimating anything (@sec-target-trial).
+   before estimating anything (@sec-target-trial). If the clock starts
+   before a person came under observation, as when it is age, declare the
+   delayed entry.
 2. **The estimand is a curve.** State the strategies and report survival
    (or risk) under each at prespecified times, with the difference and an
    interval. Give the restricted mean survival time difference, with its
@@ -2087,7 +2273,9 @@ it summarizes.
 4. **Competing events are named.** If something can prevent the outcome,
    say whether the estimate is a cumulative incidence in the real world or
    a risk with the competing event removed, and do not report one minus
-   Kaplan–Meier as the first.
+   Kaplan–Meier as the first. If the total effect is split by what the
+   treatment acts on, name the two components, the order of the split and the
+   measured causes of both events.
 5. **Baseline confounding is handled as in any other design.** Weighting
    and standardization should agree; check the weights' range and the
    positivity behind them (@sec-propensity-score).

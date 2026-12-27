@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "1307818d"
 ---
 
 # 第 25 章　合成控制 {#sec-zh-synthetic-control .unnumbered}
@@ -9,7 +9,7 @@ zh-source: "c09920a"
 
 有些政策只发生一次，只发生在一个地方。一个州通过一项烟草法，一个国家加入货币联盟，一座城市举办奥运会。受到处理的单位只有一个，未受处理的单位有几十个，此外还有处理前后的一段年份。[第 22 章](22-panel-data.qmd)和[第 23 章](23-difference-in-differences.qmd)的方法拿处理单位与其他单位的平均值比较，并要求这个平均值与处理单位平行变动。当它显然没有平行变动时，还有另一个选择：不去接受现成的平均值，而是构造一个比较单位。
 
-**合成控制**（synthetic control）是未处理单位的加权平均，其权重的选择要使这个平均值在处理之前的各年里紧跟处理单位 [@abadie2003economic; @abadie2010synthetic]。它在处理之后的路径，就是对“处理单位若未受处理会怎样”的估计。本章先手工构造一个合成控制，说明对权重施加的约束带来了什么，然后用大部分篇幅讨论决定是否相信结果的两个问题：处理前的拟合要好到什么程度才有意义，以及在样本量为一的情况下如何做推断。
+**合成控制**（synthetic control）是未处理单位的加权平均，其权重的选择要使这个平均值在处理之前的各年里紧跟处理单位 [@abadie2003economic; @abadie2010synthetic]。它在处理之后的路径，就是对“处理单位若未受处理会怎样”的估计。本章先手工构造一个合成控制，说明对权重施加的约束带来了什么，然后用大部分篇幅讨论决定是否相信结果的两个问题：处理前的拟合要好到什么程度才有意义，以及在样本量为一的情况下如何做推断。如果连一个未处理的单位都没有，就只剩下这个单位自己的过去，那时该读的是[第 37 章](37-time-comparison.qmd)。
 
 ::: {.callout-note collapse="false" title="本章速览"}
 **问题。** 1989 年，加利福尼亚州开始对香烟加税，并把税款用于控烟项目。该州因此少卖了多少香烟？
@@ -336,7 +336,7 @@ $$
 
 每个条件都承担着一项具体的任务。
 
-- **相对于噪声而言，处理前年份要多。** 正是这一点使得匹配结果意味着匹配 $\mu$。年份少时，一个混合可能拟合的是噪声。
+- **相对于噪声而言，处理前年份要多。** 正是这一点使得匹配结果意味着匹配 $\mu$。年份少时，一个混合可能拟合的是噪声。年份多，对付得了几年之内就消退的噪声，却对付不了永久留下的冲击（见[下文](#sec-zh-sc-drift)）。
 - **处理单位位于凸包之内。** 否则就不存在 $\mu$ 正确的混合，卢森堡就是如此。
 - **供体不受处理影响，也没有自身的冲击。** 混合必须展示未受处理的路径。一个在 1993 年通过了自己的法律的供体，或者一个吸收了跨州而来的加州烟民的供体，做不到这一点。
 - **没有预期效应。** 如果加州人因为法律即将实施而在 1988 年就改变了行为，那么对 1988 年的拟合会吸收一部分效应。
@@ -571,6 +571,64 @@ sim.loc[[30]].round(2)
 
 合成控制剩下的偏差略大于一包，值得再看一眼。处理前 RMSPE 为 2.6，略低于噪声水平 3，所以即便在这里，也有一部分拟合的是噪声。下文关于智能体的一节会逐步减少处理前年份，观察这一偏差如何增大。
 
+### 当各州的冲击不再消退 {#sec-zh-sc-drift}
+
+在上面的模拟世界里，今年的噪声到明年就消失了。真实的州却会留下其中一部分。价格战结束了，它招来的顾客有一些留了下来。所以，让各单位的水平和趋势照旧，但让每一次冲击都永久留下：每个单位在自己的趋势之上，再加一个随机游走（见[第 37 章](37-time-comparison.qmd)）。冲击的标准差仍是 3 包，而 3 大致符合数据：取 38 个州 1989 年之前的逐年变化，减去每一年各州的平均变化，再对每个州计算余下部分的标准差，其中位数是 3.0。
+
+```{python}
+#| label: kept-shocks
+def trending_panel(rng, T0, kept):
+    """39 个单位，趋势与 factor_panel 相同；冲击只持续一年，kept 为真时则永久留下。"""
+    lev, mu_k = rng.uniform(90, 130, (39, 1)), rng.uniform(0, 1, (39, 1))
+    lev[0], mu_k[0] = 110, 0.85
+    shocks = rng.normal(0, NOISE, (39, T0 + 12))
+    return lev - (0.5 + 1.5 * mu_k) * np.arange(T0 + 12) + (shocks.cumsum(axis=1) if kept else shocks)
+
+def fit_and_wait(panel, T0):
+    """用前 T0 年拟合第 0 行。返回拟合的 R2 和每一年差距的大小。"""
+    miss = panel[0] - sc_weights(panel[0, :T0], panel[1:, :T0].T) @ panel[1:]
+    return np.r_[1 - miss[:T0].var() / panel[0, :T0].var(), np.median(np.abs(miss[:T0])), np.abs(miss[T0:])]
+
+horizon = {}
+for name, T0_k, kept_k in [("冲击次年消失，用 19 年拟合", 19, False), ("冲击永久留下，用 19 年拟合", 19, True),
+                           ("冲击永久留下，用 50 年拟合", 50, True)]:
+    rng_k = np.random.default_rng(2531)
+    horizon[name] = np.median([fit_and_wait(trending_panel(rng_k, T0_k, kept_k), T0_k) for _ in range(500)], axis=0)
+states = Y[donors].to_numpy().T
+horizon["没有这项法律的 38 个州"] = np.median(
+    [fit_and_wait(np.vstack([states[[j]], np.delete(states, j, axis=0)]), 19) for j in range(38)], axis=0)
+horizon["加州"] = fit_and_wait(np.vstack([Y["California"], states]), 19)
+print(pd.DataFrame(horizon, index=["R2", "拟合年份"] + [f"第 {h} 年" for h in range(1, 13)]).T
+      [["R2", "拟合年份", "第 1 年", "第 4 年", "第 8 年", "第 12 年"]].round(2).to_string())
+
+def moved(panel):
+    """第 0 行的差距从拟合之后的第一年到最后一年变动了多少。"""
+    gap = panel[0] - sc_weights(panel[0, :19], panel[1:, :19].T) @ panel[1:]
+    return abs(gap[-1] - gap[19])
+
+times_median = horizon["加州"][2:] / horizon["没有这项法律的 38 个州"][2:]
+ca_moved = moved(np.vstack([Y["California"], states]))
+as_much = sum(moved(np.vstack([states[[j]], np.delete(states, j, axis=0)])) >= ca_moved for j in range(38))
+print(f"\n十二年里，加州的差距是其余各州中位数的 {times_median.min():.1f} 至 {times_median.max():.1f} 倍")
+print(f"1989 至 2000 年差距的变动：加州 {ca_moved:.1f} 包；变动不小于它的州有 {as_much} 个，共 38 个")
+```
+
+表中是差距的大小，单位为包。前四行是面板或州的中位数，其中没有任何单位受过处理。最后一行只有加州。拟合年份一列用的是偏离的中位数，加州为 0.47 包。前面引用的 1.66 是均方根，它被少数几个拟合得不好的年份拉高了。
+
+同样用 19 年拟合时，两个世界在这些年里看上去没有分别：$R^2$ 为 0.95 或 0.96，偏离约 1.5 包。此后两者便分道扬镳。冲击次年就消失时，差距稳定在 3 包附近。冲击永久留下时，差距不断扩大，超过 8 包，用 50 年拟合也挡不住。真实的州表现得像第二个世界。
+
+算起来很简单。过了 $h$ 年，处理单位积累了 $h$ 次新的冲击，混合积累的则是各供体冲击的加权平均。如果这些冲击相互独立，标准差为 $\sigma$，它们就给差距添上一项，其标准差为
+
+$$
+\sigma \sqrt{h \Big( 1 + \sum_j w_j^2 \Big)} .
+$$
+
+更好的权重可以缩小其中的求和项。根号里的 1 则来自处理单位自己的历史，那是任何供体都没有的。取 $\sigma = 3$ 和加州的权重，公式给出一年后 3.4 包，十二年后 11.7 包。
+
+时间序列计量经济学对此早有名称。各序列自身四处游走，某个加权差却不游走，这样的一组序列就是*协整*（cointegrated）的。没有协整，拟合得再紧，也不过是伪回归这个老问题 [@granger1974spurious]；@masini2022counterfactual 把这种情况下干预之前的良好拟合称为错觉。他们建议先检验协整。只有 19 年时，这种检验看不出多少东西。@harvey2021cointegration（我们读的是工作论文版本）逐一检验了各供体与加州之差。犹他州在原论文的合成加州中占三分之一，它没有通过检验；但在他们用 20 年数据做的模拟中，即使差值确实在游走，这个检验也有大约一半的时候发现不了。
+
+表的最后两行给出一种不需要检验的核对办法：把第 $h$ 年的差距，与未处理单位在同一个第 $h$ 年的差距相比。在这十二年里，加州的差距是 38 个州中位数的 2.2 到 4.0 倍。它也在扩大，1989 至 2000 年扩大了 18 包；但在没有这项法律的 38 个州中，有 7 个州的差距在同一时期的变动不小于它。单凭差距在扩大，只能算是效应不断增长的微弱证据。同样大小的差距，出现得早的比出现得晚的更值得信任。
+
 ## 在 StatsPAI、Stata 和 R 中：sp.synth 与 sp.sdid；synth 与 sdid；Synth 与 synthdid {#在-statspai-和-stata-中sp.synth-与-sp.sdidsynth-与-sdid}
 
 ### 合成控制
@@ -682,7 +740,7 @@ StatsPAI 标签页的第一行重现了手工计算，权重一致到小数点�
 两个设定分别给出 −19.5 和 −18.0，而且它们点出的州并不相同：蒙大拿州在一个设定中占 23%，在另一个中为零；科罗拉多州则从 1% 变为 36%。两者都是合理的合成控制。已发表的分析之间有三处不同，每一处都应当说明。
 
 - **匹配什么。** 是全部处理前结果，还是一份简短的预测变量清单。当所有处理前结果都被纳入时，协变量得不到任何权重 [@kaul2022standard]，所以只能在两者之间选择。
-- **如何选择 $V$。** 通过回归，或者通过嵌套搜索，找出其对应权重最能拟合处理前结果的那个 $V$。这就是 Stata 的 `synth` 的 `nested` 选项，R 的 `synth()` 的默认做法，以及 `sp.synth` 中的 `v_method="nested"`；有预测变量而又没有另行指定时，`sp.synth` 用的就是它。它要慢得多，而且优化器可能还没有到达最好的拟合就停下来。对这七个预测变量，上面 R 的答案的 RMSPE 是 1.79；`sp.synth` 从 1.66 版起寻找全局最小值，得到 1.75，平均差距为 −19.0。报告估计值时，请同时写明 RMSPE 和所用的程序。
+- **如何选择 $V$。** 通过回归，或者通过嵌套搜索，找出其对应权重最能拟合处理前结果的那个 $V$。这就是 Stata 的 `synth` 的 `nested` 选项，R 的 `synth()` 的默认做法，以及 `sp.synth` 中的 `v_method="nested"`；有预测变量而又没有另行指定时，`sp.synth` 用的就是它。它要慢得多，而且优化器可能还没有到达最好的拟合就停下来，也可能在同一份文件的两个副本上停在不同的权重（见[后文](#sec-zh-sc-rounding)）。对这七个预测变量，上面 R 的答案的 RMSPE 是 1.79；`sp.synth` 从 1.66 版起寻找全局最小值，得到 1.75，平均差距为 −19.0。报告估计值时，请同时写明 RMSPE 和所用的程序。
 - **预测变量使用哪些年份。** 1975、1980 和 1988 年的销量是作者的选择。换用其他年份，就会得到其他权重。
 
 ### 逐一剔除供体，以及把日期前移
@@ -987,6 +1045,50 @@ plt.show()
 | 去趋势 | $-9.7$ | 再加上加州自己的直线 |
 
 它们全都是负的，大小却相差将近三倍。上面与 `sp.sdid` 一起打印的安慰剂区间足够宽，能把七个都包含进去。但那些区间衡量的，是在接受所在行的假设的前提下，估计值会因偶然而偏离多远，所以它们无法在各行之间作出选择。表中的次序本身就是发现。一个估计量越是允许加州在 1989 年之前就走在自己的路径上，归功于法律的就越少。于是，该相信哪一行，是一个关于 80 年代加州吸烟状况的问题，而不是关于软件的问题。这张表也是在引人挑选。应当事先指明用哪个估计量，并把其余的也展示出来。
+
+### 在正确答案为零的地方给各方法打分 {#sec-zh-sc-graded}
+
+不必对吸烟问题有任何看法，也能对表中的每一行作出一项评判。这里的每个估计量，都是对没有这项法律时销量的预测。有 38 个州没有通过这项法律，它们在没有法律时的销量就是实际记录的销量，所以估计值整个就是误差。让七个估计量在这些州里逐一完成同样的任务，加州不进供体池。再添一个参赛者，也就是最简单的规则：取 1988 年与平均州的差距，假定它保持不变。
+
+```{python}
+#| label: graded
+#| warning: false
+def answers(frame, state):
+    kw_s = dict(outcome="cigsale", unit="state", time="year", treated_unit=state, treatment_time=1989)
+    wide = frame.pivot(index="year", columns="state", values="cigsale")
+    to_mean = wide[state] - wide.drop(columns=state).mean(axis=1)
+    return {"双重差分": to_mean[post].mean() - to_mean[pre].mean(),
+            "矩阵补全": sp.mc_synth(frame, **kw_s, placebo=False, lambda_reg=12.0).estimate,
+            "合成控制": sp.synth(frame, **kw_s, placebo=False).estimate,
+            "增广合成控制": sp.augsynth(frame, **kw_s, placebo=False).estimate,
+            "合成双重差分": sp.sdid(frame, **kw_s, method="sdid", se_method="noinference").estimate,
+            "去均值": sp.demeaned_synth(frame, **kw_s, variant="demeaned", placebo=False).estimate,
+            "去趋势": sp.demeaned_synth(frame, **kw_s, variant="detrended", placebo=False).estimate,
+            "沿用 1988 年与平均州的差距": to_mean[post].mean() - to_mean[1988]}
+
+without_law = prop[prop.state != "California"]
+wrong_by = pd.DataFrame({s: answers(without_law, s) for s in without_law.state.unique()}).T
+for_california = pd.Series(answers(prop, "California"))
+seven = list(wrong_by.columns[:7])
+wrong_by["七个的中位数"] = wrong_by[seven].median(axis=1)
+for_california["七个的中位数"] = for_california[seven].median()
+
+typical = lambda e: np.sqrt((e ** 2).mean())
+rng_g = np.random.default_rng(1988)
+redrawn = [typical(wrong_by.iloc[rng_g.integers(0, 38, 38)]) for _ in range(2000)]
+against_simple = pd.DataFrame([r - r["沿用 1988 年与平均州的差距"] for r in redrawn]).quantile([0.05, 0.95]).T
+print(pd.DataFrame({"加州": for_california, "典型误差": typical(wrong_by),
+                    "离零至少同样远的州数": (wrong_by.abs() >= for_california.abs()).sum(),
+                    "与 1988 年规则之差，5%": against_simple[0.05], "95%": against_simple[0.95]}).round(1).to_string())
+```
+
+典型误差是 38 个州上的均方根。七种方法的误差为 9 到 17 包，而它们给这项法律估计的效应是 10 到 27 包。简单规则的误差为 9.4 包。最后两列来自对 38 个州的重新抽样，用来把每种方法与这条规则相比。七种方法中，只有双重差分能与它区分开，而且是更差：双重差分从 19 年的平均值量起，而在这 19 年里，与平均州的差距一直在游走。其余方法的区间都包含零，所以这张表没有选出赢家。（矩阵补全沿用为加州选定的惩罚 12。）
+
+1989 年之前的拟合也选不出赢家。去趋势的版本对加州的拟合误差只有 0.3 包，是所有方法中最小的，它的典型误差却与其他方法差不多。
+
+这张表真正给出的，是衡量每一行的尺度。合成双重差分给出 $-15.6$；用这种方法，没有这项法律的州里只有一个离零这么远。去均值的版本给出 $-11.1$，离零这么远的州有十个。两个估计值相差不到 5 包，分量却大不相同。如果只要一个数，七个估计值的中位数不逊于其中最好的方法。做预测的人早就发现，简单平均很难被超越 [@hyndman2026forecasting]。
+
+有一点要提醒：这些是另外 38 个州的误差。加州的销量比多数州下降得快，它自己的误差可能更大。报告一个估计值时，要在旁边写上这种方法在什么也没有发生的单位上的误差。如果一种方法在那里比简单规则差，而且差距大到重新抽取各州也解释不了，就要对它存疑。
 
 ## 请智能体来做，以及智能体会在哪里出错：过度拟合处理前时期，以及事后选择供体
 
@@ -1365,7 +1467,28 @@ which(placebo$state == "California") / nrow(placebo)
 [1] 0.02564103
 ```
 
-在这里，加州的比值同样最大，所以 p 值仍是 1/39。其他州的名次有变化，因为每个安慰剂都有自己搜索得到的预测变量权重。弗吉尼亚州与加州很接近。
+在这里，加州的比值同样最大，所以 p 值仍是 1/39。其他州的名次有变化，因为每个安慰剂都有自己搜索得到的预测变量权重。弗吉尼亚州看上去是紧随其后的第二名。这并不是关于弗吉尼亚州的发现，只是搜索碰巧停在了那里。把文件中每个数字的第十三位改动一下，再拟合一次弗吉尼亚州。
+
+```r
+# 同一份文件，每个数字都乘以“1 加上大小为 1e-13 的噪声”
+clean <- prop
+for (seed in c(1, 2, 10)) {
+  set.seed(seed)
+  for (v in c("cigsale", "lnincome", "beer", "age15to24", "retprice"))
+    prop[[v]] <- clean[[v]] * (1 + 1e-13 * rnorm(nrow(clean)))
+  fit <- rmspe(36)
+  cat(sprintf("file %2d: Virginia's pre-period RMSPE %.3f, ratio %.2f\n", seed, fit["pre"], fit["post"] / fit["pre"]))
+}
+prop <- clean
+```
+
+```text
+file  1: Virginia's pre-period RMSPE 1.850, ratio 7.28
+file  2: Virginia's pre-period RMSPE 1.639, ratio 8.74
+file 10: Virginia's pre-period RMSPE 1.211, ratio 11.89
+```
+
+[下文](#sec-zh-sc-rounding)说明这种变化从何而来，又该怎么办。
 
 :::
 
@@ -1454,6 +1577,36 @@ html`<div class="book-readout">
 ```
 :::
 
+### 同一份文件，只差在第十三位 {#sec-zh-sc-rounding}
+
+在上面的 R 标签页里，弗吉尼亚州的比值是 10.86，只比加州的 10.98 差一点点。我们把这份文件复制了 30 份，每份都把每个数字改动约十万亿分之一，远小于任何测量的精度，再在每一份上重新拟合弗吉尼亚州。它的比值从 7.00 到 11.89 不等，中位数为 7.37。其中有一份，也就是标签页里的第三份，弗吉尼亚州超过了加州，安慰剂 p 值从 1/39 变成 2/39。加州自己的比值在 30 份中完全相同，所以只核对主要结果的分析者什么也不会察觉。
+
+这里有两层嵌套的搜索。内层在给定的预测变量权重 $V$ 下求供体权重。外层逐个尝试不同的 $V$，留下最好的。外层搜索会遇到许多局部最小值，一个舍入误差就可能决定它停在哪一个。内层搜索则没有算完就停了。我们取 R 为弗吉尼亚州返回的 $V$，把内层问题精确地解了出来。精确解只用 5 个供体，R 的答案却给 36 个供体都分了一些权重；精确解在 1989 年之前的偏离是 1.68 包，R 报告的是 1.32 包。比值之所以那么大，是因为处理前拟合得紧，而给出这个拟合的供体权重，并不是 R 所要解的那个问题的解。
+
+StatsPAI 提供了三种选择 $V$ 的办法。
+
+```{python}
+#| label: v-search
+#| warning: false
+def v_ratio(state, **how):
+    """1989 年前后的 RMSPE 及其比值；七个预测变量，加州从不充当供体。"""
+    frame = prop if state == "California" else prop[prop.state != "California"]
+    fit_v = sp.synth(frame, outcome="cigsale", unit="state", time="year", treated_unit=state, treatment_time=1989,
+                     special_predictors=adh, placebo=False, **how)
+    gaps_v = fit_v.model_info["gap_table"]["gap"].to_numpy()
+    before, afterwards = rmspe(gaps_v[:19]), rmspe(gaps_v[19:])
+    return {"处理前 RMSPE": before, "处理后 RMSPE": afterwards, "比值": afterwards / before}
+
+ways = {"回归": dict(v_method="regression"), "嵌套，几个起点": dict(v_method="nested", v_search="multistart"),
+        "嵌套，全局": dict(v_method="nested", v_search="global")}
+print(pd.DataFrame({(s, name): v_ratio(s, **how) for s in ["California", "Virginia"]
+                    for name, how in ways.items()}).T.round(2).to_string())
+```
+
+对加州，两种搜索给出的比值几乎相同，拟合也都比 R 略好，是 1.75 包对 1.79 包。改为寻找全局最小值之后（StatsPAI 从 1.66 版起默认如此），弗吉尼亚州的拟合从 1.66 改善到 1.59，可见前一个答案只是局部最小值。用回归得到 $V$ 时不需要搜索，这时弗吉尼亚州的比值只有 1.4。同一个州，可以是加州最接近的对手，也可以与加州相去甚远，全看 $V$ 怎样求出，又用哪个程序求出。
+
+安慰剂 p 值是一个排名，它背后的 38 次拟合，每一次都是一场没有人去查看的搜索。有两个做法可以让这个排名更可靠。第一，使用不需要搜索的权重：像 StatsPAI 标签页的第一行那样匹配全部处理前结果，或者用回归得到 $V$。如果非搜索 $V$ 不可，就从许多起点出发，处理单位和每个安慰剂都用同样的起点。第二，在最后一位有意义的数字之后扰动数据，把一切重新运行一遍，安慰剂也包括在内。排名如果变了，决定它的就是计算上的舍入，而不是数据。
+
 ### 平均效应的区间 {#sec-zh-sc-ttest}
 
 安慰剂检验给出一个 p 值。读者还会问，效应可能有多大。@chernozhukov2026debiasing 提出了一种区间，它不需要与其他州比较排名。把立法之前的最后 18 年切成三段，每段六年。依次留出其中一段，用其余年份求权重，看合成的州在留出的那一段里偏了多少，再从立法之后的差距中减去这个偏差。三段给出三个估计值，它们的离散程度给出一个自由度为 2 的 $t$ 区间。
@@ -1476,7 +1629,60 @@ print(f"没有这项法律而 p < 0.05 的州：{len(placebo_p_values)} 个中�
 
 估计值为 $-18.0$ 包，区间从 $-24.7$ 到 $-11.3$。这看上去比安慰剂检验的 39 个里排第 3 有力得多。之所以要写这一节，原因在最后一行：把同一个检验用在 38 个没有通过这项法律的州上，它在 13 个州里发现了“效应”。它本应只在大约两个州里发现。
 
-这种区间本身没有错，是它的条件没有满足。各个序列可以漂移，只要各州一起漂移、相减后抵消就行。必须保持稳定的是*偏差*，这样 1989 年之前的一段才能显示 1989 年之后的偏差会是什么样子。作者提醒，某一年的偏差越是延续到下一年，区间覆盖真值的次数就越少。在这里，偏差还会变大：38 个州中有 30 个，1989 年之后的平均偏差大于立法之前各段的平均偏差；按各州的中位数看，前者是后者的 2.4 倍。这样，立法之前的各段就低估了立法之后的偏差。加州自己的表也露出了苗头：前两段的偏差约为一包或更小，最后一段（1983 至 1988 年）接近四包。在自己的数据上相信这种区间之前，先在什么也没有发生的单位上运行一遍。
+这种区间本身没有错，是它的条件没有满足。各个序列可以漂移，只要各州一起漂移、相减后抵消就行。必须保持稳定的是*偏差*，这样 1989 年之前的一段才能显示 1989 年之后的偏差会是什么样子。作者提醒，某一年的偏差越是延续到下一年，区间覆盖真值的次数就越少。在这里，偏差还会变大：38 个州中有 30 个，1989 年之后的平均偏差大于立法之前各段的平均偏差；按各州的中位数看，前者是后者的 2.4 倍。这样，立法之前的各段就低估了立法之后的偏差。加州自己的表也露出了苗头：前两段的偏差约为一包或更小，最后一段（1983 至 1988 年）接近四包。这就是[前文所说的漂移](#sec-zh-sc-drift)，只是这次从推断的角度来看。在自己的数据上相信这种区间之前，先在什么也没有发生的单位上运行一遍。
+
+### 假定法律毫无作用，再来拟合 {#sec-zh-sc-conformal}
+
+$t$ 区间是拿预测与预测相比：每一段都是先留出，再求权重。差距图则让人想做另一种比较，拿立法之后的偏差与立法之前的偏差相比，而这种比较并不对等。之前的偏差小，部分原因是权重本来就是为了使它们小而选的。之后的偏差则是预测的误差。即使没有效应、也没有漂移，后者也更大，[前文那张表](#sec-zh-sc-drift)的第一行就是这样。
+
+@chernozhukov2021exact 消除了这种不对等。假设法律毫无作用。那么 1989 至 2000 年就是普通的年份，没有理由把它们排除在外：用*全部*年份来选权重。如果政策年份的偏差仍然突出，就没有哪个混合能与“什么也没有发生”的说法相容。怎样才算“突出”？让窗口沿着偏差序列滑动，滑到末尾再从开头接上，数一数在多少个位置上，窗口内的平均偏差不小于政策年份的平均偏差。31 年有 31 个位置，所以 p 值最小只能是 1/31。这里比较的是年份，不是州，所以不需要设想哪个州本来也可能通过这项法律。它需要的是另一个条件：没有效应时，序列后期的偏差必须与前期的偏差看上去一样。作者假定误差是平稳的，而且只有弱相依。他们指出，模型有误、数据又自由游走，这两种情况一般不能同时容许。
+
+```{python}
+#| label: under-the-null
+#| warning: false
+def slide_p(miss, late):
+    """首尾相接地滑动窗口，返回窗口内平均绝对偏差不小于实际值的位置所占的比例。"""
+    size_at = np.array([np.abs(np.roll(miss, k)[late]).mean() for k in range(len(miss))])
+    return np.mean(size_at >= size_at[0] - 1e-9)
+
+def two_fits(y1, Y0, late):
+    """“没有效应”这一假设的 p 值：先用立法前的年份选权重，再用全部年份选权重。"""
+    return [slide_p(y1 - Y0 @ sc_weights(y1[used], Y0[used]), late) for used in (~late, np.full(len(late), True))]
+
+fits_named = ["用立法前年份拟合", "用全部年份拟合"]
+others_y = Y[donors]
+print("加州：", dict(zip(fits_named, np.round(two_fits(Y["California"].to_numpy(), others_y.to_numpy(), post), 3).tolist())),
+      "| sp.conformal_synth：", round(float(sp.conformal_synth(prop, **kw, alpha=0.1).pvalue), 3))
+null_p = np.array([two_fits(others_y[s].to_numpy(), others_y.drop(columns=s).to_numpy(), post) for s in donors])
+print("没有这项法律而 p <= 0.10 的州（共 38 个）：", dict(zip(fits_named, (null_p <= 0.1).sum(axis=0).tolist())))
+
+alarm = {}
+for window in [1, 3, 6, 12]:
+    kept_years = (s_axis >= -19) & (s_axis < window)
+    for truth in [0.0, TAU]:
+        rng_c = np.random.default_rng(1909)
+        p_c = []
+        for _ in range(500):
+            y_c = factor_panel(rng_c, treated=None)[0][:, kept_years]
+            y_c[0, 19:] += truth
+            p_c.append(two_fits(y_c[0], y_c[1:].T, after[kept_years]))
+        alarm.setdefault(f"效应 {truth:.0f}", {})[window] = (np.array(p_c) <= 0.1).mean(axis=0)
+    for before_c in [19, 50]:
+        rng_c = np.random.default_rng(1909)
+        wander = [trending_panel(rng_c, before_c, kept=True)[:, :before_c + window] for _ in range(500)]
+        p_c = [two_fits(y_c[0], y_c[1:].T, np.arange(before_c + window) >= before_c) for y_c in wander]
+        alarm.setdefault(f"效应 0，冲击永久留下，立法前 {before_c} 年", {})[window] = (np.array(p_c) <= 0.1).mean(axis=0)
+print("\n模拟面板中 p <= 0.10 的比例，按政策年份的个数分列")
+print(pd.concat({k: pd.DataFrame(v, index=fits_named) for k, v in alarm.items()}).round(2).to_string())
+```
+
+对加州来说，“没有效应”这一假设的 p 值从 1/31 变为 3/31，即 0.097，也就是 `sp.conformal_synth` 报告的值。在没有这项法律的 38 个州中，按通常的做法拟合，有 28 个州在 10% 的水平上出现“效应”；在原假设下拟合，则只有 7 个，而预期约为 4 个。7 与 4 相差不大，可能只是偶然。
+
+模拟结果的前两组来自本章的因子世界。没有效应时，通常的拟合在 29% 到 53% 的面板中误报，用全部年份拟合则为 8% 到 12%，接近名义上的 10%。第二组显示了代价。$-10$ 的效应是噪声的三倍多；只检验一个政策年份时，78% 的面板能发现它，十二个年份一起检验时，只有 26%。这时 31 年中有十二年在参与选择权重，权重便会落到这样一个混合上：它把效应摊到了所有年份。
+
+后两组中同样什么也没有发生，但每一次冲击都永久留下，与[前文](#sec-zh-sc-drift)一样。通常的拟合出错的面板最多达到 75%。用全部年份拟合要好得多，但误报仍然偏多：立法之前有 19 年时为 12% 到 14%，有 50 年时为 16% 到 20%。在这里，历史更长反而有害。要在更长的时间里跟随一个游走的序列，权重就跟得没有那么紧（在前文那张表里，用 50 年拟合时偏离的中位数为 2.4 包，用 19 年时为 1.4 包），漂移也就留在了偏差里。
+
+所以，这个检验要求窗口相对于之前的年份很短，作者设想的也正是这种情形。之后有十二年、之前只有 19 年时，0.097 的 p 值只是存在效应的微弱证据；而即使得到一个很大的 p 值，也不能证明没有效应。要在看数据之前选定窗口，并用模拟看一看，检验在这个窗口里能发现什么。
 
 ### 这一基准不能担保什么
 
@@ -1539,9 +1745,9 @@ print(f"...\n加州在 {len(ranking)} 个州中排第 {where + 1}，pre_rmse 为
 - [ ] 处理前 RMSPE 与序列中的噪声并列报告。拟合很差，意味着不存在合成控制。拟合远低于噪声，或者完美拟合，意味着过度拟合。
 - [ ] 留出了一些处理前年份不用于拟合，或者把处理日期前移了，并报告了这些年份中的差距。
 - [ ] 每个供体都已依次被剔除，并给出了估计值的范围。
-- [ ] 推断采用以 RMSPE 比值为统计量的空间安慰剂。说明了排名、单位数和可能的最小 p 值。没有在低于 $1/(J+1)$ 的水平上称任何结果显著。
+- [ ] 推断采用以 RMSPE 比值为统计量的空间安慰剂。说明了排名、单位数和可能的最小 p 值。没有在低于 $1/(J+1)$ 的水平上称任何结果显著。如果预测变量的权重是搜索得来的，那么换用许多起点、改动第十三位数字之后，排名依然不变。
 - [ ] 把安慰剂 p 值描述为：假如处理单位是抽签选出的，随机化检验会给出的值，而事实上它并不是抽签选出的。
-- [ ] 在第一个估计量旁边，报告了依赖于不同假设的第二个估计量（SDID、增广或去均值合成控制、矩阵补全），并且第一个估计量是事先指明的。
+- [ ] 在第一个估计量旁边，报告了依赖于不同假设的第二个估计量（SDID、增广或去均值合成控制、矩阵补全），并且第一个估计量是事先指明的。每个估计量旁边，都写上它自己在未处理单位中的典型误差。
 
 | 要素 | 在单一单位试验中 | 在合成控制中 |
 |---|---|---|

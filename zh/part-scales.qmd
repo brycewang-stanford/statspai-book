@@ -1,0 +1,124 @@
+---
+lang: zh
+zh-source: "1307818d"
+---
+
+# 第九部分　尺度与时钟 {.unnumbered}
+
+[English](../chapters/part-scales.qmd) | **简体中文**
+
+每份数据都有计量单位，也都有日历，这两样都能造出一个效应，也能把一个效应藏起来。这一部分从这两个侧面把书中的方法重读一遍：一是结果变量写在什么尺度上，二是除了时间本身再没有别的比较对象时该怎么办。
+
+```{ojs}
+//| echo: false
+import { rng, mean, sd, BLUE, ORANGE, MUTED } from "../theme/widgets.js"
+```
+
+::: {.interactive}
+**动手试一试：效应多大，由你来选。** 二十个人，其中十个参加过培训。没参加培训的十人中有五人有工作，参加过的十人中有六人有工作。有工作的人都挣 8,000 美元。因为有些人没有收入，分析者就对“1 + 收入”取对数。换一换收入录入文件时所用的单位。
+
+```{ojs}
+//| echo: false
+viewof ps_unit = Inputs.radio(["千美元", "美元", "美分"],
+  {value: "千美元", label: "收入的单位"})
+```
+
+```{ojs}
+//| echo: false
+ps_scale = ({"千美元": 8, "美元": 8000, "美分": 800000})
+ps_rows = [["未受训", 5], ["受训", 6]].flatMap(([arm, jobs]) =>
+  d3.range(10).map(i => ({arm, i, y: i < jobs ? Math.log(1 + ps_scale[ps_unit]) : 0})))
+ps_mean = arm => mean(ps_rows.filter(d => d.arm === arm).map(d => d.y))
+ps_effect = ps_mean("受训") - ps_mean("未受训")
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 230,
+  marginTop: 34,
+  fx: {domain: ["未受训", "受训"], label: null, padding: 0.15},
+  x: {axis: null, domain: d3.range(10)},
+  y: {domain: [0, 15], grid: true, label: "log(1 + 收入)", ticks: 5},
+  color: {domain: ["未受训", "受训"], range: [ORANGE, BLUE]},
+  marks: [
+    Plot.dot(ps_rows, {fx: "arm", x: "i", y: "y", r: 5, fill: "arm"}),
+    Plot.ruleY(["未受训", "受训"], {fx: d => d, y: ps_mean, stroke: MUTED, strokeWidth: 2, strokeDasharray: "4,3"}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>log(1 + 收入) 的均值之差</small><b>${ps_effect.toFixed(2)}</b></div>
+  <div><small>按通常的读法换成百分比</small><b>+${(100 * ps_effect).toFixed(0)}%</b></div>
+  <div><small>平均收入，受训者比未受训者</small><b>+20%</b></div>
+</div>`
+```
+
+美元换成美分，谁的生活都没有变；不论用什么单位，受训者的平均收入都高 20%。对数之差却会变，因为受训者中多了一个人离开零，而在这个尺度上，从零到 8,000 美元有多远，要看用的是什么单位。[第 36 章](36-outcome-scale.qmd)说明这个问题和它的几个近亲会在哪里出现，以及应当改为报告哪个量。
+:::
+
+故事的后一半根本不需要任何处理。
+
+::: {.interactive}
+**动手试一试：一项毫无作用的法律。** 一个州，四十年。每年的数字等于上一年的数字加上随机的一步，而且从来没有通过什么法律。随便挑一年，把它叫作法律生效的那一年，再比较此前与此后的平均值，就当这四十年是四十个互不相干的观测。
+
+```{ojs}
+//| echo: false
+viewof pc_draw = Inputs.range([1, 30], {value: 4, step: 1, label: "哪个州"})
+viewof pc_year = Inputs.range([6, 35], {value: 21, step: 1, label: "法律生效的第一年"})
+```
+
+```{ojs}
+//| echo: false
+pc_all = d3.range(1, 31).map(k => {
+  const r = rng(3700 + k);
+  let y = 50;
+  return d3.range(1, 41).map(t => ({t, y: (y += r.normal())}));
+})
+pc_t = (s, year) => {
+  const b = s.filter(d => d.t < year).map(d => d.y), a = s.filter(d => d.t >= year).map(d => d.y);
+  return {b: mean(b), a: mean(a),
+          t: (mean(a) - mean(b)) / Math.sqrt(sd(a) ** 2 / a.length + sd(b) ** 2 / b.length)};
+}
+pc_s = pc_all[pc_draw - 1]
+pc_r = pc_t(pc_s, pc_year)
+pc_n = pc_all.filter(s => Math.abs(pc_t(s, pc_year).t) > 2).length
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 240,
+  x: {label: "年份", domain: [1, 40]},
+  y: {label: "结果", grid: true, nice: true},
+  marks: [
+    Plot.line(pc_s, {x: "t", y: "y", stroke: MUTED}),
+    Plot.dot(pc_s, {x: "t", y: "y", r: 3, fill: d => d.t < pc_year ? ORANGE : BLUE}),
+    Plot.ruleX([pc_year - 0.5], {stroke: MUTED, strokeDasharray: "4,3"}),
+    Plot.ruleY([pc_r.b], {x1: 1, x2: pc_year - 0.5, stroke: ORANGE, strokeWidth: 2}),
+    Plot.ruleY([pc_r.a], {x1: pc_year - 0.5, x2: 40, stroke: BLUE, strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>此前的均值</small><b>${pc_r.b.toFixed(2)}</b></div>
+  <div><small>此后的均值</small><b>${pc_r.a.toFixed(2)}</b></div>
+  <div><small>把各年看作独立时的 t 统计量</small><b>${pc_r.t.toFixed(1)}</b></div>
+  <div><small>30 个州中，这一年 |t| 大于 2 的州数</small><b>${pc_n}</b></div>
+</div>`
+```
+
+不论选哪一年，三十个州中都至少有二十个对这项法律“有反应”。一个记得自己去年在哪里的序列会四处游走，它的前后两段很少有相同的平均值，而通常的标准误却把四十年当成四十份证据。年份再多也没有用。有用的是比较：对没有法律的年份，或者没有法律的州，作同样的计算。[第 37 章](37-time-comparison.qmd)讲怎样找到这样的比较，以及找不到时，结论最多能说到哪一步。
+:::
+
+**本部分内容**
+
+- [第 36 章](36-outcome-scale.qmd)：含零值的对数、百分比、计数、比率、是与否的结果以及评分，它们各自回答的是什么问题。
+- [第 37 章](37-time-comparison.qmd)：处理组旁边没有未受处理的组时，怎样看待一个序列的前后对比、漂移、安慰剂日期和事件研究。

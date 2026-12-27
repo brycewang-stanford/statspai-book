@@ -945,7 +945,7 @@ known as a recanting witness.
 | Treatment as good as random | Guaranteed by the coin | The same |
 | Mediator as good as random given treatment and $X$ | Not addressed | Assumed; argued, not tested |
 | No mediator-outcome confounder affected by treatment | Not addressed | Assumed for natural effects; not needed for controlled or interventional ones |
-| Every mediator value occurs in both arms, given $X$ | Not addressed | Examined in the data |
+| Every mediator value occurs in both arms, given $X$ | Not addressed | Examined in the data; the more the treatment moves the mediator, the less it holds |
 
 ::: {.classic-paper}
 [Classic paper]{.classic-paper-label}
@@ -1295,6 +1295,153 @@ interaction unless told not to. Run on `med28i.dta`,
 1.023048, 2.51414 and 3.537189 for the five effects, with standard errors
 0.0464, 0.0352, 0.0334, 0.0357 and 0.0457: the column above.
 
+### The same split by weighting, and what a strong mechanism costs
+
+The cross-world mean can also be had without a model of the outcome. Go
+back to the eight smokers. A high appetite is held by a quarter of the
+smokers and three quarters of the quitters. Count each quitter with a high
+appetite $0.25/0.75 = 1/3$ times and each quitter with a normal one
+$0.75/0.25 = 3$ times, and the quitters have the appetites of smokers.
+Their mean gain is then
+$0.75 \times \tfrac13 \times 6 + 0.25 \times 3 \times 4 = 4.5$ kg, the
+hollow point of @fig-med-formula.
+
+For a mediator with many values the ratio of shares becomes an odds. If
+smokers outnumber quitters three to one at some appetite, a quitter there
+counts three times. With covariates the weight of a quitter is
+
+$$
+w = \frac{P(A = 0 \mid M, X)}{P(A = 1 \mid M, X)} \times \frac{1}{P(A = 0 \mid X)} ,
+$$
+
+and two logits for the treatment supply it [@huber2014identifying]. It is
+the propensity score of @sec-propensity-score with the mediator among the
+covariates.
+
+```{python}
+#| label: odds-weights
+is_quit = inter.quit == 1
+p_x = smf.logit("quit ~ age", inter).fit(disp=0).predict(inter)
+p_mx = smf.logit("quit ~ age + appetite", inter).fit(disp=0).predict(inter)
+like_smokers = ((1 - p_mx) / p_mx / (1 - p_x))[is_quit]
+as_quit, as_smoker = (1 / p_x)[is_quit], (1 / (1 - p_x))[~is_quit]
+
+y11, y10 = (np.average(inter.gain[is_quit], weights=v) for v in (as_quit, like_smokers))
+y00 = np.average(inter.gain[~is_quit], weights=as_smoker)
+by_ipw = sp.mediate_ipw(inter, y="gain", treat="quit", mediators="appetite", covariates=["age"],
+                        inference="robust")
+print(f"mean appetite: smokers {inter.appetite[~is_quit].mean():.2f}, quitters {inter.appetite[is_quit].mean():.2f}, "
+      f"quitters reweighted {np.average(inter.appetite[is_quit], weights=like_smokers):.2f}")
+print(f"by hand: indirect {y11 - y10:.3f}, direct {y10 - y00:.3f}")
+print(by_ipw.detail[["effect", "estimate", "se"]].round(3).to_string(index=False))
+print(f"the {is_quit.sum():,} quitters count as {like_smokers.sum() ** 2 / (like_smokers ** 2).sum():.0f}")
+```
+
+The split is the one found above, with a larger standard error, 0.064 in
+place of 0.035 for the direct effect. Made to look like smokers in
+appetite, 2,470 quitters carry the information of 879, or 36 per cent.
+@sec-propensity-score had a rule for this. When a variable is normal with
+the same spread in both groups, and the groups lie $\delta$ standard
+deviations apart, a share of about $\exp(-\delta^2)$ is left. Here
+$\delta$ is the effect of quitting on appetite, one standard deviation at a
+given age, and $\exp(-1) = 0.37$. At two standard deviations the rule
+leaves 2 per cent, and at three, one person in 8,000. The coin does not
+help, because this gap opens after it. A paper hopes for a large effect of
+the treatment on the mediator, and that effect is what removes the treated
+people who could stand in for the untreated.
+
+Two regressions do not mention it. In the next simulation a low appetite
+saves a smoker weight but not a quitter: gain is $M$ for a smoker and
+$2 + \max(M, 0)$ for a quitter, plus noise. Smokers' appetite is standard
+normal and quitting shifts it by a chosen amount. The direct effect is
+2.40 kg whatever the shift.
+
+```{python}
+#| label: fig-med-overlap
+#| fig-cap: "What the outcome regression knows about quitters with a smoker's appetite. Blue points are quitters in one simulated trial of 2,000, the solid blue line is their fitted line and its dashed part an extension beyond the lowest five per cent of them. The black line is the truth for quitters. The orange area is the distribution of smokers' appetite, over which the direct effect is averaged. Left: quitting moves appetite by one standard deviation. Right: by three."
+#| fig-alt: "Two scatter plots of weight gain against appetite. On the left the cloud of quitters covers most of the orange hill of smokers' appetite, and the fitted line is close to the black line in the middle of the cloud and below it at both ends. On the right the cloud of quitters lies to the right of the hill, only a few points reach its middle, and the dashed extension of the fitted line falls below the black line, which is flat at 2 for appetites below 0."
+#| fig-height: 3.3
+def floored(n, seed, shift):
+    """Below-average appetite saves weight for a smoker and not for a quitter. Direct effect 2.40."""
+    r = np.random.default_rng(seed)
+    quit = r.binomial(1, 0.5, n)
+    appetite = shift * quit + r.normal(size=n)
+    gain = np.where(quit == 1, 2 + np.maximum(appetite, 0), appetite) + r.normal(size=n)
+    return pd.DataFrame({"quit": quit, "appetite": appetite, "gain": gain})
+
+at = np.linspace(-3, 6, 200)
+fig, axes = plt.subplots(1, 2, figsize=(7.6, 3.3), sharey=True)
+for ax, shift in zip(axes, (1, 3)):
+    qs = floored(2000, 2807, shift).query("quit == 1")
+    slope, level = np.polyfit(qs.appetite, qs.gain, 1)
+    seen = at >= qs.appetite.quantile(0.05)
+    ax.fill_between(at, -3, -3 + 5 * np.exp(-at**2 / 2) / np.sqrt(2 * np.pi), color=ORANGE, alpha=0.35, lw=0)
+    ax.scatter(qs.appetite, qs.gain, s=5, color=BLUE, alpha=0.25, lw=0)
+    ax.plot(at, 2 + np.maximum(at, 0), color=INK, lw=1.8)
+    ax.plot(at[seen], (level + slope * at)[seen], color=BLUE, lw=2.2)
+    ax.plot(at[~seen], (level + slope * at)[~seen], color=BLUE, lw=2.2, ls=(0, (3, 2)))
+    ax.set_title(f"quitting moves appetite by {shift} SD", fontsize=9.5, loc="left", color=INK)
+    ax.set_xlabel("appetite")
+    ax.set_xlim(-3, 6)
+    ax.set_ylim(-3, 10)
+axes[0].text(1.4, -1.7, "smokers", color=ORANGE, fontsize=8.5)
+axes[0].text(-2.9, 2.35, "truth", color=INK, fontsize=8.5)
+axes[0].set_ylabel("weight gain, kg")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: overlap-lost
+truth_direct = 2 + 1 / np.sqrt(2 * np.pi)
+lost = []
+for shift in (0.5, 1, 2, 3):
+    runs = []
+    for s in range(100):
+        one = floored(2000, [2807, s], shift)
+        lines = sp.mediate(one, y="gain", treat="quit", mediator="appetite", inference="robust",
+                           interaction=True).detail.set_index("effect").loc["NDE"]
+        ipw = sp.mediate_ipw(one, y="gain", treat="quit", mediators="appetite", inference="robust")
+        wts = ipw.detail.set_index("effect").loc["NDE"]
+        runs.append([ipw.model_info["ess"]["y10"], lines.estimate, lines.se,
+                     lines.ci_lower < truth_direct < lines.ci_upper,
+                     wts.estimate, wts.se, wts.ci_lower < truth_direct < wts.ci_upper])
+    runs = np.array(runs, dtype=float)
+    lost.append([shift, round(np.median(runs[:, 0])), *runs[:, 1:].mean(axis=0)])
+pd.DataFrame(lost, columns=["shift, SD", "quitters that count", "two regressions", "se", "covers",
+                            "weights", "se ", "covers "]).set_index("shift, SD").round(2)
+```
+
+The table averages 100 trials for each shift (the count of quitters is a median), and `covers` is the share of
+the 95 per cent intervals that contain 2.40. At a shift of one the fitted
+line already misses, but the quitters who show it are in the data, and a
+curve could be fitted to them. At three they are not. The line is fitted
+where the quitters are and carried down across the region the question is
+about. It reports 2.00 kg with a standard error of 0.10, and 3 of 100
+intervals contain the truth. Weighting is no rescue. Its standard error
+grows with the problem, but at three only 77 of 100 intervals contain the
+truth, and the count flatters. The rule leaves an eighth of a person out of
+1,000 quitters and the table says 11, because the people who would need the
+largest weights are not in the sample.
+
+So before splitting an effect, divide the effect of the treatment on the
+mediator by the mediator's standard deviation given treatment and
+covariates, and draw the mediator by arm. If it is roughly normal with the
+same spread in both arms, there are people to compare up to about one. At
+two, few quitters carry the answer. In the table the straight line then
+misses in every trial, while weighting still finds 2.40, with a standard
+error of 0.15 in place of 0.06, and it needs a sample large enough to leave
+a usable count. At three, in a sample of this size, the split is an
+extrapolation.
+
+For a yes-or-no mediator look at the four cells instead. With a high
+appetite in 10 per cent of smokers and 90 per cent of quitters the gap is
+2.7 standard deviations, yet both levels occur in both arms, and the
+weights, $1/9$ and 9, leave $1/(0.9/81 + 0.1 \times 81) = 12$ per cent of
+the quitters. The report should say which case it is in, with
+`model_info["ess"]` from `sp.mediate_ipw` beside it, or give a controlled
+direct effect at a value of the mediator that both arms reach.
+
 ### A confounder that treatment moves: sp.mediate_interventional
 
 Now the right-hand graph of @fig-med-graphs. Quitting raises withdrawal
@@ -1395,6 +1542,109 @@ interventional pair is identified. The function has a limit of its own:
 its model for the outcome is linear. `interaction=True` adds the product of
 treatment and mediator, but a yes-or-no outcome, such as the one fitted by
 logits above, needs `sp.mediate`.
+
+### Adjust for the stress that quitting did not cause
+
+The simulation inside `sp.mediate_interventional` hides how little is
+needed. When the models are linear and contain no products, ordinary
+regressions give the same split, and they show where the second analysis
+went wrong.
+
+```{python}
+#| label: residual-stress
+fb_left = fb.assign(stress_left=fb.stress - np.asarray(sp.regress("stress ~ quit", fb).fitted_values()))
+for formula in ("gain ~ quit + appetite", "gain ~ quit + appetite + stress",
+                "gain ~ quit + appetite + stress_left"):
+    b = sp.regress(formula, fb_left).params
+    print(f"{formula:38s} quit {b['quit']:.2f}   appetite {b['appetite']:.2f}")
+print(f"\neffect of quitting on stress {sp.regress('stress ~ quit', fb).params['quit']:.2f}, "
+      f"on appetite {sp.regress('appetite ~ quit', fb).params['quit']:.2f}, "
+      f"on appetite with stress held fixed {sp.regress('appetite ~ quit + stress', fb).params['quit']:.2f}")
+
+by_rwr = sp.mediate_linear(fb, y="gain", treat="quit", mediators="appetite",
+                           post_confounders=["stress"], interaction=False)
+print(by_rwr.detail[["effect", "estimate", "se"]].round(3).to_string(index=False))
+```
+
+Once stress is in, the coefficient on appetite is right. The two
+coefficients on quitting are at fault. In the model for appetite, holding
+stress fixed hides the 0.8 units that arrive through it, so stress has to
+leave that model: 1.80, not 1.01. In the model for gain it hides the
+kilogram that arrives through stress, but there the coefficient on appetite
+needs stress.
+
+So split stress in two. Regress it on quitting, and on the baseline
+covariates if there are any, and keep the residual, `stress_left`: the
+stress that quitting did not cause. Put that in the model for gain in place
+of stress. Stress is the residual plus
+1.00 times quitting, so the two regressions fit the same values, and the
+coefficient on appetite cannot change. The coefficient on quitting gains
+the effect of quitting on stress times the coefficient on stress, $1.00
+\times 1.00$, and moves from 1.01 to 2.01. That is the effect not through
+appetite. The part through it is $1.80 \times 1.00 = 1.80$.
+
+This is regression with residuals. @zhou2019regression proposed it for
+controlled direct effects and @wodtke2020effect for the split shown here;
+`sp.mediate_linear` runs it when given `post_confounders`. Its standard
+errors count the first step, which a regression on a residual made by hand
+does not. The assumptions are those of the interventional effects, plus
+linearity, and here no product of quitting and appetite.
+`interaction=False` says so; the default, `True`, includes the product. If a
+unit of appetite may add more weight to people under more stress, the
+product of appetite and the residual goes in as well, with
+`mediator_by_confounders=True`. Leave `interaction` at its default then:
+quitting raises stress, so a unit of appetite also adds more for quitters.
+
+The rule against adjusting for what the treatment changed is a rule about
+the coefficient on treatment. The coefficient on the mediator needs the
+variable, and the residual serves both.
+
+### Several mediators: shares that sum to 117 per cent
+
+Stress is a mediator too. A paper with two mechanisms often runs one
+mediation analysis for each and lists the shares.
+
+```{python}
+#| label: several-mediators
+whole = by_rwr.detail.set_index("effect").estimate["OE"]
+alone = {k: sp.mediate(fb, y="gain", treat="quit", mediator=k, inference="robust").estimate
+         for k in ("stress", "appetite")}
+print("one at a time:  " + ", ".join(f"{k} {v:.2f} kg ({v / whole:.0%})" for k, v in alone.items())
+      + f", sum {sum(alone.values()) / whole:.0%}")
+
+as_set = sp.mediate_linear(fb, y="gain", treat="quit", mediators=["stress", "appetite"],
+                           interaction=False).detail.set_index("effect").estimate
+print(f"as one set:     both {as_set['NIE']:.2f} kg ({as_set['NIE'] / whole:.0%}), direct {as_set['NDE']:.2f} kg")
+
+for order in (["stress", "appetite"], ["appetite", "stress"]):
+    path = sp.mediate_linear(fb, y="gain", treat="quit", mediators=order, effect="paths",
+                             interaction=False).detail.set_index("effect").estimate
+    print(f"{order[0]} first: {order[0]} {path['via_M1']:.2f}, {order[1]} {path['via_M2']:.2f}, "
+          f"direct {path['direct']:.2f}, sum {path['total'] / whole:.0%}")
+```
+
+The two shares come to 117 per cent, with a kilogram of direct effect
+still to be added. The simulation has four routes: straight to gain 1 kg,
+through stress alone 1, through appetite alone 1, and through stress and
+then appetite 0.8. The last belongs to both mediators, so even two correct
+analyses, 1.8 and 1.8, count it twice. The analysis of appetite is also
+confounded by the stress it leaves out, which adds the rest.
+@vanderweele2014mediation show both faults for mediators that affect one
+another.
+
+Two repairs use the same regressions. Taken as one set, stress and appetite
+carry 2.80 kg. That needs no order between them, and stress is no longer a
+confounder that treatment moved, because it is part of the mediator. Every
+other common cause of the set and of gain still has to be measured. If an
+order can be defended, the set can be split: first everything that passes
+through stress, whatever it sets off later, then what appetite adds, then
+the rest. These parts sum to the total.
+
+They sum to the total in the wrong order as well. With appetite first the
+last line credits it with 2.67 kg and leaves stress 0.13. A column of
+shares that adds up to 100 per cent has therefore shown nothing about the
+order, which has to come from when things happened. Report the set first.
+Split it only with the order stated beside the shares.
 
 ### How wrong would the assumption have to be? sp.mediate_sensitivity
 
@@ -2027,7 +2277,13 @@ Before reporting a mechanism:
   treatment is not part of that argument.
 - [ ] No covariate in the models could have been affected by treatment.
   If one confounds mediator and outcome, the effects are interventional
-  ones from `sp.mediate_interventional`.
+  ones from `sp.mediate_interventional`, or from `sp.mediate_linear` with
+  `post_confounders`.
+- [ ] The mediator is drawn by arm, and the effect of treatment on it is
+  given in standard deviations. If hardly any treated people have an
+  untreated person's mediator, the split is called an extrapolation.
+- [ ] Several mediators are reported as one set first. Shares for each of
+  them come with the order that was assumed.
 - [ ] The outcome model includes the treatment-mediator interaction, or
   both natural decompositions are shown to agree.
 - [ ] Effects on a binary outcome are on the probability scale, from the
@@ -2045,8 +2301,8 @@ Before reporting a mechanism:
 |---|---|---|
 | Total effect | Randomization, or the methods of Parts IV and V | `sp.regress` and the rest |
 | Controlled direct effect | Treatment and mediator both as good as random | the g-formula of @sec-g-methods |
-| Natural direct and indirect effects | Sequential ignorability, with no confounder moved by treatment | `sp.mediate`, `sp.mediate_sensitivity` |
-| Interventional effects | The same without the cross-world part; allows a confounder moved by treatment | `sp.mediate_interventional` |
+| Natural direct and indirect effects | Sequential ignorability, with no confounder moved by treatment | `sp.mediate`, `sp.mediate_ipw`, `sp.mediate_sensitivity` |
+| Interventional effects | The same without the cross-world part; allows a confounder moved by treatment | `sp.mediate_interventional`, `sp.mediate_linear` |
 | Total effect, by the front door | Full mediation and an unconfounded mediator | `sp.frontdoor` |
 | Effect among always-survivors | Monotonicity (bounds), or principal ignorability as well | `sp.principal_strat` |
 

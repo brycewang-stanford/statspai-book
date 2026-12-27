@@ -1177,6 +1177,84 @@ learners centre on 1.00, the spread of 0.086 matches the average reported
 standard error of 0.087, and the histogram follows the normal curve
 (@fig-dml-crossfit).
 
+### A leak that opens before the folds are made {#sec-screened-first}
+
+Cross-fitting closes the leak through the learner. It cannot close one
+that was open before the split. Take a small trial: 200 people, half of them
+trained by lot, an effect of exactly 1, and 2,000 columns of pure noise. An
+analyst thins the columns first, keeping the 20 most correlated with earnings
+and the 20 most correlated with training, and then cross-fits two
+regressions, earnings on the first 20 and training on the second 20. The
+second row does the same thinning inside each training fold.
+
+```{python}
+#| label: screened-first
+def top_columns(Z, v, keep=20):
+    """The columns of Z most correlated with v."""
+    return np.argsort(-np.abs((Z - Z.mean(0)).T @ (v - v.mean()) / Z.std(0)))[:keep]
+
+def screened(seed, effect, n=200, p=2000):
+    r = np.random.default_rng([1720, seed])
+    noise, lot = r.normal(size=(n, p)), r.permutation(np.arange(n) % 2) * 1.0
+    earned = effect * lot + r.normal(size=n)
+    out = {}
+    for when in ("before the folds", "inside each training fold", "no controls"):
+        res = {"y": np.empty(n), "d": np.empty(n)}
+        for tr, te in KFold(5, shuffle=True, random_state=seed).split(noise):
+            for name, v in (("y", earned), ("d", lot)):
+                if when == "no controls":
+                    res[name][te] = v[te] - v[tr].mean()
+                    continue
+                cols = top_columns(noise, v) if when == "before the folds" else top_columns(noise[tr], v[tr])
+                res[name][te] = v[te] - LinearRegression().fit(noise[tr][:, cols], v[tr]).predict(noise[te][:, cols])
+        est = (res["y"] @ res["d"]) / (res["d"] @ res["d"])
+        s_e = np.sqrt((((res["y"] - est * res["d"]) * res["d"]) ** 2).sum()) / (res["d"] @ res["d"])
+        out[when] = {f"mean estimate, truth {effect}": est, f"interval covers {effect}": abs(est - effect) < 1.96 * s_e,
+                     "R² outcome": 1 - np.mean(res["y"] ** 2) / earned.var(),
+                     "R² treatment": 1 - np.mean(res["d"] ** 2) / lot.var()}
+    return pd.DataFrame(out).T.astype(float)
+
+with_effect = sum(screened(s, 1) for s in range(100)) / 100
+without = sum(screened(s, 0) for s in range(100)) / 100
+with_effect.join(without.iloc[:, :2]).round(2)
+```
+
+Thinned before the folds, the learners appear to explain a third of the
+variance of earnings, out of fold, and a third of the variance of a lottery.
+Every person held out had already voted for the columns that suit them, so
+the $R^2$ is out of fold in name only. The estimate averages 0.58 in place
+of 1, and one interval in five covers the truth. The columns that go best
+with earnings in these 200 people also go, by the same luck, with training,
+because training is part of what they earn. Predicting earnings from them
+subtracts part of the effect.
+
+Two things make this hard to notice. The check that a DML user relies on,
+out-of-fold fit, is the one that the mistake corrupts. And the last two
+columns show that nothing is wrong when training has no effect, since then
+there is no effect to subtract: a placebo test passes.
+
+Thinning inside the folds closes the leak, and the estimate is still 0.79,
+with an interval that covers the truth in 61 per cent of the samples. A
+training model fitted to noise adds noise to the treatment residual, which
+works like measurement error in the treatment and pulls the estimate towards
+zero. Cross-fitting does nothing about that. Here the $R^2$ of −0.35 gives
+the warning, and an analyst who chooses by fit ends with no controls and the
+right answer.
+
+Thinning first is an old mistake in genetics, where @ambroise2002selection found
+that the error of rules built on a few genes was no longer zero once the
+choice of genes was repeated inside the cross-validation.
+
+Whatever looks at the outcome or the treatment belongs inside the training
+folds: picking columns, choosing cut-points, replacing a category by its mean
+outcome, tuning a penalty. (The double selection we meet below does choose
+its controls on the full sample. It gets away with it because its penalty is
+high enough that pure noise is rarely kept.) Choosing among a few learners by
+their out-of-fold error, as we do below, also looks at everyone's outcome. It
+does little harm, because the candidates are few and each one's predictions
+were still made for people it had not seen. Picking columns out of 2,000 is
+a choice among far more candidates than there are people.
+
 ### The whole estimator in a dozen lines
 
 Nothing above needs special software. With scikit-learn the partially
@@ -1331,6 +1409,153 @@ three standard errors from 0.98 from one that is half a standard error
 away. Fit is the right criterion and a blunt one. A sensible routine is to
 offer several learners, keep the best predictor for each nuisance or
 stack them, and decide this before looking at any estimate.
+
+### A simpler model that predicts as well {#sec-one-se}
+
+A lasso tuned by cross-validation leaves one more choice open. A common rule
+in prediction takes the heaviest penalty whose error is within one
+standard error of the smallest, on the ground that among models that predict
+equally well the simple one is to be preferred. Here is that rule beside
+the plain minimum, on the 60 terms and the same folds.
+
+```{python}
+#| label: one-se-rule
+from sklearn.base import BaseEstimator, RegressorMixin
+from sklearn.linear_model import Lasso
+
+class TunedLasso(RegressorMixin, BaseEstimator):
+    """Lasso with the penalty of smallest cross-validated error, or `extra` standard errors above it."""
+    def __init__(self, extra=0.0):
+        self.extra = extra
+
+    def fit(self, X, y):
+        self.mean_, self.sd_ = X.mean(0), X.std(0)
+        Z = (X - self.mean_) / self.sd_
+        path = LassoCV(cv=KFold(10, shuffle=True, random_state=0), alphas=60).fit(Z, y)
+        error = path.mse_path_.mean(1)
+        se = path.mse_path_.std(1, ddof=1) / np.sqrt(10)
+        within = error <= error.min() + self.extra * se[error.argmin()]
+        self.lasso_ = Lasso(alpha=path.alphas_[within.argmax()]).fit(Z, y)   # heaviest penalty first
+        return self
+
+    def predict(self, X):
+        return self.lasso_.predict((X - self.mean_) / self.sd_)
+
+tuned = {name: fit_big(terms, TunedLasso(extra))
+         for name, extra in (("smallest error", 0.0), ("one-standard-error rule", 1.0))}
+pd.DataFrame({name: {"estimate": f.estimate, "se": f.se,
+                     "R² outcome": f.model_info["diagnostics"]["ml_g_within_r2"],
+                     "R² treatment": f.model_info["diagnostics"]["ml_m_within_r2"]}
+              for name, f in tuned.items()}).T.round(3)
+```
+
+The rule gives up 0.7 points of $R^2$ for earnings and 1.5 for training. In
+exchange the estimate falls from 0.91 to 0.84, twice as far from the 0.98
+of the true functions. What the heavier penalty leaves out of both models
+stays in both residuals, and there it is confounding. For a forecast a tie
+may go to the simpler model. For a nuisance it goes to the one that fits
+more closely: take the penalty with the smallest error, never a heavier one.
+
+In R the heavier one is the default. `predict()` and `coef()` on a
+`cv.glmnet` fit use `lambda.1se` unless told `s = "lambda.min"`, so a DML
+written by hand, or by an agent, carries the wrong penalty without anyone
+having chosen it.
+
+### When rows come in groups {#sec-grouped-folds}
+
+So far each row was a different person. Often rows come several to a person,
+a village or a firm, and then the way the folds are cut decides what is
+adjusted for. The wage panel of @vella1998whose follows 545 young American
+men. We use the years 1981 to 1987 and ask what union membership does for the log wage. The controls are
+schooling, race, experience and hours worked in 1980, which are the same in
+all seven of a man's rows, and the year, marriage and place, which can
+change. By default `sp.dml` deals the rows out at random. With
+`cluster="nr"` it keeps all of a man's rows in one fold and clusters the
+standard error by man.
+
+```{python}
+#| label: grouped-folds
+panel_men = pd.read_csv("https://vincentarelbundock.github.io/Rdatasets/csv/wooldridge/wagepan.csv")
+in_1980 = panel_men[panel_men.year == 1980].set_index("nr")
+panel_men = panel_men[panel_men.year > 1980].assign(
+    exper80=lambda t: t.nr.map(in_1980.exper), hours80=lambda t: t.nr.map(in_1980.hours))
+traits = ["educ", "black", "hisp", "exper80", "hours80"]               # the same in all of a man's rows
+men_x = traits + ["year", "married", "rur", "nrtheast", "nrthcen", "south"]
+alone = panel_men.groupby(traits).nr.transform("nunique") == 1
+print(f"{len(panel_men):,} rows, {panel_men.nr.nunique()} men, "
+      f"{panel_men[alone].nr.nunique()} of them with a combination of traits nobody else has")
+
+leafy = RandomForestRegressor(100, min_samples_leaf=5, random_state=0, n_jobs=2)
+by_fold = {}
+for learner_name, learner in (("forest", leafy), ("straight lines", "linear")):
+    for folds_by, option in (("rows", {}), ("men", {"cluster": "nr"})):
+        f = sp.dml(panel_men, y="lwage", treat="union", covariates=men_x, ml_g=learner, ml_m=learner,
+                   n_rep=3, random_state=0, **option)
+        by_fold[learner_name, f"folds by {folds_by}"] = {
+            "estimate": f.estimate, "se": f.se, "R² wage": f.model_info["diagnostics"]["ml_g_within_r2"],
+            "R² union": f.model_info["diagnostics"]["ml_m_within_r2"]}
+own = sp.feols("lwage ~ union + married + rur + nrtheast + nrthcen + south | nr + year",
+               panel_men, vcov={"CRV1": "nr"})
+print(f"each man against himself (fixed effects): {own.params['union']:.3f} ({own.std_errors['union']:.3f})")
+pd.DataFrame(by_fold).T.round(3)
+```
+
+With folds by row the forest explains a third of union membership. With
+whole men held out it explains none. The difference is that five traits
+identify 447 of the 545 men. They work as an address: having seen a man's other
+years, the forest looks him up and predicts his own average. That amounts to
+fixed effects that nobody asked for, half applied. The estimate shows it. Comparing men with
+similar men gives a premium of about 0.19, comparing each man with himself
+gives 0.07, and the forest with folds by row lands between them at 0.14.
+Straight lines cannot look anyone up, and for them the folds make almost no
+difference to the estimate. (With folds by row the standard errors are also
+too small, since they treat a man's seven years as seven people.)
+
+Here the accident was mild, and some would even welcome it. It is fatal when the
+treatment is given to whole groups. In the next cell a simulated programme
+trains all 20 households of a village or none, with 100 villages, three
+measured village traits and a true effect of 1.
+
+```{python}
+#| label: village-programme
+r_v = np.random.default_rng(1719)
+village = np.repeat(np.arange(100), 20)
+place = r_v.normal(size=(100, 3))                                      # three measured village traits
+offered = r_v.random(100) < 1 / (1 + np.exp(-place[:, 0]))             # whole villages are trained or not
+homes = pd.DataFrame(place[village], columns=["altitude", "distance", "rain"]).assign(
+    village=village, size=r_v.normal(size=2000), train=offered[village].astype(int))
+homes["y"] = (homes.train + homes.altitude + homes["size"] + 0.5 * r_v.normal(size=100)[village]
+              + r_v.normal(size=2000))                                 # the true effect is 1
+for learner_name, learner in (("forest", leafy), ("straight lines", "linear")):
+    for folds_by, option in (("rows", {}), ("villages", {"cluster": "village"})):
+        f = sp.dml(homes, y="y", treat="train", covariates=["altitude", "distance", "rain", "size"],
+                   ml_g=learner, ml_m=learner, random_state=0, **option)
+        print(f"{learner_name:<14} folds by {folds_by:<9} estimate {f.estimate:6.2f} ({f.se:.2f}), "
+              f"R² for treatment {f.model_info['diagnostics']['ml_m_within_r2']:5.2f}")
+```
+
+The forest finds each household's village by its altitude, sees that its
+neighbours were trained, and predicts treatment perfectly. The regression of
+residual on residual then divides by almost nothing and returns 11.7. With
+villages kept whole the estimate is 0.77 with a standard error of 0.13.
+
+Whole folds stop the lookup. They do not make the forest a good learner. It
+has a hundred villages to learn from, and an $R^2$ below zero says that it
+predicts the offer worse than the plain average does. With straight lines and
+the same folds the estimate is 0.90. One draw proves little, so we made the
+study 25 times, with seeds 1719 to 1743. With whole villages held out, the
+forest averages 0.83 and its interval covers the truth in 15 of the 25.
+Straight lines average 1.00 and cover it in 23.
+
+The check takes one line. Compute the out-of-fold $R^2$ of the *treatment*
+both ways, and if it is much higher with folds by row, the learner is
+reading addresses. Then decide on purpose. If you want each group compared
+with itself, put the group effects in explicitly, as @sec-panel-data does.
+If you do not, or if treatment does not vary within the group, keep the
+groups whole. @chernozhukov2024applied [ch. 16] give the same advice for data with
+dependent groups, and @chiang2022multiway extend it to two-way clusters.
+The cluster variable is usually thought of as a matter for the standard
+error. With a flexible learner it changes the estimate first.
 
 ### What the result object checks
 
@@ -1653,8 +1878,139 @@ strict selects a handful of terms and hardly overfits, so the full-sample
 versions have little overfitting bias to remove, and their theory rests
 on that sparsity. Trained on 1,600 people instead of 2,000, the lasso is
 a slightly worse predictor, and the cross-fitted estimate pays for it.
-The full-sample shortcut is safe for a rigorous lasso. It is not safe for
-a forest, for boosting, or for a lasso tuned by cross-validation.
+As far as overfitting goes, the full-sample shortcut is safe for a rigorous
+lasso. It is not safe for a forest, for boosting, or for a lasso tuned by
+cross-validation. Whether the sparsity holds is a separate question, and with
+2,000 people and 60 terms it can be tested.
+
+### The long regression is a test of the lasso {#sec-long-regression}
+
+The 0.9313 on which three programs agree to seven digits depends on something no
+output mentions: the controls were measured from their means before they
+were squared and cubed. Suppose a colleague works with raw variables, whose
+zero lies three standard deviations lower, and builds the
+same 60 terms from those. For least squares the two files are the same model
+in other words. The code runs double selection on both, beside the long
+regression that simply keeps all 60 terms.
+
+```{python}
+#| label: long-regression
+def left_over(v, C):
+    """Residual of v after least squares on the columns of C and a constant."""
+    C = np.column_stack([np.ones(len(v)), C])
+    return v - C @ np.linalg.lstsq(C, v, rcond=None)[0]
+
+big_raw = big[["y", "train"]].copy()                     # the same people, zero moved by three
+for c in twenty:
+    big_raw[c] = big[c] + 3
+    big_raw[f"{c}_2"], big_raw[f"{c}_3"] = big_raw[c] ** 2, big_raw[c] ** 3
+
+rows = {}
+for name, data in (("measured from the mean", big), ("measured from three sd below", big_raw)):
+    double = sp.rlasso_effect(terms, "y", "train", data=data, method="double selection")
+    long = sp.regress("y ~ train + " + " + ".join(terms), data, robust="hc3")
+    kept_cols = [t for t, keep in zip(terms, double.selection_index) if keep]
+    print(f"{name}: {', '.join(kept_cols)}")
+    Z = (data[terms] - data[terms].mean()) / data[terms].std()
+    d_long, d_short = left_over(db, Z), left_over(db, Z[kept_cols])
+    u = left_over(yb, np.column_stack([db, Z[kept_cols]]))
+    se_gap = np.sqrt((((d_long / (d_long @ d_long) - d_short / (d_short @ d_short)) * u) ** 2).sum())
+    gap = double.alpha - long.params["train"]
+    rows[name] = {"double selection": double.alpha, "se": double.se, "long regression": long.params["train"],
+                  "se ": long.std_errors["train"], "gap": gap, "se of gap": se_gap, "gap / se": gap / se_gap}
+pd.DataFrame(rows).T.round(3)
+```
+
+The long regression gives 0.931 for both files. Double selection gives 0.931
+for one and 0.832 for the other, nearly two standard errors away and three
+from the truth. The reason can be seen by hand. Measured from its mean, the
+bend in prior earnings is mostly one term, $e^3$. With $x = e + 3$ the same
+bend is $x^3 - 9x^2 + 27x - 27$: three large coefficients that must offset
+each other. A penalty on the size of coefficients will not pay for that, and
+for prior earnings the lasso keeps the straight line alone. (The square and
+cube of age that it keeps stand in for age itself: measured from three
+standard deviations below, they correlate 0.97 and 0.92 with it.) "Few
+coefficients matter" is a statement about how the controls were written down. The same happens with the omitted
+category of a set of dummies. If all industries but one are alike, leaving
+out one of the many needs one dummy, and leaving out the odd one needs all of
+them. @kolesar2023fragility re-made such choices in three published studies
+and found that they can move an estimate by two standard errors or more.
+Three quarters of the papers they surveyed did not say what the
+control matrix was.
+
+The last columns turn the comparison into a test, also theirs. If the 60
+terms are the right ones and the lasso's assumption holds as well, both
+estimators are centred on the truth and the lasso
+is a little more precise, so the two can differ only by the noise that the
+extra controls bring in. With residuals $\ddot D$ from all the controls,
+$\tilde D$ from the selected ones and $\hat U$ from the double-selection
+regression, the standard error of the gap is
+
+$$
+\widehat{\text{se}}(\text{gap}) = \sqrt{\sum_i \Bigl( \frac{\ddot D_i}{\sum_j \ddot D_j^2} - \frac{\tilde D_i}{\sum_j \tilde D_j^2} \Bigr)^2 \hat U_i^2}\, .
+$$
+
+It is about 0.01 here, a fifth of either standard error. The gap in the
+second row is nearly eight times its standard error, and sparsity in that coding is
+rejected. The first row does not prove the other coding sparse, because a
+small gap is only a failure to reject. In 150 new samples from the same world
+the test rejects the centred coding in more than a third. Nor does the test
+vouch for the long regression, whose cubics only approximate the true curves:
+over those samples it averages 0.94.
+
+A better coding does not settle the matter, because the second lasso has a
+blind spot of its own. It protects against a control that is strong in one
+equation and weak in the other. A control that is weak in both is dropped
+twice. The next simulation has ten of them, no effect of training, 200
+controls and 1,000 people.
+
+```{python}
+#| label: weak-in-both
+def weak_in_both(seed, c, n=1000, p=200, k=10):
+    """Ten controls with coefficient c in both equations, 190 with none; training has no effect."""
+    r = np.random.default_rng([170, seed])
+    C = r.normal(size=(n, p))
+    pull = C[:, :k].sum(1) * c
+    d_w, y_w = pull + r.normal(size=n), pull + r.normal(size=n)
+    double = sp.rlasso_effect(C, y_w, d_w, method="double selection", robust=False)
+    d_r, y_r = left_over(d_w, C), left_over(y_w, C)
+    long = (y_r @ d_r) / (d_r @ d_r)
+    s_long = np.sqrt(((y_r - long * d_r) ** 2).sum() / (n - p - 2) / (d_r @ d_r))
+    a, s_a = float(np.ravel(double.alpha)[0]), float(np.ravel(double.se)[0])
+    return {"kept, of the ten": np.sum(double.selection_index[:k]), "double selection": a,
+            "covers 0": abs(a) < 1.96 * s_a, "se": s_a,
+            "long regression": long, "covers 0 ": abs(long) < 1.96 * s_long, "se ": s_long}
+
+hurdle = 1.1 * stats.norm.ppf(1 - 0.1 / np.log(1000) / (2 * 200)) / np.sqrt(1000)
+print(f"the rigorous penalty, in standard units: {hurdle:.2f}")
+pd.DataFrame({f"coefficient {c}": pd.DataFrame([weak_in_both(s, c) for s in range(60)]).astype(float).mean()
+              for c in (0.03, 0.1, 0.2)}).T.round(3)
+```
+
+The penalty amounts to a hurdle of about 0.14 standard units. Controls with
+coefficients of 0.03 are all dropped and do no harm, and those with 0.2 are
+nearly all found. Those with 0.1 fall in between. Each one that is dropped adds
+about $0.1 \times 0.1$ to the bias, fewer than two of the ten are kept, and the interval
+covers the truth in 48 per cent of the samples.
+@wuthrich2023omitted prove that this can happen, and find that it does in
+settings with more people than controls, few controls that matter and a large
+sample. The long regression is centred and covers in all three rows.
+
+What the lasso offered in return was a standard error of 0.032 in place of
+0.035. When the noise has equal variance, the most that any such method can
+save is a share $p/n$ of the variance, a fifth here and three per cent in
+the training data. In 62 per cent of the specifications that
+@kolesar2023fragility surveyed, each paper counting equally, $p$ was below a fifth of $n$.
+
+So with fewer controls than people, run the long regression first. Once $p$ is
+a sizeable part of $n$ the usual robust standard errors no longer hold, and it needs
+ones made for many controls [@cattaneo2018inference]. If a lasso is reported beside it, report the gap and its standard
+error too. A lasso that disagrees is often read as a sign that the long
+regression is fragile, and it is evidence against the lasso. When $p$ is near
+or above $n$ something has to be assumed, and then the coding of the controls
+is part of the assumption and belongs in the paper. None of this argues
+against the rest of the chapter: the long regression only bends where its 60
+terms let it, and finding a shape nobody listed is still work for a learner.
 
 ## Asking the agent, and where agents go wrong: tuning learners until the estimate is significant
 
@@ -2029,9 +2385,15 @@ Before reporting a DML estimate:
   partially linear model, the ATE or the ATT.
 - [ ] Both nuisances are cross-fitted. No prediction for a person comes
   from a learner trained on that person.
+- [ ] Nothing looked at the outcome or the treatment before the folds were
+  made: no screening of columns, no category coded by its mean outcome.
+- [ ] Where rows come in groups, whole groups are held out and the standard
+  error is clustered, or group effects are in the model on purpose.
 - [ ] The learners, their tuning and the number of folds were chosen by
   out-of-fold prediction error or by stacking, never by the estimate.
 - [ ] The out-of-fold fit of both learners is reported.
+- [ ] A lasso with fewer controls than people stands beside the long
+  regression, with the gap and its standard error.
 - [ ] Cross-fitting was repeated over many splits, and the median and
   the range across splits are reported.
 - [ ] The fitted propensities and the spread of the treatment residual

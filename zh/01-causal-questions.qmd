@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c24ba7b"
+zh-source: "1307818d"
 ---
 
 # 第 1 章　用三种语言表述因果问题 {#sec-zh-causal-questions .unnumbered}
@@ -1123,6 +1123,59 @@ for a in plan.assumptions:
 
 正值性可以从 @fig-zh-enrol-rule 中读出来。在自己选择的情形下，报名概率从接近 0.9 降到 0.1，始终不会达到 0 或 1，所以在上一年收入的每个水平上，都有受训和未受训的工人可供比较。如果上一年收入超过 3 万美元的工人从不报名，那么对于收入在 3 万美元以上的未受训工人，就找不到受训工人与之比较，再多的数据也说不出课程对他们有什么作用。
 
+### 当问题以“为什么”开头
+
+三种语言回答的问题都是同一种形式：假如……会怎样。可是来找人做分析的人，往往从另一头问起：销售额为什么下降？这些工人为什么比那些工人挣得少？@gelman2013why 认为，一个“为什么”指向的，是数据与提问者心里某个模型不相符的地方，这个模型有时并没有说出来。它一般没有唯一的答案；它的用处是引出一些“假如”问题，而“假如”问题是可以有唯一答案的。（他们把“为什么”这类问题称为反向因果问题，reverse causal question。[行内黑话那一节](#sec-zh-insider-words)讲的“反向因果”是另一回事。）
+
+拿真实数据来问一个“为什么”。数据是 1976 年 3,010 名 24 至 34 岁的美国男性 [@card1995using]。黑人男性的平均对数小时工资比其他男性低 0.318，也就是工资大约低 27%。为什么？这个问题背后的模型是：只要雇主愿意付钱的那些方面都相同，工资也就相同。常见的回答是把候选原因逐个加进回归，每加入一个，差距缩小多少，就算作它的功劳。四个候选原因有 24 种加入顺序。
+
+```{python}
+#| label: why-shares
+from itertools import combinations, permutations
+
+men76 = sp.datasets.card_1995()
+reasons = {"educ": "受教育年限", "exper": "潜在经验",
+           "smsa": "大都市区", "south": "南部"}
+
+with sp.silence("specification_search"):               # 有意运行 16 个回归
+    gap_left = {frozenset(c): sp.regress("lwage ~ " + " + ".join(["black", *c]),
+                                         men76).params["black"]
+                for k in range(5) for c in combinations(reasons, k)}
+raw_gap = gap_left[frozenset()]
+
+def credit(order):
+    """各个原因依次加入时，原始差距消去的百分比。"""
+    return {v: 100 * (gap_left[frozenset(order[:i])]
+                      - gap_left[frozenset(order[:i + 1])]) / raw_gap
+            for i, v in enumerate(order)}
+
+by_order = pd.DataFrame([credit(o) for o in permutations(reasons)])
+no_order = sp.gelbach(men76, y="lwage", base_x=["black"], added_x=list(reasons))
+aged76 = men76.assign(age=men76["educ"] + men76["exper"] + 6)
+with_age = sp.gelbach(aged76, y="lwage", base_x=["black"],
+                      added_x=["educ", "age", "smsa", "south"])
+age_share = 100 * with_age.decomposition.set_index("variable")["delta"] / raw_gap
+
+print(f"差距：{raw_gap:.3f}；四个原因都固定时："
+      f"{gap_left[frozenset(reasons)]:.3f}")
+print(f"四个原因合计解释的部分，不论顺序：{by_order.sum(axis=1).min():.1f}%"
+      f" 至 {by_order.sum(axis=1).max():.1f}%")
+print(f"用年龄代替经验：剩下的差距 {with_age.full_coef:.3f}，"
+      f"受教育年限（Gelbach）{age_share['educ']:.1f}%")
+pd.DataFrame({
+    "24 种顺序中最小": by_order.min(), "24 种顺序中最大": by_order.max(),
+    "Gelbach": 100 * no_order.decomposition.set_index("variable")["delta"] / raw_gap,
+}).rename(index=reasons).round(1)
+```
+
+四个原因合在一起，占差距的 41%。这 41% 怎么分给各个原因，就是另一回事了。受教育年限能“解释”15.5% 到 29.6%，全看它第几个加入；经验和住在大都市区这两项的份额，连正负号都会变。@gelbach2016covariates 提出了一种不依赖顺序的分法，用的是[第 3 章](03-first-analysis.qmd)推导过的遗漏变量公式。按这种分法，受教育年限占 40%，比 24 种顺序中的任何一种都多。算起来很简单：黑人男性平均少受 1.70 年教育；四个原因都固定时，一年教育对应 0.074 的对数工资；$1.70 \times 0.074 = 0.126$，是 0.318 的 40%。
+
+同一个公式分给经验的是 $-17$%。这份数据没有工作经历的记录：这里的经验等于年龄减去受教育年限再减六，所以两个同龄人当中，受教育少的那个经验多。那么，这一份是不是也该算在受教育年限头上？用年龄代替经验，得到的是同一个回归的另一种写法（[第 3 章](03-first-analysis.qmd)）。剩下的差距仍是 0.188，受教育年限的份额却从 40% 降到 18.5%。这些百分比没有一个是因果效应，剩下的那部分也不是对歧视的度量（[第 14 章](14-outcome-regression.qmd#sec-zh-decomposition)）。
+
+一个“假如”问题必须说清改变的是什么，以及什么会随之改变。“假如这些人多上一年学，因而离开学校后的年数少一年，他们在 1976 年会挣多少？”这个问题有处理，也有比较。[第 20 章](20-instrumental-variables.qmd)为教育的效应寻找研究设计，但那里固定的是经验，不是年龄，所以那是另一个“假如”。“同一份简历换一个名字，雇主还会不会回电？”这个问题的处理又不一样，是简历上的名字；[第 4 章](04-potential-outcomes.qmd)介绍了随机分配名字的那项实验。这几个问题，都出自同一个“为什么”。
+
+所以，回答一个“为什么”，要给出一串“假如”，每一个都写明处理和比较，并说明哪些数据能把它与其他几个区分开。让智能体列出这样一份清单；如果它的答复只点出一个原因，或者只是给各个原因分配百分比，就退回去重做。
+
 ## 本书的规则：每个估计值都与实验比较
 
 模拟给了我们真实观察研究所缺少的东西：对同一批人做的实验。@fig-zh-benchmark 把三个估计值放在真实效应旁边：观察数据中未经调整的比较、在回归中对上一年收入进行调整后的同一比较，以及实验。
@@ -1191,6 +1244,7 @@ plt.show()
 - 因果效应比较的是同一批人的两个潜在结果，而两者中永远只有一个能被观测到。
 - 均值之差等于处理组效应加上选择偏差。随机分配使选择偏差在平均意义上为零。
 - 潜在结果、因果图和目标试验，是写下同一个关于处理如何分配的假设的三种方式。
+- 以“为什么”开头的问题，要用一串“假如”问题来回答，既不是给出一个原因，也不是给出各个原因在差距中所占的份额。
 - 只有当调整变量涵盖了处理组与未处理组之间存在差异的所有原因时，调整才能恢复效应。数据无法证实这一点。
 - 在本书中，每一种研究设计都要说出它的目标试验，说明用什么代替随机分配，并与实验基准作比较。
 

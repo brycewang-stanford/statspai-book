@@ -1,0 +1,137 @@
+# Scales and Clocks {.unnumbered}
+
+Every dataset has a unit of measurement and a calendar, and both can make an effect or hide one. This part is a second reading of the book's methods from those two sides: the scale the outcome is written on, and the case where time itself is the only comparison.
+
+```{ojs}
+//| echo: false
+import { rng, mean, sd, BLUE, ORANGE, MUTED } from "../theme/widgets.js"
+```
+
+::: {.interactive}
+**Try it: choose the size of the effect.** Twenty people, ten of them
+trained. Five of the ten untrained have a job and six of the ten trained do.
+Everyone with a job earns 8,000 dollars. Because some people earn nothing, the
+analyst takes the logarithm of 1 + earnings. Change the unit in which earnings
+were typed into the file.
+
+```{ojs}
+//| echo: false
+viewof ps_unit = Inputs.radio(["Thousands of dollars", "Dollars", "Cents"],
+  {value: "Thousands of dollars", label: "Earnings are recorded in"})
+```
+
+```{ojs}
+//| echo: false
+ps_scale = ({"Thousands of dollars": 8, "Dollars": 8000, "Cents": 800000})
+ps_rows = [["Not trained", 5], ["Trained", 6]].flatMap(([arm, jobs]) =>
+  d3.range(10).map(i => ({arm, i, y: i < jobs ? Math.log(1 + ps_scale[ps_unit]) : 0})))
+ps_mean = arm => mean(ps_rows.filter(d => d.arm === arm).map(d => d.y))
+ps_effect = ps_mean("Trained") - ps_mean("Not trained")
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 230,
+  marginTop: 34,
+  fx: {domain: ["Not trained", "Trained"], label: null, padding: 0.15},
+  x: {axis: null, domain: d3.range(10)},
+  y: {domain: [0, 15], grid: true, label: "log(1 + earnings)", ticks: 5},
+  color: {domain: ["Not trained", "Trained"], range: [ORANGE, BLUE]},
+  marks: [
+    Plot.dot(ps_rows, {fx: "arm", x: "i", y: "y", r: 5, fill: "arm"}),
+    Plot.ruleY(["Not trained", "Trained"], {fx: d => d, y: ps_mean, stroke: MUTED, strokeWidth: 2, strokeDasharray: "4,3"}),
+    Plot.ruleY([0])
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>difference in the mean of log(1 + earnings)</small><b>${ps_effect.toFixed(2)}</b></div>
+  <div><small>read as a percentage, the usual way</small><b>+${(100 * ps_effect).toFixed(0)}%</b></div>
+  <div><small>mean earnings, trained against untrained</small><b>+20%</b></div>
+</div>`
+```
+
+Nobody's life changes when dollars become cents, and mean earnings are 20
+per cent higher among the trained in any unit. The difference in logarithms
+moves because one of the trained left zero, and the distance from
+zero to 8,000 dollars on this scale depends on the unit. @sec-outcome-scale shows
+where this and its relatives turn up, and which quantity to report instead.
+:::
+
+The second part of the story needs no treatment at all.
+
+::: {.interactive}
+**Try it: a law that did nothing.** One state, forty years. Each year's
+figure is last year's plus a random step, and no law was ever passed. Pick a
+year, call it the year of the law, and compare the average before with the
+average after, as if the forty years were forty separate observations.
+
+```{ojs}
+//| echo: false
+viewof pc_draw = Inputs.range([1, 30], {value: 4, step: 1, label: "Which state"})
+viewof pc_year = Inputs.range([6, 35], {value: 21, step: 1, label: "First year of the law"})
+```
+
+```{ojs}
+//| echo: false
+pc_all = d3.range(1, 31).map(k => {
+  const r = rng(3700 + k);
+  let y = 50;
+  return d3.range(1, 41).map(t => ({t, y: (y += r.normal())}));
+})
+pc_t = (s, year) => {
+  const b = s.filter(d => d.t < year).map(d => d.y), a = s.filter(d => d.t >= year).map(d => d.y);
+  return {b: mean(b), a: mean(a),
+          t: (mean(a) - mean(b)) / Math.sqrt(sd(a) ** 2 / a.length + sd(b) ** 2 / b.length)};
+}
+pc_s = pc_all[pc_draw - 1]
+pc_r = pc_t(pc_s, pc_year)
+pc_n = pc_all.filter(s => Math.abs(pc_t(s, pc_year).t) > 2).length
+```
+
+```{ojs}
+//| echo: false
+Plot.plot({
+  height: 240,
+  x: {label: "Year", domain: [1, 40]},
+  y: {label: "Outcome", grid: true, nice: true},
+  marks: [
+    Plot.line(pc_s, {x: "t", y: "y", stroke: MUTED}),
+    Plot.dot(pc_s, {x: "t", y: "y", r: 3, fill: d => d.t < pc_year ? ORANGE : BLUE}),
+    Plot.ruleX([pc_year - 0.5], {stroke: MUTED, strokeDasharray: "4,3"}),
+    Plot.ruleY([pc_r.b], {x1: 1, x2: pc_year - 0.5, stroke: ORANGE, strokeWidth: 2}),
+    Plot.ruleY([pc_r.a], {x1: pc_year - 0.5, x2: 40, stroke: BLUE, strokeWidth: 2})
+  ]
+})
+```
+
+```{ojs}
+//| echo: false
+html`<div class="book-readout">
+  <div><small>mean before</small><b>${pc_r.b.toFixed(2)}</b></div>
+  <div><small>mean after</small><b>${pc_r.a.toFixed(2)}</b></div>
+  <div><small>t statistic, years taken as independent</small><b>${pc_r.t.toFixed(1)}</b></div>
+  <div><small>states of 30 with |t| above 2 for this year</small><b>${pc_n}</b></div>
+</div>`
+```
+
+At least twenty of the thirty states "respond" to the law, whichever year you
+choose. A
+series that remembers where it was last year wanders, two stretches of it
+rarely have the same average, and the usual standard error counts forty years
+as forty pieces of evidence. More years would not help. What helps
+is a comparison: the same calculation for years without a law, or for states
+without one. @sec-time-comparison is about finding such comparisons, and about
+how far a conclusion can go when there are none.
+:::
+
+**In this part**
+
+- @sec-outcome-scale: logarithms with zeros, percentages, counts, ratios,
+  yes/no outcomes and ratings, and the question each of them answers.
+- @sec-time-comparison: one series before and after, drifts, placebo dates and
+  event studies, when no untreated group stands beside the treated one.

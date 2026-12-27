@@ -1725,6 +1725,153 @@ them, and the documentation of
 as evidence of direction. An algorithm that returns only arrows has not
 learned more than one that returns some undirected edges.
 
+### The units can point the arrow
+
+Take two columns of NHEFS whose order is not in doubt, age in 1971 and
+systolic blood pressure in 1982. Nothing about blood pressure changes
+anybody's age. Score the two possible arrows by least squares, as the
+published NOTEARS does: regress each variable on its parents, add up the
+variances left over, and prefer the smaller sum. Do it once with pressure in
+millimetres of mercury and once in kilopascals.
+
+```{python}
+#| label: units-arrow
+def left_over(cov, order):
+    """Variance of each variable that those before it in `order` do not explain."""
+    out = []
+    for k, j in enumerate(order):
+        before = list(order[:k])
+        explained = (cov[j, before] @ np.linalg.solve(cov[np.ix_(before, before)], cov[before, j])
+                     if before else 0)
+        out.append(cov[j, j] - explained)
+    return np.array(out)
+
+bp = nh[["age", "sbp"]].dropna()
+units = {}
+for unit, k in [("mm of mercury", 1), ("kilopascals", 0.133322)]:
+    cov_bp = bp.assign(sbp=k * bp.sbp).cov().to_numpy()
+    forward, backward = left_over(cov_bp, (0, 1)), left_over(cov_bp, (1, 0))
+    units[unit] = {"variance of age": cov_bp[0, 0], "variance of pressure": cov_bp[1, 1],
+                   "sum, age -> pressure": forward.sum(), "sum, pressure -> age": backward.sum(),
+                   "sum of logs, age -> pressure": np.log(forward).sum(),
+                   "sum of logs, pressure -> age": np.log(backward).sum()}
+pd.DataFrame(units).round(1)
+```
+
+In millimetres the rule says that age affects blood pressure. In
+kilopascals it says that blood pressure affects age. The algebra is one
+line. With correlation $\rho$, the arrow $x \rightarrow y$ leaves
+$\mathrm{Var}(x) + (1 - \rho^2)\mathrm{Var}(y)$ and the reverse arrow
+leaves $\mathrm{Var}(y) + (1 - \rho^2)\mathrm{Var}(x)$. The first is
+smaller when $\mathrm{Var}(x) < \mathrm{Var}(y)$, whatever $\rho$ is. The
+rule names the variable with the smaller variance as the cause, and a
+variance has units.
+The likelihood of a normal model adds the logarithms of the same variances,
+and it scores the two arrows alike in either unit, as it should for two
+graphs in one class.
+
+The cohort is no safer. Search all 5,040 orders of its seven variables for
+the smallest sum:
+
+```{python}
+#| label: units-cohort
+from itertools import permutations
+
+def best_order(data):
+    cov = data.cov().to_numpy()
+    best = min(permutations(range(len(cov))), key=lambda o: left_over(cov, o).sum())
+    return [data.columns[j] for j in best]
+
+for unit, data in [("gain in kilograms", cohort),
+                   ("gain in stone", cohort.assign(gain=cohort.gain / 6.35)),
+                   ("all standardized", cohort / cohort.std())]:
+    order = best_order(data)
+    agree = sum(order.index(a) < order.index(b) for a, b in G.edges)
+    print(f"{unit:18} {agree} of 9 true arrows agree:  {' < '.join(order)}")
+```
+
+With weight gain in stone, quitting comes after the gain it is supposed to
+cause. @reisach2021beware explain why scores of this kind look good in
+published tests: in the usual simulated benchmarks variance tends to grow
+along the arrows, so sorting by variance comes close to sorting by cause.
+On standardized data, they find, the same algorithms fail. `sp.notears`
+standardizes its columns, so its arrows do not depend on the units, and
+nothing else supports them. PC does not have this problem, since a
+correlation has no units.
+
+The limit above is a limit on tests of independence among the variables. For
+linear equations with normal noise there is nothing else to look at except
+the variances, and those have units. With other noise there is one more
+thing, the shape of the residuals. In the right direction the residual is the
+noise of the equation, independent of the regressor. In the wrong direction
+least squares makes it uncorrelated with the regressor, and only if
+everything is normal does that make it independent.
+@shimizu2006linear show that with linear equations, non-normal noise and no
+unmeasured common cause, the whole graph can be recovered. Chapter 13 of
+@molak2023causal makes the point with two regressions, one in each
+direction, and so do we. `sp.hsic_test` tests independence of any form.
+
+```{python}
+#| label: fig-residual-directions
+#| fig-cap: "Simulated data in which x causes y and the noise is skewed. Left: the residual of y on x against x. Right: the residual of x on y against y. Both are uncorrelated with the regressor. Only the left one is independent of it."
+#| fig-alt: "Two scatter plots. On the left the points have the same vertical spread and the same floor at every value of x. On the right the points spread out in a wedge as y grows, and the lower edge slopes downward."
+def residual(data, y, x):
+    return data[y] - np.asarray(sp.regress(f"{y} ~ {x}", data).fitted_values())
+
+def both_ways(data, x, y):
+    """p-values: is the residual independent of the regressor?"""
+    return [sp.hsic_test(pd.DataFrame({"regressor": data[a], "residual": residual(data, b, a)}),
+                         "regressor", "residual").pvalue for a, b in [(x, y), (y, x)]]
+
+r_shape = np.random.default_rng(3)
+draw_normal = lambda: r_shape.normal(size=1000)
+draw_skewed = lambda: r_shape.exponential(size=1000)
+pairs = {}
+for noise, draw in [("normal", draw_normal), ("skewed", draw_skewed)]:
+    x_sim = draw()
+    pairs[f"x causes y, {noise} noise"] = pd.DataFrame({"x": x_sim, "y": 0.8 * x_sim + draw()})
+common = draw_skewed()
+pairs["hidden cause, all skewed"] = pd.DataFrame(
+    {"x": common + draw_skewed(), "y": common + draw_skewed()})
+common = draw_normal()
+pairs["hidden cause, only y skewed"] = pd.DataFrame(
+    {"x": common + draw_normal(), "y": common + draw_skewed()})
+pairs["NHEFS: x is age, y is pressure"] = bp.set_axis(["x", "y"], axis=1)
+
+for case, data in pairs.items():
+    p_right, p_wrong = both_ways(data, "x", "y")
+    print(f"{case:32} y on x: p = {p_right:<8.2g} x on y: p = {p_wrong:.2g}")
+
+skewed = pairs["x causes y, skewed noise"]
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 2.9))
+for ax, (a, b), colour in zip(axes, [("x", "y"), ("y", "x")], [BLUE, ORANGE]):
+    ax.scatter(skewed[a], residual(skewed, b, a), s=7, color=colour, alpha=0.4, linewidths=0)
+    ax.axhline(0, color=INK, lw=0.8, ls=":")
+    ax.set_xlabel(a); ax.set_ylabel(f"residual of {b} on {a}")
+fig.tight_layout()
+plt.show()
+```
+
+If the equation is linear and no common cause is hidden, an arrow has
+support when one direction passes and the other fails, as in the second row.
+In the first row both pass, and the data are silent. The next two rows have a
+hidden common cause and no arrow between x and y. In the third both
+directions fail, which at least is a warning. In the fourth only the noise in
+y is skewed, and the test supports an arrow from x to y that does not exist.
+So the test cannot check its own condition. In the real pair both fail
+although the arrow is there: blood pressure varies more among the old, so its
+noise is not independent of age. That arrow we know from the calendar only.
+
+The p-values are approximate, because the residuals are estimated. In 1,000
+further samples of the second row, run apart from this page, the test
+rejected the right direction 110 times at the 5 per cent level, where an exact
+test would do so about 50 times. A p-value near 0.05 settles nothing here.
+
+So before believing an arrow that an algorithm drew, change a unit and run it
+again. If the arrow turns, it came from the units. If it stays, that proves
+little, since `sp.notears` and PC never see the units at all. Then test the
+residuals in both directions, and ask what common cause was not measured.
+
 ### Discovery on the cohort
 
 The cohort is a fair test: 20,000 observations, no unmeasured variables,
@@ -1800,6 +1947,104 @@ faithfulness holds. The default test looks for linear dependence. The
 algorithm assumes that every common cause is measured, and drops that
 assumption only at the cost of a weaker output (`sp.fci`). And an edge
 that the equivalence class leaves undirected stays undirected.
+
+### A second town as evidence
+
+With data from two towns, or two years, an economist adds a dummy for the
+second. The second town can say more. By modularity, the equation
+that produces weight gain stays as it is when other mechanisms change: who
+quits, how old people are, what the clinic writes down. A regression that is
+not that equation has no reason to stay put.
+
+We simulate two towns of 3,000 smokers with the cohort's equation for gain.
+Town B is older, is advised to quit more often, has larger appetites and
+more varied diets, and its clinic books three times as many visits per
+kilogram.
+
+```{python}
+#| label: two-towns
+def town(second, seed, own_gain=0.0, n=3000):
+    """Town A (second=0) or B (second=1); `own_gain` is a direct effect of living in B."""
+    r = np.random.default_rng(seed)
+    age, diet = r.normal(0.5 * second, 1, n), r.normal(0, 1 + 0.5 * second, n)
+    advice = r.binomial(1, 0.3 + 0.3 * second, n)
+    quit = r.binomial(1, 1 / (1 + np.exp(-(-1.0 + 0.9 * age + 1.2 * advice))))
+    appetite = 1.0 * quit + 0.8 * second + r.normal(size=n)
+    gain = (2.0 * quit + 1.0 * appetite - 1.5 * age + 1.0 * diet
+            + own_gain * second + r.normal(size=n))
+    clinic = 1.0 * quit + (0.9 if second else 0.3) * gain + r.normal(size=n)
+    return pd.DataFrame({"age": age, "advice": advice, "diet": diet, "quit": quit,
+                         "appetite": appetite, "gain": gain, "clinic": clinic})
+
+town_a, town_b = town(0, seed=1), town(1, seed=2)
+
+def rmse(model, data):
+    return np.sqrt(np.mean((data.gain - np.asarray(model.predict(data))) ** 2))
+
+rows = {}
+for controls in ["age + diet + appetite", "age + diet + appetite + clinic", "age"]:
+    with sp.silence("specification_search"):
+        in_a, in_b = (sp.regress(f"gain ~ quit + {controls}", d) for d in (town_a, town_b))
+    rows[controls] = {"quit, A": in_a.params["quit"], "quit, B": in_b.params["quit"],
+                      "se of the gap": np.hypot(in_a.std_errors["quit"], in_b.std_errors["quit"]),
+                      "error in A": rmse(in_a, town_a), "error of A's equation in B": rmse(in_a, town_b)}
+pd.DataFrame(rows).T.round(2).rename_axis("controls")
+```
+
+With the causes of gain on the right-hand side, the coefficient on `quit` is
+the same in both towns up to sampling error. Add `clinic`, a consequence of
+gain, and it is 1.51 in one town and 0.62 in the other, because it now
+depends on how the clinic keeps its books. A test on fresh data would not
+have caught this. The equation with `clinic` predicts better at home, and town
+A's version of it predicts better in town B as well.
+
+@peters2016causal turn the comparison into a method, **invariant causal
+prediction**. For every set of candidate variables, regress the outcome on
+the set with the sites pooled, and test whether the residuals have the same
+mean and variance at each site. Report the variables common to all the sets
+that pass. As long as the outcome's equation is linear, the sites leave it
+alone and no cause of the outcome is hidden, a report at the 5 per cent level
+names a false cause at most about 5 per cent of the time. We run `sp.icp` on forty pairs
+of towns, and then on forty in which living in town B adds 0.3 kg by itself.
+
+```{python}
+#| label: icp-towns
+candidates = ["age", "diet", "quit", "appetite", "advice", "clinic"]
+
+def named(own_gain, pairs_of_towns=40):
+    count = pd.Series(0, index=candidates)
+    for s in range(pairs_of_towns):
+        both = pd.concat([town(0, 3000 + 2 * s), town(1, 3001 + 2 * s, own_gain)], ignore_index=True)
+        site = np.repeat([0, 1], len(both) // 2)
+        count[list(sp.icp(both[candidates], both.gain.to_numpy(), site).parents)] += 1
+    return count
+
+pd.DataFrame({"town acts only through the causes": named(0.0),
+              "town B adds 0.3 kg itself": named(0.3)}).rename_axis("times named, of 40")
+```
+
+In the first column no false cause is named in any of the forty pairs:
+`advice` and `clinic` are at zero. True causes are missed, `age` and
+`appetite` in ten pairs each, mostly because some set without them also
+passed. The method errs by saying too little. In the second column the
+guarantee is gone. `quit` is never named, and `advice`, which moves weight
+only through quitting, is named 34 times: a set with `advice` in place of
+`quit` happens to pass. A direct effect of the place is what the dummy was
+there to absorb, so the method trades one assumption for another.
+
+Agreement proves less than disagreement. Had both clinics booked visits
+alike, the equation with `clinic` would have been as stable as the right
+one, which is why only variables shared by every passing set are reported.
+And a list of causes is not an adjustment set: `appetite` is on it, and
+holding it fixed leaves the direct 2 kg. Adjusting for `age` alone gives the
+total effect, about 3 in both towns.
+
+So before absorbing sites in a dummy, fit the equation at each and lay the
+coefficients side by side, the intercept included. Where the slopes part, the
+equation may contain something that is not a cause, lack something that is,
+draw a straight line through a curve, or describe an effect that differs
+between the sites, and the pooled coefficient averages unlike things. Where
+only the intercept parts, the place acts by itself or a cause is missing.
 
 ### Asking a language model for the graph
 
