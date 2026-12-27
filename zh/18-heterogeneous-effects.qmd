@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "9ff0a25"
+zh-source: "5a0588d4"
 ---
 
 # 第 18 章　异质性效应与政策学习 {#sec-zh-heterogeneous-effects .unnumbered}
@@ -428,6 +428,78 @@ print(f"它们的标准误的均方根：            {np.sqrt((c48['se']**2).mea
 估计值从负效应一直到 89 个百分点。单独看，这像是很强的异质性。对照横轴看，它更像噪声：极端值都出现在只有寥寥几个未处理者的单元格中，而有三十个或更多未处理者的单元格都紧靠各自所在区的那条线。单元格估计值围绕各区效应散布的标准差为 0.20，而仅凭它们的标准误就会产生 0.17。
 
 所以，分层不需要任何模型就能回答这个问题，但用到三四个变量之后就不再可用。单元格中的估计值只用到该单元格中的人。它从相邻的单元格中学不到任何东西，即便那里的人只是年长一个年龄组，其他方面完全相同。
+
+### 起点越低的地方，激励的作用越大吗？
+
+六个单元格的那张表显示，没有激励时很少有人领取的地方，激励带来的增幅最大。分得更细，这个规律似乎更明显。取处理组和未处理组各至少有四人的村庄，把每个村庄的效应与该村未处理者的领取比例对照起来看。
+
+```{python}
+#| label: village-baseline
+by_village = th.groupby(["villnum", "any"])["got"].agg(["mean", "size"]).unstack("any")
+by_village = by_village[(by_village["size"][0] >= 4) & (by_village["size"][1] >= 4)]
+share_v, offered_v, n_base = by_village["mean"][0], by_village["mean"][1], by_village["size"][0]
+raw_slope = stats.linregress(share_v, offered_v - share_v)
+luck = (share_v * (1 - share_v) / (n_base - 1)).mean()       # 一个村庄未处理者领取比例的抽样方差
+
+rng_v = np.random.default_rng(1819)
+untreated = th[th["villnum"].isin(by_village.index) & (th["any"] == 0)]
+from_other_half, no_treatment, var_half = [], [], []
+for _ in range(500):                                        # 把每个村庄的未处理者随机分成两半
+    dealt = untreated.iloc[rng_v.permutation(len(untreated))]
+    side = dealt.groupby("villnum").cumcount() % 2
+    half_a, half_b = (dealt[side == s].groupby("villnum")["got"].mean() for s in (0, 1))
+    from_other_half.append(stats.linregress(half_a, offered_v - half_b)[:5:4])
+    no_treatment.append(stats.linregress(half_a, half_b - half_a).slope)
+    var_half.append(half_a.var())
+
+def without_luck(share, offered, n):
+    """未处理者领取比例与效应的协方差，以及该比例的方差，均已扣除抽样方差。"""
+    noise = (share * (1 - share) / (n - 1)).mean()
+    return np.cov(share, offered - share)[0, 1] + noise, share.var(ddof=1) - noise
+
+villages = np.column_stack([share_v, offered_v, n_base])
+cov_true, var_true = without_luck(*villages.T)
+cov_again = [without_luck(*villages[rng_v.integers(0, len(villages), len(villages))].T)[0] for _ in range(2000)]
+print(f"{len(by_village)} 个村庄：效应对未处理者领取比例的回归，斜率 {raw_slope.slope:.2f}（标准误 {raw_slope.stderr:.2f}）")
+print(f"未处理者领取比例的方差 {share_v.var():.3f}，其中运气占 {luck:.3f}；仅凭运气得到的斜率 {-luck / share_v.var():.2f}")
+print("比例取自一半，效应用另一半计算：斜率 %.2f（标准误 %.2f）" % tuple(np.mean(from_other_half, axis=0)))
+print(f"用一半人算出的比例，其方差中运气所占的份额：{1 - var_true / np.mean(var_half):.2f}")
+print(f"在公式中扣除运气：协方差 {cov_true:.3f}（标准误 {np.std(cov_again):.3f}），斜率 {cov_true / var_true:.2f}")
+print(f"让一半未处理者冒充处理组：斜率 {np.mean(no_treatment):.2f}")
+```
+
+```{python}
+#| label: fig-zh-cate-village
+#| fig-cap: "横轴是对照组自己的均值，纵轴是用同一个对照组算出的效应，共 53 个村庄。左：激励的效应，横轴为未处理者的领取比例。右：同样的图，但处理并不存在，只是让每个村庄的一半未处理者冒充处理组（500 次随机分半中的最后一次）。"
+#| fig-alt: "两幅散点图，各有 53 个村庄，横轴为比较组的领取比例，纵轴为均值差。两片点云都明显向右下方倾斜，各有一条拟合直线。左图为蓝色，比例接近零时差值在 0.5 到 0.85 之间，比例为 1 时略低于零。右图为橙色，没有任何人接受处理，点更分散；直线从比例为零处的约 0.2 降到比例为 1 处的约负 0.55。"
+#| fig-height: 3.2
+fig, axes = plt.subplots(1, 2, figsize=(7, 3.2), sharex=True, sharey=True)
+panels = [(share_v, offered_v - share_v, BLUE, "得到激励者减未得到激励者"),
+          (half_a, half_b - half_a, ORANGE, "未处理者减未处理者")]
+for ax, (share, difference, colour, title) in zip(axes, panels):
+    line = stats.linregress(share, difference)
+    ax.axhline(0, color="#bbbbbb", lw=0.8)
+    ax.scatter(share, difference, s=16, color=colour, alpha=0.6, linewidths=0)
+    ax.plot([0, 1], [line.intercept, line.intercept + line.slope], color=INK, lw=1.6)
+    ax.set_title(title, loc="left", fontsize=10, color=INK)
+    ax.set_xlabel("比较组的领取比例")
+axes[0].set_ylabel("均值差")
+fig.tight_layout()
+plt.show()
+```
+
+斜率为 −0.77，标准误为 0.07，而其中大部分是这种画法造出来的。未处理组的均值同时出现在两条轴上：它是横坐标，又在纵坐标中被减去。如果一个村庄碰巧有几个未处理者去领取了，代表这个村庄的点就会同时向右、向下移动。设 $\hat m_0 = m_0 + e$，其中 $e$ 是抽样中的运气成分，那么
+
+$$
+\operatorname{Cov}(\hat m_0,\ \hat m_1 - \hat m_0)
+= \operatorname{Cov}(m_0,\ \tau) - \operatorname{Var}(e) .
+$$
+
+即使 $m_0$ 与 $\tau$ 毫无关系，斜率仍然会是 $-0.028/0.051 = -0.55$。打印结果的最后一行和 @fig-zh-cate-village 的右图说明的是同一件事，而且不用公式。让一半未处理者冒充处理组，一项并不存在的处理也会“对最弱的村庄帮助最大”。
+
+补救办法是，每个人只用一次。横坐标取自一个村庄的一半未处理者，效应用另一半计算。斜率缩小到 −0.16，标准误为 0.14。不过这个数字本身偏向零，因为用一半人算出的比例，方差中有 69% 是运气。如果把运气从协方差和方差中都扣除，斜率则为 −0.50，但这个数字并不更可靠：计算它所用的协方差是 −0.011，对村庄重抽样得到的标准误却有 0.012。从村庄的数据看不出这种关系是否存在，从区的数据则看得出，因为每个区都有一百多名未处理者，各区均值中的运气成分远小于各区之间的差距。
+
+医学界早就知道这个毛病：曾有人以各项试验自己对照组的事件发生率为横轴，画出试验的效应 [@sharp1996relation]。先用一批对照者预测结果，按预测值给人分组，再拿同一批对照者作比较，毛病就又回来了。@abadie2018endogenous 表明，这种偏差可能很大；预测每个人的结果时把本人排除在外，或者拆分样本，可以消除其中的大部分。在相信一项处理对起点最低的人有帮助之前，先问一问：起点是用谁的结果量出来的。
 
 ### 从单元格到回归
 
@@ -1008,9 +1080,56 @@ html`<div class="book-readout">
 
 把成本设为零。每条曲线都一直上升到右边缘，并在同一点结束：当处理免费且从不有害时，最佳规则是处理所有人，排序一文不值。把成本设为 4.5，高于最大的效应，最佳比例就是零。只有当成本落在效应的取值范围之内时，规则才物有所值。这就是这里没有为 Thornton 的激励构建政策树的原因：每个估计效应都远高于零，而且彼此相差不大，所以规则就是向所有人提供激励。
 
+### 按风险排序，还是按效应排序？
+
+许多项目没有可以用来排序的效应估计值，只有对结果的预测，于是就去处理风险最高的人。本章已经提醒过：能预测结果的变量，不一定修饰效应。结果只有“是”与“否”两种时，还要多说一层，因为概率这个尺度有上下两个端点。
+
+假设处理使每个人的比值（odds）都乘以 1.65，也就是在对数比值尺度上加半个单位。原来概率为 5% 的人升到 8%，提高 3 个百分点。原来为 50% 的人升到 62%，提高 12 个百分点。原来为 90% 的人升到 94%，提高 4 个百分点。如果对数比值的移动量 $\delta$ 很小，概率提高的幅度就接近 $\delta\,p(1-p)$，其中 $p$ 是不接受处理时的概率。风险不到二分之一时，这个幅度随风险上升；超过二分之一，它就下降，尽管在处理起作用的那个尺度上，处理与任何变量都没有交互作用。（移动量较大时，变化幅度最大的位置会移到 $p$ 与处理后的概率分居二分之一两侧、且距离相等的地方：处理提高比值时，这个位置的 $p$ 低于二分之一；处理降低比值时，则高于二分之一。）
+
+所以，根据一条规则会选中的那些人的风险，事先就能判断按风险排序是不是好主意：只要这些风险大致低于二分之一，就是好主意。下面用一项 4,000 人的模拟试验，在一个新的总体中每五人选出一人；每个人有十个特征。其中三个特征影响风险。第四个特征改变对数比值的移动量，而风险模型看不到它。前三行只有平均风险不同。在最后一行，各人的风险也更分散。
+
+```{python}
+#| label: risk-or-effect
+from scipy.special import expit
+from sklearn.linear_model import LogisticRegression
+
+def population(n, base, spread, draw):
+    Q = draw.normal(size=(n, 10))
+    risk = base + spread * (Q[:, :3] @ [0.8, 0.6, 0.4])
+    return Q, expit(risk), expit(risk + 0.5 + 0.25 * Q[:, 4])
+
+rows = {}
+for name, base_rate, spread in [("罕见", -3.5, 1), ("各半", 0, 1), ("常见", 2.5, 1), ("很分散", -1.9, 2.5)]:
+    runs = []
+    for s in range(5):
+        draw = np.random.default_rng(s)
+        Q, chance0, chance1 = population(4000, base_rate, spread, draw)
+        got_it = draw.integers(0, 2, 4000) == 1
+        event = (draw.random(4000) < np.where(got_it, chance1, chance0)).astype(int)
+        Q_new, chance0, chance1 = population(5000, base_rate, spread, draw)
+        points = 100 * (chance1 - chance0)
+        logit1, logit0 = (LogisticRegression(max_iter=300).fit(Q[a], event[a]).predict_proba(Q_new)[:, 1]
+                          for a in (got_it, ~got_it))
+        forest1, forest0 = (model.predict(Q_new) for model in arm_models(Q, got_it.astype(int), event))
+        chosen = lambda score: points[np.argsort(-score)[:1000]].mean()
+        runs.append({"平均风险（%）": 100 * chance0.mean(), "最高五分之一的预测风险（%）": 100 * np.sort(logit0)[-1000:].mean(),
+                     "随机选取": points.mean(),
+                     "风险最高，logit": chosen(logit0), "风险最高，森林": chosen(forest0),
+                     "风险最接近 50%": chosen(-np.abs(logit0 - 0.5)),
+                     "效应，两个 logit": chosen(logit1 - logit0), "效应，两个森林": chosen(forest1 - forest0),
+                     "真值": chosen(points)})
+    rows[name] = pd.DataFrame(runs).mean()
+risk_rules = pd.DataFrame(rows).T
+risk_rules.round(1)
+```
+
+从第三列起，每个数字都是被选中的人平均提高的幅度，以百分点计。事件罕见时，用 logit 选出风险最高的人，提高 6.4 个百分点，抽签则只有 2.7。这与事先知道正确函数形式的效应模型不相上下。森林必须自己学出函数形式；用森林时，按风险排序提高 5.5，按效应排序提高 4.8。事件很少时，把两个嘈杂的预测相减，损失可能比按风险排序的偏差还大，@fernandezloria2022causal 分析了这种取舍。平均风险为二分之一时，按风险排序还不如抽签；事件常见时，它几乎没有用处。它选中的人，本来就几乎肯定会发生这一事件。最后一行说明，平均风险低，并不表示可以放心地按风险排序。这一行的平均风险是 28%，但排在最前面的五分之一，预测风险为 81%；选他们提高 5.8 个百分点，抽签是 5.5。
+
+第六列的规则同样用不到接受处理的人，而且在四行中表现都不错：选预测风险最接近二分之一的人。它依赖的假设是，对数比值的移动量在人与人之间差别不大，而这只有试验才能检验。@ascarza2018retention 利用两项关于客户挽留计划的实地实验发现，流失风险最高的客户不一定是最好的目标。所以，在按风险排序之前，先看一看它会选中的人的预测风险；如果其中许多高于二分之一，就不要这样做。至于效应模型，要让它在留出的实验数据上胜过这条简单规则，才值得采用。
+
 ### 在 Stata 和 R 中：交互项与 margins {#在-stata-中交互项与-margins}
 
-对于事先指定的子群，无论用哪种语言，只需要[第 6 章](06-regression-in-experiments.qmd)那种带交互项的回归。`any##far` 给出住得近的人中的效应、住得远的人未处理均值的偏移，以及两个效应之差。`margins` 把这些转换成每组中的效应。
+对于试验中事先指定的子群，无论用哪种语言，只需要[第 6 章](06-regression-in-experiments.qmd)那种带交互项的回归。`any##far` 给出住得近的人中的效应、住得远的人未处理均值的偏移，以及两个效应之差。`margins` 把这些转换成每组中的效应。
 
 ::: {.panel-tabset group="language"}
 
@@ -1101,6 +1220,41 @@ Comparison: 1 - 0
 StatsPAI、Stata 和 R 在显示的每一位数字上都一致。用饱和模型和 HC2 标准误，回归重现了第一节的分层表：`margins far, dydx(any)` 返回 0.4298 和 0.4657，附内曼标准误；交互项就是我们手工算出的 0.0359，标准误为 0.0424。连续的修饰因子以 `i.any##c.distvct` 的形式放入，然后用 `margins, dydx(any) at(distvct = (0 5))` 在选定的距离上计算效应。
 
 Stata 19 为本节的方法新增了 `cate` 命令。本书使用的 Stata 是 18 版，其中没有这个命令，所以没有运行它。
+
+### 有控制变量时，只加一个乘积项不够
+
+上面的回归没有控制变量。观察性研究的控制变量往往很多，而通常的设定只把处理与组别相乘，控制变量则保持原样。取[第 3 章](03-first-analysis.qmd)用过的 @card1995using 的教育数据，问一问：多受一年教育，黑人男性的工资是否比其他人提高得更多。
+
+```{python}
+#| label: product-terms
+men = sp.datasets.card_1995()
+
+def product_term(formula, term):
+    fitted = sp.regress("lwage ~ " + formula, men, robust="hc2")
+    return {"系数": fitted.params[term], "标准误": fitted.std_errors[term],
+            "t": fitted.params[term] / fitted.std_errors[term]}
+
+product_table = pd.DataFrame({
+    "educ x black，没有其他乘积项": product_term("educ * black + exper + expersq + south + smsa", "educ:black"),
+    "educ x black，black 乘以每个控制变量": product_term("(educ + exper + expersq + south + smsa) * black", "educ:black"),
+    "educ x exper，没有平方项": product_term("educ * exper + black + south + smsa", "educ:exper"),
+    "educ x exper，加入 exper 的平方": product_term("educ * exper + expersq + black + south + smsa", "educ:exper"),
+}).T.round(4)
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文行名对齐
+    print(product_table.to_string(), "\n")
+
+apart = {g: sp.regress("lwage ~ educ + exper + expersq + south + smsa", men[men["black"] == g]).params for g in (0, 1)}
+print(f"多受一年教育的回报，两个分开的回归：{apart[1]['educ']:.4f} - {apart[0]['educ']:.4f} "
+      f"= {apart[1]['educ'] - apart[0]['educ']:.4f}")
+print(f"工作经验在零处的斜率：黑人男性 {apart[1]['exper']:.3f}，其他人 {apart[0]['exper']:.3f}")
+print(f"受教育年限与工作经验的相关系数：{men['educ'].corr(men['exper']):.2f}")
+```
+
+第一行就是论文中常见的那种结果：多受一年教育，黑人男性的回报高出 1.8 个百分点，$t = 3.0$。把每个控制变量也都与组别相乘，差异就变成 −0.3 个百分点，标准误为 0.9，恰好等于两个分开的回归之差。读者看到第一行，也会以为它就是这个差。但第一行的回归假定每个控制变量在两组中的作用相同，而工作经验并非如此。它在起点处的斜率，其他人是 0.090，黑人男性是 0.034；而受教育较多的人，工作经验较少。漏掉的经验与组别的乘积，就成了遗漏变量，它的作用被算到了模型中唯一的乘积项头上。@feigenberg2025omitted 重新估计了《美国经济评论》（*American Economic Review*）十七篇文章中的 205 个估计值。在大约 60% 的文章中，加入这类乘积项后，多数估计值的变动超过 100%。固定效应也是控制变量，需要同样处理。
+
+最后两行中的乘积项，其实是在代替一条曲线。受教育年限与工作经验看上去有交互作用，$t = 5.7$。加入经验的平方，就什么也不剩了。两个变量相关时，它们的乘积与它们的平方相似，所以回归中缺少平方项时，乘积项就会被扭曲，去拟合本该由平方项拟合的部分。数据越多，问题越严重，因为这个虚假的系数估计得更精确。@simonsohn2024interacting 建议，在检验两个变量的乘积之前，先让二者都以灵活的曲线进入模型。
+
+如果试验中每个人接受处理的概率都相同，这两种毛病就都不会出现。抽签与组别无关，与每个控制变量也无关，所以漏掉的组别与控制变量的乘积，以及漏掉的平方项，都不会把自己的作用转嫁到激励与组别的乘积项上。这时，这个乘积项估计的就是两组效应之间的原始差距。它并没有让控制变量保持不变：如果效应随年龄变化，而两组的年龄构成不同，差距中就包含年龄带来的部分。（在 Thornton 的试验中，各区的中签概率不同，所以改为区内比较后，差距才会变动。）没有抽签时，就把组别与每个控制变量相乘，加入平方项，并接受更大的标准误。这样做，得到的就是原本想做的那个比较，但也仅此而已。它不能消除混杂，本章后面的 PSID 估计值会显示这一点。
 
 ## 请智能体来做，以及智能体会在哪里出错：子群钓鱼
 
@@ -1281,6 +1435,49 @@ print(f"{k} 个交互项 p 值中的最小值：{min(p_values):.3f}\n")
 print(caught[-1].category.__name__ + ":", str(caught[-1].message).split(" Refits")[0])
 ```
 
+### 一个变量，八十一个切点
+
+搜索可以藏在一个变量里。“对住在 0.8 千米以外的人，激励的作用更大”，这句话只提到一个特征，只报告一个 p 值。如果 0.8 是试遍每个距离才找到的，这个 p 值就属于许多检验中最突出的那一个。
+
+Bonferroni 校正在这里过于严厉，因为相邻的切点对人的划分几乎相同，相应的检验也就一起变动。应当校正多少，可以算出来。对每个切点，把效应差距的抽样误差写成一个和，每人一项：用这个人的结果减去其所在单元格的均值，再除以该单元格的人数；切点以外得到激励的人和切点以内未得到激励的人取正号，另外两个单元格的人取负号。把每个人的那一项乘以一个正态随机数，同一个人在所有切点上用同一个数，然后取最大的 $|z|$。重复许多次，就得到效应与任何切点都无关时，最佳切点的 $|z|$ 的分布，而切点之间的重叠程度与数据中的一样。
+
+```{python}
+#| label: cut-search
+def cut_search(y, d, x, cuts, draws=4000, seed=1820):
+    """寻找最佳切点 c，即最能显示“效应在 c 以外有所不同”的切点；给出该切点自己的 p 值和整个搜索的 p 值。"""
+    est, se, z_cut = subgroup_tests(y, d, x[:, None] > cuts)
+    terms = np.zeros((len(y), len(cuts)))
+    for j, c in enumerate(cuts):
+        for cell in ((x > c) & d, (x > c) & ~d, (x <= c) & d, (x <= c) & ~d):
+            sign = 1 if d[cell][0] == (x[cell][0] > c) else -1
+            terms[cell, j] = sign * (y[cell] - y[cell].mean()) / cell.sum()
+    terms /= np.sqrt((terms ** 2).sum(axis=0))
+    largest = np.abs(np.random.default_rng(seed).normal(size=(draws, len(y))) @ terms).max(axis=1)
+    best = np.abs(z_cut).argmax()
+    return {"试过的切点数": len(cuts), "最佳切点": cuts[best], "效应差距": est[0][best] - est[1][best],
+            "该切点的 p 值": 2 * stats.norm.sf(np.abs(z_cut[best])),
+            "搜索的 p 值": (largest >= np.abs(z_cut[best])).mean(),
+            "仅凭运气出现 p < 0.05 的比例": (largest > 1.96).mean(), "|z| 的临界值": np.quantile(largest, 0.95)}
+
+searches = {}
+for column in ("distvct", "age"):
+    x_cut = th[column].to_numpy(float)
+    searches[column] = cut_search(th["got"].to_numpy(float), th["any"].to_numpy() == 1, x_cut,
+                                  np.unique(np.quantile(x_cut, np.linspace(0.1, 0.9, 81))))
+best_km = searches["distvct"]["最佳切点"]
+same_cut = sp.regress("got ~ any * C(district) + beyond * C(district) + any:beyond",
+                      th.assign(beyond=(th["distvct"] > best_km).astype(int)), robust="hc2")
+print(f"{best_km:.2f} 千米处的效应差距，区内比较：{same_cut.params['any:beyond']:.3f}"
+      f"（标准误 {same_cut.std_errors['any:beyond']:.3f}，p = {same_cut.pvalues['any:beyond']:.3f}）")
+pd.DataFrame(searches).T.round(3)
+```
+
+最佳距离是 0.81 千米。激励在这个距离以外的作用高出 12.2 个百分点，单看这个切点，p 值为 0.031。即使距离与效应无关，在这八十一个距离中搜索，也会在 39% 的数据集中找到某个 p 值低于 0.05 的切点，大约相当于考察十个独立的特征。以此为准，p 值是 0.28。最佳切点要算作一项发现，$|z|$ 需要达到 2.87，而不是 1.96。对年龄来说，最佳切点是 26 岁，p 值从 0.065 变成 0.43。
+
+这 12.2 个百分点也不全是距离带来的。这次搜索没有考虑区，与最初比较住得近和住得远的人时一样。在区内，同一切点处的差距是 9.8 个百分点，p 值为 0.087，而这还没有计入搜索的代价。
+
+这个方法来自 @hansen1996inference。Hansen 后来把它用于一个著名的论断，即 Reinhart 和 Rogoff 所说的：公共债务一旦超过某个阈值，经济增长就会放慢。@hansen2017regression 让美国两个世纪的数据来选择斜率发生变化的阈值。估计值是 GDP 的 43.8%，搜索的 p 值为 0.15，他认为，这些证据还不能得出定论。如果阈值在任何人看到结果之前就已定下，那就只有一个检验。如果阈值是由结果提出来的，那就等于搜索了它可能取到的每一个值，报告的 p 值必须反映这一点。
+
 ### 智能体会怎么做，以及应当怎样提要求
 
 - **先搜索，再报告胜出者。** 二十次切分变成表中的一行，附上那一个检验的 p 值，却不说明它是从多少个检验中挑出来的。
@@ -1409,7 +1606,9 @@ print(f"\nAUTOC {check.autoc:,.0f}（标准误 {check.autoc_se:,.0f}）")
 - [ ] 验证性子群在分析结果之前就已写下，并注明检验的个数和校正后的阈值。其他一切都标为探索性的，并说明尝试了多少种。
 - [ ] 首先报告平均效应及其区间。
 - [ ] 每一个关于差异的主张，都建立在对差异本身的检验之上，并说明所用的尺度，而不是建立在一个子群显著、另一个不显著之上。
-- [ ] 没有把一个预测结果的协变量说成是修饰效应的协变量。
+- [ ] 在观察性回归中，组别与每个控制变量都相乘；两个连续变量的乘积旁边有它们各自的平方项。
+- [ ] 在数据中找到的切点，附的是整个搜索的 p 值。
+- [ ] 没有把一个预测结果的协变量说成是修饰效应的协变量。只有当对照组的均值足够精确时，才把效应与这个均值相对照；否则，均值要用没有参与计算效应的人来算。
 - [ ] 每个子群都有处理者和未处理者。在观察数据中，论证了处理在每个子群内都如同随机分配。
 - [ ] 拟合出来的效应函数在没有用于拟合它的结果上接受了检验：按预测值分组的效应，以及目标曲线。
 - [ ] $\tau(x)$ 的估计值被称为条件平均值。个体效应的区间是另一种东西，而且要宽得多。

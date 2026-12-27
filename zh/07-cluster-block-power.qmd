@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "5a0588d4"
 ---
 
 # 第 7 章　区组随机与整群随机实验，以及统计功效 {#sec-zh-cluster-block-power .unnumbered}
@@ -464,6 +464,61 @@ html`<div class="book-readout">
 ```
 :::
 
+### 效应大小从哪里来
+
+计算统计功效需要一个效应值，它通常取自以往某项发现了效应的研究。假设那项研究是一项与我们完全一样的试验：40 个村庄，标准误 0.117，真实效应 0.25。再假设我们之所以听说它，是因为它的结果显著。这时，它的估计值落在 @fig-zh-power-curves 左图中 0.229 处的虚线之外，而落在那里的估计值，平均大于 0.25。
+
+```{python}
+#| label: curse-own-trial
+def villages_to_detect(effect):
+    """统计功效达到 80% 所需的村庄数，每村 25 名儿童；由 MDE 的公式得出。"""
+    return np.ceil(multiplier**2 * 4 * deff / (m * effect**2))
+
+
+curse = sp.retrodesign(effect=0.25, se=se_cluster).table.iloc[0]
+published = 0.25 * curse["type_m"]
+print(f"此类试验中显著的比例：        {curse['power']:.2f}")
+print(f"显著试验的平均估计值：        {published:.3f}")
+print(f"按这个估计值规划的村庄数：    {villages_to_detect(published):.0f}")
+print(f"按真实效应规划的村庄数：      {villages_to_detect(0.25):.0f}")
+```
+
+如果一个团队对已发表的 0.33 信以为真，并要求 80% 的统计功效，算出来的就是 40 个村庄。这正是我们开头的那项试验，统计功效只有 57%。样本量与效应的平方成反比，所以效应夸大三分之一，算出的村庄数就只有应有数目的一半略多。
+
+现实中，已发表的效应背后的真实效应是未知的。该打多大的折扣，取决于这类研究的统计功效通常有多高，而在医学领域，已经有人做过估计。@vanzwet2021statistical 从 Cochrane 数据库中取出 20,000 多项随机试验，拟合了真实效应与标准误之比的分布。有了这个分布，只要给出一个新估计值的 z 统计量，就能知道它背后可能是哪些真实效应。我们按已发表的数值、以 80% 的统计功效确定第二项试验的规模，再把它的真实统计功效对这些可能的真实效应取平均。
+
+```{python}
+#| label: curse-cochrane
+weight = np.array([0.32, 0.31, 0.30, 0.07])       # 论文的表 1：四个正态分布
+spread = np.array([0.64, 1.38, 2.18, 5.56])       # 真实效应 / 标准误 的标准差
+truth = np.linspace(-15, 15, 60_000)              # 可能的真实效应，以标准误计
+curse_rows = {}
+for z_pub in (1.96, 2.5, 3.0, 4.0):
+    # 给定 z：来自哪一个正态分布，以及真值在其中的位置
+    w_post = weight * stats.norm.pdf(z_pub, 0, np.sqrt(1 + spread**2))
+    pull = spread**2 / (1 + spread**2)
+    density = (w_post * stats.norm.pdf(truth[:, None], z_pub * pull, np.sqrt(pull))).sum(1)
+    density /= density.sum()
+    factor = z_pub / np.abs(truth)                # 已发表值与真值之比，取绝对值
+    rank = np.argsort(factor)
+    median_factor = factor[rank][np.searchsorted(density[rank].cumsum(), 0.5)]
+    true_power = (density * power(truth * multiplier / z_pub, 1.0)).sum()
+    # 若已发表的效应是 0.25：按真实效应的中位数确定试验规模
+    n_median = villages_to_detect(0.25 / median_factor)
+    its_power = (density * power(0.25 * truth / z_pub, np.sqrt(4 * deff / (m * n_median)))).sum()
+    curse_rows[z_pub] = [median_factor, true_power, n_median, its_power]
+pd.DataFrame(curse_rows, index=["已发表效应 / 真实效应，中位数",
+                                "按 0.80 规划时，真实统计功效的平均值",
+                                "在真实效应中位数处达到 80% 统计功效所需的村庄数",
+                                "采用左列村庄数时，真实统计功效的平均值"]
+             ).T.rename_axis("已发表的 z").round(2).astype(
+                 {"在真实效应中位数处达到 80% 统计功效所需的村庄数": int})
+```
+
+刚刚通过检验的估计值，会把真实效应夸大到约 1.7 倍，第二项试验的真实统计功效平均只有 45%。z 统计量等于 3，看上去很稳妥，统计功效也只有 53%。如果部委所说的四分之一个标准差来自单独一项 z 为 2 的研究，那么要在真实效应的中位数处达到 80% 的统计功效，大约需要 190 个村庄，而不是 69 个。即便如此，对各种可能的真实效应取平均，统计功效也只有 66%，因为真实效应还可能更小。
+
+这些都是医学试验，所以夸大多少倍，对经济学只有参考意义。夸大的方向则同样适用：凡是因为显著才被挑出来的估计值，平均都偏大。规划时，应当采用足以改变部委决定的最小效应。如果不得不用已发表的估计值，就先把它缩小，再代入公式。
+
 ### 多要村庄，还是多要儿童？
 
 随着 $m$ 增大，方差并不趋于零，而是趋于 $4\sigma^2\rho/J$，它只取决于村庄数。@fig-zh-mde 展示了这一点的后果。
@@ -793,6 +848,133 @@ html`<div class="book-readout">
 </div>`
 ```
 :::
+
+### 村庄规模不等时
+
+到目前为止，每个村庄都有 25 名儿童。现在取四个村庄，分别有 10、10、10 和 50 名儿童，项目使大村庄的每名儿童得分提高 10 分，在其他村庄毫无作用。平均到每名儿童，效应是 $500/80 = 6.25$。让两个村庄接受处理，六种选法机会均等。在其中三种里，大村庄接受处理，处理组有 60 名儿童，均值差是 $500/60 = 8.33$；在另外三种里，均值差是零。对抽签取平均，得到 4.17。抽签完美无缺，估计值平均却低了三分之一。
+
+原因在于分母。一个组里有多少名儿童，现在也由抽签决定，而且恰好在分子大的时候，分母也大：大村庄把它的 500 分和 50 名儿童一起带了进来。比率的平均值不等于平均值的比率 [@middleton2008bias]。如果两组的村庄数不等，而大村庄的得分本来就与别处不同，那么即使项目毫无作用，估计值的期望也不为零。假设没有项目时，大村庄的儿童得 10 分，其他儿童得 0 分，四个村庄中有一个接受处理。均值差有四分之一的机会是 $+10$，有四分之三的机会是 $-500/70 = -7.14$，平均为 $-2.86$。
+
+试验规模接近现实时，这种偏差可以精确算出来，因为估计值的期望只取决于处理组抽到了几个大村庄。这里每五个村庄中有一个有 120 名儿童，其余各有 20 名。
+
+```{python}
+#| label: unequal-villages
+def lottery(n_vill, n_treat, y0_large=0.0, gain_large=0.0, large=120, small_=20):
+    """均值差的均值和标准差，对抽签和儿童两种随机性计算。
+    每五个村庄中有一个大村庄；小村庄的 y0 和增益都是零。"""
+    n_large = n_vill // 5
+    k_large = np.arange(min(n_large, n_treat) + 1)        # 接受处理的大村庄数
+    chance = stats.hypergeom(n_vill, n_large, n_treat).pmf(k_large)
+
+    def arm_parts(b, s, y):                               # b 个大村庄和 s 个小村庄
+        kids = b * large + s * small_
+        noise = sum(count * (rho * size_**2 + (1 - rho) * size_)
+                    for count, size_ in ((b, large), (s, small_))) / kids**2
+        return b * large * y / kids, noise
+
+    mean1, noise1 = arm_parts(k_large, n_treat - k_large, y0_large + gain_large)
+    mean0, noise0 = arm_parts(n_large - k_large, n_vill - n_large - n_treat + k_large, y0_large)
+    gap_ = mean1 - mean0
+    centre_ = (chance * gap_).sum()
+    return centre_, np.sqrt((chance * (noise1 + noise0 + (gap_ - centre_) ** 2)).sum())
+
+
+unequal = {}
+for n_vill in (10, 20, 40, 100):
+    half = lottery(n_vill, n_vill // 2, gain_large=0.40)
+    fifth = lottery(n_vill, n_vill // 5, y0_large=0.40)
+    unequal[n_vill] = [*half, *fifth]
+pd.DataFrame(unequal, index=pd.MultiIndex.from_product(
+    [["真实效应 0.24，一半村庄接受处理", "无效应，五分之一的村庄接受处理"],
+     ["期望值", "标准差"]])).T.rename_axis("村庄数").round(3)
+```
+
+在前两列中，项目使大村庄的得分提高 0.40，折合每名儿童 $0.40 \times 120/200 = 0.24$。在后两列中，项目毫无作用，而大村庄的儿童得分本来就高 0.40。村庄越多，偏差越小。在每个村庄按比例多调查一些儿童，对偏差则毫无影响。与标准误相比，偏差也很小，所以很少会左右单独一项试验的结论。如果一半村庄接受处理，而且每名儿童的效应都相同，偏差就恰好为零，因为把两组对调，每个误差都只改变正负号。
+
+补救要赶在抽签之前，正如 @blair2023research 所建议的：按规模划分区组或配对。只要大村庄和小村庄中接受处理的比例相同，分母就不再变动，偏差随之消失。这要求有足够多的大村庄。四个村庄中唯一的那个大村庄没法拆开；如果五分之一的村庄接受处理，一项 40 个村庄的试验就得从 8 个大村庄中处理 1.6 个。处理四分之一则行得通：大村庄 8 个中取 2 个，其余 32 个中取 8 个。找不到这样的划分时，还可以用不加权的村庄均值之差。它是无偏的，但估计的是平均每个村庄的效应：在四个村庄的例子中是 2.5，而平均每名儿童的效应是 6.25。如果规模与效应可能有关联，就要写明试验打算估计的是这两者中的哪一个。
+
+### 反复抽签，直到两组平衡
+
+配对依据的是一个得分。有好几项基线指标的团队，有时另有做法：抽一次分配，看看是否平衡，如果两组看上去不同，就重新抽。按照固定的规则这样做，就是**再随机化**（rerandomization）[@morgan2012rerandomization]。规则需要用一个数来概括所有指标合在一起的不平衡程度，这就是马氏距离（Mahalanobis distance）
+
+$$
+M = \frac{n_1 n_0}{n}\; d'\, S^{-1} d ,
+$$
+
+其中 $d$ 是两组在各项指标上的均值之差，$S$ 是这些指标的协方差矩阵。只有当 $M$ 低于事先设定的界限时，才保留这次抽签；例如，可以把界限定得只有最好的 1% 的抽签才能通过。
+
+我们给 40 个村庄设定四项基线指标，它们解释村庄均值方差的一半，其余与我们的设计相同。每项试验分析两次：一次用均值差；一次把结果对处理变量和四项指标做回归，使用稳健标准误。
+
+```{python}
+#| label: rerandomize-villages
+gen_re = np.random.default_rng(1207)
+measures = gen_re.normal(size=(40, 4))
+measures -= measures.mean(0)
+with_one = np.column_stack([np.ones(40), measures])
+rest = gen_re.normal(size=40)
+rest -= with_one @ np.linalg.lstsq(with_one, rest, rcond=None)[0]
+signal = measures.sum(1)
+sd_village = np.sqrt(rho + (1 - rho) / m)                 # 与我们的设计相同
+quiet = sd_village * np.sqrt(0.5) * (signal / signal.std(ddof=1) + rest / rest.std(ddof=1))
+S_inv = np.linalg.inv(np.cov(measures.T))
+basis = np.linalg.qr(with_one)[0]
+
+
+def accepted_draws(share, reps=3000):
+    """规则所保留的分配，每种都从 40 个村庄中选 20 个。"""
+    limit = stats.chi2.ppf(share, 4) if share < 1 else np.inf
+    kept = []
+    while sum(map(len, kept)) < reps:
+        draw = gen_re.random((40_000, 40)).argsort(1) < 20
+        d_gap = np.where(draw, 1.0, -1.0) @ measures / 20
+        kept.append(draw[10 * np.einsum("ij,jk,ik->i", d_gap, S_inv, d_gap) <= limit])
+    return np.vstack(kept)[:reps].astype(float)
+
+
+def two_analyses(arms, effect):
+    """估计值和稳健（HC2）标准误，先不含、再含基线指标。"""
+    y = quiet + effect * arms
+    for q_basis in (basis[:, :1], basis):                 # 只有常数项；常数项和指标
+        a_left = arms - arms @ q_basis @ q_basis.T        # 把它们剔除
+        y_left = y - y @ q_basis @ q_basis.T
+        ss = (a_left**2).sum(1)
+        coef = (a_left * y_left).sum(1) / ss
+        left_over = y_left - coef[:, None] * a_left
+        leverage = (q_basis**2).sum(1) + a_left**2 / ss[:, None]
+        se_ = np.sqrt((a_left**2 * left_over**2 / (1 - leverage)).sum(1)) / ss
+        yield coef, se_, stats.t.ppf(0.975, 39 - q_basis.shape[1])
+
+
+re_rows = {}
+for rule, share in (("全部抽签", 1), ("最好的 10%", 0.10), ("最好的 1%", 0.01)):
+    arms = accepted_draws(share)
+    for name, null, alt in zip(("均值差", "线性回归"),
+                               two_analyses(arms, 0.0), two_analyses(arms, 0.25)):
+        re_rows[(name, rule)] = {
+            "真实标准误": alt[0].std(), "报告的标准误": alt[1].mean(),
+            "假阳性率": (np.abs(null[0] / null[1]) > null[2]).mean(),
+            "效应 0.25 时的统计功效": (np.abs(alt[0] / alt[1]) > alt[2]).mean()}
+pd.DataFrame(re_rows).T.sort_index(level=0, sort_remaining=False).round(3)
+```
+
+重新抽签使均值差的真实标准误从 0.116 降到 0.091。规则能够消除的，只有这些指标所解释的那一半方差，而严格的规则消除了其中的大部分。报告的标准误对此一无所知。它仍是 0.117，于是假阳性率降到 1%，统计功效停留在 55% 附近。团队买来了精度，却没有把它写进自己的表格，这与忽略配对的分析如出一辙（@exr-zh-cluster-ignore-pairs）。回归把这份精度找了回来，统计功效为 78%。@li2020rerandomization 推荐的正是这种组合，其中的回归是[第 6 章](06-regression-in-experiments.qmd)的交互回归；两组规模相等时，这里所用的较简单的回归同样合适。在这组 40 个村庄上，基于回归的检验有 6% 的抽签会拒绝真实的原假设。我们又以同样的方式、用种子 1 到 30 生成了另外 30 组村庄，重新运行这段代码，拒绝率平均为 5%。
+
+回归部分的第一行没有重新抽签，统计功效已经达到 73%。再随机化和调整，是使用同一批协变量的两种方式 [@ding2024first, 第 6 章]，做了其中一种，另一种就增添不了多少。如果只做一种，应当选调整。
+
+重新抽签还有一个代价：可用的分配方案会变少。随机化检验必须把这次试验与规则会保留的那些分配方案相比较，而村庄很少时，这样的方案会不够用。取八个村庄，基线得分分别为 4、6、10、12、16、20、26 和 34。
+
+```{python}
+#| label: draws-left
+score8 = np.array([4, 6, 10, 12, 16, 20, 26, 34])
+arms8 = np.array([np.isin(np.arange(8), pick) for pick in combinations(range(8), 4)])
+gap8 = np.abs(arms8 @ score8 - ~arms8 @ score8) / 4
+for limit8 in (np.inf, 6, 3, 1):
+    left = (gap8 <= limit8).sum()
+    print(f"平均得分差距不超过 {limit8:>3}：70 种分配剩下 {left} 种，"
+          f"双侧 p 值最小为 {2 / left:.3f}")
+```
+
+严格的规则只留下十种分配，即五种分配，加上把两组对调得到的另外五种，这时任何结果的 p 值都不可能低于 0.2。所以，要在第一次抽签之前定下规则，数清它留下多少种分配，并与结果一起报告。“我们一直重抽，直到看上去不错为止”，这样的做法谁也无法重复；而没有规则，就没有随机化检验。`sp.randomize` 通过 `method="complete"`、`balance_vars=` 和 `rerand_accept=0.01` 来设定这条规则，所用的数据表每村一行；它还会记录界限和抽签次数。
 
 ## 在 StatsPAI、Stata 和 R 中：sp.power_rct 与 sp.wild_cluster_bootstrap；power 与 boottest；feols 与 boottest {#在-statspai-和-stata-中sp.power_rct-与-sp.wild_cluster_bootstrappower-与-boottest}
 
@@ -1426,6 +1608,73 @@ plt.show()
 
 关键的数字是较小那一组中的聚类数。处理组的均值及其方差只由处理村庄来估计，而四十个村庄中的十个仍然算少。研究少数几个州所采纳的政策时，通常就处在这种境地。
 
+### 同时检验多个系数
+
+村庄试验的平衡表，末尾常常有一个联合检验：十个基线协变量合在一起，能不能预测组别？人们以为，聚类已经把村庄的问题处理好了。我们来模拟正确无误的抽签：每村 25 名儿童，协变量的组内相关系数为 0.10。把组别对协变量做回归，标准误按村庄聚类，然后同时检验所有系数。F 统计量就是在 `sp.regress` 或 Stata 的 `regress` 之后由 `test` 报告的那一个；有 $q$ 个协变量和 $G$ 个村庄时，自由度为 $q$ 和 $G - 1$。
+
+```{python}
+#| label: joint-test
+gen_joint = np.random.default_rng(1705)
+
+
+def draw_covariates(reps, G, q, icc=rho):
+    x = (np.sqrt(icc) * gen_joint.normal(size=(reps, G, 1, q))
+         + np.sqrt(1 - icc) * gen_joint.normal(size=(reps, G, m, q)))
+    return x - x.mean((1, 2), keepdims=True)
+
+
+def joint_f(G, q, icc=rho, reps=500):
+    """原假设“没有协变量能预测组别”的聚类 F 统计量。"""
+    x = draw_covariates(reps, G, q, icc)
+    arm = np.where(np.arange(G) < G // 2, 0.5, -0.5)
+    xx = np.einsum("rgiq,rgip->rqp", x, x)
+    xa = np.einsum("rgiq,g->rq", x, arm)
+    coef = np.linalg.solve(xx, xa[..., None])[..., 0]
+    resid = arm[None, :, None] - np.einsum("rgiq,rq->rgi", x, coef)
+    totals = np.einsum("rgiq,rgi->rgq", x, resid)              # 每个村庄一行
+    middle = np.einsum("rgq,rgp->rqp", totals, totals)
+    middle *= G / (G - 1) * (G * m - 1) / (G * m - q - 1)
+    return np.einsum("rq,rq->r", xa, np.linalg.solve(middle, xa[..., None])[..., 0]) / q
+
+
+def rejects_lottery(G, q, icc=rho):
+    f_stats = np.concatenate([joint_f(G, q, icc) for _ in range(4)])
+    return (stats.f.sf(f_stats, q, G - 1) < 0.05).mean()
+
+
+def rejects_shuffled(G, q, reps=500, shuffles=199):
+    """同一个问题，用重新分配整个村庄来回答。"""
+    arm = np.where(np.arange(G) < G // 2, 0.5, -0.5)
+    count = 0
+    for x in draw_covariates(reps, G, q):
+        totals, flat_x = x.sum(1), x.reshape(-1, q)
+        fit = totals @ np.linalg.solve(flat_x.T @ flat_x, totals.T)
+        lots = np.vstack([arm] + [gen_joint.permutation(arm) for _ in range(shuffles)])
+        r2 = np.einsum("bi,ij,bj->b", lots, fit, lots)          # R 平方，只差一个常数
+        count += (r2 >= r2[0] - 1e-12).mean() <= 0.05
+    return count / reps
+
+
+joint = pd.DataFrame({f"检验 {q} 个": {G: rejects_lottery(G, q) for G in (20, 40, 80)}
+                      for q in (1, 3, 5, 10)}).rename_axis("村庄数")
+smallest = np.median([np.linalg.eigvalsh(np.cov(gen_joint.normal(size=(20, 10)).T))[0]
+                      for _ in range(2000)])
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(joint.round(3))
+print(f"\n20 个村庄，10 个协变量，整村重新分配：{rejects_shuffled(20, 10):.3f}")
+print(f"方差全为 1 时，各方向上找到的最小方差：{smallest:.2f}")
+print(f"80 个村庄，20 个协变量：{rejects_lottery(80, 20):.3f}")
+print(f"40 个村庄，5 个协变量，每村只测一个值：{rejects_lottery(40, 5, 1):.3f}")
+```
+
+有 20 个村庄时，如果只检验一个协变量，正确的抽签有 8% 会被拒绝；如果对十个协变量做联合检验，被拒绝的则有 56%。也就是说，一半以上的抽签会被报告为失败，而实际上没有一次失败。
+
+联合检验要除以十个系数的协方差矩阵。这个矩阵是由 20 个村庄各自的合计值估计出来的，而这些合计值加起来等于零，所以它至多依据 19 条独立的信息；协变量超过 19 个时，它根本没有逆矩阵 [@cameron2015practitioner]。但远在此之前，麻烦就已经出现。输出中关于最小方差的那一行，取十个互不相关、方差都为 1 的变量，在 20 个村庄中观测它们，再寻找它们看上去变动最小的方向。在那个方向上得到的方差，通常只有 0.12。检验要除以这个数，于是那个方向上一个普通的偏离，分量就被放大到应有的八倍。
+
+拒绝率随村庄增多而下降，随所检验的系数增多而上升，但只让两者之比保持不变，并不保险。每个协变量对应四个村庄时，20 个村庄的拒绝率是 20%，40 个村庄是 25%，80 个村庄是 34%。协变量在村庄之间的差异越大，拒绝率也越高。有 40 个村庄和五个协变量时，在这里的组内相关系数 0.10 下，拒绝率是 13%；如果协变量每村只测一个值，则是 28%。每村多调查一些儿童无济于事。对事件研究中全部事前系数的联合检验，以及对一组交互项的联合检验，也是如此。
+
+在试验中，抽签本身就提供了补救办法。[第 5 章](05-randomized-experiments.qmd)对全部协变量的联合随机化检验，只要改为重新分配整个村庄而不是个人，拒绝率就是 5%。如果没有抽签可以重复，就不要检验十个数，改为检验一个数，例如事前系数的平均值；或者按聚类对整个统计量做自助法。
+
 ### 配对
 
 `sp.cluster_matched_pair` 用于分析把村庄配对、并在每对中分配一个村庄的试验。它在每对内部计算村庄均值之差，再对这 20 个差值做配对 t 检验。
@@ -1589,7 +1838,7 @@ plt.show()
 聚类的层级由设计决定 [@abadie2023when]，规则很简短：
 
 - 在处理被**分配**的层级上聚类；
-- 如果处理分配给个人，比如 Thornton 的现金激励，就不要因此而聚类，即使这些人住在不同的村庄里；
+- 如果处理分配给个人，比如 Thornton 的现金激励，就不要因此而聚类，即使这些人住在不同的村庄里（[一个例外](#处理由谁实施)见下文）；
 - 如果单位是从一个更大的总体中按群组**抽样**得到的，而结论要推广到那个总体，那么在抽样层级上聚类也是合理的。
 
 智能体无法从数据文件中确定无疑地得知分配的层级。处理在村内恒定不变是一个强烈的提示，`sp.regress` 也会对此发出警告。处理在村内有变化，也仍可能是按班级分配的。把分配单位写进项目的 `CLAUDE.md` 或 `AGENTS.md`，放在[第 6 章](06-regression-in-experiments.qmd)那份基线协变量清单的旁边。
@@ -1647,6 +1896,68 @@ def decision_diagram():
 
 decision_diagram()
 ```
+
+### 处理由谁实施
+
+这条规则有一个缺口。患者可以逐个分配，然后由六位治疗师来治疗。治疗师有做得好的地方，也有做得不好的地方，他的患者都会一同受到影响，而治疗师又是随处理一起到来的。
+
+STAR 项目（[第 6 章](06-regression-in-experiments.qmd)）显示了这个问题有多大。幼儿园学生在本校之内被逐个分配到班级，每个班有一位教师。我们把小班排除在外。有 78 所学校还剩下至少两个班。在每所学校，我们从中随机挑出一个，称它为“处理”班。对这个班什么也没有做。（有些班配有助理教师；我们的抽签对这些班和其他班一视同仁。）
+
+```{python}
+#| label: star-placebo
+from pathlib import Path
+from urllib.request import urlretrieve
+
+STAR = Path("star.dta")
+if not STAR.exists():                          # 只下载一次，之后可离线使用
+    urlretrieve("http://www.principlesofeconometrics.com/poe5/data/stata/star.dta", STAR)
+star = pd.read_stata(STAR, convert_categoricals=False)
+star["score"] = (star.mathscore - star.mathscore.mean()) / star.mathscore.std()
+star = star[star.small == 0]
+star = star[star.groupby("schid").tchid.transform("nunique") >= 2]
+
+school = pd.factorize(star.schid)[0]
+klass = pd.factorize(star.tchid)[0]                       # 一位教师对应一个班
+school_of = pd.Series(school).groupby(klass).first().to_numpy()
+n_school, n_class = school.max() + 1, klass.max() + 1
+
+
+def within_school(v):
+    return v - (np.bincount(school, v) / np.bincount(school))[school]
+
+
+gen_star = np.random.default_rng(2017)
+score_w = within_school(star.score.to_numpy())
+star_draws = []
+for _ in range(2000):
+    shuffled = gen_star.permutation(n_class)
+    chosen = np.zeros(n_class)
+    chosen[shuffled[np.unique(school_of[shuffled], return_index=True)[1]]] = 1
+    a_w = within_school(chosen[klass])                    # 每所学校一个班
+    ss = (a_w**2).sum()
+    b_star = (a_w * score_w).sum() / ss
+    pieces = a_w * (score_w - b_star * a_w)
+    star_draws.append([
+        b_star,
+        np.sqrt((pieces**2).sum()) / ss,
+        np.sqrt((np.bincount(klass, pieces) ** 2).sum() * n_class / (n_class - 1)) / ss,
+        np.sqrt((np.bincount(school, pieces) ** 2).sum() * n_school / (n_school - 1)) / ss])
+star_draws = np.array(star_draws)
+print(f"{len(star):,} 名学生，{n_class} 个班，{n_school} 所学校")
+print(f"安慰剂估计值的标准差：{star_draws[:, 0].std():.3f}")
+pd.DataFrame({"平均标准误": star_draws[:, 1:].mean(0),
+              "被判为显著的安慰剂比例":
+              (np.abs(star_draws[:, [0]] / star_draws[:, 1:]) > 1.96).mean(0)},
+             index=["稳健，按学生", "按班级聚类", "按学校聚类"]).round(3)
+```
+
+稳健标准误报告的是 0.028，而估计值的标准差是它的两倍。十次安慰剂处理中有三次显著。学生是逐个分配的，但一个班的二十名学生共有一位教师；教师之间的偶然差异，要靠教师的人数来平均掉，而不是靠学生的人数。
+
+这算不算错误，取决于问的是什么。如果问的是由这些特定的教师来教有什么效应，学生层面的标准误就是对的。评估要问的是，换一批教师，项目会有什么效果。这时教师就是一个样本，正如规则的第三条所说。@lee2005clustering 查阅了 BMJ 在 2002 年发表的 42 项按个体随机分配的试验。其中 17 项，每组各有自己的医护人员。有 38 项存在某种形式的聚类，提到这一点的只有六项。培训师和个案工作者会带来同样的问题，各自只访问一个组的访员也是如此。最后这种情形有一个不花钱的补救办法：让每位访员两组都访问，访员固定不变的习惯就会在两组之间相互抵消。
+
+表格的第二行本身是另一个陷阱。按班级聚类，仍有 14% 的抽取会拒绝原假设，因为回归还要从 197 个班中估计 78 个学校效应。@dechaisemartin2024level 对配对试验说明了同样的事：回归中含有每一对的指示变量，又按被分配的单位聚类时，5% 水平的检验拒绝真实原假设的频率可以高达 16.5%。他们建议按配对聚类。在这里，按学校聚类得到的是 5%。
+
+无论是计算统计功效，还是撰写表格的注释，都要像数村庄那样，数一数实施处理的人。六位培训师各带一百名学员，在组内相关系数为 0.10 时，只抵得上 55 名独立的学员，而不是 600 名，而且标准误只能由六个群组来估计。
 
 ## 在观察数据中再次出现：面板与匹配设计中的聚类
 
@@ -1712,9 +2023,10 @@ placebo_laws().round(3)
 
 - **说明分配单位**及其理由。
 - **获得组内相关系数**，来自预试验或文献，并给出一个范围。
-- **计算最小可检测效应**，针对预算内的群组数，并覆盖上述范围。把它与具有实际意义的最小效应相比较。
+- **计算最小可检测效应**，针对预算内的群组数，并覆盖上述范围。把它与具有实际意义的最小效应相比较；如果与已发表的估计值相比较，要先把后者缩小。
 - **先增加群组，再增加每个群组中的人数。**
-- **区组化或配对**，依据基线结果，或依据能够得到的最佳结果预测变量。
+- **区组化或配对**，依据基线结果，或依据能够得到的最佳结果预测变量；村庄规模相差很大时，还要依据规模。如果允许重新抽签，先把规则写下来。
+- **数一数实施处理的人。** 如果每人只在一个组工作，每个人就构成一个群组。
 - **用模拟核对方案**，如果群组少于约 30 个。
 
 实验之后：
@@ -1722,6 +2034,7 @@ placebo_laws().round(3)
 - **在分配层级上聚类。** 检查每张表格是否都注明了这一点。
 - **在分析中纳入区组或配对**，如果随机分配时用到了它们。
 - **群组较少时**，在聚类标准误之外，同时报告野聚类自助法或随机化检验的 p 值。
+- **在解读使用聚类标准误的联合检验之前**，先弄清重新分配整个群组时，它的拒绝率有多高。
 - **报告群组数**，放在观测数旁边。
 
 ## 习题
@@ -2100,7 +2413,7 @@ print(f"所需的村庄数：{sp.power('cluster_rct', effect_size=0.25, power_ta
 2. **标准误是稳健的，却不是聚类的。** 把 0.088 乘以设计效应的平方根，得到约 0.16，t 统计量从 2.4 降到 1.3。这是粗略的修正；真正的修正是 `cluster="village"`。那个显著的结果是分析单位造成的。
 3. **“组内相关系数 0.12 很小”是错误的解读。** 要紧的是 $(m-1)\rho$。每村 21 名儿童时，它使方差扩大到三倍以上。况且这个估计值来自把两组合在一起的终期数据，这会把效应算进村庄间方差（@exr-zh-cluster-rho-range）。
 4. **配对被排除在分析之外。** 配对是随机分配的一部分，所以应当进入分析；不纳入配对会得到过大的标准误（@exr-zh-cluster-ignore-pairs）。在这里，这个错误恰好与上一个错误方向相反，但这不是犯它的理由。
-5. **在结果数据到手之后剔除了村庄。** 群组规模不等并不是一个需要解决的问题：聚类标准误不要求均衡。剔除一个村庄会拆散它所在的配对；而且终期调查时找到的儿童数是在处理之后测量的，可能受处理影响，所以剩下的村庄不再是两个随机分配的组（[第 8 章](08-broken-experiments.qmd)讨论样本流失）。
+5. **在结果数据到手之后剔除了村庄。** 聚类标准误不要求村庄规模相等。估计值则是另一回事：规模不等可能使它略有偏差（[村庄规模不等时](#村庄规模不等时)），但补救办法是在抽签之前按规模配对，事后剔除村庄什么也补救不了。剔除一个村庄会拆散它所在的配对；而且终期调查时找到的儿童数是在处理之后测量的，可能受处理影响，所以剩下的村庄不再是两个随机分配的组（[第 8 章](08-broken-experiments.qmd)讨论样本流失）。
 
 报告还缺少两样东西：只有 24 个村庄时，应当在聚类 p 值旁边给出野聚类自助法或随机化检验的 p 值，并在儿童数旁边注明群组数。
 

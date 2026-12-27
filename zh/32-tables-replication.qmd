@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "5a0588d4"
 ---
 
 # 第 32 章　表格、复现与 Stata 交叉核验 {#sec-zh-tables-replication .unnumbered}
@@ -11,7 +11,7 @@ zh-source: "c09920a"
 
 智能体改变了这部分工作的分量。手工录入表格又慢又容易出错，而智能体几秒钟就能生成一张排好版的表格。它同样能生成一张数字来历不明的表格，引用一篇从未写过的论文，并在没有运行 Stata 的情况下声称某个结果“与 Stata 一致”。每一种情况的补救办法都相同：表格、引用和一致性声明都从可以检查的对象生成，而绝不从智能体写出的文字生成。
 
-本章跟随一项小研究，从估计值一直走到归档。它先制作一张出版用表格，从结果对象画图，在 Stata 中运行同样的模型，考察对本书所用的这个库来说“经过 Stata 验证”意味着什么，再细看两个程序看似不一致的案例，最后以一个能自我检验的复现包结束。
+本章跟随一项小研究，从估计值一直走到归档。它先制作一张出版用表格，从结果对象画图，在 Stata 中运行同样的模型，考察对本书所用的这个库来说“经过 Stata 验证”意味着什么，再细看程序之间结果不一致的几个案例，说明没有第二个程序时怎样检验一个脚本，最后以一个能自我检验的复现包结束。
 
 ::: {.callout-note collapse="false" title="本章速览"}
 **问题。** 你有了一个估计值。怎样把它交到读者手里，让别人能够核查，而且明年你自己也能重新得到它？
@@ -574,7 +574,45 @@ for output, info in scope["outputs"].items():
 5. **算法设置相同吗？** 收敛容差、初始值、随机种子、自助法抽样。
 6. **缺陷。** 只有在排查完前五项之后才考虑。
 
-本章的数据为第三项和第四项各提供了一个清楚的例子。
+本章的数据为第一、第三、第四和第五项各提供了清楚的例子。
+
+### 同一行代码，不同的文件
+
+蒙大拿州 2009 年通过了这项法律，是这份数据里最后一个通过的州，法律完整生效的年份只有一年。假设有读者想看去掉蒙大拿州之后的第 1 列。在 Stata 里这是 `drop if effyear > 2008`，智能体再把它翻译成另外两种语言。
+
+| | 代码 | 进入回归的州数 | 估计值（标准误） |
+|---|---|---|---|
+| pandas | `castle[~(castle.effyear > 2008)]` | 49 | 0.0734（0.0568） |
+| Stata | `drop if effyear > 2008` | 20 | 0.0136（0.0790） |
+| R | `castle[!(castle$effyear > 2008), ]` | 20 | 0.0136（0.0790） |
+
+有 29 个州从未采用这项法律，它们的 `effyear` 是缺失值，而缺失值参与比较时算什么，三个程序的规定不同。Stata 把缺失值存成一个比所有数都大的数，于是 `effyear > 2008` 为真，对照组就随蒙大拿州一起被删掉了。在 R 里，比较的结果本身也是缺失值：筛选返回 319 个空行，`nrow()` 仍然是 539，`feols` 把这些空行丢掉，只留下一条提示。在 pandas 里，比较的结果为假，取反之后这 29 个州就留了下来。这是运气，不是规则更好：同一个筛选条件写成 `effyear <= 2008`，pandas 给出的也是 0.0136。
+
+```{python}
+#| label: same-line
+for line in ("~(effyear > 2008)", "effyear <= 2008"):
+    kept = castle[castle.eval(line)]
+    fit_kept = sp.feols("l_homicide ~ post | sid + year", data=kept, vcov=by_state)
+    print(f"{line:18s} {len(kept)} 行，{kept.sid.nunique()} 个州：  {fit_kept.params['post']:.4f}（{fit_kept.std_errors['post']:.4f}）")
+
+single = pd.DataFrame({"share": np.array([0.1, 0.5, 0.1], dtype="float32")})      # 用单精度存储的一列
+print(f"\n等于 0.1 的行数：  == {(single.share == 0.1).sum()}，  isin {single.share.isin([0.1]).sum()}，  "
+      f"合并 {len(single.merge(pd.DataFrame({'share': [0.1]}), on='share'))}")
+
+by_sid = castle[["sid", "effyear"]]                                               # 本意是每州一行，而不是十一行
+joined = castle.drop(columns="effyear").merge(by_sid, on="sid")
+for name_j, frame_j in {"合并之前": castle, "合并之后": joined}.items():
+    s_iid, s_cl = (sp.feols("l_homicide ~ post | sid + year", data=frame_j, vcov=v).std_errors["post"] for v in ("iid", by_state))
+    print(f"{name_j} {len(frame_j):5d} 行：  标准误 {s_iid:.4f}（假定各行独立），{s_cl:.4f}（聚类）")
+try:
+    castle.drop(columns="effyear").merge(by_sid, on="sid", validate="m:1")
+except pd.errors.MergeError as err:
+    print("validate='m:1':", str(err).splitlines()[0])
+```
+
+输出里还有两个同类的例子。第一个是小数。0.1 这样的数没有精确的二进制形式，它的单精度版本和双精度版本是两个不同的数。Stata 的 `generate` 默认生成单精度变量，所以在 `generate x = 0.1` 之后，`count if x == 0.1` 一行也找不到。上面的小例子里有两行是 0.1：pandas 用 `==` 两行都能找到，用 `isin` 或合并却一行也找不到。第二个是合并：合并所用的关键变量如果不能唯一识别各行，行就会重复。在这里，每个州每一年的观测都出现了十一次，估计值纹丝不动，而假定各行独立的标准误从 0.033 降到 0.010。遇到这样的文件，Stata 的 `merge m:1` 会拒绝执行。pandas 和 R 的 `merge` 则照单全收，除非在 pandas 里加上 `validate`。
+
+前文建议只导出一份分析文件，供两个程序共用，但这种做法查不出上面任何一个错误，因为错误已经在文件里了。补救的办法，是在每一次筛选和合并旁边写明应当得到什么，并写成代码，一旦不满足，脚本就停下来：`assert kept.sid.nunique() == 49`。要写下这个数，就得先问一句：没有生效日期的那些州会怎样？
 
 ### 同一个估计量，不同的编码：0.110 还是 0.019
 
@@ -867,6 +905,93 @@ print(pd.DataFrame({short: 100 * (ratio[np.isin(G_grid, [6, 10, 20, 50, 100])] -
 
 @fig-zh-tab-conventions 是把同样的算术对聚类数画出来。其中两个差距与聚类有关，随着聚类增多而消失：在 50 个聚类时，参考分布的选择相当于区间宽度的 2.5%，因子 $G/(G-1)$ 相当于标准误的 1%；在 10 个聚类时，两者分别是 15% 和 5%。第三个差距完全不取决于聚类数。是否计入被吸收的效应，取决于每个聚类的期数，在十一期的情况下，无论是 10 个州还是 100 个州，它都是 4.9%。所以，在聚类很多、大约十一期的情况下，两个聚类标准误之间 5% 的差距指向被吸收的效应。在更长的面板上，它们的影响较小：50 期时为 1%。在聚类很少时，这么大的差距也可能来自因子 $G/(G-1)$。选择 $t$ 分布还是正态分布，改变的是区间的宽度，而不是标准误。
 
+### 矛头指向模型的差距
+
+有一类差距，本身就是关于模型的证据。波士顿的 HMDA 数据有 2,380 份房贷申请，一道教科书习题是把是否拒批对债务收入比（债务支出占收入的比例）做 probit 回归。免费教材 [*Introduction to Econometrics with R*](https://www.econometrics-with-r.org/11.2-palr.html) 给出的斜率是 2.968，稳健标准误为 0.537。Stata 的 `probit, vce(robust)` 给出同样的斜率，标准误却是 0.465。
+
+两者用的都是三明治公式 $A^{-1} M A^{-1}$，差别在 $A$，也就是似然函数中的信息矩阵。Stata 取的是观测到的二阶导数。R 的 `sandwich` 从 `glm` 取来的是二阶导数的期望值，而这个期望是假定 probit 成立算出来的。设观测 $i$ 的指数为 $z_i$，预测概率为 $p_i$，得分为 $u_i = \phi(z_i)(y_i - p_i) / [p_i(1 - p_i)]$，那么它在观测信息中的权重是 $u_i^2 + u_i z_i$。如果在债务收入比的每一个取值上 $p_i$ 都正确，$u_i$ 的平均值就是零，这个权重的均值也就等于期望信息中的权重。如果 $p_i$ 在某些取值上是错的，两者就不再相等。所以，15% 的差距说的是这个 probit 本身，而我们可以问：假如 probit 设定正确，出现这么大差距的机会有多大？
+
+```{python}
+#| label: probit-gap
+hmda = pd.read_csv("https://vincentarelbundock.github.io/Rdatasets/csv/AER/HMDA.csv")
+hmda["denied"] = (hmda.deny == "yes").astype(int)
+hmda["high"] = (hmda.pirat >= 0.41).astype(int)
+hmda["capped"] = hmda.pirat.clip(upper=0.6)
+hmda["capped_sq"] = hmda.capped**2
+
+def se_row(fit, formula, **kw):
+    return fit(formula, data=hmda, **kw).std_errors["pirat"]
+table_probit = pd.DataFrame({name: {
+    "斜率": sp.probit(rhs, data=hmda).params["pirat"], "经典": se_row(sp.probit, rhs),
+    "稳健，期望信息": se_row(sp.probit, rhs, robust="hc0", information="expected"),
+    "稳健，观测信息": se_row(sp.probit, rhs, robust="hc0")}
+    for name, rhs in {"probit": "denied ~ pirat", "在 0.41 处有台阶的 probit": "denied ~ pirat + high"}.items()}).T.round(3)
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(table_probit.to_string())
+print(f"logit：经典 {se_row(sp.logit, 'denied ~ pirat'):.3f}，稳健 {se_row(sp.logit, 'denied ~ pirat', robust='hc0'):.3f}")
+curve = [sp.probit("denied ~ capped + capped_sq", data=hmda, robust="hc0", information=i).std_errors for i in ("expected", "observed")]
+print(f"期望 / 观测，用债务收入比（0.6 封顶）及其平方：{curve[0]['capped'] / curve[1]['capped']:.3f}，"
+      f"{curve[0]['capped_sq'] / curve[1]['capped_sq']:.3f}\n")
+
+def two_sandwiches(y, x):
+    """y 对 x 的 probit 的斜率，以及分别用期望信息和观测信息算出的稳健标准误。"""
+    Z, coef = np.column_stack([np.ones(len(x)), x]), np.zeros(2)
+    for _ in range(10):
+        z = Z @ coef
+        p, f = sps.norm.cdf(z).clip(1e-12, 1 - 1e-12), sps.norm.pdf(z)
+        u = f * (y - p) / (p * (1 - p))
+        expected, observed = ((Z * w[:, None]).T @ Z for w in (f**2 / (p * (1 - p)), u**2 + u * z))
+        coef = coef + np.linalg.solve(expected, Z.T @ u)
+    half = [np.linalg.solve(A, (Z * u[:, None]).T) for A in (expected, observed)]
+    return coef, *(np.sqrt((h[1] ** 2).sum()) for h in half)
+
+ratio, denied = hmda.pirat.to_numpy(), hmda.denied.to_numpy()
+coef_h, se_exp, se_obs = two_sandwiches(denied, ratio)
+rng_probit = np.random.default_rng(32)
+p_fitted = sps.norm.cdf(coef_h[0] + coef_h[1] * ratio)
+sim = [two_sandwiches((rng_probit.uniform(size=len(ratio)) < p_fitted).astype(int), ratio) for _ in range(500)]
+gap_true = np.array([e / o for _, e, o in sim])
+print(f"数据中的期望 / 观测：{se_exp / se_obs:.3f}")
+print(f"从拟合的 probit 抽取 500 个样本：95% 落在 {np.quantile(gap_true, 0.025):.3f} 与 {np.quantile(gap_true, 0.975):.3f} 之间；"
+      f"不小于数据中差距的个数：{(gap_true >= se_exp / se_obs).sum()}")
+```
+
+按 probit 设定正确的情形抽取 500 个样本，没有一个出现这么大的差距。下图说明这份数据的 probit 错在哪里。
+
+```{python}
+#| label: fig-zh-tab-step
+#| fig-cap: "房贷申请的拒批比例，横轴为债务收入比，并画出拟合的 probit 和一个在 0.41 处有台阶的 probit。横轴上方的灰色数字是每个分箱中的申请数。债务收入比在 0.6 及以上的 24 份申请没有画出，但两个拟合都用到了它们。"
+#| fig-alt: "八个点和两条曲线，横轴为债务收入比，从 0.12 到 0.6。债务收入比低于 0.2 时，拒批比例为 11%，在 0.28 附近降到 7%，在 0.35 与 0.41 之间为 11%，随后在接下来的三个分箱中跳到 31%、34% 和 48%。蓝色的 probit 曲线从约 3% 平滑升到 34%，高于 0.41 之前的最后一个点，明显低于其后的三个点。橙色曲线在 0.41 处有台阶，先从 6% 缓慢升到 11%，跳到 34%，在 0.6 处达到 41%。在台阶两侧，它都比蓝色曲线更靠近各点。"
+bins = pd.cut(hmda.pirat, [0, 0.2, 0.25, 0.3, 0.35, 0.41, 0.45, 0.5, 0.6], right=False)
+shares = hmda.groupby(bins, observed=True).agg(x=("pirat", "mean"), share=("denied", "mean"), n=("denied", "size"))
+step_fit = sp.probit("denied ~ pirat + high", data=hmda).params
+line = np.linspace(0.12, 0.6, 400)
+stepped = sps.norm.cdf(step_fit["Intercept"] + step_fit["pirat"] * line + step_fit["high"] * (line >= 0.41))
+stepped[np.argmax(line >= 0.41)] = np.nan
+fig, ax = plt.subplots(figsize=(6.8, 3.3))
+ax.plot(line, 100 * sps.norm.cdf(coef_h[0] + coef_h[1] * line), color=BLUE, lw=2, label="probit")
+ax.plot(line, 100 * stepped, color=ORANGE, lw=2, label="在 0.41 处有台阶的 probit")
+ax.scatter(shares.x, 100 * shares.share, color=INK, zorder=3, label="拒批比例")
+for x_s, _, n_s in shares.itertuples(index=False):
+    ax.text(x_s, 0.6, f"{n_s:.0f}", ha="center", fontsize=8, color=MUTED)
+ax.set_xlabel("债务收入比"); ax.set_ylabel("遭拒批的申请（%）")
+ax.set_ylim(0, 58)
+ax.legend(frameon=False, fontsize=8.5, loc="upper left")
+fig.tight_layout()
+plt.show()
+print((100 * shares.share).round(1).to_string())
+between = hmda[(hmda.pirat >= 0.40) & (hmda.pirat < 0.41)]
+print(f"\n0.40 到 0.41：{len(between)} 份申请，拒批 {100 * between.denied.mean():.1f}%")
+```
+
+债务收入比在 0.41 以下时，各分箱的拒批比例在 7% 到 11% 之间，没有明显的趋势。到了下一个分箱，就成了 31%。这看起来像一条带门槛的规则。probit 的指数是债务收入比的线性函数，拟合不出这样的跳跃：略低于 0.41 时，它预测的拒批太多，超过 0.41 之后又太少。分箱的边界可能掩盖跳跃的位置。债务收入比在 0.40 到 0.41 之间的 59 份申请，拒批的占 12%，与比值更低的申请差不多；分箱如果从 0.40 开始，就会把它们归到错误的一侧。在 0.41 处加一个台阶之后，斜率从 2.97 降到 1.08，两个稳健标准误只相差 1%。（这个台阶是我们看着数据找出来的，所以它自己的标准误过于乐观。）
+
+差距小，并不能证明台阶存在。把债务收入比在 0.6 处封顶，再加上它的平方，这样的 probit 也几乎能消除差距。差距说明直线是错的，至于该换成什么，它没有回答。
+
+那么哪个程序是对的？期望信息是假定 probit 成立算出来的，所以，对一个可能有错的 probit，应当选观测信息，也就是 0.465。不过，这个标准误虽然如实，它对应的却是一条错误曲线的斜率。
+
+对 logit 来说，两种 $A$ 完全相同，两个程序也就会一致。但还有第二个信号，在 logit 里同样管用。结果只取是或否时，方差由均值决定，因此只要观测相互独立，除了曲线设错，稳健标准误没有别的东西需要修正；而这个 logit 的标准误，经典的是 0.734，稳健的却是 1.000。@white1982maximum 用信息矩阵构造对模型的检验，@king2015robust 则提出用经典标准误与稳健标准误之间的差距来检验。规则是：如果两个数在模型成立时本应一致，现在却不同，那就先把数据和拟合曲线画在一起，再决定选哪一个。
+
 ### 常见嫌疑
 
 当估计值本身不同时，原因几乎总在下面这张清单里。
@@ -918,6 +1043,79 @@ plt.show()
 前两个点与第三个点之间有一大段空白。做同样算术的两个程序，在打印出的位数上是一致的，而本章中最小的一项惯例，留下的差距也要大几万倍。所以 0.1% 的差别不是舍入，5% 的差别也不是噪声：某个地方有一项设置不同，而且它叫得出名字。最后一个差距属于另一类。在一个有 50 个聚类的面板上，没有哪一项关于自由度的惯例能拿走估计值的五分之四，所以该查看的是数据、模型和处理的编码，也就是清单的最后一行。界线并不分明。只有十个聚类时，单是一项惯例就值 15%（@fig-zh-tab-conventions），而一个过早停止的迭代估计量，也可能落在那段空白里。
 
 拿到两个不同的数字时，智能体倾向于解释而不是调查：对于 5% 的差距，它会说“不同程序包之间存在细小差异是正常的”，而这个差距既不小，也不正常。应当要求它按上面的清单逐项排查，并对每一步报告它所比较的两个数值。
+
+### 当答案是一座山的山顶
+
+对拒批 probit 的斜率，R 的 `glm` 给出 2.967867，Stata 和 StatsPAI 给出 2.96791。相对差距约为 $10^{-5}$：说是舍入，它太大；说是惯例，它又太小。通常的说法是“优化器不同”，这话没错，却什么也没有解决。凡是靠最大化似然或最小化损失得到的估计值，都自带裁判：把两个答案代入同一个目标函数，看哪一个更好。
+
+似然函数还提供了一把尺子。它在顶点附近是一条抛物线，如果一个点比最大值低 $d$，那么它的任何一个系数，离相应的最大似然估计值都不超过 $\sqrt{2d}$ 个（经典）标准误。$d = 1.92$ 时，这个数是 1.96，正是通常的 95% 区间。
+
+```{python}
+#| label: same-objective
+top = sp.probit("denied ~ pirat", data=hmda)
+log_lik = lambda a, b: sps.norm.logcdf((2 * denied - 1) * (a + b * ratio)).sum()
+stops = {"R 的 glm，默认容差": (-2.19414500612, 2.96786655012)}            # coef() 打印到 12 位数字
+for k_steps in (3, 2):
+    stops[f"走 {k_steps} 步就停下"] = tuple(sp.probit("denied ~ pirat", data=hmda, maxiter=k_steps).params)
+for name_s, (a_s, b_s) in stops.items():
+    short = log_lik(*top.params) - log_lik(a_s, b_s)
+    print(f"{name_s}：斜率 {b_s:.6f}，对数似然低 {short:.1e}：至多偏离 {np.sqrt(2 * short):.4f} 个标准误，"
+          f"实际偏离 {(top.params['pirat'] - b_s) / top.std_errors['pirat']:.4f}")
+
+y07 = castle[castle.year == 2007]
+medians = {"Stata，qreg": (1.2944132, 0.6035432), "R，quantreg::rq": (1.3782519, 0.5039941),
+           "sp.qreg": tuple(sp.qreg("l_homicide ~ post", data=y07, quantile=0.5).params)}
+print("\n中位数回归，2007 年的 50 个州")
+for name_s, (a_s, b_s) in medians.items():
+    print(f"{name_s}：效应 {b_s:.4f}，绝对离差之和 {(y07.l_homicide - a_s - b_s * y07.post).abs().sum():.5f}")
+for law, v in y07.groupby("post").l_homicide:
+    v = np.sort(v)
+    print(f"post = {law:.0f}：{len(v)} 个州，正中间的两个值是 {v[len(v) // 2 - 1]:.4f} 和 {v[len(v) // 2]:.4f}")
+```
+
+R 停得稍早了一点：在默认设置下，只要偏差（deviance）的相对变化小于 $10^{-8}$，`glm` 就停止迭代。它离顶点只有万分之一个标准误，不必再追查下去。对比第三行：对数似然低了将近半个单位，斜率偏离 0.6 个标准误。
+
+输出的第二部分是另一种情况。2007 年，在法律已经生效的 14 个州，凶杀率对数的中位数高于其余 36 个州：Stata 算出高 0.60，R 算出高 0.50。两者的绝对离差之和相等，所以都是对的。州的个数为偶数时，正中间两个值之间的每一个数都是中位数，因此这个差可以取 $1.8822 - 1.3783 = 0.504$ 到 $1.8980 - 1.2944 = 0.604$ 之间的任何数。数据能说的到此为止，各个程序再按自己的规则从中选一个点。
+
+所以，这样的比较有三种结果。如果其中一个答案的目标函数值更好，说明另一个程序停得太早，或者停在了一座较矮的山头上。如果函数值相等而答案不同，就报告答案的范围，而不是其中一个。如果每个答案都在自己程序的目标函数上更好，说明两个程序算的是不同的估计量，查找就要回到第 2 步。
+
+### 没有第二个程序时：改动文件，看结果怎么变
+
+很多时候没有第二种实现可供比对，智能体写的脚本只能靠阅读来检查。我们很少知道正确答案是多少，但知道文件改动之后答案应当怎样变化。把各行打乱，什么都不应改变。把每一行都录入两遍，按州聚类的标准误应当基本不动，因为州并没有增加；假定各行独立的标准误则应当降到原来的约 $1/\sqrt 2$。去掉聚类选项，数字就必须改变。下面的代码检验三种构造上一年凶杀率（用作控制变量）的写法，以及两种让 `statsmodels` 做聚类的写法。所有代码运行时都不给出任何提示。
+
+```{python}
+#| label: change-the-file
+import statsmodels.formula.api as smf
+
+lags = {"上一行": lambda d: d.l_homicide.shift(1),
+        "同一州内的上一行": lambda d: d.groupby("sid").l_homicide.shift(1),
+        "按年份查到的上一年": lambda d: d[["sid", "year"]].merge(
+            d[["sid", "year", "l_homicide"]].assign(year=d.year + 1), on=["sid", "year"], how="left", validate="1:1").l_homicide.set_axis(d.index)}
+def with_lag(d, lag):
+    m = sp.feols("l_homicide ~ post + lag | sid + year", data=d.assign(lag=lag(d)).dropna(subset=["lag"]), vcov=by_state)
+    return m.params["post"]
+
+shuffled = castle.sample(frac=1, random_state=1)
+print("控制上一年凶杀率之后，法律的效应")
+for name_l, lag in lags.items():
+    print(f"  {name_l:　<9s} 原样 {with_lag(castle, lag):.4f}，打乱行序 {with_lag(shuffled, lag):.4f}")
+
+dummies = "l_homicide ~ post + C(sid) + C(year)"
+def right_option(d): return smf.ols(dummies, d).fit(cov_type="cluster", cov_kwds={"groups": d.sid})
+def wrong_option(d): return smf.ols(dummies, d).fit(vcov_type="cluster", cov_kwds={"groups": d.sid})
+no_option = smf.ols(dummies, castle).fit().bse["post"]
+twice = castle.loc[castle.index.repeat(2)]
+print("\n标准误，模型中没有滞后项")
+for run in (right_option, wrong_option):
+    print(f"  {run.__name__:13s} 原样 {run(castle).bse['post']:.4f}，每行录两遍 {run(twice).bse['post']:.4f}，"
+          f"不写选项 {no_option:.4f}")
+```
+
+文件保持原样时，每一行打印出的数字都说得过去。打乱行序，就查出了两个有问题的滞后项。第一个把亚拉巴马州 2010 年的数值，当成了阿拉斯加州 2000 年的上一年数值。第二个是大多数人的写法，只要文件排好了序，它就是对的；可代码里没有任何地方说明文件必须排序。第三个指明州和上一年的年份去查找，结果不变。如果在取上一行之前先按年份排序，也能通过打乱行序的检验，但它在这里正确，只是因为没有哪个州缺少年份：假如缺了 2005 年，2006 年的上一行就是 2004 年。
+
+输出的第二部分，问题出在代码里写错的一个词。`statsmodels` 认的是 `cov_type`。给它 `vcov_type`，它不报错，返回的是经典标准误。有两个迹象会暴露它：写不写这个选项，数字都一样；把文件加倍，标准误就变成原来的 $\sqrt{489/1039} = 0.69$ 倍，其中 489 和 1,039 是残差自由度。聚类标准误只变动 3%，这来自它的小样本校正因子。（`sp.regress` 遇到不认识的参数会停下来。）
+
+软件测试领域把这种做法称为**蜕变测试**（metamorphic testing）[@chen1998metamorphic]，@luu2021testing 为线性回归列出了十一条这样的蜕变关系，即文件怎样改动、结果就应当怎样变化。这类检验有其局限。一个设计如果错得前后一致，就能通过所有检验：无论行序如何，`effyear + 1` 都给出 0.019。用到随机数的估计量，要先固定种子；而如果滞后项是脚本自己构造的，把每一行录入两遍就会破坏它。在这些局限之内，这类检验只花几分钟，也不需要第二个程序。每次让智能体写脚本，都要求它附上三项检验：一种改动必须不影响结果，一种必须改变结果，还有一种必须只改变标准误。
 
 ## 引用所用的方法：sp.bibtex
 
@@ -1196,13 +1394,14 @@ plt.show()
 2. **每张表都回答了那五个问题。** 结果变量及其单位，估计值及其不确定性，固定了什么，标准误是怎样计算的，有多少个观测以及是否加权。
 3. **写明星号的阈值，或者不用星号。** 始终给出区间或标准误。
 4. **每幅图的数据都保存在图的旁边。**
-5. **主要结果在第二个程序中运行过，** 用的是同一个分析文件，并用存储的数值比较到至少六位数字。比较本身放在复现包里。
+5. **主要结果在第二个程序中运行过，** 用的是同一个分析文件，并用存储的数值比较到至少六位数字。比较本身放在复现包里。没有第二个程序时，脚本在改动过的文件副本上运行过。
 6. **一致性声明是具体的。** 写“与 Stata 的 `reghdfe`（版本、日期）一致到 $10^{-8}$”，而不是“经过 Stata 验证”。对于库函数，引用证据等级及其覆盖的范围。
-7. **不一致按顺序追查过：** 数据、模型、设计的编码、方差惯例、算法设置。所用的惯例在表注中写明。
+7. **不一致按顺序追查过：** 数据、模型、设计的编码、方差惯例、算法设置。所用的惯例在表注中写明。靠迭代搜索得到的估计值，用同一个目标函数比较过。
 8. **隐藏在编码中的设计决定是明确的。** 处理从什么时候开始，比较组是谁，哪一期是基期。
 9. **参考文献是检索出来的，而不是编写出来的。** 每一个条目都来自经过验证的参考文献库或 DOI 查询；无法解析的条目单独列出。
 10. **复现包现在就存在，** 每当结果改变就重新构建，并在一个干净的环境中通过自身的验证。
 11. **README 和数据可得性声明已经写好，** 符合目标期刊的现行政策，包括哪些内容不能共享以及如何获取它们。
+12. **每一次筛选和合并都写明应当得到什么。** 行数、单位数和缺失值个数在脚本中用断言检查，合并要写明类型（`validate="m:1"`）。
 
 ## 习题
 

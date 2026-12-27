@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "5a0588d4"
 ---
 
 # 第 31 章　机器速度下的岔路花园 {#sec-zh-forking-paths .unnumbered}
@@ -869,6 +869,53 @@ RMSE: 0.94286     Adj. R2: 0.550756
 
 :::
 
+### 通过一次稳健性检验，能说明多少 {#sec-zh-fork-check}
+
+看到设定曲线或稳健性表格，人们很容易去数行数：十六行中有十四行，结果都成立。但“加入 $x$ 之后仍然成立”是一个程序的输出，@blair2023research [第 9 章] 对它提出的，正是对任何检验都要提的问题：发现为真时，它有多大的概率说“稳健”？发现为假时，又有多大的概率？下面的模拟是我们自己做的。它针对五种不同的 $x$，各模拟 4,000 项 400 人的研究，真实效应为 0.3 时做一遍，没有效应时再做一遍。$|t| > 1.96$ 的研究进入稳健性检验；加入 $x$ 之后，估计值的符号不变、星号还在，就算通过。
+
+```{python}
+#| label: check-rates
+rng_check = np.random.default_rng(3111)
+
+def pass_rate(kind, effect, n=400, studies=4000):
+    """显著的发现中，加入 x 之后仍然显著且符号不变的比例。"""
+    found = passed = 0
+    for _ in range(studies):
+        x, u = rng_check.normal(size=(2, n))
+        other = rng_check.normal(size=n) if kind == "两个混杂因素之一" else 0.0
+        d = rng_check.random(n) < (1 / (1 + np.exp(-x - other)) if "混杂" in kind else 0.5)
+        if kind == "处理与结果的共同后果":
+            y = effect * d + u
+            x = 0.5 * d + 0.8 * y + rng_check.normal(size=n)
+        else:
+            y = effect * d + 0.5 * (x + other) + u
+        if kind == "混杂因素，有噪声":
+            x = x + rng_check.normal(size=n)                    # 实际测得的值：一半方差是噪声
+        t = []
+        for X in (np.column_stack([d, np.ones(n)]), np.column_stack([d, np.ones(n), x])):
+            XX = np.linalg.inv(X.T @ X)
+            b = XX @ X.T @ y
+            t.append(b[0] / np.sqrt(XX[0, 0] * ((y - X @ b) ** 2).sum() / (n - X.shape[1])))
+        if abs(t[0]) > 1.96:
+            found += 1
+            passed += t[1] * np.sign(t[0]) > 1.96
+    return passed / found
+
+checks = pd.DataFrame({kind: {"通过率，效应 0.3": pass_rate(kind, 0.3), "通过率，无效应": pass_rate(kind, 0.0)}
+                       for kind in ("与处理无关", "混杂因素", "混杂因素，有噪声",
+                                    "两个混杂因素之一", "处理与结果的共同后果")}).T
+checks["两者之比"] = checks.iloc[:, 0] / checks.iloc[:, 1]
+checks.rename_axis("x 是").round(2)
+```
+
+如果 $x$ 是唯一的混杂因素，而且测量没有误差，这种检验就管用。其实只是混杂的发现，100 次中通过 3 次；真实的发现通过 78 次。两者之比是 27，它说明通过检验应当在多大程度上改变我们的看法。这是最好的情形。如果测量 $x$ 的噪声与它自身的变异一样大，100 个虚假发现中有 54 个通过。如果还有一个同样强的混杂因素没有测量，就有 94 个通过。在这两种情形下，真实发现的通过率只是虚假发现的 1.8 倍和 1.1 倍。
+
+如果 $x$ 与处理毫无关系，纯属偶然的发现仍然在 100 次中通过 58 次，而换一份新样本，能以相同的符号证实它的只有 2 到 3 次。这种检验只是把同一份样本又看了一遍。这里 $x$ 解释了结果方差的五分之一，所以两个估计值的相关系数为 $\sqrt{0.8} = 0.89$，真实发现的通过率也只是虚假发现的 1.7 倍。如果 $x$ 是处理和结果的共同后果（[第 12 章](12-bias.qmd)），而且像这里这样强，真实的发现就几乎全都通不过，虚假的发现却有大约一半通过。照这样一张表行事，研究者会撤回自己的结果，原因恰恰在于这个结果是对的。
+
+本章搜索得到的主要结果，通过了十五次检验，都是说明力很弱的那一种。换用其他任何一个控制变量集，它的 $p$ 都不超过 0.002（@exr-zh-fork-neighbourhood），而那四个协变量与政策几乎没有关系。十五行，几乎算不上证据。
+
+我们处在表中的哪一行，估计值说不出来。这只能从 $x$ 是怎样产生的、什么时候测量的来判断。同一本书的第 23 章由此谈到对已有研究的再分析：加入 $x$ 之后系数变了，并不说明新的模型设定更好。所以，在每一项计划好的稳健性检验旁边，写下它能暴露哪种错误；写不出来的，就不要做。一张稳健性表格值多少，就看它本来能抓住多少种错误。
+
 ## 搜索之后的诚实 p 值
 
 p 值回答的是关于一个程序的问题：如果没有效应，这个程序有多经常产生至少这样极端的结果？搜索得到的 $p = 0.0008$ 是针对“运行这一个回归”这个程序来回答的。实际运行的程序却是“拟合 4,608 个回归，报告 p 值最小的那个”。要得到诚实的 p 值，我们需要知道*这个*程序在没有效应时会报告什么。
@@ -1199,6 +1246,81 @@ html`<div class="book-readout">
 初始值是本章搜索的近似整数：约 5,000 个模型设定中报告的 p 值 0.0008。在它们之间相关系数为 0.5 时，诚实 p 值约为 0.3；为 0.9 时约为 0.02，仍然是所报告数字的将近三十倍。把模型设定的个数滑到 1，诚实 p 值就等于报告的 p 值，只有在这种情况下，报告的 p 值才能按字面意义来理解。Bonferroni 上界是在你对相关性一无所知时不得不采用的假设。重排给真实搜索的结果是 0.49（来自 200 次重排，所以误差约为 0.07）。计算器在相关系数约为 0.4 时给出这个值。两者只是大致吻合：计算器假定只有一个共同的相关系数，并且每个模型设定都是一个有效的检验，而这两点在这里都不成立。用它来培养直觉，用重排来得出答案。
 :::
 
+### 用一个指数代替十个检验 {#sec-zh-fork-index}
+
+面对十个检验，另一条出路是只做一个：把十个结果变量合成一个指数，对指数做检验。这样一来，选择的余地就从 p 值转到了权重上，而权重很少有人展示。设有九个结果变量几乎是同一个测量（相关系数 0.9），第十个与它们无关。常见的做法有三种：等权重；第一主成分；以及 @anderson2008multiple 的指数，其中每个结果变量的权重，是它在协方差矩阵的逆矩阵中的行和。我们针对三种真实情形，各模拟 1,000 次 1,000 人的实验。
+
+```{python}
+#| label: index-recipes
+rng_index = np.random.default_rng(3112)
+index_corr = np.eye(10)
+index_corr[:9, :9] = 0.9 + 0.1 * np.eye(9)
+index_root = np.linalg.cholesky(index_corr)
+
+def index_weights(z):
+    first = np.linalg.eigh(np.corrcoef(z.T))[1][:, -1]
+    recipes = {"等权重": np.ones(10), "主成分": first,
+               "逆协方差": np.linalg.inv(np.cov(z.T)).sum(axis=1)}
+    return {name: w / w.sum() for name, w in recipes.items()}
+
+def index_rejections(effects, reps=1000, n=1000):
+    """每种指数的 |t| > 1.96 的实验所占比例，以及第十个结果变量的平均权重。"""
+    rejected, tenth = {}, {}
+    for _ in range(reps):
+        d = rng_index.random(n) < 0.5
+        y = rng_index.normal(size=(n, 10)) @ index_root.T + np.outer(d, effects)
+        z = (y - y[~d].mean(axis=0)) / y[~d].std(axis=0, ddof=1)
+        for name, w in index_weights(z).items():
+            s = z @ w
+            t = (s[d].mean() - s[~d].mean()) / np.sqrt(s[d].var() / d.sum() + s[~d].var() / (~d).sum())
+            rejected[name] = rejected.get(name, 0) + (abs(t) > 1.96) / reps
+            tenth[name] = tenth.get(name, 0) + w[9] / reps
+    return rejected, tenth
+
+lone, lone_weight = index_rejections(np.r_[np.zeros(9), 0.5])
+nine, _ = index_rejections(np.r_[np.full(9, 0.15), 0.0])
+neither, _ = index_rejections(np.zeros(10))
+pd.DataFrame({"第十个的权重": lone_weight, "只有第十个有 0.5 的效应": lone,
+              "只有那九个有 0.15 的效应": nine, "无效应": neither}).round(2) + 0.0
+```
+
+三种都是诚实的检验：没有效应时，拒绝的比例都在 5% 左右。但它们检验的不是同一件事。主成分寻找各结果变量共有的东西，给第十个的权重为零，于是漏掉了它身上的一个大效应。逆协方差看重的是新的信息。在那九个结果变量之内，每个行和是 $1/(1 + 8 \times 0.9) = 0.12$，第十个的行和是 1，所以指数中有 $1/(1 + 9 \times 0.12) = 0.48$ 是第十个结果变量（表中是 0.46，因为处理效应增大了它的方差）。它不可能漏掉第十个上的效应；而效应落在那九个上时，它是三种中最弱的。
+
+逆协方差这种做法还有一个陷阱。在 @charness2009incentives 的第二项研究中，一组学生必须在一个月内去健身房八次，对照组没有这项要求；研究开始时和大约五个月后，都做了身体测量。论文的表中有七项指标，体重和 BMI 都在其中；脚注说，两者都列出只是为了方便，因为身高给定时，其中一个就是另一个的函数。把七项全部放进一个指数：
+
+```{python}
+#| label: index-gym
+gym = pd.read_stata("https://github.com/damiancclarke/microeconometrics-data/releases/download/"
+                    "data-v1/Charness_Gneezy_2009.dta", convert_categoricals=False)
+gym = gym[gym.one != 1].copy()                                  # 必须去八次的一组，对没有要求的一组
+seven = ["bodyfat", "pulse", "waist", "bmi", "weight", "sbp", "dbp"]    # 体脂、脉搏、腰围、BMI、体重、收缩压、舒张压
+for v in seven:
+    gym[v] = gym[f"{v}1"] - gym[f"{v}3"]                        # 首次减末次：下降算作改善
+
+gym_weights, gym_effects, gym_parts = {}, {}, {}
+no_duty = gym[gym.eight == 0]
+gaps = (gym.loc[gym.eight == 1, seven].mean() - no_duty[seven].mean()) / no_duty[seven].std()
+for name, items, method in (("等权重，七项", seven, "klk"), ("逆协方差，七项", seven, "anderson"),
+                            ("逆协方差，去掉 BMI", [v for v in seven if v != "bmi"], "anderson")):
+    built = sp.summary_index(gym, items, treat="eight", method=method, rescale="reference")
+    fit_index = sp.regress("built ~ eight", data=gym.assign(built=built.index), robust="hc1")
+    gym_weights[name] = built.components["share"]
+    gym_effects[name] = {"效应": fit_index.params["eight"], "标准误": fit_index.std_errors["eight"]}
+    parts = built.components["share"] * gaps[items]              # 逐项计算：权重乘以标准化差距
+    gym_parts[name] = parts / parts.sum() * fit_index.params["eight"]
+
+print(f"{len(gym)} 名学生；BMI 变化与体重变化的相关系数：{gym.bmi.corr(gym.weight):.3f}\n")
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(pd.DataFrame(gym_weights).reindex(seven).T.round(2).to_string(na_rep="-"), "\n")
+    print(pd.DataFrame(gym_effects).T.round(2), "\n")
+    print("两组的差距（以对照组标准差计），以及每一项对效应的贡献")
+    print(pd.DataFrame({"差距": gaps, **gym_parts}).reindex(seven).T.round(2).to_string(na_rep="-"))
+```
+
+BMI 的权重是 $-2.89$。按这个指数，BMI 下降的学生是变差了。体重的权重是 $+3.22$。这一对的净权重为 0.33，看上去无害，与去掉 BMI 后体重得到的 0.37 相近。但最后一张表显示了这一对对效应的贡献：$1.83 - 1.82 = 0.01$，而单独用体重时，贡献是 0.20。健身组 BMI 的改善略大于体重的改善，分别是 0.30 和 0.27 个标准差，这点差别来自学生的身高。乘上接近 3 的权重，它就把体重方面的改善抹掉了。从总效应上几乎看不出来，0.67 对 0.72，因为体脂碰巧得到了更大的权重，贡献了 0.32，而不是 0.17。一篇论文如果只说“由七项健康结果构成的指数”，读者就无从知道这个负号。
+
+先把权重打印出来（`sp.summary_index` 结果中的 `components`），再看效应；几乎重复的一对结果变量只留一个；并在方案中写明用哪种做法。做法决定了检验的是哪个假设。
+
 ## 预注册与设计卡：护栏
 
 麻烦的起因是分析在看到结果之后才选定。补救办法是在看到结果之前选定它，并留下这样做过的证据。试验通过登记方案来做到这一点。观察研究也可以做同样的事，而在智能体会话中，这只需要几行代码。
@@ -1266,6 +1388,94 @@ print("设计卡上的模型设定个数：", int(np.prod(list(sizes.values())))
 
 设计卡做三件事。它固定了分母：搜索是在这 4,608 个模型设定之中进行的，没有别的，因此诚实 p 值可以在真正走过的那张网格上计算。它事先指定了重排方案，这又去掉了一个选择。它还让薄弱的选项在胜出之前就暴露出来。如果在搜索之前有人读过这张卡，对于一个冲击具有持续性的面板，“稳健标准误”这一项就会被划掉，而 @fig-zh-fork-axes 表明，大多数假阳性会随之消失。
 
+### 留出十分之一的数据用来探索 {#sec-zh-fork-tenth}
+
+方案需要想法，想法来自看数据。看数据和做检验可以用不同的行。随机抽出样本的十分之一交给智能体，让它在上面随意尝试。然后让它写下一个假设和一个模型设定，在其余十分之九上运行一次。这个 p 值不需要校正，因为它所用的行没有参与选择。
+
+通常的反对意见是统计功效会受损，在实验中，这个意见有道理。@heller2009split 报告说，拆分样本在观察研究中则有效得多，他们的情形是 1,000 个匹配对，分成 100 对用于规划、900 对用于分析。在论文的 3.3 节，他们拿拆分与在全部匹配对上做 Bonferroni 校正相比，表中最多有八个结果变量。我们用更多的结果变量重做这个比较：1,000 个模拟的匹配对，50 个结果变量，其中一个对处理有反应，幅度是配对差值的 0.35 个标准差。向数据提出的问题与[第 19 章](19-sensitivity.qmd)相同：如果隐藏偏差可能使同一对中两人接受处理的比值（odds）相差 $\Gamma$ 倍，这个发现是否仍然显著？
+
+```{python}
+#| label: fig-zh-fork-tenth
+#| fig-cap: "五十个结果变量中只有一个对处理有反应。纵轴是确认这个效应的概率，横轴是这一发现须经受住的隐藏偏差。对 1,000 个模拟匹配对做符号秩检验。灰色：使用全部匹配对，按五十个结果变量做 Bonferroni 校正。彩色：在随机抽出的十分之一或五分之一的匹配对上选定结果变量，再在其余匹配对上检验一次，不做校正。"
+#| fig-alt: "三条下降的曲线，横轴为 Gamma，从 1 到 2.2。灰色曲线使用全部匹配对并按五十个结果变量校正，在 Gamma 为 1.4 以前保持在 1.0，随后陡降，1.8 处约为 0.3，2 处接近零。蓝色曲线在十分之一上选定，在 1.6 以前持平于 0.87 附近，刚过 1.6 就越到灰色曲线上方，1.8 处约为 0.7，2 处约为 0.3。橙色曲线在五分之一上选定，从 0.99 开始，在约 1.5 处与灰色曲线相交，并一直位于蓝色曲线上方，直到两者在 2.2 处接近零时会合。"
+rng_split = np.random.default_rng(3113)
+gammas = np.linspace(1, 2.2, 25)
+
+def rank_share(d):
+    """符号秩和中为正的部分所占的比例，逐列计算。"""
+    ranks = np.abs(d).argsort(axis=0).argsort(axis=0) + 1
+    return (ranks * (d > 0)).sum(axis=0) / ranks.sum(axis=0)
+
+def deviate(share, n):
+    """每个 Gamma 的最坏情形下标准化的符号秩统计量。"""
+    p = gammas / (1 + gammas)
+    return (share - p) * n * (n + 1) / 2 / np.sqrt(p * (1 - p) * n * (n + 1) * (2 * n + 1) / 6)
+
+split_reps, tried, n_pairs = 1000, 50, 1000
+found_all, found_split, right = np.zeros(25), {100: np.zeros(25), 200: np.zeros(25)}, {100: 0, 200: 0}
+for _ in range(split_reps):
+    d = rng_split.normal(size=(n_pairs, tried))
+    d[:, 0] += 0.35                                                    # 五十个结果变量中有一个有反应
+    found_all += deviate(rank_share(d[:, 0]), n_pairs) > stats.norm.isf(0.05 / tried)
+    for look in found_split:
+        if rank_share(d[:look]).argmax() == 0:                         # 规划用的匹配对指向正确的那一个
+            right[look] += 1
+            found_split[look] += deviate(rank_share(d[look:, 0]), n_pairs - look) > stats.norm.isf(0.05)
+
+fig, ax = plt.subplots(figsize=(6.6, 3.2))
+ax.plot(gammas, found_all / split_reps, color=MUTED, lw=2)
+ax.plot(gammas, found_split[100] / split_reps, color=BLUE, lw=2.2)
+ax.plot(gammas, found_split[200] / split_reps, color=ORANGE, lw=2.2)
+ax.text(1.22, 1.03, "全部匹配对，按 50 个校正", color=MUTED, fontsize=9)
+ax.text(1.03, 0.78, "在十分之一上选定", color=BLUE, fontsize=9)
+ax.text(1.83, 0.76, "在五分之一上选定", color=ORANGE, fontsize=9)
+ax.set_xlabel("发现须经受住的隐藏偏差 Gamma")
+ax.set_ylabel("确认这个效应的概率")
+ax.set_ylim(0, 1.1)
+fig.tight_layout()
+plt.show()
+
+print("规划用的匹配对指向正确的结果变量：", {k: round(v / split_reps, 2) for k, v in right.items()})
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(pd.DataFrame({"全部匹配对，校正后": found_all, "在十分之一上选定": found_split[100],
+                        "在五分之一上选定": found_split[200]}, index=gammas.round(2)).loc[[1.0, 1.5, 1.8, 2.0]] / split_reps)
+```
+
+在 $\Gamma = 1$，也就是实验的情形，这里的校正没有任何代价，而拆分在 100 次中输掉 13 次，因为那十分之一指向了错误的结果变量。到 $\Gamma = 1.8$，次序反了过来，校正的做法是 0.33，拆分是 0.74，与他们表中的反转相同。为偏差留出的余地，要从五十个结果变量上同样扣除，所以在规划用的匹配对上选得准不准，不受影响。这份余地消耗的是检验的余量，而恰恰在这里，按五十个结果变量校正要求 3.09 个标准误，单个检验只要求 1.64 个。在这个例子中，五分之一比十分之一好。最佳的比例取决于效应的大小，这又是一件要事先定下来的事。
+
+对于智能体，要用文件来保证拆分。把规划用的行写入一个文件，其余的写入另一个；按单位拆分，不要按行拆分；保留随机种子；等假设提交之后，再交出第二个文件。智能体从来没有拿到那些行，就不可能看过它们。这种方法需要很多单位。本章的面板有 60 个单位，十分之一是六个，太少，不足以据此选定任何东西；在那里，搜索的代价只能靠重排来计算。
+
+### 当新研究与原研究不一致时 {#sec-zh-fork-replicate}
+
+防范搜索，最可靠的是别人的数据。它带来一个多半靠习惯来回答的问题：什么算失败？通行的判定有四种：新估计值不显著；旧估计值落在新区间之外；新估计值落在旧区间之外；两者之差显著。@blair2023research [第 23 章] 比较了后三种，外加一种等价性检验，看它们如何随新研究的规模增大而变化。我们的模拟加上了第一种，并且只在原研究的估计值为正且显著时才让它发表。
+
+```{python}
+#| label: replication-verdicts
+rng_repl = np.random.default_rng(3114)
+detectable = 1.96 + stats.norm.ppf(1 / 3)                        # 功效为三分之一的效应，以标准误计
+
+def verdicts(truth, n_old, times, draws=1_000_000):
+    """被判为失败的新研究所占比例；原研究每组 n_old 人，结果变量的方差为 1。"""
+    se_old, se_new = np.sqrt(2 / n_old), np.sqrt(2 / (n_old * times))
+    old = rng_repl.normal(truth, se_old, draws)
+    old = old[old > 1.96 * se_old]                               # 因为显著才得以发表
+    new = rng_repl.normal(truth, se_new, len(old))
+    return {"发表估计的均值": old.mean(), "新估计不显著": (new < 1.96 * se_new).mean(),
+            "旧估计在新区间外": (abs(old - new) > 1.96 * se_new).mean(),
+            "新估计在旧区间外": (abs(old - new) > 1.96 * se_old).mean(),
+            "差异显著": (abs(old - new) > 1.96 * np.hypot(se_old, se_new)).mean(),
+            "低于可检测效应": (new + 1.645 * se_new < detectable * se_old).mean()}
+
+cases = [(0, 20, 1), (0, 20, 2.5), (0, 20, 10), (0.2, 20, 1), (0.2, 20, 10), (0.2, 200, 10)]
+pd.DataFrame({case: verdicts(*case) for case in cases}).T.rename_axis(["真实效应", "原研究每组人数", "新研究规模（倍）"]).round(2)
+```
+
+在完全没有效应、新研究与原研究规模相同时，第四种判定三次中有两次看不出问题。检验两者之差时，原研究的标准误就在分母里，同样规模的新研究又加上了同样大的一份。新研究再大，能消去的也只是它自己的那一份。规模为十倍时，如果没有效应，100 次中有 71 次作出这一判定；如果真实效应为 0.2，则有 27 次，尽管发表的估计值平均将近真实效应的四倍。第一种判定的毛病正好相反：真实效应为 0.2 时，如果新研究和原研究一样小，十次中有九次“失败”。只要新研究足够大，第二种判定就会否定每一个被夸大的原始结果，不管有没有效应。必须显著才能发表的估计值是被夸大的（[第 9 章](09-online-experiments.qmd)）：在这里，真实效应为 0.2 时，它们平均是 0.77。
+
+@simonsohn2015small 提的问题有固定的含义：效应是否大到原研究本来能够检测出来？基准是使原研究具有三分之一统计功效的那个效应，即 $(1.96 - 0.43) \times \text{SE}_{\text{原}} = 1.53 \times \text{SE}_{\text{原}}$，最后一列检验新估计值是否显著低于它。没有效应时，规模为两倍半的新研究在 100 次中有 78 次判定它显著低于基准。这是对原研究的判定。在第五行，效应是真实的，100 次中仍有 88 次得到这一判定：每组只有二十人，本来就没有能力发现 0.2 的效应。
+
+如果问智能体“复现成功了吗？”，它会用其中一种判定，而且未必说明是哪一种。把判定标准和新研究的规模写进方案，并在判定旁边单独报告新的区间。成功还是失败，只是粗略的概括；@blair2023research 的同一章更关心的是，两个答案有多接近。
+
 ### 软件可以替你计数
 
 一次智能体会话会留下痕迹，StatsPAI 会为它计数。`sp.regress`、`sp.feols`、`sp.fepois`、`sp.hdfe_ols` 或 `sp.panel` 的每一次拟合，以及 `sp.spec_curve` 的每一次运行，都按其结果变量记录下来；从第五个不同的模型设定开始，`result.violations()` 会报告此前已有多少个。用 numpy 写的搜索，比如我们的这个，它是看不见的。
@@ -1315,7 +1525,7 @@ for v in last.violations():
 4. **是否展示了整条曲线？** 一条标出了主要结果的设定曲线，比作者挑选的稳健性表格说明得更多。
 5. **薄弱的选项是否被点名？** 留意数据有聚类结构时用了稳健标准误、面板中缺少单位效应、事后定义的子样本，以及改变过的结果变量定义。
 6. **校正是否覆盖了所有被选择过的东西？** 结果变量、样本和变换，与控制变量一样，都是搜索的一部分。
-7. **“稳健于”是否名副其实？** 只在所选模型设定的邻域内检查的稳健性，描述的只是那个邻域。
+7. **“稳健于”是否名副其实？** 只在所选模型设定的邻域内检查的稳健性，描述的只是那个邻域。对每一项稳健性检验，都要问它本来能抓住哪种错误（见[上文](#sec-zh-fork-check)）。
 8. **诚实 p 值会不会改变结论？** 如果报告的结果依赖于四十个回归之一给出的 $p = 0.03$，那就会。
 
 本章的搜索没有做任何请求所排除的事，却在不到一秒钟内产生了一项言之凿凿的虚假发现。一个方案文件加上对整条曲线的要求，同样能很快给出正确的答案。让花园变得危险的速度，也让绘制它的地图变得便宜：每一个模型设定、搜索的零分布和诚实 p 值，在这里只花了几分钟的计算。智能体无法提供的，是在查看之前做出的那个决定：哪一条路径才是这项分析。
@@ -1404,7 +1614,7 @@ for v in last.violations():
 
 \(d\) 没有挑选任何东西，所以没有任何东西因挑选而产生偏差，估计值的中位数是对花园的诚实描述。但一条曲线不是一个检验。“7% 的模型设定是显著的”不能拿去和 5% 比较，因为这些模型设定远非相互独立，而中位数也没有标准误。关于曲线的论断，需要同一条曲线在原假设下的分布，就像本章的联合检验表那样。曲线的宽度也只能和设计卡一样宽：卡上漏掉的选项，就是一个做了却没有展示出来的选择。
 
-\(e\) 是，而在这种情形下，多疑的读者错了。这个模型设定是通过搜索找到的，而搜索用的是旧数据。在新单位上，模型设定由论文事先固定，它的检验具有该检验本身的错误率。复现消除了挑选。它不能修复错误的标准误：如果主要结果在面板上用了稳健标准误，那么这个检验在新数据上也是无效的，理由与在旧数据上相同。来自本章搜索的结果，预计会在新单位上、在事先计划的标准误下失败，而这种失败就是证据。
+\(e\) 是，而在这种情形下，多疑的读者错了。这个模型设定是通过搜索找到的，而搜索用的是旧数据。在新单位上，模型设定由论文事先固定，它的检验具有该检验本身的错误率。复现消除了挑选。它不能修复错误的标准误：如果主要结果在面板上用了稳健标准误，那么这个检验在新数据上也是无效的，理由与在旧数据上相同。来自本章搜索的结果，预计会在新单位上、在事先计划的标准误下失败，而这种失败就是证据。什么才应当算作失败，见[“当新研究与原研究不一致时”](#sec-zh-fork-replicate)一节。
 
 :::
 

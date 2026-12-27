@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "5a0588d4"
 ---
 
 # 第 17 章　双重/去偏机器学习 {#sec-zh-double-ml .unnumbered}
@@ -828,6 +828,52 @@ html`<div class="book-readout">
 
 用两个近邻且不做交叉拟合时，估计值以 0.53 为中心，标准差为 0.05，比交叉拟合的估计值更集中，而报告的标准误也与这一离散程度相符。这个程序是错的，却处处显得很精确。做了交叉拟合，同样的学习器以 1.00 为中心，0.086 的离散程度与 0.087 的平均报告标准误相符，直方图也与正态曲线吻合（@fig-zh-dml-crossfit）。
 
+### 分折之前就已打开的漏洞 {#sec-zh-screened-first}
+
+交叉拟合堵住的，是学习器造成的漏洞。如果漏洞在分折之前就已存在，交叉拟合无能为力。设想一项小型试验：200 人，抽签决定其中一半参加培训，效应恰好为 1，另有 2,000 列纯噪声。分析者先筛选这些列，留下与收入相关性最强的 20 列，以及与培训相关性最强的 20 列，然后对两个回归做交叉拟合：收入对第一组 20 列，培训对第二组 20 列。表中第二行做同样的筛选，但每次只用训练折。
+
+```{python}
+#| label: screened-first
+def top_columns(Z, v, keep=20):
+    """Z 中与 v 相关性最强的那些列。"""
+    return np.argsort(-np.abs((Z - Z.mean(0)).T @ (v - v.mean()) / Z.std(0)))[:keep]
+
+def screened(seed, effect, n=200, p=2000):
+    r = np.random.default_rng([1720, seed])
+    noise, lot = r.normal(size=(n, p)), r.permutation(np.arange(n) % 2) * 1.0
+    earned = effect * lot + r.normal(size=n)
+    out = {}
+    for when in ("分折之前", "分折之后，只用训练折", "不用控制变量"):
+        res = {"y": np.empty(n), "d": np.empty(n)}
+        for tr, te in KFold(5, shuffle=True, random_state=seed).split(noise):
+            for name, v in (("y", earned), ("d", lot)):
+                if when == "不用控制变量":
+                    res[name][te] = v[te] - v[tr].mean()
+                    continue
+                cols = top_columns(noise, v) if when == "分折之前" else top_columns(noise[tr], v[tr])
+                res[name][te] = v[te] - LinearRegression().fit(noise[tr][:, cols], v[tr]).predict(noise[te][:, cols])
+        est = (res["y"] @ res["d"]) / (res["d"] @ res["d"])
+        s_e = np.sqrt((((res["y"] - est * res["d"]) * res["d"]) ** 2).sum()) / (res["d"] @ res["d"])
+        out[when] = {f"估计值的均值，真值 {effect}": est, f"区间覆盖 {effect} 的比例": abs(est - effect) < 1.96 * s_e,
+                     "R²，结果": 1 - np.mean(res["y"] ** 2) / earned.var(),
+                     "R²，处理": 1 - np.mean(res["d"] ** 2) / lot.var()}
+    return pd.DataFrame(out).T.astype(float)
+
+with_effect = sum(screened(s, 1) for s in range(100)) / 100
+without = sum(screened(s, 0) for s in range(100)) / 100
+with_effect.join(without.iloc[:, :2]).round(2)
+```
+
+在分折之前筛选，两个学习器看上去在折外解释了收入方差的三分之一，还解释了抽签结果方差的三分之一。但在挑选这些列时，每个被留出的人自己的数据都已经用上了，留下的正是与他们相合的列，所以这个 $R^2$ 只在名义上是折外的。估计值平均为 0.58，而不是 1，五个区间中只有一个覆盖真值。在这 200 人中碰巧与收入最相关的那些列，也同样碰巧与培训相关，因为培训的效应本来就是他们收入的一部分。用这些列预测收入，就减掉了一部分效应。
+
+有两点使这个错误很难察觉。使用 DML 的人靠折外拟合来检查，而这个错误破坏的恰恰是折外拟合。最后两列又表明，培训没有效应时一切正常，因为那时没有效应可减：安慰剂检验照样通过。
+
+改在训练折内筛选，就堵住了这个漏洞，估计值却仍然只有 0.79，区间在 61% 的样本中覆盖真值。拟合到噪声上的培训模型会给处理残差添加噪声，其作用类似于处理的测量误差，把估计值拉向零。交叉拟合对此不起作用。在这里，−0.35 的 $R^2$ 就是警告；按拟合优度来选择的分析者，最后会一个控制变量也不用，从而得到正确的答案。
+
+先筛选变量，在遗传学中是一个老错误。@ambroise2002selection 发现，只用少数几个基因构造的判别规则，误差原本为零；一旦把挑选基因这一步也放进交叉验证中重复，误差就不再为零。
+
+凡是要看结果或处理的步骤，都应当放在训练折之内：挑选列、选择分界点、用类别的结果均值代替类别、调节惩罚。（下文的双重选择确实是在全样本上选择控制变量的。它之所以没有出问题，是因为惩罚足够高，纯噪声很少被保留。）像下文那样，按折外误差在几个学习器之间做选择，同样看到了所有人的结果。这样做害处很小，因为候选的学习器只有几个，而且每个学习器预测的仍然是它没有见过的人。从 2,000 列中挑选列，候选的数目则远远超过人数。
+
 ### 十来行代码写出整个估计量
 
 上面的一切都不需要专门的软件。用 scikit-learn，部分线性 DML 估计量就是三步：对 $Y$ 和 $D$ 的交叉拟合预测，残差对残差的回归，以及由得分算出的标准误。
@@ -939,6 +985,104 @@ table.rename(index=zh_fits).round(3)
 最后一行使用的是只有模拟才有的真实函数。它给出 0.98，所以一个完美的学习器在这份样本上会得到 0.98，其他各行都应以此为参照来读。直线给出 0.83，与小数据集中一样。60 项字典上的 lasso 给出 0.88，原始控制变量上的提升树给出 0.95。lasso 只能在字典允许的地方弯曲，而树不需要字典。
 
 在它们之间做选择之前，先看两列 $R^2$。三个结果学习器在折外解释了 78.2%、79.6% 和 80.1% 的方差，真实函数则为 81.3%。按拟合优度排出的名次，就是按与 0.98 的接近程度排出的名次，这正是按折外拟合选择学习器的理由。但是，区区两个百分点的 $R^2$，就把一个离 0.98 有三个标准误的估计值，和一个只差半个标准误的估计值区分开来。拟合是正确的标准，却是一个粗糙的标准。一个合理的流程是：提供几个学习器，对每个冗余函数保留预测最好的那个，或者把它们堆叠起来，并在看到任何估计值之前就决定这一点。
+
+### 预测得一样好、但更简单的模型 {#sec-zh-one-se}
+
+用交叉验证为 lasso 调参，还有一个选择要做。预测中有一条常用规则：在误差与最小误差相差不超过一个标准误的惩罚中，取最重的那个。理由是，预测得一样好的模型，应当优先选简单的。下面在 60 个项和同样的折上，把这条规则与直接取最小误差的做法放在一起。
+
+```{python}
+#| label: one-se-rule
+from sklearn.base import BaseEstimator, RegressorMixin
+from sklearn.linear_model import Lasso
+
+class TunedLasso(RegressorMixin, BaseEstimator):
+    """惩罚取交叉验证误差最小处的 lasso，或取误差比最小值高出不超过 `extra` 个标准误的最重惩罚。"""
+    def __init__(self, extra=0.0):
+        self.extra = extra
+
+    def fit(self, X, y):
+        self.mean_, self.sd_ = X.mean(0), X.std(0)
+        Z = (X - self.mean_) / self.sd_
+        path = LassoCV(cv=KFold(10, shuffle=True, random_state=0), alphas=60).fit(Z, y)
+        error = path.mse_path_.mean(1)
+        se = path.mse_path_.std(1, ddof=1) / np.sqrt(10)
+        within = error <= error.min() + self.extra * se[error.argmin()]
+        self.lasso_ = Lasso(alpha=path.alphas_[within.argmax()]).fit(Z, y)   # 惩罚从重到轻排列
+        return self
+
+    def predict(self, X):
+        return self.lasso_.predict((X - self.mean_) / self.sd_)
+
+tuned = {name: fit_big(terms, TunedLasso(extra))
+         for name, extra in (("误差最小", 0.0), ("一个标准误规则", 1.0))}
+pd.DataFrame({name: {"估计值": f.estimate, "标准误": f.se,
+                     "R²，结果": f.model_info["diagnostics"]["ml_g_within_r2"],
+                     "R²，处理": f.model_info["diagnostics"]["ml_m_within_r2"]}
+              for name, f in tuned.items()}).T.round(3)
+```
+
+这条规则让收入的 $R^2$ 下降 0.7 个百分点，培训的 $R^2$ 下降 1.5 个百分点。换来的是估计值从 0.91 降到 0.84，离真实函数给出的 0.98 远了一倍。惩罚加重后，两个模型都漏掉的东西会同时留在两个残差里，成为混杂。如果目的是预测，两个模型不分高下时可以选更简单的那个。估计冗余函数时，则应当选拟合得更好的那个：取误差最小的惩罚，绝不取更重的。
+
+在 R 中，更重的惩罚是默认值。对 `cv.glmnet` 的拟合结果使用 `predict()` 和 `coef()`，除非写明 `s = "lambda.min"`，用的都是 `lambda.1se`。所以，手写的或智能体写的 DML，会用上错误的惩罚，尽管没有人作过这个选择。
+
+### 观测成组时 {#sec-zh-grouped-folds}
+
+到目前为止，每一行都是不同的人。但常常是一个人、一个村庄或一家企业有好几行，这时怎样分折，就决定了调整掉的是什么。@vella1998whose 的工资面板追踪了 545 名美国年轻男性。我们使用 1981 年至 1987 年的数据，考察工会会员身份如何影响对数工资。控制变量有两类：受教育年限、种族、1980 年的工作经验和工时，在同一个人的七行中都相同；年份、婚姻状况和居住地，则可以变化。`sp.dml` 默认把各行随机分到各折。加上 `cluster="nr"`，它会把同一个人的所有行放在同一折，并按人计算聚类标准误。
+
+```{python}
+#| label: grouped-folds
+panel_men = pd.read_csv("https://vincentarelbundock.github.io/Rdatasets/csv/wooldridge/wagepan.csv")
+in_1980 = panel_men[panel_men.year == 1980].set_index("nr")
+panel_men = panel_men[panel_men.year > 1980].assign(
+    exper80=lambda t: t.nr.map(in_1980.exper), hours80=lambda t: t.nr.map(in_1980.hours))
+traits = ["educ", "black", "hisp", "exper80", "hours80"]               # 同一个人的各行都相同
+men_x = traits + ["year", "married", "rur", "nrtheast", "nrthcen", "south"]
+alone = panel_men.groupby(traits).nr.transform("nunique") == 1
+print(f"{len(panel_men):,} 行，{panel_men.nr.nunique()} 人，"
+      f"其中 {panel_men[alone].nr.nunique()} 人的特征组合与其他任何人都不同")
+
+leafy = RandomForestRegressor(100, min_samples_leaf=5, random_state=0, n_jobs=2)
+by_fold = {}
+for learner_name, learner in (("森林", leafy), ("直线", "linear")):
+    for folds_by, option in (("行", {}), ("人", {"cluster": "nr"})):
+        f = sp.dml(panel_men, y="lwage", treat="union", covariates=men_x, ml_g=learner, ml_m=learner,
+                   n_rep=3, random_state=0, **option)
+        by_fold[learner_name, f"按{folds_by}分折"] = {
+            "估计值": f.estimate, "标准误": f.se, "R²，工资": f.model_info["diagnostics"]["ml_g_within_r2"],
+            "R²，工会": f.model_info["diagnostics"]["ml_m_within_r2"]}
+own = sp.feols("lwage ~ union + married + rur + nrtheast + nrthcen + south | nr + year",
+               panel_men, vcov={"CRV1": "nr"})
+print(f"每个人与自己比较（固定效应）：{own.params['union']:.3f}（{own.std_errors['union']:.3f}）")
+pd.DataFrame(by_fold).T.round(3)
+```
+
+按行分折时，森林解释了工会会员身份方差的三分之一。把一个人的所有行一起留出时，它什么也解释不了。差别在于，五个特征就能认出 545 人中的 447 人。这五个特征合起来就像一个住址：森林见过一个人的其他年份，就能查到这个人，并预测出他自己的平均值。这等于用上了没有人要求过的固定效应，而且只用了一半。从估计值就能看出来。把每个人与相似的人比较，工会溢价约为 0.19；把每个人与自己比较，溢价为 0.07；按行分折的森林落在两者之间，为 0.14。直线认不出任何人，所以对直线来说，怎样分折几乎不影响估计值。（按行分折时标准误也偏小，因为它把一个人的七年当成了七个人。）
+
+在这个例子里，这种意外的后果还算轻，有些人甚至会乐于接受。如果处理是整组分配的，后果就是致命的。下面的代码模拟一个项目：一个村庄的 20 户要么全部参加培训，要么全都不参加；共有 100 个村庄，三个已测量的村庄特征，真实效应为 1。
+
+```{python}
+#| label: village-programme
+r_v = np.random.default_rng(1719)
+village = np.repeat(np.arange(100), 20)
+place = r_v.normal(size=(100, 3))                                      # 三个已测量的村庄特征
+offered = r_v.random(100) < 1 / (1 + np.exp(-place[:, 0]))             # 整村参加培训，或整村不参加
+homes = pd.DataFrame(place[village], columns=["altitude", "distance", "rain"]).assign(
+    village=village, size=r_v.normal(size=2000), train=offered[village].astype(int))
+homes["y"] = (homes.train + homes.altitude + homes["size"] + 0.5 * r_v.normal(size=100)[village]
+              + r_v.normal(size=2000))                                 # 真实效应为 1
+for learner_name, learner in (("森林", leafy), ("直线", "linear")):
+    for folds_by, option in (("行", {}), ("村", {"cluster": "village"})):
+        f = sp.dml(homes, y="y", treat="train", covariates=["altitude", "distance", "rain", "size"],
+                   ml_g=learner, ml_m=learner, random_state=0, **option)
+        print(f"{learner_name}，按{folds_by}分折   估计值 {f.estimate:6.2f}（{f.se:.2f}），"
+              f"处理的 R² {f.model_info['diagnostics']['ml_m_within_r2']:5.2f}")
+```
+
+森林凭海拔找到每户所在的村庄，看到邻居都参加了培训，于是把处理预测得分毫不差。接下来残差对残差的回归几乎是在除以零，给出 11.7。把村庄整个留在同一折，估计值为 0.77，标准误为 0.13。
+
+整组分折只是让森林查不到地址，并没有让它成为好的学习器。它只有一百个村庄可学，而低于零的 $R^2$ 表明，它对处理的预测还不如直接用平均值。用直线和同样的折，估计值为 0.90。只模拟一次说明不了多少问题，所以我们把这项研究重复了 25 次，种子从 1719 到 1743。整村留出时，森林的估计值平均为 0.83，25 次中有 15 次区间覆盖真值。直线的估计值平均为 1.00，有 23 次覆盖真值。
+
+检查只需要一行代码。用两种分折方式分别计算*处理*的折外 $R^2$，如果按行分折时高得多，学习器就是在查地址。然后再有意识地决定怎么做。如果想让每个组与自己比较，就像[第 22 章](22-panel-data.qmd)那样，在模型中明确加入组效应。如果不想这样比较，或者处理在组内没有变化，就让各组保持完整。@chernozhukov2024applied [第 16 章] 对组内相依的数据给出了同样的建议，@chiang2022multiway 则把它推广到双向聚类。人们通常认为聚类变量只关系到标准误。而在使用灵活的学习器时，它首先改变的是估计值。
 
 ### 结果对象会检查什么
 
@@ -1171,7 +1315,80 @@ c(estimate = alpha, se = se)
 
 交叉拟合估计值在折相同的地方一致。使用折列的 `ddml` 给出 0.882435，`sp.dml` 在同样的折上给出 0.882433。小数点后第六位的差别以及标准误的差别（0.05305 对比 0.05302）来自最后一步：`ddml` 做残差对残差回归时带常数项和一个小样本校正因子，`sp.dml` 两者都不带。`xporegress` 自己抽取折，给出 0.868。0.868 与 0.882 之间的距离，来自不同的拆分和不同的 lasso 惩罚。
 
-交叉拟合在这里并没有帮到 lasso：它给出 0.88，而不做交叉拟合时为 0.93 和 0.92，真实函数则给出 0.98。惩罚如此严格的 lasso 只选出少数几项，几乎不会过拟合，所以全样本版本没有多少过拟合偏差需要消除，而它们的理论正是建立在这种稀疏性之上。在 1,600 人而不是 2,000 人上训练，lasso 的预测会稍差一些，交叉拟合估计值为此付出了代价。全样本捷径对严格 lasso 是安全的，对森林、提升树或用交叉验证调参的 lasso 则不安全。
+交叉拟合在这里并没有帮到 lasso：它给出 0.88，而不做交叉拟合时为 0.93 和 0.92，真实函数则给出 0.98。惩罚如此严格的 lasso 只选出少数几项，几乎不会过拟合，所以全样本版本没有多少过拟合偏差需要消除，而它们的理论正是建立在这种稀疏性之上。在 1,600 人而不是 2,000 人上训练，lasso 的预测会稍差一些，交叉拟合估计值为此付出了代价。就过拟合而言，全样本捷径对严格 lasso 是安全的，对森林、提升树或用交叉验证调参的 lasso 则不安全。稀疏性是否成立是另一个问题，而有 2,000 人、60 个项时，这一点可以检验。
+
+### 长回归是对 lasso 的检验 {#sec-zh-long-regression}
+
+三个程序都给出 0.9313，七位数字全部一致。但这个数依赖于一件没有任何输出提到的事：控制变量在取平方和立方之前，已经以各自的均值为零点，也就是做过中心化。假设一位同事使用原始变量，其零点比均值低三个标准差，并由此构造同样的 60 个项。对最小二乘来说，这两份文件是同一个模型的两种写法。下面的代码对两份文件都做双重选择，并与长回归对照；长回归不作选择，直接保留全部 60 个项。
+
+```{python}
+#| label: long-regression
+def left_over(v, C):
+    """v 对 C 的各列和常数项作最小二乘之后的残差。"""
+    C = np.column_stack([np.ones(len(v)), C])
+    return v - C @ np.linalg.lstsq(C, v, rcond=None)[0]
+
+big_raw = big[["y", "train"]].copy()                     # 同一批人，零点移动三个单位
+for c in twenty:
+    big_raw[c] = big[c] + 3
+    big_raw[f"{c}_2"], big_raw[f"{c}_3"] = big_raw[c] ** 2, big_raw[c] ** 3
+
+rows = {}
+for name, data in (("以均值为零点", big), ("以均值以下三个标准差处为零点", big_raw)):
+    double = sp.rlasso_effect(terms, "y", "train", data=data, method="double selection")
+    long = sp.regress("y ~ train + " + " + ".join(terms), data, robust="hc3")
+    kept_cols = [t for t, keep in zip(terms, double.selection_index) if keep]
+    print(f"{name}：{', '.join(kept_cols)}")
+    Z = (data[terms] - data[terms].mean()) / data[terms].std()
+    d_long, d_short = left_over(db, Z), left_over(db, Z[kept_cols])
+    u = left_over(yb, np.column_stack([db, Z[kept_cols]]))
+    se_gap = np.sqrt((((d_long / (d_long @ d_long) - d_short / (d_short @ d_short)) * u) ** 2).sum())
+    gap = double.alpha - long.params["train"]
+    rows[name] = {"双重选择": double.alpha, "标准误": double.se, "长回归": long.params["train"],
+                  "标准误 ": long.std_errors["train"], "差距": gap, "差距的标准误": se_gap, "差距/其标准误": gap / se_gap}
+pd.DataFrame(rows).T.round(3)
+```
+
+长回归在两份文件上都给出 0.931。双重选择在一份上给出 0.931，在另一份上给出 0.832，两者相差将近两个标准误，后者离真值有三个标准误。原因可以用笔算看出来。以均值为零点时，此前收入曲线的弯曲主要体现在一个项上，即 $e^3$。令 $x = e + 3$，同样的弯曲就写成 $x^3 - 9x^2 + 27x - 27$：三个很大的系数，必须相互抵消。lasso 惩罚的是系数的大小，这种写法代价太高，所以对此前收入，它只保留了一次项。（它保留的年龄平方项和立方项，是在代替年龄本身：以均值以下三个标准差处为零点时，这两项与年龄的相关系数为 0.97 和 0.92。）“只有少数系数起作用”这句话，说的是控制变量以什么形式写进模型。一组虚拟变量省略哪一类，也有同样的问题。假如除了一个行业之外，所有行业都一样，那么省略这许多行业中的一个，只需要一个虚拟变量；省略那个与众不同的行业，就需要全部虚拟变量。@kolesar2023fragility 在三项已发表的研究中重新作了这类选择，发现估计值可以因此变动两个标准误甚至更多。在他们调查的论文中，四分之三没有说明控制变量矩阵是什么。
+
+最后几列把这种比较变成一个检验，这个检验也是上述几位作者提出的。如果这 60 个项是正确的，lasso 的假设又成立，那么两个估计量都以真值为中心，而 lasso 稍微精确一些，所以两者的差别只能来自额外的控制变量带来的噪声。用 $\ddot D$ 表示处理对全部控制变量回归的残差，$\tilde D$ 表示对选中的控制变量回归的残差，$\hat U$ 表示双重选择回归的残差，差距的标准误就是
+
+$$
+\widehat{\text{se}}(\text{差距}) = \sqrt{\sum_i \Bigl( \frac{\ddot D_i}{\sum_j \ddot D_j^2} - \frac{\tilde D_i}{\sum_j \tilde D_j^2} \Bigr)^2 \hat U_i^2}\, .
+$$
+
+这个标准误在这里约为 0.01，是两个估计量各自标准误的五分之一。第二行的差距将近其标准误的八倍，因此检验拒绝了那种编码下的稀疏性。第一行并不证明另一种编码是稀疏的，因为差距小只说明未能拒绝。我们从同一个模拟世界另抽了 150 个样本，在超过三分之一的样本中，检验连中心化的编码也拒绝了。这个检验也不能为长回归担保，因为长回归的三次多项式只是真实曲线的近似：在这些样本中，长回归的估计值平均为 0.94。
+
+换一种更好的编码，问题也没有全部解决，因为双重选择中的第二个 lasso 有自己的盲点。它能防止漏掉在一个方程中作用强、在另一个方程中作用弱的控制变量。如果一个控制变量在两个方程中作用都弱，两次选择都会把它丢掉。下一个模拟中有十个这样的变量，培训没有效应，共有 200 个控制变量和 1,000 人。
+
+```{python}
+#| label: weak-in-both
+def weak_in_both(seed, c, n=1000, p=200, k=10):
+    """十个控制变量在两个方程中的系数都是 c，另外 190 个系数为零；培训没有效应。"""
+    r = np.random.default_rng([170, seed])
+    C = r.normal(size=(n, p))
+    pull = C[:, :k].sum(1) * c
+    d_w, y_w = pull + r.normal(size=n), pull + r.normal(size=n)
+    double = sp.rlasso_effect(C, y_w, d_w, method="double selection", robust=False)
+    d_r, y_r = left_over(d_w, C), left_over(y_w, C)
+    long = (y_r @ d_r) / (d_r @ d_r)
+    s_long = np.sqrt(((y_r - long * d_r) ** 2).sum() / (n - p - 2) / (d_r @ d_r))
+    a, s_a = float(np.ravel(double.alpha)[0]), float(np.ravel(double.se)[0])
+    return {"十个中保留的个数": np.sum(double.selection_index[:k]), "双重选择": a,
+            "区间覆盖 0": abs(a) < 1.96 * s_a, "标准误": s_a,
+            "长回归": long, "区间覆盖 0 ": abs(long) < 1.96 * s_long, "标准误 ": s_long}
+
+hurdle = 1.1 * stats.norm.ppf(1 - 0.1 / np.log(1000) / (2 * 200)) / np.sqrt(1000)
+print(f"严格惩罚，以标准化单位计：{hurdle:.2f}")
+pd.DataFrame({f"系数 {c}": pd.DataFrame([weak_in_both(s, c) for s in range(60)]).astype(float).mean()
+              for c in (0.03, 0.1, 0.2)}).T.round(3)
+```
+
+这个惩罚相当于一道门槛，高约 0.14 个标准化单位。系数为 0.03 的控制变量全部被丢掉，但没有造成损害；系数为 0.2 的几乎全部被找到。系数为 0.1 的介于两者之间：每丢掉一个，偏差就增加约 $0.1 \times 0.1$；十个中保留下来的不到两个，区间只在 48% 的样本中覆盖真值。@wuthrich2023omitted 证明了这种情况可能发生，并且发现，在人数多于控制变量、起作用的控制变量很少、样本很大的设定中，它确实会发生。长回归在三行中都以真值为中心，区间也都覆盖得很好。
+
+lasso 换来的好处，是标准误从 0.035 降到 0.032。当噪声同方差时，这类方法最多只能把方差降低 $p/n$ 这一比例，在这里是五分之一，在前面的培训数据中是 3%。在 @kolesar2023fragility 调查的回归设定中（每篇论文权重相等），有 62% 的 $p$ 不到 $n$ 的五分之一。
+
+所以，当控制变量的个数少于人数时，先做长回归。一旦 $p$ 相对于 $n$ 已经不小，通常的稳健标准误就不再有效，长回归需要使用专为大量控制变量设计的标准误 [@cattaneo2018inference]。如果在旁边报告 lasso 的结果，也要报告两者的差距及其标准误。lasso 与长回归不一致，常被解读为长回归脆弱的迹象，其实它是不利于 lasso 的证据。当 $p$ 接近或超过 $n$ 时，必须作出某种假设，这时控制变量的编码就是假设的一部分，应当写进论文。以上这些都不否定本章的其余内容：长回归只能在它的 60 个项允许的地方弯曲，而要找出没有人事先列出的形状，仍然要靠学习器。
 
 ## 询问智能体，以及智能体在哪里出错：反复调学习器，直到估计值显著
 
@@ -1452,8 +1669,11 @@ DML 把函数形式的选择从分析者手中拿走了。对于一个几乎没�
 - [ ] 控制变量是根据因果图选出的，全部是处理前变量，而且清单在拟合任何学习器之前就已确定。
 - [ ] 已写明估计目标：部分线性模型的方差加权效应、ATE 或 ATT。
 - [ ] 两个冗余函数都做了交叉拟合。任何人的预测都不来自在这个人身上训练过的学习器。
+- [ ] 分折之前，没有任何步骤用到结果或处理：没有筛选列，也没有用结果均值给类别编码。
+- [ ] 观测成组时，整组一起留出，并使用聚类标准误；或者有意把组效应放进了模型。
 - [ ] 学习器、它们的调参和折数，是按折外预测误差或通过堆叠选定的，从不依据估计值。
 - [ ] 报告了两个学习器的折外拟合。
+- [ ] 控制变量少于人数时，lasso 的结果与长回归并列，并附上两者的差距及其标准误。
 - [ ] 交叉拟合在多次拆分上重复，并报告了各次拆分的中位数和范围。
 - [ ] 检查了拟合的倾向得分和处理残差的离散程度，看是否缺乏重叠。
 - [ ] 行已打乱，或者学习器内部的折是随机的。

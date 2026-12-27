@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "5a0588d4"
 ---
 
 # 第 21 章　断点回归 {#sec-zh-regression-discontinuity .unnumbered}
@@ -231,7 +231,7 @@ plt.show()
 
 ### 估计值是局部于何处的
 
-随模拟打印出来的表有四个数字。奖学金获得者在学年末比其他人高出 22.2 分，这主要来自向上的斜率。及格线处的效应是 5。全体奖学金获得者的平均效应是 3.4，而在没及格的学生中，平均效应本应是 6.6。断点回归设计能还原其中第一个，对另外两个则无话可说。@fig-zh-rd-potential 中的虚线曲线从未被看到，数据中没有任何信息能说明，在远离零的地方，两条曲线之间的差距是收窄、变宽还是保持不变。
+随模拟打印出来的表有四个数字。奖学金获得者在学年末比其他人高出 22.2 分，这主要来自向上的斜率。及格线处的效应是 5。全体奖学金获得者的平均效应是 3.4，而在没及格的学生中，平均效应本应是 6.6。断点回归设计能还原其中第一个，对另外两个则无话可说。@fig-zh-rd-potential 中的虚线曲线从未被看到，数据中没有任何信息能说明，在远离零的地方，两条曲线之间的差距是收窄、变宽还是保持不变。如果另有一组人适用不同的断点，就能提供一些线索（见[两个断点](#sec-zh-two-cutoffs)）。
 
 对参议院而言，这意味着估计值说的是那些几乎靠零票差决定归属的议席，而不是一个政党以 30 个百分点优势赢下的州。这是否算作弱点，取决于要做的决策。一位考虑把及格线移动两分的规则制定者，想知道的正是及格线附近学生所受的效应，而这恰好是断点回归给出的数字。
 
@@ -900,6 +900,36 @@ WIMSE bias weight             0.868        0.983
 
 三个程序都在零以下选了 15 个分箱，在零以上选了 35 个。在 @fig-zh-rd-rdplot 中，要看零两侧的两三个分箱，而不要看曲线。这两条曲线是全局四阶多项式，正是上一节所警告的那种拟合，它们在零处的差距是 9.41 而不是 7.41。它们的作用是引导视线扫过整个取值范围。估计值来自 `sp.rdrobust`。
 
+### 恰好落在断点上的人
+
+规则写的是“达到或超过”。对恰好落在断点上的人，这几个字在代码里靠一次比较来落实，而这次比较可能出错，却不给任何提示。@hansen2015punishment 研究的是，血液酒精浓度达到 0.08 就开始适用的处罚，能否让驾车者不再重犯。我们用他的数据的一份公开教学副本，把跳跃估计两遍。
+
+```{python}
+#| label: exactly-at-cutoff
+from pathlib import Path
+from urllib.request import urlretrieve
+
+DWI = Path("hansen_dwi.dta")
+if not DWI.exists():                           # 9 MB，只下载一次
+    urlretrieve("https://github.com/scunning1975/causal-inference-class/raw/"
+                "20143dee51505d827f572f444ac93ca9ca5e31da/hansen_dwi.dta", DWI)
+stops = pd.read_stata(DWI)[["bac1", "recidivism"]].astype(float)
+stops["rounded"] = stops.bac1.round(3)                    # 仪器给出三位小数
+for version in ["bac1", "rounded"]:
+    r_bac = sp.rdrobust(stops, y="recidivism", x=version, c=0.08)
+    print(f"{version:8s} 达到或超过 0.08：{(stops[version] >= 0.08).sum():,} 人（共 {len(stops):,} 人）   "
+          f"跳跃 {r_bac.estimate:.4f}（{r_bac.ci[0]:.4f} 到 {r_bac.ci[1]:.4f}）   "
+          f"密度检验 p = {sp.rddensity(stops, x=version, c=0.08).pvalue:.2f}")
+beside = stops[stops.rounded.between(0.0775, 0.0825)]
+print((beside.bac1 >= 0.08).groupby(beside.rounded).agg(["size", "mean"]).T.to_string())
+```
+
+两个版本对 909 名驾车者的归类不同，这些人的读数全都恰好是 0.080。最后几行说明了分歧的方向：按文件里存的数值，读数为 0.080 的人没有一个算作达到界限。
+
+0.08 这个数没有精确的二进制形式。和许多 Stata 文件一样，这份文件用单精度存储分数，0.08 就成了 0.0799999982。Stata 拿它与双精度的 0.08 相比，答案是“低于”。用 `haven::read_dta` 读入之后，R 的答案也一样；pandas 在把这一列转成双精度之后同样如此，而 `sp.rdrobust` 会自动做这个转换。计算得来的分数也有这种麻烦：在 Python 中，`100 * 0.29 >= 29` 为假。这里的结论没有变，只是区间的一端现在离零近了许多。输出中没有任何地方提示这个错误，两个版本也都通过了密度检验。我们是在这份教学文件里发现它的，没有见过论文本身的代码。
+
+两行代码就能避免这个错误。先把分数舍入到仪器的精度（在 Stata 中是 `gen double x = round(bac1, 0.001)`），再把断点附近的各个分数取值与处理状态列成交叉表。只有恰好落在断点上的人，处理与否才取决于规则的措辞，所以要先看他们。
+
 ### 取值很少的驱动变量 {#sec-zh-discrete-score}
 
 有些驱动变量的取值间隔很粗：以周岁计的年龄，只记整数分的考试成绩。这时，紧挨着断点的地方没有未受处理的单位。最近的也在整整一步之外，带宽不能缩到一两步以下，跨越中间那段空档，只能靠直线外推。增加人数会让每个取值上的均值更精确，但新增的人仍然堆在那几个取值上，对取值之间的曲线提供不了任何信息。
@@ -976,6 +1006,44 @@ print(f"sp.rdrobust(fuzzy=)：conventional {fuzzy.model_info['conventional']['es
 在 Card、Dobkin 和 Maestas 的一项设计中，驱动变量是年龄。大多数美国人在 65 岁生日时获得参加联邦医疗保险（Medicare）的资格。@card2008impact 发现，医疗保险的覆盖情况在 65 岁处发生急剧变化，医疗服务的使用也随之变化。常规就诊增加最多的，是原先缺少保险的群体；而搭桥手术和关节置换等昂贵的手术，增加最多的是原先已有保险、这时又得到补充保险的群体，补充保险使他们的保险合起来更慷慨。这个断点就规则而言是精确的，就它对保险覆盖的效应而言则是模糊的，与上面的及格线一样。
 
 模糊设计也可以建立在出生日期上。在威尔士，1933 年 9 月 2 日及以后出生的人可以接种带状疱疹疫苗，早一天出生的人则永远不能。@eyting2025natural 发现，接种率从年龄大一周、不符合条件者的 0.01% 跃升到年龄小一周者的 47.2%。在随后七年里，具备接种资格使新诊断出痴呆的概率降低 1.3 个百分点，区间为 0.2 至 2.7。这是简约式。考虑到有些人没有接种而加以放大后，对那些因为获得资格才接种的人，效应为 3.5 个百分点，区间为 0.6 至 7.1。（模糊设计是单独估计的一步，所以 3.5 并不恰好等于 1.3 除以 0.472，后者为 2.8。）这两个数字回答的是不同的问题；拿另一个国家的研究来比较时，必须与分母相同的那一个相比。还没有人提出过，年龄只差一周的人之间会有什么其他差别；也没有人会为了落在一条八十年后才制定的规则的某一侧而选择出生日期。这种设计不能说明的是，对年龄远离八十岁的人，疫苗会有什么作用。
+
+### 落败者会再试一次 {#sec-zh-rd-try-again}
+
+以毫厘之差没有过线的，往往还有下一次机会。学生可以补考，企业明年可以再申请，市镇可以再投一次票。设想一项由地方投票决定的建设项目，凡是有了它的市镇，每年都得益 3 分，而且一直如此。以微弱差距否决它的市镇，有一半在一年后投了赞成票。第一年，断点处的跳跃是 3；第二年是 $3 - 0.5 \times 3 = 1.5$。效应看上去在消退，其实什么也没有消退：是对照组也接受了处理。
+
+@cellini2010value 在研究加利福尼亚州的学校债券时遇到了这个问题。在他们的工作论文中，以微弱差距否决债券的学区，此后四年内平均又通过了 0.6 项债券。模糊设计察觉不到这一点，因为在投票当天，第一阶段等于 1。他们的补救办法用到两个跳跃序列。记 $J_k$ 为投票 $k$ 年后，结果的跳跃；$\pi_j$ 为投票 $j$ 年后，在当年开始接受处理的概率的跳跃。落败者追上来时，$\pi_j$ 是负的。那么，处理 $k$ 年后的效应是
+
+$$
+\theta_k = J_k - \sum_{j=1}^{k} \pi_j \, \theta_{k-j} ,
+$$
+
+从第 0 年开始逐年求解。用文字说：从第 $k$ 年的跳跃中，减去后来各次处理的贡献，每一次处理都按它到那时已过去的年数计算。在上面的例子中，$1.5 - (-0.5) \times 3 = 3$。下面模拟一个例子，效应先增长三年，然后保持不变。
+
+```{python}
+#| label: losers-try-again
+g_vote = np.random.default_rng(2111)
+towns, years = 400_000, 6
+won_vote = g_vote.random(towns) < 0.5                         # 票数极为接近，等于由硬币决定
+treated_in = np.zeros((towns, years), bool)
+treated_in[:, 0] = won_vote
+for t in range(1, years):                                     # 尚未得到项目的市镇，每年有四分之一得到它
+    treated_in[:, t] = ~treated_in[:, :t].any(axis=1) & (g_vote.random(towns) < 0.25)
+by_age = np.array([0, 1, 2, 3, 3, 3.0])                       # 真实效应，按处理后的年数排列
+result = g_vote.normal(0, 5, (towns, years))
+for t in range(years):
+    for age in range(t + 1):
+        result[:, t] += by_age[age] * treated_in[:, t - age]
+
+J = result[won_vote].mean(0) - result[~won_vote].mean(0)
+pi = treated_in[won_vote].mean(0) - treated_in[~won_vote].mean(0)
+theta = []
+for k in range(years):
+    theta.append(J[k] - sum(pi[j] * theta[k - j] for j in range(1, k + 1)))
+pd.DataFrame({"落败者中已受处理的比例": treated_in[~won_vote].cumsum(1).mean(0), "结果的跳跃": J,
+              "效应（递推）": theta, "真实效应": by_age}).rename_axis("投票后的年数").round(2)
+```
+
+跳跃先升到 2.3，又回落到 1.3，而效应升到 3 之后就停在那里。到这时，落败者中已有四分之三也得到了获胜者拥有的项目。两列数字回答的是两个问题：一次势均力敌的投票改变了什么，以及项目本身起了什么作用。递推是有代价的。它假设效应只取决于处理后过去了多久，而且对较晚接受处理的单位也相同；每一年的估计值还会继承此前各年的噪声。所以，在说一个效应短暂之前，先画出*曾经接受过处理*的比例在断点处的跳跃，看它怎样随过线后的年数变化。如果这个跳跃在缩小，所谓消退可能只是落败者追了上来。
 
 ## 请智能体来做，以及智能体会在哪里出错：挑选带宽与高阶多项式
 
@@ -1219,7 +1287,7 @@ Cutoff c =    0.000   Left of c  Right of c
 
 四次计算在 15 次和 22 次选举、两个均值以及 9.69 的差值上都一致。随机化 p 值分别为：手工计算 0.0002，`sp.rdrandinf` 0.0007，Stata 和 R 都是 0.001。它们之所以不同，是因为每一方各自抽取了自己的 10,000 次发牌，而这么小的 p 值只是寥寥几次发牌的计数。`sp.rdrandinf` 还给出一个区间，4.78 到 14.60，它是通过找出同一检验不拒绝的每一个常数效应得到的。
 
-窗口估计值 9.7 大于局部线性估计值 7.4。差异的一部分来自窗口所忽略的斜率，一部分来自 37 次选举中的噪声；区间宽到足以同时容纳两者。0.75 个百分点是我们自己选的，而这正是上一节所警告的那种自由。有原则的做法是根据处理前协变量选择窗口，取协变量保持平衡的最大窗口；`sp.rdwinselect` 和 Stata 的 `rdwinselect` 做的就是这件事。这份数据摘录没有协变量，所以我们改为展示每一个窗口。
+窗口估计值 9.7 大于局部线性估计值 7.4。差异的一部分来自窗口所忽略的斜率，一部分来自 37 次选举中的噪声；区间宽到足以同时容纳两者。0.75 个百分点是我们自己选的，而这正是上一节所警告的那种自由。有原则的做法是根据处理前协变量选择窗口，下一小节就用一份带有协变量的文件来做。这份数据摘录没有协变量，所以我们先展示每一个窗口。
 
 ```{python}
 #| label: ojs-window
@@ -1234,7 +1302,7 @@ ojs_define(wn_grid=[{k: (round(float(v), 4) if isinstance(v, float) else int(v))
 ::: {.interactive}
 **动手试试：放宽窗口。** 上图中每个点是一次胜负差距不到六个百分点的参议院选举。阴影带是窗口，两条水平线是窗口内两侧选举的平均结果。下图显示每个窗口下这两个均值之差，绿线是局部线性估计值。滑块从上面用过的 0.75 个百分点开始，读数重复了手工计算的结果：同一个函数，同样的 10,000 次发牌。
 
-在 0.25 个百分点处，窗口内有 9 次选举，10,000 次发牌中有 333 次与真实结果一样极端。放宽窗口会加入更多选举；从 1.5 个百分点起，10,000 次发牌中没有一次达到观测到的差值。超过 2.25 个百分点后，均值之差从 10 以上逐渐降向局部线性估计值。最后一个读数是下一小节的二项检验。
+在 0.25 个百分点处，窗口内有 9 次选举，10,000 次发牌中有 333 次与真实结果一样极端。放宽窗口会加入更多选举；从 1.5 个百分点起，10,000 次发牌中没有一次达到观测到的差值。超过 2.25 个百分点后，均值之差从 10 以上逐渐降向局部线性估计值。最后一个读数是对两侧计数的二项检验，后面的密度检验会把它再推进一步。
 
 ```{ojs}
 //| echo: false
@@ -1291,6 +1359,79 @@ html`<div class="book-readout">
 </div>`
 ```
 :::
+
+### 用平衡性检验选择窗口
+
+选窗口的规则是从一个很小的窗口开始，一步步放宽。每一步都检验处理前协变量在两侧之间是否有差异；一旦有一个协变量出现差异就停下，保留此前的最后一个窗口。整个过程不看结果。@cattaneo2024practical 的教科书用一份更完整的参议院文件讲解了它，文件中有八个协变量；`sp.rdwinselect` 执行的就是这条规则。
+
+```{python}
+#| label: window-by-balance
+CIT = ("https://raw.githubusercontent.com/rdpackages-replication/CIT_2024_CUP/"
+       "192a67d70ec095182fc1f08fccb90a7c20167f83/CIT_2024_CUP_")
+senate8 = pd.read_stata(CIT + "locrand.dta").astype(float)
+covs8 = ["presdemvoteshlag1", "demvoteshlag1", "demvoteshlag2", "demwinprv1", "demwinprv2",
+         "dmidterm", "dpresdem", "dopen"]
+for level in (0.15, 0.05):
+    picked = sp.rdwinselect(senate8, x="X", covs=covs8, wobs=2, alpha=level).attrs
+    print(f"水平 {level}：窗口 {picked['recommended_window'][1]:.3f} 个百分点，选举次数 {picked['recommended_n']}")
+inside = senate8[senate8.X.abs() <= 0.766].dropna(subset=["Y"])
+for order, name in [(0, "均值之差　　　"), (1, "每侧各一条直线")]:
+    r_in = sp.rdrandinf(inside, y="Y", x="X", wl=-0.766, wr=0.766, p=order, n_perms=20_000, seed=21,
+                        ci=np.arange(-50, 451) / 10)                         # 待检验的效应：−5 到 45，步长 0.1
+    print(f"{name} {r_in.estimate:5.1f}（{r_in.ci[0]:.1f} 到 {r_in.ci[1]:.1f}）   p = {r_in.pvalue:.4f}")
+```
+
+检验水平取 0.15 时，规则停在 0.765 个百分点，与我们自己选的 0.75 很接近。取 0.05 时，它还会继续放宽。这看起来是反的，因为在别处，5% 总是更严格的选择。但在这里，分析者盼望的是检验*不*拒绝，所以让拒绝变难的水平反而是宽松的那个。作者建议取 0.15 或更高，并且最小的窗口每侧要有大约十个观测。
+
+这种做法的作用有限。窗口会一直放宽，直到某个协变量的不平衡大到能被检测出来，也就是大约达到它的两个标准误。如果结果随分数的斜率与这个协变量相仿，那么即使毫无效应，结果的差距离零也会有大约两个*它自己的*标准误。我们来模拟这种情形：分数从 −50 到 50；分数每高一分，协变量和结果都上升 0.03；处理则什么也不改变。
+
+```{python}
+#| label: balance-as-licence
+def t_by_window(v, up):
+    """对每个 k，给出前 k 个单位的两样本 t 统计量；单位已按离断点的距离排序。"""
+    side = []
+    for s in (up, ~up):
+        k = s.cumsum()
+        mean = (v * s).cumsum() / np.maximum(k, 1)
+        side.append((k, mean, (v ** 2 * s).cumsum() - k * mean ** 2))
+    (k1, m1, s1), (k0, m0, s0) = side
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return (m1 - m0) / np.sqrt((s1 + s0) / (k1 + k0 - 2) * (1 / k1 + 1 / k0)), np.minimum(k1, k0)
+
+def chosen_window(n, level, g):
+    x = g.uniform(-50, 50, n)
+    x = x[np.argsort(np.abs(x))]
+    up, talent = x >= 0, g.normal(0, 1, n)
+    covariate = 0.03 * x + talent
+    outcome = 0.03 * x + 0.6 * talent + g.normal(0, 0.8, n)              # 处理什么也不改变
+    t_cov, smaller = t_by_window(covariate, up)
+    steps = np.unique(np.geomspace(20, n, 60).astype(int)) - 1
+    steps = steps[smaller[steps] >= 10]
+    unbalanced = np.flatnonzero(2 * stats.t.sf(np.abs(t_cov[steps]), steps - 1) < level)
+    stop = unbalanced[0] if len(unbalanced) else len(steps)
+    if stop == 0:
+        return None                                                      # 连最小的窗口也没有通过
+    m = steps[stop - 1] + 1
+    gap, se = rd_by_hand(x[:m], outcome[:m], kernel="uniform")           # 同一个窗口，每侧各一条直线
+    return np.abs(x[m - 1]), np.abs(t_by_window(outcome, up)[0][m - 1]) > 1.96, np.abs(gap / se) > 1.96
+
+rows = []
+for n in (500, 16_000):
+    for level in (0.05, 0.15):
+        g_win = np.random.default_rng(2112)
+        draws = [chosen_window(n, level, g_win) for _ in range(500)]
+        runs = [w for w in draws if w]
+        width, by_means, by_lines = np.array(runs, float).T
+        rows.append({"人数": n, "水平": level, "选不出窗口": 1 - len(runs) / len(draws), "窗口中位数": np.median(width),
+                     "误报率，均值之差": by_means.mean(), "误报率，两条直线": by_lines.mean()})
+pd.DataFrame(rows).set_index(["人数", "水平"]).round(2)
+```
+
+在水平 0.05 选出的窗口里比较均值，500 人的样本中，凡是选得出窗口的，有 44% 会发现效应；16,000 人的样本中是 33%。增加数据解决不了这个问题：窗口从 11 分缩到 3 分，标准误也跟着缩小。水平取 0.15 时，这两个比例降到 21% 和 13%，好了一些，但离 5% 仍然很远。在同一个窗口内每侧各拟合一条直线，误报率就降到 6% 或更低，因为这种做法不再假设斜率为零。更严格的水平也有代价：有 12% 到 14% 的样本连最小的窗口都没有通过，而水平 0.05 时是 4%。计算误报率时没有计入这些样本。
+
+所以，水平应当取 0.15，并且把每侧拟合直线的版本与均值之差并列报告。在参议院的这个窗口里，拟合直线的版本如实反映了 39 次有结果数据的选举能告诉我们多少：差距是 13.3，区间从 −0.6 到 35.9（p = 0.06）；而均值之差是 10.2，区间从 5.3 到 15.1。拟合直线的那个区间，不要用 R 的 `rdlocrand` 2.0 版来算，它报告的大约是 9 到 18。它只把拟合出的斜率去除一次，然后就反复重新发牌，仿佛斜率是已知的。`sp.rdrandinf` 则在每次发牌时重新拟合两条直线，所以区间宽得多。
+
+凡是“通过”了才能往下做的检验，水平的松紧都是这样颠倒的，例如[第 23 章](23-difference-in-differences.qmd)的事前趋势检验，或[第 15 章](15-propensity-score.qmd)中匹配之后的平衡性检验。应当选一个让检验难以通过的水平。
 
 ### 密度检验是针对人数的平衡性检验
 
@@ -1518,7 +1659,17 @@ html`<div class="book-readout">
 ```
 :::
 
-参议院数据摘录没有协变量，因此无法在其上做协变量检验，基于这份数据的报告应当说明这一点。还剩下一项证伪检验。如果零处的跳跃是获胜的效应，那么在什么也没有发生的差距处就不应有跳跃。**安慰剂断点**（placebo cutoffs）把断点移到这样的差距处再估计一次，并且只使用真实断点一侧的选举，以免真实的跳跃混进来。
+参议院数据摘录没有协变量，因此无法在其上做协变量检验，基于这份数据的报告应当说明这一点。选窗口时用的那份更完整的文件有八个协变量。
+
+```{python}
+#| label: senate-balance
+held = senate8[senate8.dopen == 0].dropna(subset=["Y"])
+r_held = sp.rdrobust(held, y="Y", x="X")
+print(f"去掉没有现任者参选的议席：{len(held):,} 次选举，{r_held.estimate:.1f}（{r_held.ci[0]:.1f} 到 {r_held.ci[1]:.1f}）")
+sp.rdbalance(senate8, x="X", covs=covs8).set_index("covariate")[["estimate", "se", "pvalue"]].round(3)
+```
+
+八个 p 值中有七个大于 0.2。最后一个协变量表示该议席是否为开放议席，即没有现任者参选；它在断点处下降 18 个百分点，p 值为 0.02。做八次检验，出现一个这样的 p 值并不稀奇，所以这可能是误报。我们照样报告它，并同时给出去掉开放议席后的估计值：8.7，区间从 4.2 到 13.2，并不比原来的小。还剩下一项证伪检验。如果零处的跳跃是获胜的效应，那么在什么也没有发生的差距处就不应有跳跃。**安慰剂断点**（placebo cutoffs）把断点移到这样的差距处再估计一次，并且只使用真实断点一侧的选举，以免真实的跳跃混进来。
 
 ```{python}
 #| label: placebo
@@ -1548,7 +1699,77 @@ placebo.round(3)
 
 实验有一样东西是这张表提供不了的：它的硬币已知是一枚硬币。在断点回归设计中，“断点处没有别的东西发生变化”这一主张，是关于一项制度的论证：谁设定驱动变量，他们知道什么，以及他们能多精确地采取行动。检验可以反驳这一论证，却无法证明它。
 
-## 两个近亲：拐点与边界 {#sec-zh-kink-border}
+## 三个近亲：第二个断点、拐点与边界 {#sec-zh-kink-border}
+
+### 两个断点 {#sec-zh-two-cutoffs}
+
+只有一个断点时，这种设计对断点以外的地方无话可说，因为在那里，没有人在两侧都被观测到。两组人各有各的断点，情况就不同了。2014 年，哥伦比亚向考试成绩优秀的贫困学生提供大学助学金 [@londonovelez2020upstream]。贫困的标准是财富指数低于某个断点，而农村地区的断点比大城市低。@cattaneo2024practical 公开了考试达标学生的数据，并把指数乘以 −1，使有资格的人位于右侧：大城市是从 −57.21 往上，农村是从 −40.75 往上。在这两个数之间，城市学生有资格，农村学生没有。并不是每个有资格的学生都领取了助学金，而这份文件没有说明谁领取了，所以下面的效应都是具备领取资格的效应。
+
+```{python}
+#| label: two-cutoffs
+aid = pd.read_stata(CIT + "multicutoff.dta")
+aid = pd.DataFrame({"index": aid.sisben_score.astype(float), "enrolled": aid.spadies_any.astype(float),
+                    "cutoff": aid.cutoff.astype(float).round(2)})
+aid = aid[aid.cutoff != -56.32]                            # 第三组是较小的城市，这里略去
+zone = pd.cut(aid["index"], [-90, -57.21, -40.75, 0], right=False,
+              labels=["两个断点以下", "两个断点之间", "两个断点以上"])
+where = aid.cutoff.map({-57.21: "大城市", -40.75: "农村"})
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(aid.groupby([zone, where], observed=True).enrolled.agg(["mean", "size"]).unstack().round(3).to_string())
+
+spread = sp.rd_multi_extrapolate(aid, y="enrolled", x="index", cutoff_var="cutoff",
+                                 eval_points=np.array([-55.0, -50.0, -45.0, -42.0]))
+print(spread.detail[["x_value", "cate_extrapolated", "ci_lower", "ci_upper"]].round(2).to_string(index=False))
+low = aid[aid["index"] < -57.21].assign(rural=lambda g: (g.cutoff == -40.75) * 1.0)
+drift = sp.regress("enrolled ~ rural * index", low, robust="hc1")
+city = sp.rdrobust(aid[aid.cutoff == -57.21], y="enrolled", x="index", c=-57.21)
+print(f"只用大城市的断点，在 -57.21 处：{city.estimate:.2f}（{city.ci[0]:.2f} 到 {city.ci[1]:.2f}）")
+print(f"两个断点以下：曲线平行的检验 p = {spread.model_info['parallel_test']['p_value']:.2f}；"
+      f"农村斜率减城市斜率 {drift.params['rural:index']:.4f}（标准误 {drift.std_errors['rural:index']:.4f}）")
+```
+
+```{python}
+#| label: fig-zh-rd-two-cutoffs
+#| fig-cap: "断点不同的两组学生：大学入学率与财富指数。点是约四分宽的分箱内的均值，线是每一段内的直线拟合。虚线是农村的直线向上平移后的结果，平移的幅度是两组在两个断点以下的差距。在阴影段内，虚线到蓝线的距离就是大城市中具备领取资格的效应。"
+#| fig-alt: "纵轴为大学入学率，从 0.2 到 1；横轴为财富指数乘以负 1，从负 77 到负 20。大城市的蓝线在负 57 以前持平于约 0.52，在那里跳到约 0.80，然后缓缓降到 0.76。农村学生的橙线从约 0.52 降到负 41 处的 0.42，在那里跳到约 0.76，再降到 0.64。在两个断点之间的阴影段内，一条虚线紧贴在橙线上方，从 0.51 降到 0.46，比蓝线低约 0.3。"
+def stretch(cut, lo, hi):
+    return aid[(aid.cutoff == cut) & (aid["index"] >= lo) & (aid["index"] < hi)]
+
+fig, ax = plt.subplots(figsize=(7, 3.7))
+ax.axvspan(-57.21, -40.75, color="#eef1f5", zorder=0)
+ends = {}
+for cut, colour, stretches in [(-57.21, BLUE, [(-77, -57.21), (-57.21, -20)]),
+                               (-40.75, ORANGE, [(-77, -40.75), (-40.75, -20)])]:
+    for lo, hi in stretches:
+        part = stretch(cut, lo, hi)
+        cells = part.groupby(pd.cut(part["index"], np.linspace(lo, hi, round((hi - lo) / 4) + 1)), observed=True)
+        ax.scatter(cells["index"].mean(), cells.enrolled.mean(), s=16, color=colour, alpha=0.6, linewidths=0)
+        slope, level0 = np.polyfit(part["index"], part.enrolled, 1)
+        ax.plot([lo, hi], [level0 + slope * lo, level0 + slope * hi], color=colour, lw=2)
+        ends[cut, lo] = (slope, level0)
+base_gap = stretch(-57.21, -77, -57.21).enrolled.mean() - stretch(-40.75, -77, -57.21).enrolled.mean()
+slope, level0 = ends[-40.75, -77]
+ax.plot([-57.21, -40.75], [level0 + base_gap + slope * v for v in (-57.21, -40.75)], color=INK, lw=1.6, ls="--")
+ax.text(-20.5, 0.86, "大城市", color=BLUE, fontsize=9, ha="right")
+ax.text(-20.5, 0.60, "农村", color=ORANGE, fontsize=9, ha="right")
+ax.text(-49, 0.93, "只有城市学生\n有资格", color=MUTED, fontsize=8.5, ha="center", va="center")
+ax.text(-49, 0.515, "上移后的农村直线", color=INK, fontsize=8.5, ha="center")
+ax.set_ylim(0.2, 1)
+ax.set_xlabel("财富指数乘以 −1（越往右越贫困）")
+ax.set_ylabel("大学入学率")
+fig.tight_layout()
+plt.show()
+```
+
+可以把这张表当作双重差分来读，只是指数占了时间的位置。从第一行到第二行，入学率在城市上升 0.270，在农村下降 0.042：$0.270 + 0.042 = 0.312$。逐点来看，记 $B$ 为两组在较低的断点（−57.21）左侧紧邻处的差距，
+
+$$
+\tau_{\text{城市}}(x) = E[Y \mid x, \text{城市}] - \big( E[Y \mid x, \text{农村}] + B \big) , \qquad -57.21 < x < -40.75 .
+$$
+
+用文字说：在两个断点之间，农村学生仍然没有资格。先看两组都没有资格的地方，量出两组的差距；再把农村的曲线上移这么多，它就可以代表没有资格时的城市学生。这个估计量出自 @cattaneo2021extrapolating，由 `sp.rd_multi_extrapolate` 实现。城市断点处的效应是 0.36；对更贫困的学生，直到指数相差十五分的地方，效应仍有约 0.3。常见的做法是让两组都以各自的断点为零点，合并起来估计，那样就会把这一信息丢掉。
+
+代价是一个假设：在两个断点之间，两条未受处理的曲线是平行的。与事前趋势一样，只有在两组都未受处理的地方才能考察它。检验通过了，但能提出反证的只有 105 名农村学生。两条曲线相对漂移的点估计值，比它的 p 值更有价值：如果指数每高一分，农村的曲线就继续多落后 0.0095，那么在离城市断点十五分的 −42 处，效应大约是 0.13，而不是 0.28。所以，在断言这种设计对第一个断点以外的地方无话可说之前，先找找有没有第二个断点；报告时，除了没有漂移时的效应，还要并列给出漂移取一个合理数值时的效应。
 
 ### 一条会转弯的规则
 
@@ -1625,7 +1846,69 @@ for story, schools in {"只有广告不同": 0.0, "学校也在此处改变": -3
     print(f"{story}：{fit_map.estimate:5.2f}（{fit_map.ci[0]:.2f} 至 {fit_map.ci[1]:.2f}）")
 ```
 
-对边界上发生的事情来说，两个估计值都是好的估计值。但只有第一个是广告的效应。补救的办法在这个地方的历史里，不在软件里：列出使用这条边界的每一项制度，寻找其他制度并不沿用它的一段，并检验政策开始之前的协变量和结果。还有三个好习惯。人们选择住在哪里，也知道边界在哪里，所以分选是常态，而不是例外。距离掩盖了方向：两户离边界都是五千米的人家，彼此可能相距五十千米，所以应当在边界上的几个点分别估计（`sp.geographic_rd` 接受两个坐标）。最后，邻居彼此相似，所以把他们当作相互独立的标准误太小。
+对边界上发生的事情来说，两个估计值都是好的估计值。但只有第一个是广告的效应。补救的办法在这个地方的历史里，不在软件里：列出使用这条边界的每一项制度，寻找其他制度并不沿用它的一段，并检验政策开始之前的协变量和结果。还有三个好习惯。人们选择住在哪里，也知道边界在哪里，所以分选是常态，而不是例外。邻居彼此相似，所以把他们当作相互独立的标准误太小。最后，距离掩盖了方向，而这一点有专门的检验。
+
+### 把边界上的位置当作结果
+
+一条边界从北到南长十千米。每往北一千米，投票率上升一个百分点，两侧都一样，而越过边界什么也不改变。边界西侧离它最近的住户在第 8 千米附近，东侧的在第 3 千米附近（从南端数起）。于是在距离为零处，西侧的投票率高出 5 个百分点。到边界的距离只说明一户人家离边界有多近，却丢掉了它靠着边界的哪一段，所以这一设计是在拿北边与南边相比。@cattaneo2025boundary 梳理了 82 项已发表的、以边界或两个分数为依据的研究：76 项按最近距离把所有人合并在一起，五项给出了各个点或各段上的效应。
+
+真正的邻居，住的位置不会有差别。所以，可以把边界上的位置当作结果。如果位置有跳跃，距离为零处两侧的人就不是邻居。我们取新泽西州那项研究 [@keele2015geographic] 的选民。原作者的分析用到了地理位置，我们则改做合并的版本。
+
+```{python}
+#| label: border-position
+voters = pd.read_stata(CIT + "multiscore-geo.dta").astype(float)
+to_km = lambda lat, lon: np.column_stack([(lon + 74.60) * 84.8, (lat - 40.32) * 111.2])      # 向东，向北
+border = voters[["lat_border", "long_border"]].dropna().to_numpy()
+border = to_km(border[:, 0], border[:, 1])
+mark = np.r_[0, np.hypot(*np.diff(border, axis=0).T).cumsum()]               # 沿边界的千米数，从西北端算起
+home = to_km(voters.latitude.to_numpy(), voters.longitude.to_numpy())
+nearest = np.hypot(home[:, None, 0] - border[None, :, 0], home[:, None, 1] - border[None, :, 1]).argmin(axis=1)
+voters = voters.assign(position=mark[nearest], signed=voters.perp_dist * np.where(voters.treated == 1, 1, -1))
+
+for v, unit in [("position", "千米"), ("age", "岁"), ("black", "比例"), ("e2008g", "比例，2008 年投了票")]:
+    f_pos = sp.rdrobust(voters, y=v, x="signed")
+    print(f"{v:9s} 边界处的跳跃 {f_pos.estimate:6.2f}（{f_pos.ci[0]:.2f} 到 {f_pos.ci[1]:.2f}）{unit}")
+for v in ("age", "black", "e2008g"):
+    f_pos = sp.rdrobust(voters, y=v, x="signed", covs=["latitude", "longitude"])
+    print(f"{v:9s} 对两个坐标做线性调整后 {f_pos.estimate:6.2f}（{f_pos.ci[0]:.2f} 到 {f_pos.ci[1]:.2f}）")
+voters = voters.assign(east=home[:, 0], north=home[:, 1])
+for km_mark in (4, 7):                                            # 边界上某一点的效应
+    at = border[np.abs(mark - km_mark).argmin()]
+    f_pt = sp.geographic_rd(voters, y="e2008g", x1="east", x2="north", cutoff1=at[0], cutoff2=at[1], treat="treated")
+    near_pt = voters[np.hypot(*(home - at).T) < 1].groupby("treated").size().to_dict()
+    print(f"e2008g    在第 {km_mark} 千米处 {f_pt.estimate:6.2f}（{f_pt.ci[0]:.2f} 到 {f_pt.ci[1]:.2f}）",
+          f" 1 千米以内的选民：{near_pt}")
+close = voters[voters.perp_dist < 0.5]
+print("500 米以内，位置的中位数：", close.groupby("treated").position.median().round(1).to_dict())
+print(f"边界长度 {mark[-1]:.1f} 千米")
+```
+
+```{python}
+#| label: fig-zh-rd-border-position
+#| fig-cap: "新泽西州一条媒体市场边界附近的选民。左：离边界一千米以内的住户，按 100 米的方格画出。右：离边界 500 米以内的选民，按离他们最近的边界点位于第几千米统计，从西北端数起。"
+#| fig-alt: "两个分图。左：一幅约五千米乘六千米的地图。一条黑色边界线从西北走向东南。纽约一侧的橙色方格位于它的东北方，大多在北半段。费城一侧的蓝色方格位于它的西南方，其中许多靠着南半段。右：沿边界每一千米的选民人数，成对的柱形。纽约一侧在第 3 到第 4 千米之间约有 210 名选民，其他地方很少，第 7 千米以后没有。费城一侧在第 4 到第 5 千米之间约有 160 名，第 7 到第 8 千米之间有 180 名，再往后有 110 名。"
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.5))
+for side, colour, name in [(0, ORANGE, "纽约一侧"), (1, BLUE, "费城一侧")]:
+    spot = home[(voters.treated == side) & (voters.perp_dist < 1)]
+    spot = np.unique(np.round(spot, 1), axis=0)
+    axes[0].scatter(spot[:, 0], spot[:, 1], s=5, color=colour, linewidths=0)
+    count, _ = np.histogram(close.position[close.treated == side], bins=np.arange(0, 10))
+    axes[1].bar(np.arange(9) + 0.3 + 0.4 * side, count, width=0.4, color=colour)
+    axes[1].text(8.9, 235 - 20 * side, name, color=colour, fontsize=9, ha="right")
+axes[0].plot(border[:, 0], border[:, 1], color=INK, lw=1.4)
+axes[0].set_aspect("equal")
+axes[0].set_xlabel("向东（千米）")
+axes[0].set_ylabel("向北（千米）")
+axes[1].set_xlabel("沿边界的位置（千米）")
+axes[1].set_ylabel("500 米以内的选民人数")
+axes[1].set_ylim(0, 250)
+fig.tight_layout()
+plt.show()
+```
+
+边界只有 8.2 千米长，位置的跳跃却有 8.9 千米；紧挨着边界的住户很少，拟合的直线冲过了头。看 500 米以内的中位数更稳妥：纽约一侧是第 3.1 千米，费城一侧是第 6.9 千米。@fig-zh-rd-border-position 显示，两组人面对的是边界的不同段落。所以毫不奇怪，在距离为零处，费城一侧的选民平均年长 7 岁，黑人选民的比例低 10 个百分点。对纬度和经度做线性调整之后，黑人选民比例的差距变为零，年龄的差距却没有。这种调整是用一条直线跨过只有一侧有住户的地段。它能显示位置有多要紧，却不能挽救这个比较。
+
+先画地图，并把位置列入平衡表的协变量。如果它有跳跃，就只在两侧都有住户的边界段内比较，然后再取平均。`sp.geographic_rd` 接受两个坐标，单位要用千米而不是度，并在边界上选定的一点做估计。在第 4 千米处，两侧一千米以内各有数百名选民，它没有发现投票率的差距。在第 7 千米处，它发现投票率下降 119 个百分点，而任何比例都不可能下降这么多：离那一点一千米以内，只住着五名纽约一侧的选民。只有一侧有住户的地方没有什么可比的，而这个函数不会告诉你。依据两个分数的规则也有边界，例如要求阅读和数学都及格：卡在阅读及格线上的人，不应拿来与卡在数学及格线上的人相比。
 
 ## 检查清单
 
@@ -1635,14 +1918,16 @@ for story, schools in {"只有广告不同": 0.0, "学校也在此处改变": -3
 - [ ] 有人追问过：谁可能事先知道断点并移动驱动变量，以及能移动得多精确。
 - [ ] 在分析结果之前，已经画出驱动变量的密度并做了检验（`sp.rddensity`）。
 - [ ] 还按最细的单位对驱动变量做了计数。断点处或其附近整数处的堆积（舍入后的数值聚成的一堆，见 @exr-zh-rd-heaps）得到了解释，并展示了去掉它之后的估计值。
-- [ ] 已经估计每一个处理前协变量的跳跃，并全部报告。如果没有协变量，报告中说明了这一点。
+- [ ] 驱动变量已经舍入到测量仪器的精度，并把断点附近的各个分数取值与处理状态列成了交叉表。
+- [ ] 已经估计每一个处理前协变量的跳跃，并全部报告。如果没有协变量，报告中说明了这一点。如果断点是一条边界，边界上的位置也是协变量之一。
 - [ ] 展示了分箱散点图（`sp.rdplot`），而且在断点旁边的分箱中能看到跳跃。
 - [ ] 主要估计采用局部线性回归，带宽由事先说明的规则选定（`sp.rdrobust` 的默认设置），区间为稳健偏差纠正区间。正文说明了与该区间并列的是哪一个点估计值。
 - [ ] 没有用全局多项式做估计。
 - [ ] 完整展示了其他带宽下（`sp.rdbwsensitivity`）和安慰剂断点处的估计值。
-- [ ] 如果驱动变量是离散的，或者断点附近的单位很少，给出了局部随机化分析（`sp.rdrandinf`），窗口根据协变量选定，或者展示了许多窗口下的结果。标准误没有按驱动变量聚类（见[取值很少的驱动变量](#sec-zh-discrete-score)）。
+- [ ] 如果驱动变量是离散的，或者断点附近的单位很少，给出了局部随机化分析（`sp.rdrandinf`），窗口根据协变量选定（检验水平取 0.15，而不是 0.05），或者展示了许多窗口下的结果。标准误没有按驱动变量聚类（见[取值很少的驱动变量](#sec-zh-discrete-score)）。
 - [ ] 对于模糊设计，报告了处理的跳跃，并把估计值描述为断点处依从者中的效应。
-- [ ] 结论只针对断点处的单位，不及其他。
+- [ ] 对于较晚测量的结果，报告说明了刚好在断点以下的单位中，有多少在此期间接受了处理（见[落败者会再试一次](#sec-zh-rd-try-again)）。
+- [ ] 结论只针对断点处的单位，不及其他，除非有第二个断点能支持更广的结论（见[两个断点](#sec-zh-two-cutoffs)）。
 
 断点给出的是一个变量在一个取值处的实验。下一章转向追踪同一批单位随时间变化的数据，在那里，比较的是每个单位与它自己。
 

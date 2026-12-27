@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "5a0588d4"
 ---
 
 # 第 6 章　实验中的回归 {#sec-zh-regression-in-experiments .unnumbered}
@@ -1023,6 +1023,112 @@ html`<div class="book-readout">
 
 有一个限制适用于所有调整。每个协变量都要耗费自由度，而上述保证针对的是相对于协变量个数而言足够大的样本。如果只有 40 个单位，就只对一两个事先选定的强预测变量做调整。
 
+### 看过平衡表之后，区间还值多少
+
+平衡表在前一年收入上标了一颗星，并不说明抽签有问题（[第 5 章](05-randomized-experiments.qmd)）。但它能告诉我们，印在旁边的那个区间该怎么看。“95%”是对所有可能抽到的结果取的平均，平衡的和不平衡的都算在内，而此刻我们已经知道自己抽到的是哪一种。所以我们把恒定效应的实验抽 20,000 次，每组 500 名工人，再按前一年收入平衡性检验的 $t$ 统计量给这些抽签分类。
+
+```{python}
+#| label: fig-zh-coverage-given-balance
+#| fig-cap: "在前一年收入的不平衡程度相同的抽签中，95% 区间包含真实效应的比例：对恒定效应总体做 20,000 次随机分配，1,000 人中 500 人接受处理。灰线是正文中的笔算公式。"
+#| fig-alt: "纵轴为覆盖率，从 0 到 1；横轴为前一年收入平衡性检验的 t 统计量的绝对值，从 0 到 2.75。蓝点是调整后的区间，一直贴近 0.95 处的虚线。灰点是均值之差，从 1 开始，到 t 约为 0.8 时仍在 1 附近，在 1.4 左右穿过 0.95，到 2.1 处降至 0.57，到 2.6 处降至 0.17，沿一条灰色曲线分布。1.96 处的竖直点线标出平衡表从哪里开始出现星号。"
+#| fig-height: 3.4
+from scipy import stats
+
+rng_cv = np.random.default_rng(65)
+cv_x = constant[0] - constant[0].mean()
+cv_truth = np.mean(constant[2] - constant[1])
+cv = []
+for _ in range(40):                                      # 40 批，每批 500 次抽签
+    cv_a = rng_cv.permuted(np.tile(np.repeat([0.5, -0.5], 500), (500, 1)), axis=1)
+    cv_y = np.where(cv_a > 0, constant[2], constant[1])
+    cv_y -= cv_y.mean(1, keepdims=True)
+    raw = (cv_a * cv_y).sum(1) / 250
+    lean = cv_a @ cv_x / (cv_x @ cv_x)
+    cv_left = cv_a - np.outer(lean, cv_x)                # 剔除前一年收入后的处理变量
+    cv_ss = (cv_left**2).sum(1)
+    adj = (cv_left * cv_y).sum(1) / cv_ss
+    e_raw = cv_y - raw[:, None] * cv_a
+    e_adj = cv_y - adj[:, None] * cv_a
+    e_adj -= np.outer(e_adj @ cv_x / (cv_x @ cv_x), cv_x)
+    per_raw, per_adj = cv_a * e_raw / 250, cv_left * e_adj / cv_ss[:, None]
+    cv.append(np.column_stack([
+        cv_a @ cv_x / 250 / np.sqrt(cv_x.var(ddof=1) * (1 / 500 + 1 / 500)),
+        raw - cv_truth, adj - cv_truth,
+        *(np.sqrt((v**2).sum(1)) for v in (per_raw, per_adj, per_raw - per_adj))]))
+cv = pd.DataFrame(np.vstack(cv), columns=["t", "raw", "adj", "se raw", "se adj", "se change"])
+cv["raw covers"] = cv["raw"].abs() < 1.96 * cv["se raw"]
+cv["adj covers"] = cv["adj"].abs() < 1.96 * cv["se adj"]
+cv_R = np.corrcoef(cv["raw"], cv["t"])[0, 1]
+
+cv_bin = (cv["t"].abs() // 0.25) * 0.25 + 0.125
+cv_curve = cv[cv_bin < 2.75].groupby(cv_bin)[["raw covers", "adj covers"]].mean()
+cv_grid = np.linspace(0, 2.75, 100)
+cv_line = (stats.norm.cdf((1.96 - cv_R * cv_grid) / np.sqrt(1 - cv_R**2))
+           - stats.norm.cdf((-1.96 - cv_R * cv_grid) / np.sqrt(1 - cv_R**2)))
+fig, ax = plt.subplots(figsize=(7, 3.4))
+ax.axhline(0.95, color=INK, lw=0.8, ls="--")
+ax.axvline(1.96, color=MUTED, lw=0.9, ls=":")
+ax.plot(cv_grid, cv_line, color=MUTED, lw=1.2)
+ax.plot(cv_curve.index, cv_curve["raw covers"], "o", color=MUTED, ms=5)
+ax.plot(cv_curve.index, cv_curve["adj covers"], "o", color=BLUE, ms=5)
+ax.text(1.42, 0.62, "均值之差", color=MUTED, ha="right", fontsize=9)
+ax.text(2.72, 0.86, "调整后", color=BLUE, ha="right", fontsize=9)
+ax.text(1.99, 0.03, "平衡表中带星号", color=MUTED, fontsize=9)
+ax.set_xlim(0, 2.8)
+ax.set_ylim(0, 1.05)
+ax.set_xlabel("前一年收入平衡性检验的 |t|")
+ax.set_ylabel("覆盖率")
+fig.tight_layout()
+plt.show()
+
+for name, keep in {"全部抽签     ": cv["t"].abs() >= 0, "|t| 小于 0.5 ": cv["t"].abs() < 0.5,
+                   "|t| 大于 1.96": cv["t"].abs() > 1.96}.items():
+    print(f"{name}   占比 {keep.mean():.3f}   覆盖率：均值之差 "
+          f"{cv.loc[keep, 'raw covers'].mean():.3f}，调整后 {cv.loc[keep, 'adj covers'].mean():.3f}")
+print(f"R，即均值之差的误差与 t 的相关系数：{cv_R:.2f}")
+print(f"标准差：均值之差 {cv['raw'].std():.3f}，调整后 "
+      f"{cv['adj'].std():.3f}，变动量 {(cv['raw'] - cv['adj']).std():.3f}")
+```
+
+对全部抽签来说，两个区间都兑现了承诺。未调整的区间是这样兑现的：在平衡的抽签中它太宽，每次都覆盖真实值；在其余的抽签中，它的中心偏离真实值。在带星号的抽签中，它的覆盖率只有 42%。调整后的区间在每一类抽签中，覆盖率都在 95% 左右。
+
+灰线用笔就能算出来。以标准误为单位，均值之差的误差约为 $R\,t + \sqrt{1-R^2}\,e$，其中 $R$ 是协变量与结果在组内的相关系数，$e$ 是一个标准正态随机数。这个公式适用于恒定效应，这里正是如此，$R = 0.89$。$t = 2$ 时，区间的中心偏离真实值 1.78 个标准误，剩下的噪声标准差为 0.46，只要 $e$ 小于 $(1.96 - 1.78)/0.46 = 0.39$，区间就覆盖真实值：概率是 65%。带星号的抽签大多有更大的 $t$，所以合起来平均只有 42%。$R = 0$ 的协变量无论 $t$ 多大都没有害处：效应恒定时，星号只通过 $R$ 起作用。
+
+效应随协变量变化时，起作用的是 @fig-zh-slope-choice 中的最优共同斜率 $b^*$，采用哪种调整形式也有关系。我们在变化效应总体上重做一遍，只保留带星号的抽签。
+
+```{python}
+#| label: coverage-varying
+def starred(population, n_treated, seed, draws=20_000):
+    """在 |t| 大于 1.96 的抽签中，三种 95% 区间的覆盖率。"""
+    rng_ = np.random.default_rng(seed)
+    x_, y0_, y1_ = population
+    n_, x_, truth_ = len(x_), x_ - x_.mean(), np.mean(y1_ - y0_)
+    se_gap = np.sqrt(x_.var(ddof=1) * (1 / n_treated + 1 / (n_ - n_treated)))
+    covers = []
+    for _ in range(draws):
+        d_ = rng_.permutation(np.arange(n_) < n_treated).astype(float)
+        if abs(d_ @ x_ / n_treated - (1 - d_) @ x_ / (n_ - n_treated)) < 1.96 * se_gap:
+            continue                                          # 没有星号：看下一次抽签
+        y_, one_ = np.where(d_ == 1, y1_, y0_), np.ones(n_)
+        row = []
+        for columns in ([one_, d_], [one_, d_, x_], [one_, d_, x_, d_ * x_]):
+            b_ols, hc2_, _ = ols(np.column_stack(columns), y_)
+            row.append(abs(b_ols[1] - truth_) < 1.96 * hc2_[1])
+        covers.append(row)
+    return np.mean(covers, axis=0)
+
+
+pd.DataFrame([starred(varying, 500, 66), starred(varying, 200, 67)],
+             index=["1,000 人中 500 人接受处理", "1,000 人中 200 人接受处理"],
+             columns=["均值之差", "加法调整", "交互调整（Lin）"]).round(2)
+```
+
+两组规模相等时，$b^*$ 只有 0.14，稳健标准误又大约是真实标准误的两倍，所以出现星号并不损害均值之差的区间。200 人接受处理时，要避开的是加法调整的区间。它减去的斜率是错的：最优斜率是 $-0.31$，它用的是 0.59。于是不平衡很大时，它比不调整偏得更远，大约每三次抽签只有两次覆盖真实值。交互调整的区间在两种情形下都站得住。
+
+@hernan2020causal（第 10.4 节）把这件事写成几位合著者之间的争论：文章发表之后，他们发现处理组碰巧有更多的吸烟者。一位主张维持原文：那些没有人测量过的因素也会有偶然的不平衡，说不定已经把这一个抵消了。另一位主张更正，而他是对的：在与他们那次相似的抽签中，未调整的估计值有偏，尽管对全部抽签来说它无偏。所以，应当把预计能预测结果的协变量写进分析计划；两个区间不一致时，以调整后的为准；除非两组规模相等，否则调整要用交互形式。
+
+@fig-zh-coverage-given-balance 还给出了一把尺子，用来量调整使估计值移动了*多远*。两个估计值来自同一批工人，所以哪一个的标准误都量不出两者之间的距离。两者之差，也就是调整带来的变动量，等于斜率乘以不平衡。调整后的估计值（两组规模相等时的加法调整，或者交互调整）与不平衡无关，所以方差可以相减，变动量的标准误约为 $\sqrt{0.43^2 - 0.20^2} = 0.38$。变动量超过它的两倍，就相当于对真正要紧的协变量做平衡性检验，并且拒绝了原假设。单凭偶然，二十项实验中也会有一项如此。协变量几乎没有预测力时，相减的结果可能是负数；@exr-zh-rie-agent-report 的解答给出了一种不会出现负数的算法。
+
 ## 在 StatsPAI、Stata 和 R 中：sp.regress 与 sp.ancova；带 vce(robust) 的 regress；feols 与 lm_lin {#在-statspai-和-stata-中sp.regress-与-sp.ancova带-vcerobust-的-regress}
 
 我们回到[第 5 章](05-randomized-experiments.qmd)中 Rumphi 的实验，对激励不可能影响的四个协变量做调整：年龄、性别、到检测结果领取中心的距离，以及 HIV 感染状况。Stata 和 R 用的是同一份完整个案数据，包含全部三个地区，由 `df.to_stata()` 保存为 `thornton.dta`。
@@ -1189,6 +1295,33 @@ print(f"三个地区，在地区内做交互调整：{all_lin.estimate:.4f}   "
 ```
 
 [第 5 章](05-randomized-experiments.qmd)中未经调整的区组估计值为 0.441，标准误为 0.022，那里的样本多五个人，他们的年龄在这里缺失。协变量同样没有带来任何改进。
+
+### 基线协变量有缺失时 {#sec-zh-baseline-gaps}
+
+1997 年，纽约用抽签发放私立学校的教育券，并在随后三年的每个春天给学生测验。幼儿园学生在项目开始时没有参加测验。最早的分析控制了基线分数，于是幼儿园学生全部被丢掉，年级较高的学生也丢掉了 11%。@krueger2004another 把这些学生放了回去。对非裔学生第三年的成绩，获得教育券资格的效应从 5.2 个百分位点（标准误 1.6）降到 2.8（1.7）；这些数字来自 2002 年的工作论文，表 3a。控制变量本身并没有错：在有基线分数的 519 名学生中，控制它时估计值为 5.2，不控制时为 5.1。改变答案的，是*要求*学生必须有这个分数：这样一来，214 名已经随机分配、也参加了测验的学生就被排除在外。（下降的大部分来自幼儿园学生：不算他们，估计值是 4.6。究竟是教育券对他们的作用较小，还是出于偶然，数据给不出定论。检验各年级效应是否相等，p 值为 0.21；检验效应是否随年级呈线性趋势，p 值为 0.05。）
+
+要协变量，还是要留住所有人，不必二选一。一个值是否缺失，在抽签之前就已成定局，所以“缺失”本身就是一个基线协变量。在空缺处填入任意一个常数，加一个标记空缺的指示变量，再照常让两者都与处理交互。在 Rumphi，有 74 人没有受教育年限的记录。
+
+```{python}
+#| label: thornton-gaps
+ru_gap = ru.assign(no_educ=ru["educ2004"].isna().astype(float))
+gap_rows = {"四个协变量": sp.lm_lin(ru, "got", "any", covs),
+            "再加受教育年限，原样放入": sp.lm_lin(ru, "got", "any", covs + ["educ2004"])}
+for fill in (0, 99):
+    filled = ru_gap.assign(educ2004=ru_gap["educ2004"].fillna(fill))
+    gap_rows[f"再加受教育年限，空缺填 {fill}，加指示变量"] = sp.lm_lin(
+        filled, "got", "any", covs + ["educ2004", "no_educ"])
+for name, fit in gap_rows.items():
+    print(f"n {fit.n_obs}   {fit.estimate:.4f}（{fit.se:.4f}）  {name}")
+print("\n领取结果的比例，受教育年限已知 / 缺失：",
+      ru_gap.groupby("no_educ")["got"].mean().round(2).tolist())
+```
+
+第二行中，`sp.lm_lin` 一声不响地丢掉了这 74 人，只有从 $n$ 才看得出来。（`sp.regress` 也会丢掉他们，但会给出警告。）他们与其他人并不相像：他们中有 43% 领取了结果，其他人是 60%。最后两行保留了所有人，而且两行的每一位数字都相同，因为无论填的是哪个常数，都会被指示变量吸收。在这里，怎么处理关系不大，因为受教育年限几乎预测不了什么。@zhao2024adjust 证明，不管这些值因何缺失，哪怕是否缺失就取决于缺失的那个值本身，用这种方法估计平均效应都是一致的。
+
+这就是教科书告诫不要使用的缺失指示变量法。对观察数据，这个告诫是对的：有空缺的那些人，混杂并没有消除（[第 12 章](12-bias.qmd)）。在实验中，他们本来就没有混杂。唯一的条件是，处理没有影响到哪些值缺失；如果问题是在抽签之后才问的，这个条件就不成立。很多列都有空缺时，只用一个指示变量标记“至少有一处空缺”，可以节省自由度，但这时填什么常数就有关系了 [@zhao2024adjust]：应当填该列的均值，而不是 0 或 99。
+
+所以，先跑一遍不加协变量的回归，记下 $n$。如果加入某个协变量后 $n$ 变小了，就把空缺填上，并加以标记。
 
 ## 询问智能体，以及智能体在哪里出错：控制处理后变量
 
@@ -1498,6 +1631,7 @@ plt.show()
 | 如果遗漏了一个协变量 | 区间更宽 | 估计值有偏 |
 | 如果模型是错的 | 仍然一致；交互项保护精度，稳健标准误保护推断 | 有偏 |
 | 选哪些协变量 | 事先确定的、结果的强预测变量 | 处理和结果的所有共同原因 |
+| 如果基线协变量有空缺 | 填入一个常数，加一个指示变量，保留所有人 | 取决于空缺是怎么来的（[第 12 章](12-bias.qmd)） |
 | 处理后变量 | 绝不 | 绝不 |
 
 [第 14 章](14-outcome-regression.qmd)从右边这一栏讲起。
@@ -1512,7 +1646,8 @@ plt.show()
 - **使用稳健标准误**，即 `robust="hc2"` 或 `vce(hc2)`。经典的默认标准误可能偏小。
 - **只对分配之前就已确定的变量做调整。** 核对每个协变量的测量日期，并告诉智能体哪些符合条件。
 - **不要解读协变量的系数。** 设计识别的是处理的效应，别无其他。
-- **如果调整使估计值变化很大**，就去找问题：各层之间分配概率不等、样本流失，或者某个处理后控制变量。
+- **保留每一个被随机分配的人。** 如果加入某个协变量后观测数减少，就填上它的空缺，再加一个指示变量。
+- **如果调整带来的变动超过变动量自身标准误的两倍**，就去找问题：各层之间分配概率不等、样本流失，或者某个处理后控制变量。两个估计值各自的标准误都不是合适的尺子。分配概率不等也可能通过这项检查，所以无论如何都要列出每一层中接受处理的比例。
 
 ## 习题
 
@@ -1759,6 +1894,44 @@ print(f"p < 0.05，64 个中最小的 ：{(p_best < 0.05).mean():.3f}")
 
 补救办法不花任何成本。在看到结果之前就把协变量写下来，把未经调整的估计值与调整后的估计值并列报告，并把这份清单告诉智能体，因为一个被要求“控制相关变量”的智能体会不请自来地做这种搜索，而且只报告搜索停在了哪里。[第 31 章](31-forking-paths.qmd)会全面地讨论这个问题。
 
+设计也能帮上忙。64 个估计值之所以不同，是因为有不平衡可减，那就在抽签定下来之前先消除不平衡：按[第 7 章](07-cluster-block-power.qmd)的再随机化规则不断重新抽签，直到把六个协变量合起来看，抽到的分配属于最平衡的那一小部分。我们再生成 2,000 项同类的实验，在三种规则下分别交给两位分析者。
+
+```{python}
+#| label: ex-search-calm
+rng_calm = np.random.default_rng(609)
+calm_X = rng_calm.normal(size=(2000, s_n, s_k))
+calm_y = calm_X @ np.full(s_k, 0.4) + rng_calm.normal(size=(2000, s_n))   # 这里同样没有处理
+calm_X -= calm_X.mean(1, keepdims=True)
+pool = (rng_calm.random((1500, s_n)).argsort(1) < s_n // 2).astype(float)   # 候选的抽签
+calm_gap = np.einsum("dn,rnk->rdk", (2 * pool - 1) / (s_n / 2), calm_X, optimize=True)
+calm_S = np.linalg.inv(np.einsum("rnj,rnk->rjk", calm_X, calm_X) / (s_n - 1))
+calm_M = s_n / 4 * ((calm_gap @ calm_S) * calm_gap).sum(2)                  # 马氏距离
+
+calm = {}
+for rule, share_kept in (("全部抽签", 1), ("最好的 10%", 0.10), ("最好的 1%", 0.01)):
+    first = np.argmax(calm_M <= stats.chi2.ppf(share_kept, s_k), axis=1)    # 规则保留的第一次抽签
+    full = np.concatenate([np.ones((2000, s_n, 1)), pool[first][..., None], calm_X], axis=2)
+    calm_est, calm_sig = [], []
+    for sub in subsets:                                                     # 与 ols() 相同，成批计算
+        D = full[:, :, [0, 1, *(2 + c for c in sub)]]
+        W = D @ np.linalg.inv(D.transpose(0, 2, 1) @ D)
+        b_calm = (calm_y[:, None] @ W)[:, 0]
+        e_calm = calm_y - (D @ b_calm[..., None])[..., 0]
+        hc2_calm = np.sqrt((W[:, :, 1]**2 * e_calm**2 / (1 - (W * D).sum(2))).sum(1))
+        calm_est.append(b_calm[:, 1])
+        calm_sig.append(2 * stats.norm.sf(np.abs(b_calm[:, 1] / hc2_calm)) < 0.05)
+    calm[rule] = {"p < 0.05，事先选定": np.mean(calm_sig[-1]),
+                  "p < 0.05，64 个中最小的": np.any(calm_sig, axis=0).mean(),
+                  "最大与最小估计值之差": np.ptp(calm_est, axis=0).mean()}
+
+calm_v = stats.chi2.ppf(0.01 * (np.arange(2000) + 0.5) / 2000, s_k)         # 最好的 1%
+calm_bound = 2 * stats.norm.sf(np.sqrt(1.96**2 - calm_v)).mean()
+print(f"最好的 1% 的抽签，{s_k} 个协变量：p < 0.05 的比例至多为 {calm_bound:.3f}")
+pd.DataFrame(calm).T.round(3)
+```
+
+在最严格的规则下，64 个估计值中最大与最小的平均只差 0.13，而不是 0.39；搜索有所“发现”的实验占 5%，而不是 22%。重新抽签能换来的精度，调整本来就能提供，所以抑制这种搜索是重新抽签的另一个理由，由 @lu2025rerandomization 提出。他们还给出了损害的上界，而且不必知道协变量的预测力有多强：有六个协变量、只取最好的 1% 的抽签时，按他们的公式，在大样本中，成立的原假设至多约有 7.4% 会被这种搜索拒绝。受到保护的只是规则中的协变量。换着结果变量、子群体或样本去搜索，余地仍与从前一样大。
+
 :::
 
 ::: {#exr-zh-rie-agent-report}
@@ -1793,16 +1966,70 @@ print(f"p < 0.05，64 个中最小的 ：{(p_best < 0.05).mean():.3f}")
 协变量：
 - 基线变量，可以调整：prior（前一年的收入）、age、male
 - 处理后变量，绝不作为控制变量，也绝不用来筛选样本：hours_6m、employed_6m
-不要增加、删除或变换协变量。不要删去任何工人。
+不要删去任何工人。基线协变量有缺失时，填 0，并加一个标记空缺的指示变量，每个
+协变量一个。除了这些指示变量，不要增加、删除或变换协变量。
 
 报告两个估计值，按以下顺序：
 1. 均值之差：sp.regress("earnings ~ course", data, robust="hc2")
-2. 调整后：sp.lm_lin(data, "earnings", "course", ["prior", "age", "male"])
-对每一个都给出：估计值、HC2 标准误、95% 区间、每一组的工人人数。
+2. 调整后：sp.lm_lin(data, "earnings", "course", ["prior", "age", "male"])，
+   如果有标记空缺的指示变量，也加进这个列表
+对每一个都给出：估计值、HC2 标准误、95% 区间、每一组的工人人数。核对两者用的
+都是全部 1,500 名工人。
 
-如果两个估计值相差超过一个标准误，不要去解释它。停下来，把每个协变量的
-不平衡拿给我看。如果有人的收入缺失，停下来，报告每一组各缺多少。不要解读
-协变量的系数。
+然后报告变动量，即第 1 个减第 2 个，并给出它自己的标准误：在每一组内对工人
+重抽样 2,000 次，每次都计算两个估计值，再取两者之差的标准差。如果变动量超过
+这个标准误的两倍，不要去解释它。停下来，把每个协变量的不平衡拿给我看。如果
+有人的收入缺失，停下来，报告每一组各缺多少。如果抽签是分层进行的，报告每一层
+中接受处理的比例；如果各层比例不同，停下来。不要解读协变量的系数。
 ```
+
+这条叫停规则没有写“相差超过一个标准误”。那样写最自然，却在两个方向上都是错的，因为一个估计值的标准误，量不出由同一批人算出的两个估计值之间的距离。我们用 @fig-zh-coverage-given-balance 中 20,000 项没有问题的实验和本章的两个回归，把两条规则都试一遍。变动量是一个总和，每个人贡献一项，即此人在第一个估计值中的那一份减去在第二个估计值中的那一份；由这些项的平方就能得到它的标准误，不必重抽样。对交互调整的估计值，我们按指令所说做重抽样。
+
+```{python}
+#| label: ex-change-ruler
+def change(frame, extra):
+    """未调整估计值减去加法调整估计值、这一变动量的标准误，以及未调整估计值的标准误。"""
+    y_, parts, coefs = frame["got"].to_numpy(float), [], []
+    for names_ in ([], extra):
+        X_ = np.column_stack([np.ones(len(frame)), frame[["any"] + names_]]).astype(float)
+        W_ = X_ @ np.linalg.inv(X_.T @ X_)
+        coefs.append((y_ @ W_)[1])
+        parts.append(W_[:, 1] * (y_ - X_ @ (y_ @ W_)))
+    return (coefs[0] - coefs[1], np.sqrt(np.sum((parts[0] - parts[1])**2)),
+            np.sqrt(np.sum(parts[0]**2)))
+
+
+moved = (cv["raw"] - cv["adj"]).abs()
+print("在没有问题的实验中，每条规则叫停的比例")
+print(f"  变动超过未调整估计值的一个标准误：{(moved > cv['se raw']).mean():.3f}")
+print(f"  变动超过变动量自身的两个标准误：  {(moved > 2 * cv['se change']).mean():.3f}")
+for name, (gap_, se_, se_raw_) in {"Rumphi，四个人口学协变量：": change(ru, covs),
+                                   "三个地区，地区指示变量：  ": change(df, dummies)}.items():
+    print(f"{name}变动 {gap_:.4f}，其标准误 {se_:.4f}，比值 {gap_ / se_:.1f}；"
+          f"估计值的标准误 {se_raw_:.4f}")
+
+
+def lin_change(y_, d_, x_):
+    """未调整估计值减去交互调整估计值，与指令中的做法相同。"""
+    x_ = x_ - x_.mean(0)
+    full_ = np.column_stack([np.ones(len(y_)), d_, x_, d_[:, None] * x_])
+    return y_[d_ == 1].mean() - y_[d_ == 0].mean() - np.linalg.lstsq(full_, y_, rcond=None)[0][1]
+
+
+rng_ch = np.random.default_rng(610)
+ch_y, ch_d, ch_x = (df[c].to_numpy(float) for c in ("got", "any", dummies))
+ch_arms = [np.flatnonzero(ch_d == k) for k in (0, 1)]
+ch_boot = []
+for _ in range(2000):
+    pick = np.concatenate([rng_ch.choice(arm_, len(arm_)) for arm_ in ch_arms])
+    ch_boot.append(lin_change(ch_y[pick], ch_d[pick], ch_x[pick]))
+ch_gap, ch_se = lin_change(ch_y, ch_d, ch_x), np.std(ch_boot)
+print(f"三个地区，交互，重抽样：  变动 {ch_gap:.4f}，其标准误 {ch_se:.4f}，"
+      f"比值 {ch_gap / ch_se:.1f}")
+```
+
+在毫无问题的实验中，“一个标准误”的规则叫停了 26%。@exr-zh-rie-districts 中的三个地区，它却放了过去，而在本章的真实数据中，那是唯一*确实*有问题的一例：各层的分配概率不同。在那里，加法调整的估计值移动了 0.015，不到它自身的一个标准误，却是变动量标准误的 2.6 倍。
+
+更好的尺子也不是万无一失。指令要求的是交互调整的估计值，它移动了 0.009，约为变动量标准误的 0.9 倍，所以我们的规则同样会放过这些地区。这条规则问的是，变动是否大于一次公平的抽签会造成的变动，而较小的偏差可以藏在这个界限之下。要发现分配概率不等，就列出每一层中接受处理的比例，这只需要一行代码，也用不着结果变量。所以指令把它单独列为一项要求。
 
 :::

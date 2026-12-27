@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "5a0588d4"
 ---
 
 # 第 14 章　结果回归与标准化 {#sec-zh-outcome-regression .unnumbered}
@@ -323,9 +323,61 @@ $$
 
 这就是[第 10 章](10-target-trial.qmd)中的可交换性条件，与之并列的还有正值性和一致性；[第 11 章](11-causal-graphs.qmd)给出了为某个具体的 $L$ 选择进行论证的方法。在这一条件下，协变量为 $l$ 的接受处理者的平均结果，就是协变量为 $l$ 的所有人的 $Y(1)$ 均值，于是上面的标准化公式在代入观测到的单元格均值后成立。
 
-第二个要素是本章新引入的，它是算术强加给我们的。
+### 混杂因素没有记录下来时：控制“菜单” {#sec-zh-menus}
+
+录取门槛高的大学，毕业生挣得更多。在 @dale2002estimating 的数据中，调整学生本人的 SAT 分数、中学成绩和预测的父母收入之后，学校的学生平均 SAT 分数每高 100 分，收入高 7.6%（标准误 1.6 个百分点）。再加入两个变量，即学生*申请过*的那些学校的平均 SAT 分数和申请的学校数，这个数字就变成 $-0.1$%（标准误 1.8 个百分点）。[^dk] 这两个变量说的都不是学生本人，而是学生争取过什么。
+
+[^dk]: 见 @dale2014estimating 工作论文版本的表 3 第 1、2 列，其中重印了 2002 年那篇文章的估计值：以对数收入计，为 0.076 和 $-0.001$。
+
+文件里没有志向这一项，但人们申请哪些学校由它决定。能力只记录了一部分，而招生官读过推荐信，看到的能力比分析者多，所以他们的答复也带有信息。最严格的做法，是比较申请了同样的学校、得到同样的答复、后来却做了不同选择的人。申请过的学校加上得到的答复，就是一个人的“菜单”。这种做法等于在回归中给每一种菜单设一个虚拟变量。
+
+在下面的模拟中，60,000 人各自向四所大学中的若干所提出申请，学校的录取难度对收入毫无作用。能力和志向有作用，但不在文件里。每五个人中有一个放弃了录取他的最好的学校。在第一个世界里，放弃的理由与收入毫不相干。在第二个世界里，这个理由还会使收入略微降低，比如父母生病。
+
+```{python}
+#| label: menus
+def applicants(refusal_cost, n=60_000, seed=1409):
+    """四所大学，录取难度从 -1 到 2。录取难度对收入的效应为零。"""
+    r = np.random.default_rng(seed)
+    ability, ambition, burden = r.normal(size=(3, n))
+    sat = 0.6 * ability + 0.8 * r.normal(size=n)
+    college = np.array([-1.0, 0.0, 1.0, 2.0])
+    applied = ambition[:, None] + 0.3 * sat[:, None] + r.normal(0, 0.5, (n, 4)) > college - 0.8
+    accepted = 0.7 * (ability + sat)[:, None] + r.normal(0, 0.5, (n, 4)) > college - 0.5
+    applied[:, 0] = accepted[:, 0] = True                      # 门槛最低的那所人人都能上
+    offers = np.sort(np.where(applied & accepted, college, -9), axis=1)
+    declines = (burden > 0.3) & (offers[:, 2] > -9)            # 去了录取学校中第二好的
+    d = pd.DataFrame({"sat": sat, "selectivity": np.where(declines, offers[:, 2], offers[:, 3])})
+    d["log_earnings"] = 0.30 * ability + 0.25 * ambition - refusal_cost * burden + r.normal(0, 0.6, n)
+    d["average_applied"] = (applied * college).sum(1) / applied.sum(1)
+    d["applications"] = applied.sum(1)
+    d["menu"] = (np.where(applied, 1 + accepted, 0) * 3 ** np.arange(4)).sum(1)   # 未申请、被拒、被录取
+    return d
+
+menu_rows = {}
+for world_name, refusal_cost in [("放弃与收入无关", 0.0), ("放弃者收入较低", 0.1)]:
+    d = applicants(refusal_cost)
+    fits = {"无控制变量": sp.regress("log_earnings ~ selectivity", d, robust="hc1"),
+            "本人 SAT 分数": sp.regress("log_earnings ~ selectivity + sat", d, robust="hc1"),
+            "+ 申请了哪里": sp.regress("log_earnings ~ selectivity + sat + average_applied"
+                                       " + C(applications)", d, robust="hc1"),
+            "每种菜单一个虚拟变量": sp.feols("log_earnings ~ selectivity + sat | menu", d, vcov="hetero")}
+    menu_rows[world_name] = {k: f"{f.params['selectivity']:.3f} ({f.std_errors['selectivity']:.3f})"
+                             for k, f in fits.items()}
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(pd.DataFrame(menu_rows).to_string())
+chose = d.groupby("menu").selectivity.transform("nunique") > 1
+print(f"\n共 {d.menu.nunique()} 种菜单；{chose.mean():.0%} 的人所在的菜单中出现了不同的选择")
+```
+
+先看第一列。控制考试分数，估计值只下降六分之一，因为分数只反映了一小部分混杂。申请过哪些学校透露了志向，把它加进来，余下的部分又下降一半以上。得到的答复透露了能力，给每种菜单设一个虚拟变量后，估计值就到了零。在第二列中，同一个回归给出 0.152，标准误和先前一样小。在同一种菜单之内，没有任何东西能把学校的作用与选择它的理由分开。在菜单之内比较考试分数也不会发出警报，因为这里的理由与分数无关。
+
+Dale 和 Krueger 写明了这个条件，自己也对它存疑。在后来的那项研究中，被不止一所大学录取的人里，约有 35% 没有去其中门槛最高的那所；而去了那所学校的人，可观测的特征本来就是收入较高的人常有的。他们还报告了例外：对黑人和西班牙裔学生，以及父母受教育很少的学生，回报仍然很大。
+
+这个思路可以用到别处：申请过的工作、提供给病人的治疗、被拒绝的贷款。向数据提供方索要两样东西：一个人争取过哪些选项，又放弃了哪些。然后要论证两点：菜单相同的人在要紧的方面相似；放弃最好选项的理由与结果无关。对第二点，加什么虚拟变量都帮不上忙。还要报告有多少人所在的菜单中出现了不同的选择，因为这项比较全靠他们。
 
 ### 单元格比人还多
+
+要代替那枚硬币，首先需要可交换性。第二样东西是结果模型，它是本章新引入的，而且是算术强加给我们的。
 
 ```{python}
 #| label: cells
@@ -542,7 +594,7 @@ html`<div class="book-readout">
 
 ![King 和 Zeng（2006）的图 1：一条直线和一条二次曲线对同一组数据拟合得同样好，在远离数据处却各执一词。](../figures/papers/king2006dangers-fig1.png){.lightbox fig-alt="论文的图 1，一幅黑白图，纵轴 Y 从负 10 到 45，横轴 X 从 0 到 6。一团数据点位于 X 为 1 到 2 之间，Y 约在 1 到 6 之间。一条标为 linear（线性）的实直线、其两侧标为 95% CI 的点线，以及一条标为 quadratic（二次）的虚曲线，一起穿过这团点。往右它们分开：在 X 为 6 处，直线约为 12，区间约从 6 到 18，而二次曲线已升到约 40。"}
 
-@king2006dangers 的图 1 完全不涉及处理，却说明了 @fig-zh-extrapolate 的要点。数据位于 $X = 1$ 和 $X = 2$ 之间。在那里，一条直线和一条二次曲线拟合得差不多一样好。在 $X = 6$ 处，二次曲线的预测约为 40，直线约为 12，其 95% 区间的上端低于 20。作者强调，这个区间并没有错：如果线性模型是对的，它就是对的。在那么远的地方该相信哪个模型，数据中没有任何东西能告诉我们，所以答案来自模型的选择。论文其余部分把这一点变成一种只用协变量的检查，在对任何结果建模之前进行：我们想要预测的那个点，是否位于观测数据的凸包之内？
+@king2006dangers 的图 1 完全不涉及处理，却说明了 @fig-zh-extrapolate 的要点。数据位于 $X = 1$ 和 $X = 2$ 之间。在那里，一条直线和一条二次曲线拟合得差不多一样好。在 $X = 6$ 处，二次曲线的预测约为 40，直线约为 12，其 95% 区间的上端低于 20。作者强调，这个区间并没有错：如果线性模型是对的，它就是对的。在那么远的地方该相信哪个模型，数据中没有任何东西能告诉我们，所以答案来自模型的选择。论文其余部分把这一点变成一种只用协变量的检查，在对任何结果建模之前进行：我们想要预测的那个点，是否位于观测数据的凸包之内？[后面有一节](#sec-zh-hull)在有实验结果可以对照的数据上做了这项检查。
 :::
 
 ## 手工计算：标准化，即在每种处理下预测，再取平均
@@ -809,6 +861,97 @@ fig.tight_layout()
 plt.show()
 print(estimates.round(3).to_string())
 ```
+
+### 当随机森林与回归意见不一 {#sec-zh-forest-disagrees}
+
+把九个协变量交给随机森林，走同样的三步，得到的戒烟效应是 3.12 千克。回归给出的是 3.52 千克。人们很容易把这个差距当作证明，认为回归的形状错了。但森林在形状上也会出错，而且即使回归是对的，它也照样出错。
+
+只看一个协变量就能明白原因。下图中的真相是一条直线，穿过各点的曲线由核平滑器画出，也就是在每个位置上对邻近各点的结果取平均。在右侧边缘，几乎所有邻近的点都在左边，那里的直线更低，所以平均值偏低。在左侧边缘，平均值偏高。
+
+```{python}
+#| label: fig-zh-smooth-the-line
+#| fig-cap: "一个 400 人的模拟样本，真相是一条直线。平滑曲线在两端都离开了拟合直线。把这条直线本身交给平滑器，结果也是如此，所以这种偏离是平滑器自己造成的。"
+#| fig-alt: "散点图，400 个灰点从左下向右上升，协变量 x 约从负 2.8 到 2.9。三条线从 x 为负 2.5 到 2.3 穿过这些点。虚线是拟合直线，约从负 2.3 升到 2.2。蓝色曲线是平滑后的数据，橙色曲线是平滑后的拟合直线，两者几乎重合：在左端都高于虚线，约为负 1.9 和负 2.0；在右端都低于虚线，约为 1.8 和 1.9。"
+#| fig-height: 3.6
+def smoother(at, x, values, h=0.4):
+    """在 `at` 的每个点上，对 `values` 作核加权平均。"""
+    k = np.exp(-0.5 * ((at[:, None] - x) / h) ** 2)
+    return k @ values / k.sum(1)
+
+def two_gaps(bend, seed, n=400):
+    """平滑曲线到拟合直线的最大距离，以及到以同样方式平滑后的那条直线的最大距离。"""
+    r = np.random.default_rng(seed)
+    x = r.normal(size=n)
+    v = x + bend * x ** 2 + r.normal(size=n)
+    at = np.linspace(*np.quantile(x, [0.01, 0.99]), 60)
+    slope, const = np.polyfit(x, v, 1)
+    curves = smoother(at, x, v), const + slope * at, smoother(at, x, const + slope * x)
+    return x, v, at, curves, np.abs(curves[0] - curves[1]).max(), np.abs(curves[0] - curves[2]).max()
+
+sx, sv, s_at, (s_data, s_line, s_smoothed), _, _ = two_gaps(0, seed=3)
+fig, ax = plt.subplots(figsize=(8, 3.6))
+ax.scatter(sx, sv, s=8, color=MUTED, alpha=0.3, linewidth=0)
+ax.plot(s_at, s_line, color=INK, lw=1.2, ls="--")
+ax.plot(s_at, s_data, color=BLUE, lw=2.4)
+ax.plot(s_at, s_smoothed, color=ORANGE, lw=2)
+for ypos, colour, name in [(2.35, INK, "拟合直线"), (1.98, ORANGE, "平滑后的拟合直线"),
+                           (1.6, BLUE, "平滑后的数据")]:
+    ax.text(2.42, ypos, name, color=colour, fontsize=8.5, va="center")
+ax.set_xlim(-2.9, 3.6)
+ax.set_ylim(-3.3, 3.3)
+ax.set_xlabel("协变量 x")
+ax.set_ylabel("结果")
+fig.tight_layout()
+plt.show()
+
+for bend, name in [(0, "真相是直线"), (0.15, "真相有弯曲")]:
+    gaps = np.mean([two_gaps(bend, seed)[4:] for seed in range(100)], axis=0)
+    print(f"{name}：到直线的最大差距 {gaps[0]:.2f}，到平滑后直线的最大差距 {gaps[1]:.2f}（100 个样本的平均）")
+```
+
+当真相就是直线时，平滑曲线与直线之间的最大差距平均为 0.45。补救办法是同类相比：让拟合直线也通过同一个平滑器，再比较两条平滑后的曲线。这样剩下 0.21，那是噪声。如果真相略有弯曲，剩下的是 0.54。剩下的差距是否超出了噪声，要用自助法来回答，而自助法的数据要由拟合直线生成。这就是 @hardle1993comparing 的检验；它不取最大的差距，而是沿着曲线把差距的平方加总。
+
+```{python}
+#| label: line-test
+for f in ["wt82_71 ~ age", "wt82_71 ~ age + I(age**2)"]:
+    test = sp.npspec_test(nh[nh.qsmk == 0], f, method="hardle-mammen", n_boot=999, seed=14)
+    print(f"{f:<27} p 值 {test.pvalue:.3f}")
+```
+
+在未戒烟者中，检验拒绝了年龄的直线设定，没有拒绝带平方项的曲线。本章模型中的那个平方项没有白加。
+
+同样的思路也能回答森林的问题。构造一批回归为真的数据：取回归的拟合值，加上它自己的残差，残差的正负号随机抽取。把这些数据交给森林，看它的估计值离回归有多远。
+
+```{python}
+#| label: forest-null
+from sklearn.ensemble import RandomForestRegressor
+
+nine = ["sex", "race", "age", "education", "smokeintensity", "smokeyrs", "exercise", "active", "wt71"]
+
+def forest_effect(outcome, seed):
+    """同样的三步，用森林作模型。"""
+    model = RandomForestRegressor(100, min_samples_leaf=10, random_state=seed, n_jobs=2)
+    model.fit(nh[["qsmk"] + nine].to_numpy(float), outcome)
+    return (model.predict(nh[["qsmk"] + nine].assign(qsmk=1).to_numpy(float))
+            - model.predict(nh[["qsmk"] + nine].assign(qsmk=0).to_numpy(float))).mean()
+
+def regression_effect(outcome):
+    return (delta @ np.linalg.lstsq(X, outcome, rcond=None)[0]).mean()
+
+observed_gap = forest_effect(y, 0) - regression_effect(y)
+r_null, residual = np.random.default_rng(1410), y - X @ beta
+null_gaps = []
+for s in range(40):                                      # 40 个回归为真的数据集
+    made = X @ beta + residual * r_null.choice([-1, 1], len(y))
+    null_gaps.append(forest_effect(made, s) - regression_effect(made))
+print(f"NHEFS：森林 {forest_effect(y, 0):.2f}，回归 {regression_effect(y):.2f}，差距 {observed_gap:.2f}")
+print(f"回归为真时：平均差距 {np.mean(null_gaps):.2f}，"
+      f"中间 90% 从 {np.quantile(null_gaps, 0.05):.2f} 到 {np.quantile(null_gaps, 0.95):.2f}")
+```
+
+在回归为真的数据上，森林的估计值平均仍比回归低 0.27。它的每个叶节点至少有十个人，常常既有戒烟者也有其他人，而同在一个叶节点的人得到相同的预测值，所以每个人的两个预测值会彼此靠拢。NHEFS 中的差距是 0.40；在回归正确的情况下，森林平常就会产生这么大的差距。它不是反对回归的证据，也不是支持回归的证据：这项检查只说明，这两个答案并不互相矛盾。
+
+当一种灵活的方法与一种简单的方法意见不一时，先把灵活的方法用在由简单方法生成的数据上，再判断哪一个错了。要比较的是两者的差距，而不是单看森林的估计值，因为大部分抽样噪声为两者所共有，相减时就消去了。
 
 ## 用 StatsPAI、Stata 和 R：sp.g_computation 与 sp.margins；teffects ra 与 margins；avg_comparisons {#用-statspai-和-statasp.g_computation-与-sp.marginsteffects-ra-与-margins}
 
@@ -1433,6 +1576,54 @@ without_training           earned              ATT
 
 三个估计值相同，StatsPAI 与 Stata 的标准误在六位数字上一致。Stata 的 `POmean` 行是这种方法核心处的那个预测：在 PSID 住户上拟合的模型说，受训者如果没有接受培训，1978 年会挣 5,559 美元。他们实际挣了 6,349 美元。实验自身对这个问题的回答是对照组的均值 4,555 美元。
 
+### 在凸包之内，不等于身边有相似的人 {#sec-zh-hull}
+
+@king2006dangers 提出过一种不需要结果的外推检查：一名受训者的协变量向量，能否写成比较组男性协变量向量的加权平均，权重都不为负，总和为一？只有一个协变量时，问题就是他是否落在最小值与最大值之间。有几个协变量时，要为每名受训者解一个线性规划。下面用三份协变量清单、对三个比较组做这项检查，其中第一个是随机对照组。
+
+```{python}
+#| label: hull
+from scipy.optimize import linprog
+
+def in_hull(point, cloud):
+    """这个点是不是点云各行的混合（权重 >= 0，总和为 1）？"""
+    scale = np.where(cloud.std(0) > 0, cloud.std(0), 1)
+    return linprog(np.zeros(len(cloud)), A_eq=np.vstack([(cloud / scale).T, np.ones(len(cloud))]),
+                   b_eq=np.append(point / scale, 1), method="highs").status == 0
+
+groups3 = {"随机对照组": controls, "PSID": psid, "CPS": cps}
+lists = {"年龄、教育": x_nsw[:2], "+ 种族、婚姻、高中文凭": x_nsw[:6], "+ 1974 年和 1975 年收入": x_nsw}
+inside = {g: {name: np.array([in_hull(m, np.unique(c[z].to_numpy(float), axis=0)) for m in trained[z].to_numpy(float)])
+              for name, z in lists.items()} for g, c in groups3.items()}
+print("185 名受训者中，位于各组凸包之内的比例")
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(pd.DataFrame(inside).map(np.mean).astype(float).round(2).to_string())
+
+# 相近：四个虚拟变量相同，年龄相差不超过 3 岁，教育不超过 1 年，两年的收入各不超过 1,000 美元
+within = np.array([3, 1, 0, 0, 0, 0, 1000, 1000])
+close = {g: np.array([(np.abs(c[x_nsw].to_numpy(float) - m) <= within).all(axis=1)
+                      for m in trained[x_nsw].to_numpy(float)]) for g, c in groups3.items()}     # 受训者 × 该组成员
+all_eight = list(lists)[-1]
+print("\n占受训者的比例；最后一行是占该组的比例")
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(pd.DataFrame({g: {"没有相近的人": 1 - k.any(axis=1).mean(),
+                            "在凸包之内，但没有相近的人": (inside[g][all_eight] & ~k.any(axis=1)).mean(),
+                            "该组中与某名受训者相近的人": k.any(axis=0).mean()}
+                        for g, k in close.items()}).round(2).to_string())
+print("\n1975 年平均收入：", {g: round(c.re75.mean()) for g, c in {"受训者": trained, **groups3}.items()})
+```
+
+先看第一列。这些人是随机分配的，可是用六个协变量时，仍有 19% 的受训者在对照组的凸包之外，用八个时有 38%。每增加一个协变量，一个人就多了一个可能显得极端的方面，而在八个维度里，260 个点铺不了多远。所以，单凭 0.62 这样一个比例，说明不了多少可比性；还得知道，随机分配时这个比例会是多少。
+
+再看最后一列。1975 年，CPS 男性的收入是受训者的九倍，可在每一行里，以 CPS 作比较组时通过检查的比例都高于随机对照组。点越多、越分散，凸包就越大。只要有两名男性，一个毫无收入，一个收入 25,000 美元，任何收入介于其间的人就都落在他们两人之间，而这两个人都不像一个挣 1,500 美元的人。
+
+所以，要数一数真正与受训者相像的人。第二张表对“相近”的定义是：种族、婚姻状况和有无高中文凭都相同，年龄相差不超过三岁，受教育年限相差不超过一年，1974 年的收入与受训者相差不超过 1,000 美元，1975 年也是如此。185 名受训者中，有 18% 位于 CPS 的凸包之内，在 CPS 中却没有相近的人。换成随机对照组，这个比例是 13%。凸包显示不出这些空洞。King 和 Zeng 知道有这种空洞，并建议在凸包之外再用一个距离度量。[^gower]
+
+这样计数也能防止相反的错误。在 CPS 中找相近的人，并不比在实验中更难：找不到相近的人的受训者，在 CPS 中占 30%，在随机对照组中占 42%，在 PSID 中占 66%。但 CPS 男性中只有 5% 与某名受训者相近，而上面的回归是在全部 15,992 人上拟合的。相近的人就在文件里，只是淹没在人数多得多的其他人当中。下一章的匹配会把他们挑出来。
+
+对凸包之外的人，模型必须外推，这一点值得报告。凸包之内的人，附近仍然可能没有一个像他的人，所以不要把凸包之内的比例当作好消息来报告。要为每个接受处理的人数一数有多少相近的人，并写明你怎样定义“相近”，因为定义放得越宽，身边无人相近的人就越少。
+
+[^gower]: 他们用的是各协变量上差距的平均，每个差距先除以该协变量在数据中的极差。要先看一看这些极差。这里有一名非常富有的男性，把 1974 年收入的极差拉到 137,149 美元，于是 23,500 美元的收入差距，分量只有婚姻状况不同的六分之一左右。他们还提醒说，离群值也会使凸包检验漏掉一些外推。
+
 ### 同一个计算，也是一种分解 {#sec-zh-decomposition}
 
 劳动经济学家用这套算术回答另一个问题。1978 年，PSID 男性比受训者多挣 15,205 美元。这一差距中，有多少与年龄、教育和以往收入的差异相伴，又剩下多少？Oaxaca–Blinder 分解把均值差距写成
@@ -1525,7 +1716,7 @@ plt.show()
 - [ ] 对二元结果，报告了两个标准化风险，任何比值比都标明了是边际的还是条件的。
 - [ ] 标准误来自对整个程序的自助法或 delta 方法，而不是来自对预测值所做的检验。
 - [ ] 比较了两组的协变量分布，报告中说明了模型在哪里外推。
-- [ ] 至少运行了一个更丰富的设定，并同时报告了两个答案。
+- [ ] 至少运行了一个更丰富的设定，并同时报告了两个答案。如果某个灵活的学习器与回归意见不一，则也在由回归生成的数据上运行过该学习器。
 - [ ] 如果有一个未接受处理的组可用，已在其上把该方法作为安慰剂检验运行过。
 
 | | 在条件随机实验中 | 在标准化中 |

@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "5a0588d4"
 ---
 
 # 第 20 章　工具变量 {#sec-zh-instrumental-variables .unnumbered}
@@ -448,6 +448,24 @@ plt.show()
 
 @fig-zh-iv-margins 显示，从 9 年起的每一级都有移动，最大的在 13、14 和 15 年：开始上大学并坚持读下去。第一阶段的一半来自 13 到 16 年的四级台阶。因此，Card 的估计值偏重于大学阶段那几年的回报，而且是那些是否上大学取决于距离的人的回报。它不是一般人多上一年学的回报，一个把所有年份混在一起的回归系数也不是它天然的比较对象。
 
+### 依从者原本会去哪里
+
+Wald 比率把处理与依从者原本会做的事相比，而他们原本会做什么，也可以测量。开端计划（Head Start）是美国面向贫困家庭的学前教育项目，在一项全国性研究中用抽签分配名额。@kline2016evaluating 列出了第一年孩子们的去向。（这里的数字取自他们 2015 年 10 月的工作论文。）
+
+| | 获得名额 | 未获名额 | 差值 |
+|:--|--:|--:|--:|
+| 开端计划 | 0.822 | 0.136 | 0.686 |
+| 其他学前机构 | 0.083 | 0.315 | −0.232 |
+| 未进任何学前机构 | 0.095 | 0.550 | −0.455 |
+
+第一行就是通常的第一阶段。另外两行也是第一阶段，它们说明了那 0.686 从哪里来。在因为获得名额而进入开端计划的孩子中，有 $0.232/0.686$，即 34%，是从其他学前机构转来的，其余的原本待在家里。这里假设，获得名额不会让任何人离开开端计划，也不会让任何人在另外两种去向之间移动。
+
+所以，工具变量估计值是两种效应的平均：一种是开端计划与其他学前机构相比，权重为三分之一；另一种是开端计划与待在家里相比，权重为三分之二。估计值小，可能说明项目效果弱，也可能说明原本的去处就不错。这两种情况对应不同的政策，而单凭这个比率分不清是哪一种。
+
+成本也随之改变。一个孩子离开另一家受补贴的学前机构，就腾出了一个本来由公共资金负担的名额。Kline 和 Walters 估计，在开端计划上每花 1 美元公共资金，如果忽略这笔节省，带来的价值是 1.10 美元；按他们偏好的估计，则是 1.84 美元。
+
+如果人们原本有不止一种选择，就对每一种选择各估计一次第一阶段，并把这一列结果放在估计值旁边。
+
 ### 排他性：一个小小的违背，再除以第一阶段
 
 [第 8 章](08-broken-experiments.qmd)推导过工具变量的直接效应 $\delta$ 会带来什么。简约式变为 $\pi\beta + \delta$，其中 $\pi$ 是第一阶段，$\beta$ 是效应，所以
@@ -534,6 +552,68 @@ html`<div class="book-readout">
 
 后来这项设计受到的质疑，针对的是数据，而不是故事。@albouy2012colonial 发现，64 个国家中有 36 个的死亡率取自另一个国家，而且这些死亡率的来源互不可比，有的来自作战中的士兵，有的来自劳工。把这些死亡率改正或剔除之后，第一阶段变弱，而下文介绍 Anderson 与 Rubin 的那一节所推导的那种区间常常变得无界。作者发表了回应。对本章的读者来说，其中的道理是一般性的：一个在几十个单位上测量的工具变量，好坏取决于它所依据的那一列数据，而弱的第一阶段，会把对那一列的小疑问变成对估计值的大疑问。
 :::
+
+### 在清理数据时丢掉的独立性
+
+一项比较大学与职业学校的研究，把两种学校都没上的人排除在外。这看起来只是在界定问题。如果用的是回归，而且所有混杂因素都已测量，确实如此。如果用的是工具变量，这就是一个错误，而且回归输出不会给出任何提示。
+
+在下面这个世界里，附近有没有大学由抛硬币决定，能力高的人更可能去上这两种学校，而无论哪种学校都对结果毫无作用。真实效应为零。
+
+```{python}
+#| label: sample-by-treatment
+rng_k = np.random.default_rng(8)
+n_k = 400_000
+near_k, able = rng_k.binomial(1, 0.5, n_k), rng_k.normal(size=n_k)
+appeal = np.column_stack([np.zeros(n_k), 0.6 * able, 0.6 * able + 0.8 * near_k]) + rng_k.gumbel(size=(n_k, 3))
+path = appeal.argmax(1)                        # 0 都没上，1 职业学校，2 大学
+after = pd.DataFrame({"near": near_k, "ability": able, "college": (path == 2).astype(int),
+                      "studied": (path > 0).astype(int), "outcome": able + rng_k.normal(size=n_k)})
+kept = {"所有人": after, "只保留升学的人": after[after.studied == 1]}
+chosen = {}
+for name, g in kept.items():
+    fit = sp.ivreg("outcome ~ (college ~ near)", g, robust="hc1")
+    by_z = g.groupby("near")[["ability", "college"]].mean()
+    chosen[name] = {"能力，远处": by_z.ability[0], "能力，近处": by_z.ability[1],
+                    "第一阶段": by_z.college[1] - by_z.college[0],
+                    "2SLS（真值 0）": fit.params["college"], "标准误": fit.std_errors["college"]}
+print("升学的比例：远处 {:.3f}，近处 {:.3f}".format(*after.groupby("near").studied.mean()))
+pd.DataFrame(chosen).T.round(3)
+```
+
+在所有人当中，硬币使能力保持平衡，估计值与零的差别只是噪声。在升学的人，也就是上了大学或职业学校的人当中，第一阶段没有变，估计值却是 $-0.305$。附近的大学吸引来一些原本两种学校都不会上的人，他们的能力低于那些无论如何都会升学的人。于是在保留下来的样本里，住在大学附近的人能力低于住得远的人。工具变量本来是随机的，直到有人用一个受它推动的变量来挑选样本：这就是[第 11 章](11-causal-graphs.qmd)的对撞因子，是筛选样本这一步打开了它所在的路径。@swanson2015selecting 在医学研究中指出了同样的做法：比较两种治疗，却把两种都没有接受的患者排除在外。
+
+用一个回归就能检查这一点：把“是否在样本中”对工具变量做回归。在 Card 的文件中，假设我们想比较大学与高中，于是删去了受教育不满十二年的男性。
+
+```{python}
+#| label: card-sample-check
+schooled = card.assign(finished=(card.educ >= 12).astype(int), college=(card.educ >= 13).astype(int))
+in_sample = sp.regress(f"finished ~ nearc4 + {rhs}", schooled, robust="hc1")
+print(f"附近有大学，使进入样本的概率提高 {in_sample.params['nearc4']:.3f}"
+      f"（标准误 {in_sample.std_errors['nearc4']:.3f}）")
+for name, g in {"所有男性  ": schooled, "满十二年者": schooled[schooled.finished == 1]}.items():
+    fit = sp.ivreg(f"lwage ~ (college ~ nearc4) + {rhs}", g, robust="hc1")
+    print(f"{name}：{len(g):,} 人，上大学的效应 {fit.params['college']:.3f}"
+          f"（标准误 {fit.std_errors['college']:.3f}）")
+
+def ratio(d):
+    """用最小二乘得到同一个估计值：简约式除以第一阶段，两者都加入控制变量。"""
+    Z = np.column_stack([np.ones(len(d)), d[controls + ["nearc4"]]])
+    first, reduced = np.linalg.lstsq(Z, d[["college", "lwage"]].to_numpy(float), rcond=None)[0][-1]
+    return reduced / first
+
+rng_f = np.random.default_rng(8)
+falls = []
+for _ in range(2000):
+    redrawn = schooled.iloc[rng_f.integers(0, len(schooled), len(schooled))]
+    falls.append(ratio(redrawn) - ratio(redrawn[redrawn.finished == 1]))
+low, high = np.percentile(falls, [2.5, 97.5])
+print(f"前者减后者：{ratio(schooled) - ratio(schooled[schooled.finished == 1]):.2f}，"
+      f"95% 自助法区间 {low:.2f} 至 {high:.2f}")
+```
+
+附近有大学，也使一些男性读完了高中，所以这次筛选并非无害。估计值从 0.79 变为 0.55，但两者的噪声都太大，连它是否真的下降了都说不准：差值的自助法区间包含零。如果它确实下降了，数据也不会告诉我们，其中多少来自筛选，多少来自问题本身的改变。何况这两个数字都不是上大学的干净效应。@fig-zh-iv-margins 显示，附近有大学也使一些男性在 9 年到 12 年之间以及 13 年以上多读了书，而一个只分“是”与“否”的处理，把由此带来的工资变化全都记在同一级台阶上。
+
+如果工具变量会把人推进样本，就保留所有人，并像开端计划的那张表一样，为被排除的那个选项单独估计一次第一阶段。这时比率回答的是另一个问题：大学与这些人原本会做的事相比如何。如果只想比较大学与职业学校，就需要第二个工具变量，或者再加一个假设。如果检查中看不出工具变量把人推进了样本，这让人放心，但不算证明，因为进入样本的人与退出样本的人可能相互抵消。这条规则适用于工具变量起作用之后的每一次筛选，包括很容易忘记的一种：一个人只有在工作，我们才观察得到他的工资。
 
 ## 手工计算：用 NumPy 计算 Wald 比率与两阶段最小二乘
 
@@ -625,9 +705,37 @@ print(f"简约式标准误 / 第一阶段：{reduced.std_errors['nearc4'] / fs:.
 
 这里手工计算的标准误偏大；在别的数据中它可能偏小。它从来都不是正确的那个，`sp.ivreg` 和 `ivregress` 正是为了计算正确的那个而存在的。最后一行是[第 8 章](08-broken-experiments.qmd)中的近似：简约式的标准误，再乘以第一阶段的倒数。工具变量估计值就是换了一个尺度的简约式，它不可能比简约式更有说服力。
 
+### 只是一条曲线的工具变量
+
+当处理只有“是”与“否”时，线性的第一阶段显得粗糙，分析者可能改为拟合一个 probit，再把拟合概率当作工具变量。这样做是允许的，probit 的形状甚至可以是错的。但这也是一种无中生有地造出工具变量的办法。我们以大学学位（受教育满十六年）为处理，把 probit 拟合两次，一次含 `nearc4`，一次不含。
+
+```{python}
+#| label: probit-instrument
+grads = card.assign(degree=(card.educ >= 16).astype(int))
+grads["p_with"] = np.asarray(sp.probit(f"degree ~ {rhs} + nearc4", grads).predict())
+grads["p_without"] = np.asarray(sp.probit(f"degree ~ {rhs}", grads).predict())
+curves = {}
+for name, inst, more in [("nearc4", "nearc4", ""),
+                         ("含 nearc4 的 probit 的概率", "p_with", ""),
+                         ("不含 nearc4 的 probit 的概率", "p_without", ""),
+                         ("第二行的概率，控制第三行的概率", "p_with", " + p_without")]:
+    fit = sp.ivreg(f"lwage ~ (degree ~ {inst}) + {rhs}{more}", grads, robust="hc1")
+    curves[name] = {"学位的效应": fit.params["degree"], "标准误": fit.std_errors["degree"],
+                    "第一阶段 F": fit.diagnostics["First-stage F (degree)"]}
+pd.DataFrame(curves).T.rename_axis("工具变量").round(3)
+```
+
+probit 把 F 从 2.7 变成了 42，也把估计值的符号翻转了过来：学位现在使对数工资降低 0.64，工资几乎减半。第三行说明了第一阶段的这份强度从哪里来。那个从未见过工具变量的 probit 表现一样好，F 为 42，答案也相近。
+
+拟合概率是工具变量和控制变量的非线性函数，是一条曲线。结果方程只让控制变量以线性项和一个平方项的形式进入。曲线中这些项拟合不了的部分，就按假设被排除在工资方程之外，2SLS 则把它当作工具变量来用。没有人为这个排他性约束作过论证，因为没有人注意到自己作了这个假设。在这里，它说的是：工资与工作经验的关系恰好是一条抛物线，而种族、地区和城市在每一点上造成的平移都相同。
+
+最后一行是补救办法：把不含工具变量的那个 probit 的概率放进控制变量。另一个概率剩下的部分来自 `nearc4`，此时 F 为 2.0：这个设计原本就弱，现在仍然弱。（第一行的 1.79 过大，另有原因。附近有大学，也推动了十六年以下和十六年以上的受教育年限，而这里把它们全都记在学位头上。）
+
+用随机森林或 lasso 做第一阶段，也会发生同样的事，而且更快，因为它们更善于发现曲线。@angrist2022machine 报告说，用机器学习为工具变量回归挑选控制变量，“会造成人为的排他性约束，产生虚假的发现”。如果是软件让第一阶段变强的，在相信它之前，先删去工具变量再运行一次。
+
 ### 当第一阶段很弱时
 
-这个近似把第一阶段当作已知的数字。但它是一个估计值，当它相对于自身的标准误很小时，比率就会表现异常。[第 8 章](08-broken-experiments.qmd)展示过它的长尾。这里我们在模拟世界中看看常用的区间会怎样；在这个世界里，回报为 0.08，OLS 给出约 0.21 到 0.22。
+前面的那个近似，即简约式的标准误乘以第一阶段的倒数，把第一阶段当作已知的数字。但第一阶段是一个估计值，当它相对于自身的标准误很小时，比率就会表现异常。[第 8 章](08-broken-experiments.qmd)展示过它的长尾。这里我们在模拟世界中看看常用的区间会怎样；在这个世界里，回报为 0.08，OLS 给出约 0.21 到 0.22。
 
 ```{python}
 #| label: weak-sim
@@ -1374,7 +1482,7 @@ StatsPAI 能帮上其中一部分。上面每个拟合的 `summary()` 末尾都�
 - **把 F 大于 10 当作通行证**，并认为一旦过了这个门槛，常用区间就有效。
 - **为了缩小标准误而增加工具变量。** 出生季度的练习说明了这样做换来的是什么。
 - **把过度识别检验当作排他性检验。** 它检验的是工具变量之间是否彼此一致。
-- **手工运行两个阶段**并报告第二阶段的标准误，或者把 probit 第一阶段的拟合值放进线性的第二阶段。
+- **手工运行两个阶段**并报告第二阶段的标准误，或者把 probit 第一阶段的拟合值放进线性的第二阶段。把这些拟合值改用作工具变量，则可能[撑起一个根本没有工具变量的设计](#只是一条曲线的工具变量)。
 - **把估计值称为“教育的效应”。** 它是被工具变量推动的那些人中的效应。
 - **控制由工具变量引起的变量。** 加入控制变量的职业或成年后的居住地，属于工具变量之后的变量，也就是[第 12 章](12-bias.qmd)所说的坏控制变量。
 
@@ -1497,11 +1605,138 @@ print(f"所有人：介于 {bp.lower:.3f} 和 {bp.upper:.3f} 之间，宽度 {bp
 
 硬币消除了四行疑问中的一行。在实验中，排他性和单调性同样是假设。自然实验在此之外又加上了独立性这一行，而这正是读者容易忘记追问的一行，因为“工具变量”这个词听起来像是某种被分配的东西。
 
+### 比率背后的两个水平
+
+工具变量估计值是两个平均数之差，而许多论文只给出这个差。（下文的“搬向机会”研究还给出了第二个平均数，称为*对照组依从者均值*（control complier mean）。）同一份数据就能算出两者。我们使用全国 JTPA 研究（National JTPA Study），其中职业培训的名额由抽签分配，是否参加则出于自愿。获得名额的人中有六成多接受了培训，其余的人中每一百个只有一两个。结果变量是抽签后 30 个月内的收入，数据文件就是 @abadie2002instrumental 以及 @angrist2009mostly 表 4.4.1 所用的那一份。
+
+先看获得名额并接受了培训的男性，他们是总是接受者加上依从者。没有名额却接受了培训的男性，则只有总是接受者。把这两部分人的总收入各自除以所在抽签组的全部男性人数，再用前者减去后者，剩下的就属于依从者。记第一阶段为 $\pi$，则
+
+$$
+\begin{aligned}
+E[Y(1) \mid \text{complier}] &= \frac{E[YD \mid Z{=}1] - E[YD \mid Z{=}0]}{\pi}, \\[4pt]
+E[Y(0) \mid \text{complier}] &= \frac{E[Y(1{-}D) \mid Z{=}0] - E[Y(1{-}D) \mid Z{=}1]}{\pi} .
+\end{aligned}
+$$
+
+两者之差恰好是 Wald 比率。每个水平本身也是一个 Wald 比率，所以用 `sp.ivreg` 就能得到它和它的标准误：第一个以 $YD$ 为结果、$D$ 为处理，第二个以 $Y(1-D)$ 为结果、$1-D$ 为处理。获得名额的组中没有接受培训的人是从不接受者，他们的均值不需要公式。
+
+```{python}
+#| label: jtpa-levels
+JTPA = Path("jtpa20.dta")
+if not JTPA.exists():                          # 只下载一次，之后可离线使用
+    pd.read_csv("https://economics.mit.edu/sites/default/files/publications/jtpa.raw", sep=r"\s+", header=None,
+                names=["id", "earnings", "offered", "trained", "male", "hsorged", "black", "hispanic", "married",
+                       "wkless13", "afdc", "age2225", "age2629", "age3035", "age3644", "age4554", "class_tr",
+                       "ojt_jsa", "f2sms"]).to_stata(JTPA, write_index=False)
+jtpa = pd.read_stata(JTPA).astype(float)
+people = {"男性": jtpa[jtpa.male == 1], "女性": jtpa[jtpa.male == 0]}
+
+def complier_level(d, y, treat, inst, treated):
+    """依从者接受处理（treated=1）或不接受处理（treated=0）时的平均结果，及其标准误。"""
+    arm = d[treat] if treated else 1 - d[treat]
+    fit = sp.ivreg("y_arm ~ (arm ~ inst)", pd.DataFrame({"y_arm": d[y] * arm, "arm": arm, "inst": d[inst]}), robust="hc1")
+    return fit.params["arm"], fit.std_errors["arm"]
+
+levels = {}
+for name, g in people.items():
+    refused = g.earnings[(g.offered == 1) & (g.trained == 0)]
+    trained, untrained = (complier_level(g, "earnings", "trained", "offered", k) for k in (1, 0))
+    levels[name] = {"从不接受者": refused.mean(), "其标准误": refused.sem(),
+                    "依从者，未受训": untrained[0], "标准误 ": untrained[1],
+                    "依从者，受训": trained[0], "标准误": trained[1],
+                    "2SLS": sp.ivreg("earnings ~ (trained ~ offered)", g).params["trained"],
+                    "受训者减未受训者": g.earnings[g.trained == 1].mean() - g.earnings[g.trained == 0].mean()}
+schooling = [complier_level(people["男性"], "hsorged", "trained", "offered", k)[0] for k in (1, 0)]
+men_refused = people["男性"].query("offered == 1 and trained == 0")
+print(f"有高中文凭或 GED 的比例：男性依从者，按一个公式为 {schooling[0]:.3f}，按另一个为 {schooling[1]:.3f}；"
+      f"男性拒绝者 {men_refused.hsorged.mean():.3f}")
+pd.DataFrame(levels).T.round(0).astype(int)
+```
+
+```{python}
+#| label: fig-zh-iv-levels
+#| fig-cap: "JTPA 研究中各类型的人 30 个月的平均收入。培训的效应，是未受训的依从者与受训的依从者之间的这一步。它前面的一步，即从不接受者与未受训的依从者之间的差距，是选择：这一步两端的人都没有受过培训。"
+#| fig-alt: "两行圆点，每行三个，横轴为美元，从 11,000 到 22,500。男性：从不接受者位于 16,216，未受训的依从者位于 19,830，受训的依从者位于 21,655；前两点之间是一段长 3,613 的橙色线段，后两点之间是一段长 1,825 的蓝色线段。女性：三点位于 11,934、12,311 和 14,253，橙色线段很短，为 378，蓝色线段为 1,942。"
+#| fig-height: 2.5
+fig, ax = plt.subplots(figsize=(7, 2.5))
+for row, (name, r) in zip((1, 0), levels.items()):
+    a, b, c = r["从不接受者"], r["依从者，未受训"], r["依从者，受训"]
+    ax.plot([a, b], [row, row], color=ORANGE, lw=3, zorder=1)
+    ax.plot([b, c], [row, row], color=BLUE, lw=3, zorder=1)
+    ax.scatter([a, b, c], [row] * 3, s=60, color=[MUTED, "white", BLUE], edgecolor=[MUTED, BLUE, BLUE], lw=2, zorder=2)
+    ax.text((a + b) / 2, row + 0.17, f"选择\n{b - a:,.0f}", color=ORANGE, ha="center", fontsize=8.5)
+    ax.text((b + c) / 2, row + 0.17, f"效应\n{c - b:,.0f}", color=BLUE, ha="center", fontsize=8.5)
+a, b, c = (levels["男性"][k] for k in ("从不接受者", "依从者，未受训", "依从者，受训"))
+for x, text in [(a, "从不接受者"), (b, "未受训的\n依从者"), (c, "受训的\n依从者")]:
+    ax.text(x, 0.83, text, color=INK, fontsize=8.5, va="top", ha="center")
+ax.set_yticks([1, 0])
+ax.set_yticklabels(["男性", "女性"])
+ax.tick_params(axis="y", length=0, labelcolor=INK)
+ax.spines["left"].set_visible(False)
+ax.set_ylim(-0.4, 1.6)
+ax.set_xlim(11_000, 22_500)
+ax.xaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
+ax.set_xlabel("30 个月的收入，美元")
+fig.tight_layout()
+plt.show()
+```
+
+对男性来说，比率 1,825 美元就是从 19,830 到 21,655 这一步（@fig-zh-iv-levels）。拒绝者，也就是获得名额却没有参加培训的人，收入为 16,216 美元。依从者即使没有受训，收入也会比拒绝者高出约 3,600 美元。直接比较受训者与未受训者，这笔差距的大部分都会混进来：得到 3,970 美元，是效应的两倍多。女性在选择这一步上的差距不到 400 美元，按是否受训比较得到 2,133 美元，与工具变量给出的 1,942 美元接近。有了水平，也就有了计算百分比的基数：1,825 美元是这些男性依从者不受训时收入的 9%。把结果换成一个协变量，同一个函数就能说明依从者是些什么人。男性依从者中，71% 有高中文凭或与之等同的 GED 证书，拒绝者中为 66%。对协变量来说，两个公式估计的是同一个数，所以结果应当一致，这里也确实如此。
+
+水平的估计值还可能是一个根本不可能的数。在一项流感疫苗接种试验中 [@hirano2000assessing]，抽签抽中的医生收到一封信，敦促他们为高危患者接种。按 @ding2024first 表 22.2 的人数，这封信使接种率从 19% 升到 31%，而比率说，疫苗使因流感住院的风险降低 11.6 个百分点。现在来数既接种又住院的患者：医生收到信的 1,484 人中有 31 人，医生没有收到信的 1,407 人中有 30 人，即 2.09% 和 2.13%。每一百名患者中多了十二人接种，而他们当中似乎没有一个人住院。
+
+```{python}
+#| label: flu-levels
+flu = pd.DataFrame([(1, 1, 1, 31), (1, 1, 0, 424), (1, 0, 1, 85), (1, 0, 0, 944),
+                    (0, 1, 1, 30), (0, 1, 0, 237), (0, 0, 1, 99), (0, 0, 0, 1041)],
+                   columns=["letter", "vaccine", "hospital", "patients"])
+flu = flu.loc[flu.index.repeat(flu.patients)].reset_index(drop=True)
+for k, name in [(0, "未接种"), (1, "已接种")]:
+    risk = complier_level(flu, "hospital", "vaccine", "letter", k)
+    print(f"依从者{name}时的风险：{risk[0]:+.3f}（标准误 {risk[1]:.3f}）")
+```
+
+依从者接种后的风险，估计值是负的 0.4%。标准误有 4.6 个百分点，用偶然性就足以解释，没有哪个条件因此被推翻。但读者在引用 11.6 之前应当知道，照这个数字，疫苗不仅让这类住院全部消失，还多减了一点。这就是 Kitagawa 检验中的那个不等式，只是在这里表现为一个具体的数。@imbens1997estimating 用本章也用过的一个工具变量发现过这种情形：以出生季度为工具变量估计读完高中的回报时，由此推出的依从者结果分布，在相当大的一段范围内取负值。
+
+如果工具变量和处理都是二元的，就在每个比率旁边列出这两个水平和从不接受者的均值。
+
+### 没有抽签的研究会怎样：拒绝者提供的线索
+
+把抽签从 JTPA 文件中去掉，剩下的就是一项普通的观察性研究：有些人受过培训，有些人没有，可供调整的协变量有十三个（女性为十四个）。只靠调整够不够？抽签能够回答，而且不必用到比率。
+
+只看*没有*受训的男性。其中获得过名额的是拒绝者。没有获得名额的则是两种人混在一起：62% 是有名额就会来的人（第一阶段 0.61 除以这一组中未受训者的比例 0.99），38% 是拒绝者。他们都没有受过培训。如果是否参加培训与收入毫无关系，这两组人的收入就应当相同。事实并非如此：拒绝者比另一组少挣 2,235 美元。这个差距仍是 @fig-zh-iv-levels 中“选择”的那一步，再乘以混合组中依从者的比例：$0.6186 \times 3{,}613 = 2{,}235$。两者在代数上必然相等，因为都由同样的四个单元格算出。新的地方在于，这种比较可以加入协变量，而对观察性研究来说，问题就是加入协变量之后这个差距还在不在。
+
+```{python}
+#| label: jtpa-refusers
+background = ("hsorged + black + hispanic + married + wkless13 + age2225 + age2629 + age3035 + age3644 + age4554"
+              " + class_tr + ojt_jsa + f2sms")
+refusers = {}
+for name, g in people.items():
+    xs = background + (" + afdc" if name == "女性" else "")
+    g = g.assign(offered_trained=g.offered * g.trained)
+    adjusted = sp.regress(f"earnings ~ trained + {xs}", g, robust="hc1")
+    lottery = sp.ivreg(f"earnings ~ (trained ~ offered) + {xs}", g, robust="hc1")
+    gap_0 = sp.regress(f"earnings ~ offered + {xs}", g[g.trained == 0], robust="hc1")
+    joint = sp.regress(f"earnings ~ trained + offered + offered_trained + {xs}", g, robust="hc1")
+    raw_gap = g[g.trained == 0].groupby("offered").earnings.mean().diff().iloc[1]
+    refusers[name] = {"原始差距，未受训者": raw_gap, "调整后的差距": gap_0.params["offered"], "其标准误": gap_0.std_errors["offered"],
+                      "回归": adjusted.params["trained"], "标准误 ": adjusted.std_errors["trained"],
+                      "2SLS": lottery.params["trained"], "标准误": lottery.std_errors["trained"],
+                      "p 值，两组联合": joint.test("offered = offered_trained = 0")["pvalue"]}
+pd.DataFrame(refusers).T.round({**{c: 0 for c in list(refusers["男性"])[:7]}, "p 值，两组联合": 4})
+```
+
+男性的差距依然存在。协变量保持不变时，未受训的男性中，获得过名额的比没有获得的少挣 2,126 美元；回归给出的效应是 3,754 美元，而抽签给出的是 1,593 美元。女性没有显示出差距，回归与抽签也相去不远。一项试验，一份文件，一组协变量：观察性研究在男性身上会误导我们，在女性身上则看不出误导。说“看不出”，是因为标准误为 453 的差距，仍然容得下相当大的选择。
+
+@huber2013simple 提出把这种比较用作试验中的一种检验，即对名额以及名额与处理的乘积作联合检验，也就是上表的最后一列。这种检验并不需要抽签：把结果对处理、工具变量和控制变量做回归 [@huber2022testing]。如果以下四件事都成立，工具变量就没有什么可解释的了，它的系数为零：第一，控制变量消除了处理的混杂；第二，控制变量也消除了工具变量的混杂；第三，工具变量没有其他途径影响结果；第四，回归的形式正确，在效应随某个控制变量变化时，包含处理与这个控制变量的乘积。如果只有第一件不成立，这个系数一般不为零，因为处理是工具变量与未测得因素之间的对撞因子，如 @fig-zh-iv-dag 所示。系数接近零、标准误又小，就同时支持这四件事。系数不为零，说明其中至少有一件不成立。只有当工具变量由抽签决定、排他性没有疑问、回归形式也检查过时，不为零的系数才指向处理的混杂。在这个回归里，要读工具变量的系数，而不是处理的系数；把工具变量加入控制变量，会使处理的系数变得更糟（见[第 15 章的一道习题](15-propensity-score.qmd#exr-zh-ps-instrument)）。
+
+所以，一篇准备报告调整后回归的论文，手里的工具变量仍然有用：可以让它来作证。
+
 ### 以抽签为工具变量：俄勒冈与“搬向机会”
 
 政府有时会自己抽签。2008 年，俄勒冈州的经费只够让 Medicaid（面向低收入者的公共医疗保险）再接纳 10,000 名成年人，而等候名单上有将近 90,000 人，于是该州抽取了名字。抽中并不等于得到保险，抽中的家庭只是获得了申请的资格。抽中的人中只有约 60% 交回了表格，其中又只有约一半符合条件。这次抽签就是 Thornton 的现金激励，只不过放大到了一个州的规模：一个随机分配的机会 $Z$，一个并非人人都接受的处理 $D$，以及两个需要报告的效应。@finkelstein2012oregon 发现，抽中使拥有保险的概率提高了约 25 个百分点，所以保险的效应约为抽中的效应的四倍。一年以后，有保险的人使用了更多的住院和门诊服务，欠下的医疗费更少，对自己健康的评价也更高。随后，@baicker2013oregon 在两年后当面检查了 12,000 多人。保险使抑郁筛查呈阳性的比例从 30% 下降了 9 个百分点。它对血压、胆固醇和血糖没有显著效应；这句话说明了什么、没有说明什么，是 @exr-zh-iv-oregon 的主题。
 
-第二次抽签让家庭搬了家。1994 年到 1998 年，“搬向机会”（Moving to Opportunity）实验在美国五个城市，通过抽签向住在公共住房里的家庭提供租房券，其中一个组的租房券只能用于贫困率低的社区。早期的追踪研究没有发现它对父母或年龄较大的孩子的收入有什么效应。@chetty2016effects 把这 4,604 个家庭与税务记录联系起来，并按抽签时的年龄把孩子分开。对当时不满 13 岁的孩子，获得低贫困社区租房券使他们二十五岁上下的年收入增加了 1,624 美元。这些家庭中有 48% 使用了它，所以用它搬家的效应大约是两倍，即 3,477 美元，相当于对照组均值的 31%。对当时 13 至 18 岁的孩子，估计值为负，且不显著。有效的工具变量给出的是被它推动的那些人中的平均效应，而在这里，这个平均数掩盖了两个不同的效应。
+第二次抽签让家庭搬了家。1994 年到 1998 年，“搬向机会”（Moving to Opportunity）实验在美国五个城市，通过抽签向住在公共住房里的家庭提供租房券，其中一个组的租房券只能用于贫困率低的社区。早期的追踪研究没有发现它对父母或年龄较大的孩子的收入有什么效应。@chetty2016effects 把这 4,604 个家庭与税务记录联系起来，并按抽签时的年龄把孩子分开。对当时不满 13 岁的孩子，获得低贫困社区租房券使他们二十五岁上下的年收入增加了 1,624 美元。这些家庭中有 48% 使用了它，所以用它搬家的效应大约是两倍，即 3,477 美元，相当于对照组均值的 31%。这个均值里包含了那些即使有租房券也不会用的家庭。如果只与对照组中本来会使用租房券的家庭相比，也就是与依从者未受处理时的水平（论文称之为对照组依从者均值）相比，则是 34%。对当时 13 至 18 岁的孩子，估计值为负，且不显著。有效的工具变量给出的是被它推动的那些人中的平均效应，而在这里，这个平均数掩盖了两个不同的效应。
 
 在这两项研究中，独立性完全不需要论证。这一点有多重要，可以从整个文献中看出来。@lal2024much 重新估计了三份政治学期刊上 67 篇论文的 70 个工具变量设计。其中 68 个的 2SLS 估计值在绝对值上大于 OLS 估计值，比率的中位数是 3.4。在工具变量未经随机分配的研究中，第一阶段越弱，这个比率越大。在工具变量来自实验的研究中，两者几乎没有关系。作者认为这主要是独立性或排他性不成立所致：违背本身很小，却被很弱的第一阶段放大了，正如本章讨论排他性的那一节所说。他们还重新计算了各项检验。按原文的报告，有 10% 的设计在 5% 水平上不显著；改用自助法、Anderson–Rubin 和 tF 程序之后，不显著的占 17% 到 35%。
 
@@ -1514,6 +1749,42 @@ print(f"所有人：介于 {bp.lower:.3f} 和 {bp.upper:.3f} 之间，宽度 {bp
 
 在 @lal2024much 的这幅图中，位于 10 处的点，是工具变量估计值为 OLS 估计值十倍的设计。这么高的点全是灰色的，而且大多在左侧，也就是第一阶段弱的地方。最高的那一点位于中间，是个例外。红点没有显示出这种规律，不过它们只有十二个。如果估计值是 OLS 的许多倍，就应当先回到排他性的论证，再考虑用依从者来解释。
 :::
+
+### 当落选者后来也进入项目
+
+抽签只有一次，结果却要跟踪许多年，而落选者会陆续进入项目。开端计划研究中的三岁儿童说明了这会给比率带来什么。第一年，抽中者中有 85% 入读，未抽中者中有 15%。第二年，未抽中者可以再次申请，两个比例变为 66% 和 49%。这一年结束时，抽中者的测验成绩高出 0.087 个标准差（标准误 0.029；取自 @kline2016evaluating 工作论文的表 2 和表 3）。这个差距应当除以什么？
+
+| 第一阶段 | | 比率 |
+|:--|--:|--:|
+| 第 1 年入读 | 0.704 | 0.12 |
+| 第 2 年入读 | 0.163 | 0.53 |
+| 曾经入读 | 0.356 | 0.24 |
+| 入读年数 | $0.704 + 0.163 = 0.867$ | 0.10 |
+
+论文用的是第三行，并说明了这一点。（这几行都是粗略的：入读情况与测验成绩未必来自完全相同的孩子。）每一行都对各年如何累加作了一个假设。第一行说只有第一年算数，第二行说只有当年算数，第三行说读一年与读两年价值相同。第四行说每一年的价值都相同，而且效应会持续。我们自己构造一个第四行成立的世界，其中每一年的价值恰好是 1；在这个世界里，其他几行会这样出错（这里没有人退出，所以“当年入读”与“曾经入读”是一回事）：
+
+```{python}
+#| label: late-entry
+rng_l = np.random.default_rng(8)
+n_l, horizon = 200_000, 6
+won, keen = rng_l.integers(0, 2, n_l), rng_l.uniform(size=n_l)
+inside = np.zeros((n_l, horizon))
+inside[:, 0] = np.where(won == 1, keen < 0.8, keen < 0.1)
+for h in range(1, horizon):                    # 每年，尚未进入的人中有五分之一进入；没有人退出
+    inside[:, h] = np.where(inside[:, h - 1] == 1, 1, rng_l.uniform(size=n_l) < 0.2)
+served = inside.cumsum(axis=1)
+score = (keen < 0.5)[:, None] + 1.0 * served + rng_l.normal(0, 2, (n_l, horizon))
+arm_gap = lambda v: v[won == 1].mean(axis=0) - v[won == 0].mean(axis=0)
+pd.DataFrame({"结果的差距": arm_gap(score), "入读年数的差距": arm_gap(served),
+              "除以第 1 年入读": arm_gap(score) / arm_gap(inside)[0],
+              "除以曾经入读": arm_gap(score) / arm_gap(inside),
+              "除以入读年数": arm_gap(score) / arm_gap(served)},
+             index=pd.Index(range(1, horizon + 1), name="第几年")).round(2).T
+```
+
+第一年无论除以什么，答案都对。此后，两组入读率的差距逐渐缩小，两组累计入读年数的差距却不断扩大；到第六年，两种常用的除数给出的每年效应是 3.7 和 11.2，而真值是 1。
+
+做除法之前，先要拿到每个时点的第一阶段，而不只是抽签当时的那一个。如果可以认为每一年的效应不变而且持续，处理就是入读年数，对每一次追踪调查都用 `sp.ivreg("score ~ (years ~ won)", ...)`。如果不能这样认为，就没有哪一个除数是对的，诚实的做法是报告简约式，旁边附上两组的入读率。
 
 ### 由抽签来评分的两个工具变量
 
@@ -2255,8 +2526,9 @@ pd.DataFrame(balance).T.round(3)
 - [ ] 区间对弱工具变量稳健（Anderson–Rubin 或 tF），除非第一阶段 F 达到数百。
 - [ ] 工具变量数量很少。如果很多，就把第一阶段 F 与 1 比较，并在 2SLS 旁边报告 LIML。
 - [ ] 标准误来自工具变量程序，而不是来自手工运行的第二阶段。
-- [ ] 指明了估计目标：工具变量改变了谁的处理，在哪个边际上。
-- [ ] 没有任何控制变量是工具变量的结果。
+- [ ] 指明了估计目标：工具变量改变了谁的处理，在哪个边际上，以及这些人原本会怎么做。
+- [ ] 工具变量和处理都是二元时，在比率旁边列出了依从者的两个水平和从不接受者的均值。
+- [ ] 没有任何控制变量是工具变量的结果，是否进入样本也不是。
 - [ ] 如果对排他性或独立性确有怀疑，在点估计旁边报告边界。
 - [ ] 使用份额—冲击工具变量时：报告说明近似随机的是份额还是冲击，控制份额总和，并给出按冲击计算的标准误。
 - [ ] 以法官、审查员或其他官员为工具变量时：控制变量正是使分配近似随机的那些单元，误差按被分配的单位聚类，本人的案件（或其所在的整批）已剔除，并且这些官员在各类案件中的次序保持不变。

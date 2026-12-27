@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "5a0588d4"
 ---
 
 # 第 9 章　在线实验：大规模 A/B 测试 {#sec-zh-online-experiments .unnumbered}
@@ -9,7 +9,7 @@ zh-source: "c09920a"
 
 科技公司一周内做的随机实验，比大多数研究领域十年做的还多。它们把这些实验叫作 A/B 测试；@kohavi2020trustworthy 是一本实用指南。其中的统计学就是[第 5 章](05-randomized-experiments.qmd)和[第 6 章](06-regression-in-experiments.qmd)的统计学，只是场景不同，要紧的问题也随之不同。样本大而效应小，所以精度主要靠调整而不是靠样本量换来。分配由软件完成，所以它可能出了故障而无人察觉。结果源源不断地到来，于是人们忍不住每天都看一眼，并在答案令人满意时停下实验。
 
-本章介绍回应这三个问题的三种工具：利用实验前协变量缩减方差、样本比例检查，以及序贯检验。在线实验领域为这三者都起了自己的名字。前两种是本书已经做过的事，第三种则借自临床试验。
+本章介绍回应这三个问题的三种工具：利用实验前协变量缩减方差、样本比例检查，以及序贯检验。在线实验领域为这三者都起了自己的名字。前两种是本书已经做过的事，第三种则借自临床试验。后面几节再讨论两类情形：有些测试的终点是在两个版本中选出一个；有些实验无法按用户分配，只能按小时或按整个市场分配。
 
 ::: {.callout-note collapse="false" title="本章速览"}
 **问题。** 首页换了新的排序，人们看得更多了吗？效应大约是每周一分钟，而用户之间的差别有几十分钟。
@@ -755,6 +755,71 @@ plt.show()
 
 新排序使头两天的观看分钟数增加了 0.29。CUPED 把两组协变量均值之间的任何差距乘以 $\theta$（这里是 2.96），再减掉。用实验前的协变量时，这个差距纯属偶然。在这里，它是效应的一部分，于是 0.85 分钟的效应也随之被减掉了。这就是[第 6 章](06-regression-in-experiments.qmd)中的处理后控制变量。方差缩减比平常更好，正是去核对时间窗口日期的理由。
 
+### 收入：证据要按买家来数
+
+观看分钟数是一个容易处理的结果变量。几乎人人都看一些，而且上周看了多少能预测这周看多少。收入则两条都不具备。2008 年，Kevin Hillstrom [公布了一项电子邮件实验](https://blog.minethatdata.com/2008/03/minethatdata-e-mail-analytics-and-data.html)，对象是一家零售商的 64,000 位老顾客。三分之一收到一封介绍男士商品的邮件，三分之一没有收到邮件，其余的人收到一封介绍女士商品的邮件，这里略去不用。结果变量是随后两周的消费金额（美元），数据中还有每位顾客此前一年的消费金额。
+
+```{python}
+#| label: revenue-buyers
+from pathlib import Path
+
+MAIL = Path("hillstrom.dta")
+if not MAIL.exists():                          # 4 MB；只下载一次，之后可离线使用
+    pd.read_csv("http://www.minethatdata.com/Kevin_Hillstrom_MineThatData_"
+                "E-MailAnalytics_DataMiningChallenge_2008.03.20.csv").to_stata(MAIL, write_index=False)
+mail = pd.read_stata(MAIL).query("segment != 'Womens E-Mail'")
+mail["sent"] = (mail["segment"] == "Mens E-Mail").astype(int)
+mail["bought"] = (mail["spend"] > 0).astype(int)
+buyers = mail[mail["bought"] == 1]
+print(f"{len(mail):,} 位顾客，{len(buyers)} 位买家")
+
+for label, fit in {
+        "是否购买       ": sp.difference_in_means(mail, "bought", "sent"),
+        "消费金额       ": sp.difference_in_means(mail, "spend", "sent"),
+        "消费金额，CUPED": sp.cuped(mail, "spend", "sent", ["history"])}.items():
+    print(f"{label}  {fit.estimate:.4f}   标准误 {fit.se:.4f}   z {fit.estimate / fit.se:.2f}")
+
+basket_cv = buyers["spend"].std() / buyers["spend"].mean()
+buy_rate = mail.loc[mail["sent"] == 0, "bought"].mean()
+need = 2 * mde_multiplier**2 * (1 + basket_cv**2) / 0.05**2
+print(f"\n每位买家的平均金额：{buyers.groupby('sent')['spend'].mean().round(1).to_dict()}   "
+      f"c = {basket_cv:.2f}，1 + c^2 = {1 + basket_cv**2:.2f}")
+print(f"要检测出 5% 的提升，每组需要：{need:,.0f} 位买家，即 {need / buy_rate:,.0f} 位顾客")
+print(f"过去一年的消费与这两周消费的相关系数：{mail['history'].corr(mail['spend']):.2f}")
+print(f"按顾客计算的变异系数：{mail['spend'].std() / mail['spend'].mean():.1f}；"
+      f"假如每位买家金额都相同：{np.sqrt(1 / mail['bought'].mean() - 1):.1f}")
+```
+
+用过去一年的消费做 CUPED，标准误纹丝不动：那一年的消费与这两周的消费，相关系数只有 0.02。而且，消费金额的 z 统计量比“是否购买”的还小，尽管零售商想知道的正是金额。
+
+这两件事都可以从收入的方差中看出来。设用户中购买者的比例为 $p$，买家的购买金额均值为 $\mu$，变异系数（标准差除以均值）为 $c$。那么每位用户的收入均值为 $p\mu$，平方的均值为 $p\mu^2(1 + c^2)$，所以变异系数的平方是 $(1 + c^2)/p - 1$。要以 80% 的统计功效检测出幅度为 $d$ 的相对提升，每组所需的用户数约为这个数的 $2 \times 2.8^2 \approx 16$ 倍，再除以 $d^2$。乘以 $p$ 就换算成买家数；当 $p$ 很小时，购买率就消掉了：
+
+$$
+\text{每组所需买家数} \approx \frac{16\,(1 + c^2)}{d^2} .
+$$
+
+这 42,613 位顾客中只有 389 位买家，而要检测出 5% 的提升，每组需要 12,000 位买家。这封邮件的效应之所以能检测出来，是因为它远不止 5%：它让购买率翻了一番。@lewis2015unfavorable 根据 25 项广告实验的销售数据报告说，按人计算的变异系数达到 10 很常见，而一项实验要想有足够的信息量，所需的数据很容易就超过 1,000 万人周。这里的顾客，按人计算的变异系数是 14.5；即使每位买家的金额都相同，单是购买的人少这一点，就会使它达到 10.4。
+
+协变量最多只能预测顾客之间在期望消费上的差别。如果期望消费在顾客之间的变异系数为 $k$，协变量能去掉的方差份额约为 $p k^2 / (1 + c^2)$：在这里，即使 $k = 1$，也只有 0.5%。其余的方差来自谁恰好在这两周里买了东西，而过去的任何记录都无从知道这一点。
+
+因子 $1 + c^2$，就是以金额为结果变量所付的代价。在这里，邮件改变的是谁购买，买家的平均金额仍是 114 美元。这种情况下，金额的大小只会增加噪声，收入的 z 就等于购买的 z 除以 $\sqrt{1 + c^2}$：$7.39 / \sqrt{1.92} = 5.3$。这时改用是否购买来检验，相当于顾客数变成 1.9 倍。不过，这种检验看不到购买金额的变化，所以要把买家的平均金额一并报告。
+
+这个公式还告诉我们，样本量计算在什么情况下信不过。它把 $c$ 当作常数。如果有少数顾客花费极大，$c$ 就会随样本量不断增大。
+
+```{python}
+#| label: revenue-tail
+tail_rng = np.random.default_rng(920)
+sizes = [1_000, 10_000, 100_000, 1_000_000]
+for name, draw in {"对数正态的金额  ": tail_rng.lognormal(0, 0.8, sizes[-1]),
+                   "幂律尾，指数 1.5": 1 + tail_rng.pareto(1.5, sizes[-1])}.items():
+    print(f"{name}  买家从 1,000 到 1,000,000 位时的 1 + c^2：",
+          [round(float((draw[:k] ** 2).mean() / draw[:k].mean() ** 2), 1) for k in sizes],
+          f"  100,000 位买家中最大的一位占平方和的 "
+          f"{draw[:100_000].max()**2 / (draw[:100_000]**2).sum():.0%}")
+```
+
+对数正态的金额，不均匀的程度与这家零售商差不多，它的 $1 + c^2$ 一下子就稳定下来。幂律尾的方差则是无穷大。每出现一位花费巨大的买家，它的 $1 + c^2$ 就跳一次，上个月的数值对下个月毫无参考价值。所以，在计划一项收入测试之前，先数一数上个月的买家，再先后用其中十分之一的买家和全部买家计算 $1 + c^2$。如果它没有稳定下来，就在测试之前为每位买家的金额定一个上限，两组相同，并说明估计目标是封顶后的收入。
+
 ## 用 StatsPAI、Stata 和 R：sp.cuped、sp.srm_test 与 sp.group_sequential；regress 与 gsbounds；t.test 与 gsDesign {#用-statspai-和-statasp.cupedsp.srm_test-与-sp.group_sequentialregress-与-gsbounds}
 
 ### 方差缩减
@@ -1344,11 +1409,156 @@ print(seq.summary())
 - **按实验期间的行为筛选样本**，比如“看到了新页面的用户”或“活跃用户”。这是以处理后变量为条件，与[第 6 章](06-regression-in-experiments.qmd)中的情形一样。
 - **跳过 SRM 检查。** 它只需一行代码，而且应当最先运行。
 
+## 测试的终点是一个选择
+
+前面几节的做法，都是为了让一个论断站得住：这项改动有效应。许多在线测试却不向任何人提出论断，它们的终点是从两个版本中选出一个，给以后的所有用户使用。对这类测试，公司手里还有一份显著性检验没有用上的数据：过去各次测试的档案。
+
+### 先验取自公司自己的记录，贝叶斯仪表盘才守得住承诺
+
+有些仪表盘报告“B 更好的概率”，并声称可以天天查看。@deng2016continuous 证明，只要停止规则依据的是到目前为止的数据，无论是哪一种规则，贝叶斯检验的含义都不变；而这个证明的前提是先验已知。我们模拟一家公司，它历次测试的真实效应均值为零，标准差为 0.03，以结果的标准差为单位。每项测试运行 14 天，每天 500 名用户，仪表盘显示的概率一到 95% 就停止。各个仪表盘只有一处不同，即先验的标准差。
+
+```{python}
+#| label: bayes-dashboard
+dash_rng = np.random.default_rng(921)
+firm_sd, n_dash = 0.03, 40_000
+day_var = 4 / 500 / np.arange(1, 15)                 # 每天结束时的抽样方差
+
+
+def running_difference(effects):
+    daily = dash_rng.normal(effects[:, None], np.sqrt(4 / 500), (n_dash, 14))
+    return daily.cumsum(axis=1) / np.arange(1, 15)
+
+
+def dashboard(prior_sd, effects, seen):
+    w = prior_sd**2 / (prior_sd**2 + day_var)        # 观测到的差值中予以采信的份额
+    chance = stats.norm.cdf(np.sqrt(w / day_var) * seen)
+    stopped = (chance > 0.95).any(axis=1)
+    at = (np.arange(n_dash)[stopped], (chance > 0.95).argmax(axis=1)[stopped])
+    return {"停止的比例": stopped.mean(), "承诺的 P(更好)": chance[at].mean(),
+            "确实更好": (effects[stopped] > 0).mean(),
+            "报告的效应": (w * seen)[at].mean(), "真实效应": effects[stopped].mean()}
+
+
+effects = dash_rng.normal(0, firm_sd, n_dash)
+seen, seen_null = running_difference(effects), running_difference(np.zeros(n_dash))
+priors = {"平坦": 1e6, "太宽，0.10": 0.10, "公司自己的，0.03": firm_sd,
+          "太窄，0.015": 0.015}
+board = pd.DataFrame({k: dashboard(v, effects, seen) for k, v in priors.items()}).T
+board["毫无效应时停止的比例"] = [
+    dashboard(v, np.zeros(n_dash), seen_null)["停止的比例"] for v in priors.values()]
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(board.round(3).T.to_string())
+```
+
+用平坦先验时，仪表盘承诺的是 97%，而它选出的赢家只有 84% 确实更好。它不过是 1 减单侧 p 值换了个名字，遇到偷看结果，也和 p 值一样失灵。它报告的效应是真实效应的四倍。用公司自己的先验，承诺就能兑现，而且停止时报告的效应 0.038，正是那些停下来的测试的平均真实效应。提前获胜的结果不必再打折扣，这一点与 @exr-zh-online-early-stop 中的估计值不同。
+
+起作用的只是一个数。后验均值等于观测到的差值乘以
+
+$$
+w = \frac{\text{真实效应的方差}}
+         {\text{真实效应的方差} + \text{抽样方差}} .
+$$
+
+第 1 天的抽样方差是 0.0080，真实效应的方差是 0.0009，所以 $w = 0.10$：第一天看到的差值，十分之九不予采信。到第 14 天，$w$ 是 0.61。平坦先验则每天都把 $w$ 设为 1。
+
+公司的这个方差可以用档案来估计：取过去各估计值的方差，减去它们的平均抽样方差。这个办法好不好，全看档案好不好。我们拿同一家公司的三种档案来试。
+
+```{python}
+#| label: archive-prior
+day_z = seen / np.sqrt(day_var)
+peek_day = np.where((day_z > 1.645).any(axis=1), (day_z > 1.645).argmax(axis=1), 13)
+won = day_z[:, -1] > 1.645
+archives = {"全部测试，第 14 天  ": (seen[:, -1], np.full(n_dash, day_var[-1])),
+            "只有赢家，第 14 天  ": (seen[won, -1], np.full(won.sum(), day_var[-1])),
+            "全部测试，停止的那天": (seen[np.arange(n_dash), peek_day], day_var[peek_day])}
+for name, (estimate, noise) in archives.items():
+    left = estimate.var() - noise.mean()
+    print(f"{name}  均值 {estimate.mean():6.3f}   方差 {estimate.var():.5f} - {noise.mean():.5f}"
+          f" = {left:8.5f}   先验标准差 {f'{np.sqrt(left):.3f}' if left > 0 else '无'}")
+```
+
+用全部测试，并取计划终点时的估计值，就能还原出真实的 0.03。赢家的估计值都挤在门槛之上：均值远远偏高，方差又小于抽样方差，所以根本得不出先验。如果每项测试都在第一次显得显著的那天停止，并把当天的估计值存档，得到的先验几乎比应有的宽一倍。所以，过去的测试不论是否上线都要用上，估计值取计划终点时的，并把先验的中心放在过去效应的平均值上；这个平均值不一定像这里这样是零。
+
+拿不准时，选较窄的先验：在第一张表的最后一列，它停止得更少，低估了赢家的效应，兑现的比承诺的还多。这个承诺说的是公司全部测试的平均情况。它并没有给单项测试的假阳性率设定上限，需要这个上限的人，要用[序贯设计](#序贯设计)。
+
+所以，遇到任何这类仪表盘，都要问它的先验是什么。如果回答是“无信息先验”，就把它的概率当作 p 值看待。
+
+### 做这个选择，值得用多少用户
+
+一个团队的页面今后还会有 100,000 名访问者。团队打算把页面的两个版本各展示给 $n$ 名访问者，再把较好的版本给其余的人。大约 68% 的访问者会点击；要检测出 2% 的相对提升，功效计算要求每组 18,468 人。这个计算漏掉了一项成本：测试中有一半访问者看到的是较差的版本。它防范的又是一种在这里代价很小的错误：在两个几乎一样好的版本之间选错，几乎没有损失。
+
+@feit2019test 推导出了最佳规模。如果版本的均值在各次测试之间的标准差为 $\sigma$，访问者之间的标准差为 $s$，每组的最佳规模就是
+
+$$
+n^* = \sqrt{\frac{N}{4}\Bigl(\frac{s}{\sigma}\Bigr)^2
+      + \Bigl(\frac{3}{4}\Bigr)^2\Bigl(\frac{s}{\sigma}\Bigr)^4}
+      - \frac{3}{4}\Bigl(\frac{s}{\sigma}\Bigr)^2 ,
+$$
+
+其中 $N$ 是访问者总数。他们根据 2,101 项网站测试估计出 $\sigma = 0.03$。比起抛硬币决定，期望能多得多少收益也有公式，所以整条曲线都可以画出来。
+
+```{python}
+#| label: fig-zh-choice-size
+#| fig-cap: "测试两个页面版本，比盲目选择能多得到多少次点击，随测试规模而变。访问者共 100,000 名；版本之间的离散程度取 Feit 和 Berman（2019）根据以往网站测试得到的估计值。"
+#| fig-alt: "两条曲线，纵轴是多得到的点击次数，横轴是每组访问者数，从 0 到 50,000。蓝色曲线代表谁领先就上线谁，它陡然上升，在每组 2,284 名访问者处达到约 1,536 的峰值，用一个圆点标出，随后几乎沿直线下降，到 50,000 处降为零。橙色曲线代表 B 显著更好才上线 B，测试规模小时远低于蓝色曲线，在约 5,000 处达到接近 1,360 的峰值，从约 20,000 起与蓝色曲线重合。一条虚线竖线标出功效计算给出的 18,468，两条曲线在那里都接近 1,050。顶部一条点线标出 1,693，即事先就知道哪个版本更好时的结果。"
+#| fig-height: 3.3
+visitors, version_sd, click_sd = 100_000, 0.03, np.sqrt(0.68 * 0.32)
+
+
+def best_size(total, spread):
+    ratio = (click_sd / spread) ** 2
+    return np.sqrt(total / 4 * ratio + (0.75 * ratio) ** 2) - 0.75 * ratio
+
+
+def extra_clicks(per_arm, critical=0.0):
+    """如果 B 的领先幅度的 z 统计量超过 `critical`，就上线 B，否则上线 A。"""
+    lead_sd = np.sqrt(2 * version_sd**2 + 2 * click_sd**2 / per_arm)
+    bar = critical * click_sd * np.sqrt(2 / per_arm) / lead_sd
+    return (visitors - 2 * per_arm) * 2 * version_sd**2 / lead_sd * stats.norm.pdf(bar)
+
+
+choice_n = best_size(visitors, version_sd)
+power_n = 2 * mde_multiplier**2 * click_sd**2 / (0.02 * 0.68) ** 2
+for size in (500, choice_n, 5_000, power_n):
+    print(f"每组 {size:>6,.0f} 人：谁领先就上线谁 {extra_clicks(size):6,.0f}   "
+          f"B 显著更好才上线 B {extra_clicks(size, 1.96):6,.0f}")
+print(f"最佳规模，版本之间的差别只有三分之一时：{best_size(visitors, version_sd / 3):,.0f}；"
+      f"访问者为十倍时：{best_size(10 * visitors, version_sd):,.0f}")
+
+fig, ax = plt.subplots(figsize=(7, 3.3))
+grid_n = np.linspace(50, 49_950, 1000)
+ax.plot(grid_n, extra_clicks(grid_n), color=BLUE, lw=2)
+ax.plot(grid_n, extra_clicks(grid_n, 1.96), color=ORANGE, lw=2)
+ax.scatter([choice_n], [extra_clicks(choice_n)], color=BLUE, s=30, zorder=3)
+ax.text(choice_n + 700, extra_clicks(choice_n) + 20, f"最佳规模，{choice_n:,.0f}", fontsize=9, color=BLUE)
+ax.axvline(power_n, color=INK, lw=1, ls="--")
+ax.text(power_n + 500, 1250, f"功效计算，{power_n:,.0f}", fontsize=9, color=INK)
+perfect = visitors * version_sd / np.sqrt(np.pi)
+ax.axhline(perfect, color=MUTED, lw=1, ls=":")
+ax.text(49_900, perfect + 20, "事先就知道哪个版本更好", fontsize=8.5, color=MUTED, ha="right")
+ax.text(26_500, 830, "谁领先就上线谁", fontsize=9, color=BLUE)
+ax.text(3_200, 560, "B 显著更好\n才上线 B", fontsize=9, color=ORANGE)
+ax.set_xlim(0, 50_000)
+ax.set_ylim(0, 1850)
+ax.set_xticks(range(0, 50_001, 10_000))
+ax.set_xticklabels([f"{v:,}" for v in range(0, 50_001, 10_000)])
+ax.set_xlabel("测试中每组的访问者数")
+ax.set_ylabel("多得到的点击次数")
+fig.tight_layout()
+plt.show()
+```
+
+最佳测试的规模只有功效计算所要求的八分之一，收益却多出将近一半（@fig-zh-choice-size）。最后的决策规则也变了。不论显著与否，领先的版本都上线：在最佳规模下，如果非要等到显著才上线，1,536 次点击中就会丢掉 258 次。曲线在顶部附近很平，所以规模不必精确，要紧的是数量级。
+
+值得争论的数字是 $\sigma$，即各版本之间究竟相差多少，它和上面的先验出自同一类档案。它越小，最佳测试的规模就越大。要留意单位。这里的 $\sigma$ 是各版本自身点击率的离散程度；两个版本之差的方差，是单个版本方差的两倍。所以，要从档案中取出效应的方差，以点击率的百分点计，先除以 2，再开平方。仪表盘那一节的 0.03 是差值的离散程度，以结果的标准差为单位；两个数字相同，纯属巧合。
+
+以上结论成立，需要几个条件：事先没有任何信息偏向其中一个版本，两个版本的运行成本相同，要紧的结果在测试期间就能测到，而且不需要让别人相信测试的结果。一个已经赢过好几次测试的页面就不同了：做选择时，关于它的已有信息要与新数据一并考虑，而在 Feit 和 Berman 的设计中，向它挑战的那个版本分到较大的一组。如果有切换成本、有造成损害的风险，或者要公开发表论断，功效计算就又派上了用场。在计算样本量之前，先问一问：这项测试是要说服一位怀疑者，还是只为以后的用户服务？
+
 ## 在观察数据中再次出现：离策略评估与地区层面的设计
 
 在线实验已经越出了简单 A/B 测试的范围，而它前进的方向又把它带回到本书后面各部分的研究设计上。
 
-**无法按用户分配的实验。** 一座城市的网约车定价调整会影响城中的每一位乘客和司机，所以同一城市的用户不可能分在不同的组。这时公司会按时间随机化，以随机的时间段开启和关闭处理；这叫切换设计（switchback design）[@bojinov2023design]，`sp.switchback` 用[第 5 章](05-randomized-experiments.qmd)中基于设计的逻辑来分析它。或者，公司对整个地区做随机化；如果只有寥寥几个地区，分析就变成了[第 25 章](25-synthetic-control.qmd)的分析。
+**无法按用户分配的实验。** 一座城市的网约车定价调整会影响城中的每一位乘客和司机，所以同一城市的用户不可能分在不同的组。这时公司会按时间随机化，以随机的时间段开启和关闭处理；这叫切换设计（switchback design）[@bojinov2023design]，`sp.switchback` 用[第 5 章](05-randomized-experiments.qmd)中基于设计的逻辑来分析它。或者，公司对整个地区做随机化。如果只有寥寥几个地区，分析就变成了[第 25 章](25-synthetic-control.qmd)的分析；如果有几百个地区，起作用的就是各地区自己的过去。本节最后两部分依次讨论这两种设计。
 
 **自适应的实验。** 多臂老虎机（bandit）算法会随着数据的到来，把流量转向表现更好的那一组。它在实验期间赚得更多，却让事后的推断更难，因为分配概率取决于过去的结果。`sp.bandit_experiment` 可以模拟这类设计。让分析得以成立的是：这些概率是已知的，因为它们正是算法自己选的。
 
@@ -1362,8 +1572,123 @@ print(seq.summary())
 | CUPED | 回归调整，[第 6 章](06-regression-in-experiments.qmd) |
 | 样本比例失衡 | 差异性样本流失，[第 8 章](08-broken-experiments.qmd) |
 | 会话层面的数据，用户层面的分配 | 整群随机，[第 7 章](07-cluster-block-power.qmd) |
-| 地区实验 | 合成控制，[第 25 章](25-synthetic-control.qmd) |
+| 地区实验 | 地区少时用合成控制，[第 25 章](25-synthetic-control.qmd)；地区多时比较前后变化，[第 23 章](23-difference-in-differences.qmd) |
+| 切换实验 | 对同一个单位在时间上做随机化，并有残留效应 |
 | 日志中的多臂老虎机反馈 | 逆概率加权，[第 15 章](15-propensity-score.qmd)和[第 30 章](30-off-policy.qmd) |
+
+### 切换设计会漏掉比时段更持久的效应
+
+一座城市按小时开启和关闭一条新的派单规则。规则开启的那个小时，等待时间缩短一分钟，此后两个小时又各缩短一分钟，因为被它调动过的司机仍处在有利的位置。如果一直开着，它的效应是三分钟。我们模拟十天，每个时段抛一次均匀的硬币，每种设计运行 2,000 次。
+
+```{python}
+#| label: switchback-blocks
+from scipy.signal import lfilter
+
+hours = 240
+
+
+def waiting(on, noise):
+    """等待分钟数：30，最近三个小时中规则每开启一个小时就减去 1。"""
+    return (30 - on - np.r_[0, on[:-1]] - np.r_[0, 0, on[:-2]]
+            + lfilter([1], [1, -0.6], noise))        # 自相关的噪声
+
+
+blocks = {}
+for length in (1, 2, 3, 6, 12):
+    sb_rng, draws = np.random.default_rng(930 + length), []
+    for _ in range(2000):
+        on = np.repeat(sb_rng.integers(0, 2, hours // length), length)
+        wait = waiting(on, sb_rng.normal(size=hours))
+        clean = np.r_[False, False, (on[2:] == on[1:-1]) & (on[1:-1] == on[:-2])]
+        draws.append([wait[k & (on == 1)].mean() - wait[k & (on == 0)].mean()
+                      for k in (np.ones(hours, bool), clean)])
+    draws = np.array(draws)
+    blocks[length] = {
+        "公式": -sum(max(0, 1 - lag / length) for lag in range(3)),
+        "开启减关闭": draws[:, 0].mean(), "标准差": draws[:, 0].std(),
+        "只用干净的小时": draws[:, 1].mean(), "标准差，干净": draws[:, 1].std()}
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(pd.DataFrame(blocks).T.rename_axis("每个时段的小时数").round(2).to_string())
+```
+
+每小时切换一次，抛 240 次硬币，看上去是统计功效最高的设计。它的标准差是表中最小的，但三分钟的效应它只找得到一分钟，运行多久都一样。我们拿规则开启的小时与关闭的小时比较，而每小时抛一次硬币时，无论当前这个小时是开是关，前一个小时开启的机会都一样，于是前一个小时的效应就抵消了。
+
+如果每个时段有 $b$ 个小时，那么 $l$ 个小时之前的那个小时与当前小时同属一个时段的概率是 $1 - l/b$；如果不在同一时段，它的开关就由另一次抛硬币决定。所以，简单差值估计的是
+
+$$
+\sum_{l} \tau_l \,\max\bigl(0,\; 1 - l/b\bigr),
+$$
+
+其中 $\tau_l$ 是滞后 $l$ 个小时才到来的效应。当 $b = 2$ 时，它等于 $1 + \tfrac{1}{2} + 0 = 1.5$，而全部效应是三分钟。无论担心效应会延续多久，都可以在实验开始之前算出损失有多大。
+
+补救的办法是，只保留“干净”的小时，即此前 $m$ 个小时都与它处在同一组的小时，这里 $m = 2$。无论时段多长，这样做都能消除偏差，而短时段为此付出的代价是损失更多小时。@bojinov2023design 针对延续 $m$ 期的效应，在结果不超过某个界限的所有情形中，推导出最坏情形下误差最小的设计：每 $m$ 期抛一次硬币，首尾两个时段加长一倍。对我们表中的差值，以及像我们这样波动温和的结果，三到六个小时的时段比两个小时的略好一些。`sp.switchback_design` 生成他们的设计，`sp.switchback` 负责分析，权重是每个干净小时的处理历史出现概率的倒数。先做一次实验，再把同样的设计运行 2,000 次。
+
+```{python}
+#| label: switchback-sp
+plan = sp.switchback_design(hours, m=2, seed=1)
+plan["wait"] = waiting(plan["treat"].to_numpy(), np.random.default_rng(931).normal(size=hours))
+plan["wait less 30"] = plan["wait"] - 30
+for outcome, label in (("wait", "等待分钟数       "), ("wait less 30", "等待分钟数减去 30")):
+    fit = sp.switchback(plan, outcome, "treat", m=2, design="randomize", seed=1)
+    print(f"{label} {fit.estimate:6.2f}   标准误 {fit.se:5.2f}")
+
+again_rng, again = np.random.default_rng(932), []
+block_of = plan["randomize"].cumsum().to_numpy() - 1
+for _ in range(2000):
+    on = again_rng.integers(0, 2, block_of[-1] + 1)[block_of]
+    wait = waiting(on, again_rng.normal(size=hours))
+    clean = np.r_[False, False, (on[2:] == on[1:-1]) & (on[1:-1] == on[:-2])]
+    redo = plan[["randomize"]].assign(treat=on)
+    again.append([wait[clean & (on == 1)].mean() - wait[clean & (on == 0)].mean()]
+                 + [sp.switchback(redo.assign(y=wait - level), "y", "treat", m=2,
+                                  design="randomize", n_draws=0).estimate for level in (30, 28.5)])
+print("\n2,000 次实验", " " * 15, "均值 标准差")
+for name, column in zip(["干净小时的均值之差        ", "sp.switchback，减去 30    ",
+                         "sp.switchback，减去 28.5  "], np.array(again).T):
+    print(f"{name} {column.mean():6.2f} {column.std():6.2f}")
+```
+
+同一份数据，直接分析得到的答案毫无用处，先减去 30 再分析，答案就可用了。这个估计量除以的是设计预期的干净小时数，而实际抽到的，可能一组比另一组多几个小时。多出来的小时把整个水平带了进来，每个小时 30 分钟。所以要减去一个在实验之前就定下的常数，例如上个月的均值。
+
+即使这样，它在这里的噪声仍是干净小时差值的两倍，0.70 对 0.35，因为规则开启的小时与这个常数仍相差三分钟。取两个水平正中间的常数，可以把它降到 0.44，但要选出这个常数，得先知道答案。干净小时的差值除以实际出现的干净小时数，`sp.switchback` 除以预期的数目。后者换来的是无偏的估计值，以及一个在这种设计下已证明平均而言不会偏小的标准误。
+
+先判断效应能持续多久，再决定多久切换一次。时段至少要有那么长，并舍弃每次切换之后的那几个小时。没有把握时，宁可假设效应延续得较久：这样损失的是精度，而假设得太短，会漏掉一部分效应。
+
+### 在 68 个市场关掉广告
+
+2012 年，eBay 在美国 210 个媒体市场中的 68 个停掉了搜索广告，为期两个月，只保留以自己品牌名为关键词的广告 [@blake2015consumer]。这 68 个市场出自一份随机产生的候选名单，抽签反复进行，直到两组过去的销售额走势一致为止。作者还用测试之前的数据，按市场和日期把对数销售额对对数广告支出做回归。由这个回归推算，每一美元广告的回报率是 4,173%。加入市场效应和日期效应后，是 1,632%。实验给出的是 −63%。广告支出高的地方和时候，人们本来就正要去买东西；控制地点和日期，大幅改变了答案，却没能把符号改对。
+
+Matt Taddy 公开了这项实验中各市场每天的销售额。数据的水平可能经过重新缩放，因为论文对销售数字保密，但这不影响对数和变化量。
+
+```{python}
+#| label: geo-ebay
+SEARCH = ("https://raw.githubusercontent.com/TaddyLab/BDS/"
+          "1191b354a7b6e5dafd16de863eeb84267d693b9e/examples/paidsearch.csv")
+daily = pd.read_csv(SEARCH)
+daily["log_sales"] = np.log(daily["revenue"])
+wide = daily.pivot_table(index="dma", columns="treatment_period", values="log_sales")
+markets = pd.DataFrame({"off": 1 - daily.groupby("dma")["search stays on"].first(),
+                        "before": wide[0], "during": wide[1], "change": wide[1] - wide[0]})
+for outcome, label in (("during", "实验期间"), ("change", "前后变化")):
+    fit = sp.difference_in_means(markets, outcome, "off")
+    print(f"对数销售额，{label} {fit.estimate:8.4f}   标准误 {fit.se:.4f}")
+r_geo = markets["before"].corr(markets["during"])
+print(f"{len(markets)} 个市场，实验之前与实验期间的相关系数 {r_geo:.4f}，"
+      f"相当于市场数变成 {1 / (1 - r_geo**2):,.0f} 倍")
+
+revenue, ad_spend = 2880.64, 51.0                    # 百万美元/年，论文所用的公开数字
+for label, lift in {"估计值  ": 0.0066, "区间上端": 0.0174}.items():
+    print(f"{label}  广告使销售额增加 {lift:.2%}："
+          f"回报率 {lift / (1 + lift) * revenue / ad_spend - 1:.0%}")
+print(f"广告恰好回本所需的提升：{1 / (revenue / ad_spend - 1):.2%}")
+print(f"使区间上端恰好盈亏平衡的广告支出（百万美元）：{0.0174 / 1.0174 * revenue:.1f}")
+```
+
+比较测试期间的销售额，标准误是 0.169，即销售额的 17%，不可能看出任何东西。各市场的规模相差悬殊，但每个市场几乎都是自己过去的翻版。改为比较变化量，标准误降到 0.0056，只有原来的三十分之一。这就是 CUPED 的算术，只是 $\rho = 0.9995$：有了前期数据，相当于市场数变成一千倍。估计值与论文的一致：没有广告，销售额下降 0.66%。
+
+广告使销售额增加多少，论文给出的 95% 区间是 −0.42% 到 1.74%，其中包含零。一张标星号的表会把它归入“没有显著效应”，然后到此为止。但决策并不取决于零。作者不能公布实验本身的金额，所以用了一年的公开数字：付费搜索广告约 5,100 万美元，eBay 在美国的净收入为 28.81 亿美元。按这些数字，广告要使收入增加 1.8% 才能回本，而区间的上端只比这略低一点：即使在上端，回报率仍是 −3%。这个估计值拒绝不了零，却能拒绝盈亏平衡，尽管相当勉强。假如广告只花了 4,900 万美元，连盈亏平衡也拒绝不了。
+
+所以，做地区实验时，先查看每个地区与自己过去的相关系数，再去数有多少个地区；先写下效应达到多大决策就会改变，再去看估计值。
 
 ## 检查清单
 
@@ -1371,6 +1696,8 @@ print(seq.summary())
 
 - **确定分配单位、主要指标、样本量和停止规则。** 如果有人会提前查看结果，现在就选择序贯设计。
 - **选定实验前协变量**，并核实它的时间窗口在分配开始之前就已结束。
+- **说清结果是给谁用的。** 要让别人相信的论断，需要功效计算。在两个成本相同的新版本之间做选择，需要的是以后的用户数和以往各版本之间的离散程度。
+- **对收入，要数买家**，而不是用户。
 
 实验期间与实验之后：
 

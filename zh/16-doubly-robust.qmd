@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "5a0588d4"
 ---
 
 # 第 16 章　双重稳健估计：AIPW 与 TMLE {#sec-zh-doubly-robust .unnumbered}
@@ -644,6 +644,89 @@ print(f"最大 |得分| {np.abs(score).max():.0f}；最极端的 16 个得分（
 
 @fig-zh-dr-scores 就是那张十人条形图，只是 1,566 根条形变成了点。橙色的继续吸烟者大多以很高的概率做了他们所做的事，他们的得分落在一条窄带里。蓝色的戒烟者做了一件对与他们相似的人来说不太可能的事，所以他们的残差被乘以 2、5 或 10，得分向左呈扇形散开。0.47 千克的标准误，来自最远达到 187 千克的得分。十六个人，即样本的百分之一，承担了三分之一的方差。在 NHEFS 中，在手工拟合的模型中，没有一个估计的戒烟概率低于 0.05，百分之一的人承担三分之一是可以容忍的。在相信任何双重稳健估计值之前，都应当先画出这张图。
 
+### 两个估计值相差多少才算不一致？ {#sec-zh-dr-gap}
+
+回归给出 3.44，AIPW 给出 3.37。这算不算不一致？大多数读者会拿其中一个估计值的标准误当尺子，约为 0.48。这把尺子量的是另一件事：如果当初抽到的是*另外* 1,566 个人，单个估计值会移动多远。我们的两个估计值来自同一批人。换一批人，两者会一起移动。
+
+差距本身会移动多少，得分可以告诉我们。在一阶近似下，每个估计值都等于两部分之和：一是样本极大时它会收敛到的值，二是一个平均数，其中每人贡献一个数。如果两个模型都正确，两个估计值就收敛到同一个值，差距只是一个平均数：先求每个人那两个数之差，再对所有人平均。如果有一个模型是错的，这两个值就可能不同，差距会收敛到零以外的某个数。无论哪种情形，差距的标准误都是这些差值的离散程度除以 $\sqrt{n}$：先相减，再求离散程度。用两个标准误和两个估计值的相关系数 $\rho$ 来写，就是
+
+$$
+\text{se}(\text{差距})^2 = \text{se}_1^2 + \text{se}_2^2 - 2\,\rho\,\text{se}_1\,\text{se}_2 .
+$$
+
+两个标准误都是 0.48，相关系数是 0.983，算出来是 0.09 千克，只有单个标准误的五分之一。求这个数不需要影响函数：有放回地抽取这些人，在*同一次*抽样上算出所有估计值，再取差值的标准差。我们另外加入两个理应不合格的估计值：一个是原始的均值之差，另一个是漏掉年龄、吸烟年数和所有平方项的回归。两者都是为了说明问题特意挑选的。
+
+```{python}
+#| label: paired-gap
+def refit(rows, short):
+    """同一个效应的五个估计值，都用 NHEFS 数组中的同一批行算出。"""
+    A, Y = a[rows], y[rows]
+    line = lambda D, k: D @ np.linalg.lstsq(D[A == k], Y[A == k], rcond=None)[0]
+    f1, f0 = line(X[rows], 1), line(X[rows], 0)
+    p = expit(X[rows] @ logit_fit(X[rows], A))
+    u1, u0 = A / p, (1 - A) / (1 - p)
+    return {"AIPW": (f1 - f0 + u1 * (Y - f1) - u0 * (Y - f0)).mean(),
+            "回归": (f1 - f0).mean(),
+            "加权": (u1 * Y).sum() / u1.sum() - (u0 * Y).sum() / u0.sum(),
+            "不含年龄和吸烟年数的回归": (line(short[rows], 1) - line(short[rows], 0)).mean(),
+            "均值之差": Y[A == 1].mean() - Y[A == 0].mean()}
+
+fewer = np.asarray(patsy.dmatrix("sex + race + C(education) + smokeintensity + C(exercise) + C(active) + wt71", nh))
+rng_gap = np.random.default_rng(1607)
+in_sample = pd.Series(refit(np.arange(n), fewer))
+redrawn = pd.DataFrame([refit(rng_gap.integers(n, size=n), fewer) for _ in range(500)])
+
+gaps = pd.DataFrame({"估计值": in_sample, "标准误": redrawn.std(),
+                     "减去 AIPW": in_sample - in_sample["AIPW"],
+                     "差距的标准误": redrawn.sub(redrawn["AIPW"], axis=0).std()})
+gaps["差距 / 其标准误"] = gaps["减去 AIPW"] / gaps["差距的标准误"]
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(gaps.iloc[1:].round(2).to_string())
+print(f"AIPW {in_sample['AIPW']:.2f}（标准误 {redrawn['AIPW'].std():.2f}）；"
+      f"各次抽样中回归与 AIPW 的相关系数 {redrawn.corr().loc['回归', 'AIPW']:.3f}")
+```
+
+漏掉变量的那个回归比 AIPW 低 0.46 千克。如果规则是差距达到估计值的一个标准误才算不一致，这个回归就会蒙混过关。但这个差距超过了自身标准误的两倍：它漏掉的变量很重要，数据已经说明了这一点。完整的回归和加权各自与 AIPW 的差距，都是差距自身标准误的 0.7 倍；两个模型都没有问题时，看到的就是这样的差距。
+
+所以，这里有两个问题，也有两把尺子。换一个估计量，会不会改变读者得出的结论？这要拿差距与效应的标准误相比。两个模型中是不是有一个错了？这要拿差距与它自己的标准误相比。后一种比较就是 @hausman1978specification 的设定检验。该检验的简便公式要求两个估计量中有一个是有效的（efficient），重抽样则没有这个要求。
+
+这种比较有三条限制。第一，两个估计值必须针对同一个量，因为 ATE 和 ATT 本来就可能不同，并不表示哪里出了错。第二，差距小不等于通过：使用 @fig-zh-dr-world 的直线模型时，回归和加权都偏离真值 0.48，彼此却在两位小数内完全相同。第三，第二把尺子需要重叠。回到模拟的世界，给两个估计量都配上正确的模型，这样每一次报警都是误报。
+
+```{python}
+#| label: false-alarms
+def weighting_minus_aipw(d, copies):
+    """两个模型都正确时的差距；`copies` 的第 b 行是每个人在第 b 次重抽样中出现的次数。"""
+    A, Y = d.a.to_numpy(float), d.y.to_numpy()
+    Z = np.column_stack([np.ones(len(d)), d.x, d.s])
+    squares = np.einsum("ij,ik->ijk", Z, Z).reshape(len(d), 9)
+    solve = lambda w, v: np.linalg.solve((w @ squares).reshape(-1, 3, 3), (v @ Z)[..., None])[..., 0] @ Z.T
+    f1, f0 = (solve(copies * k, copies * k * Y) for k in (A, 1 - A))     # 最小二乘，所有重抽样一次算完
+    index = np.zeros(copies.shape)
+    for _ in range(8):                                                   # 牛顿法，同样一次算完
+        index = index + solve(copies * expit(index) * expit(-index), copies * (A - expit(index)))
+    u1, u0 = copies * A / expit(index), copies * (1 - A) / expit(-index)
+    weighting = (u1 * Y).sum(1) / u1.sum(1) - (u0 * Y).sum(1) / u0.sum(1)
+    return weighting - (copies * (f1 - f0) + u1 * (Y - f1) - u0 * (Y - f0)).mean(1)
+
+def false_alarms(steep, samples=300, resamples=100, size=1000, seed=1609):
+    """两个模型都正确时，差距超过自身标准误两倍的样本所占的比例。"""
+    r, rows = np.random.default_rng(seed), []
+    for sample_seed in r.integers(0, 2 ** 31, samples):
+        d = world(size, seed=int(sample_seed), steep=steep)
+        gap = weighting_minus_aipw(d, np.ones((1, size)))[0]
+        se = weighting_minus_aipw(d, r.multinomial(size, np.full(size, 1 / size), size=resamples)).std(ddof=1)
+        rows.append((abs(gap) > 2 * se, (1 / np.where(d.a == 1, d.e, 1 - d.e)).max()))
+    alarm, largest = np.array(rows).T
+    small = largest < np.median(largest)
+    return {"误报": alarm.mean(), "最大权重的中位数": np.median(largest),
+            "误报，最大权重低于中位数": alarm[small].mean(), "高于中位数": alarm[~small].mean()}
+
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(pd.DataFrame({f"steep = {k}": false_alarms(k) for k in (0.5, 1)}).T.round(2).to_string())
+```
+
+处理的选择性较弱时，这条规则在 7% 的样本中误报，接近它所承诺的二十分之一。在本章大部分内容所用的那个世界里，误报的比例是 18%，而且几乎全部来自最大权重（按真实概率计算）*较小*的那一半样本。这些样本没有抽到加权所依赖的那些罕见的人。估计值因此偏离真值，而重抽样抽来抽去都是同一批人，显示不出偏离了多少。所以，差距超过自身标准误的两倍，有两种解释：模型错了，或者权重压在太少的人身上。[后文关于预演的一节](#sec-zh-dr-rehearsal)介绍一种办法，可以查明这样一条规则用在你手头这类数据上表现如何。
+
 ### 在模型内部实现同一想法：目标最大似然估计
 
 AIPW 计算一个修正项再把它加上去。**目标最大似然估计**（targeted maximum likelihood estimation，TMLE）[@vanderlaan2006targeted] 则改变结果模型，使得由改变后的模型计算出的修正项恰好为零，然后报告由该模型做的普通标准化。事后不加任何东西，所以估计值是预测值的平均，并继承了预测值的取值范围。对于二元结果，这一点很重要，因为风险必须在 0 和 1 之间。
@@ -1081,7 +1164,7 @@ with(fit$estimates$ATE, c(estimate = psi, se = sqrt(var.psi), lower = CI[1], upp
 
 给定同样的两个模型，`sp.tmle` 与手工计算在每一位上都一致，为 3.3726。这与使用这两个模型的 AIPW 相差 0.0006 千克：$\varepsilon$ 极小，因为回归的加权残差本来就接近零。目标化这一步把回归的 3.4358 移动了 $-0.063$ 千克，与 AIPW 所作的小幅修补相同。
 
-使用默认的学习器库，`sp.tmle` 给出 3.39 千克，`eltmle` 给出 3.40。这两个数字既不应当彼此相等，也不应当等于参数模型的结果。两者各用一组不同的学习器拟合结果和处理，而且调用 `eltmle` 时给的是四个平方项，而 `sp.tmle` 得到的是九个原始协变量。`eltmle` 还会在这张表下面打印风险比和比值比。对于连续结果，它们是在重新缩放到 0 至 1 的结果上计算的，以千克衡量毫无意义，所以我们略去了那一部分。所有这些数字之间的差异，从 3.37 到 3.41，只有一个标准误的十分之一。
+使用默认的学习器库，`sp.tmle` 给出 3.39 千克，`eltmle` 给出 3.40。这两个数字既不应当彼此相等，也不应当等于参数模型的结果。两者各用一组不同的学习器拟合结果和处理，而且调用 `eltmle` 时给的是四个平方项，而 `sp.tmle` 得到的是九个原始协变量。`eltmle` 还会在这张表下面打印风险比和比值比。对于连续结果，它们是在重新缩放到 0 至 1 的结果上计算的，以千克衡量毫无意义，所以我们略去了那一部分。所有这些数字之间的差异，从 3.37 到 3.40，约为效应标准误的二十分之一，小到不会改变读者得出的结论。
 
 ### sp.super_learner
 
@@ -1231,11 +1314,15 @@ print(f"事先指定的估计量：{named.estimate:.3f}（标准误 {named.se:.3
 
 在我批准之后，先报告主要估计值。然后在同一张表中报告单用回归、
 单用加权以及使用同样两个模型的 TMLE，全部列出，并标为次要结果。
-不要删除行，也不要调整行的顺序。如果这四个结果之间的差异超过
-一个标准误，在第一句话中就说明这一点。
+不要删除行，也不要调整行的顺序。在每个次要估计值旁边，给出它与
+主要估计值之差，以及这个差值的标准误：对这些人重抽样 500 次，
+每次都计算全部四个估计值，再取每个差值的标准差。如果有差值超过
+自身标准误的两倍，在第一句话中就说明这一点。
 ```
 
-这里指定的主要估计量，就是图中被圈出的那根区间条：0.07，标准误为 0.09。事先指定它并没有使它正确。它使它成为一个数字，其选择理由可以在答案揭晓之前陈述出来；它还把其余的区间条从一份菜单变成了一项诊断。在这项诊断中，有用的部分是单用回归与单用加权的比较。当两者不一致时，至少有一个模型是错的，而双重稳健估计值的好坏只取决于另一个模型。[第 31 章](31-forking-paths.qmd)讨论这个一般性问题。
+最后一条规则没有写成“超过估计值的一个标准误”，理由见[前文关于两个估计值之差的一节](#sec-zh-dr-gap)。
+
+这里指定的主要估计量，就是图中被圈出的那根区间条：0.07，标准误为 0.09。事先指定它并没有使它正确。它使它成为一个数字，其选择理由可以在答案揭晓之前陈述出来；它还把其余的区间条从一份菜单变成了一项诊断。在这项诊断中，有用的部分是单用回归与单用加权的比较。当两者之差超出偶然所能解释的范围时，要么权重压在太少的人身上，要么有一个模型是错的；如果是后者，双重稳健估计值的好坏就只取决于另一个模型。[第 31 章](31-forking-paths.qmd)讨论这个一般性问题。
 
 智能体在使用这些估计量时犯的其他错误，范围更窄。
 
@@ -1392,6 +1479,166 @@ Warning: glm.fit: fitted probabilities numerically 0 or 1 occurred
 
 这就是本章思想的界限。双重稳健性防范的是两个模型之一形状错误。NSW 的问题不是形状错误，而是比较组中与处理组相似的人很少，第二个模型无法凭空造出这些人。把分析限制在两组重叠的区域 [@crump2009dealing]，是关于样本和估计目标的决定，应当在拟合任何模型之前做出，它属于[第 15 章](15-propensity-score.qmd)的重叠诊断。
 
+### 在答案已知的地方预演估计量 {#sec-zh-dr-rehearsal}
+
+在与 PSID 的比较中，改问对*所有人*的效应。同前面一样不做交叉拟合，并把概率截断于 0.01，这是不另行指定时 `sp.aipw` 使用的界限。答案是 $-8,170$ 美元，标准误为 1,070。StatsPAI 警告说，2,675 个概率中有 1,957 个被截断。从标准误看不出任何问题，而一个离零这么远的区间，通常就会写进报告。
+
+@petersen2012diagnosing 描述了一种检验这类问题的办法。把拟合好的两个模型当作真相。从样本中有放回地抽人，按各人的拟合概率抛硬币决定是否接受处理，再令结果等于拟合值加上一个误差。在这个世界里，效应是已知的，没有隐藏的因素，两个模型也都正确。生成几百个这样的样本，在每个样本上运行整套分析。他们比较的是平均估计值与已知的效应；我们还统计区间包含已知效应的频率。每个误差都取自同一组中拟合结果相近的 30 个人之一（在两端则取最边上的 30 个人），正负号随机。如果从整个组中抽取，高收入住户的误差就会落到与受训者相似的男性身上。
+
+```{python}
+#| label: rehearsal
+def two_models(d, y_name, treat, covs):
+    """d 中每一行的处理、结果、两组各自的拟合结果和拟合概率。"""
+    Z = np.column_stack([np.ones(len(d)), d[covs].to_numpy(float)])
+    t, v = d[treat].to_numpy(), d[y_name].to_numpy(float)
+    f1, f0 = (Z @ np.linalg.lstsq(Z[t == k], v[t == k], rcond=None)[0] for k in (1, 0))
+    p = sp.aipw(d, y=y_name, treat=treat, covariates=covs, cross_fit=False, trim=0).model_info["_pscore"]
+    return t, v, f1, f0, np.asarray(p)
+
+def rehearse(d, y_name, treat, covs, analysis, true_effect, draws=200, seed=1608):
+    """在由 d 的两个拟合模型生成的数据上运行 `analysis`，那里的答案是已知的。"""
+    r, rows = np.random.default_rng(seed), len(d)
+    t, v, f1, f0, p = two_models(d, y_name, treat, covs)
+
+    def error(k, f, at):                          # k 组中某个拟合结果相近的人的残差
+        arm = np.flatnonzero(t == k)
+        arm = arm[np.argsort(f[arm])]
+        near = np.clip(np.searchsorted(f[arm], at), 15, len(arm) - 15) + r.integers(-15, 15, len(at))
+        return (v - f)[arm[near]] * r.choice([-1, 1], len(at))
+
+    runs_ = []
+    for _ in range(draws):
+        i = r.integers(rows, size=rows)                                       # 人，从样本中抽
+        coin = r.binomial(1, p[i])                                            # 处理，由处理模型决定
+        invented = np.where(coin == 1, f1[i] + error(1, f1, f1[i]), f0[i] + error(0, f0, f0[i]))
+        runs_.append(analysis(d.iloc[i].assign(**{treat: coin, y_name: invented})))
+    return true_effect(f1 - f0, p), pd.DataFrame(runs_, columns=["estimate", "se"])
+
+def aipw_as(y_name, treat, covs, estimand, trim):
+    def analysis(d):
+        fit = sp.aipw(d, y=y_name, treat=treat, covariates=covs, estimand=estimand, cross_fit=False, trim=trim)
+        return fit.estimate, fit.se
+    return analysis
+
+columns = [f"x{j}" for j in range(1, X.shape[1])]                             # NHEFS 的 18 列
+smokers = pd.DataFrame(X[:, 1:], columns=columns).assign(qsmk=a, wt82_71=y)
+men = pd.concat([trained, psid]).reset_index(drop=True)
+quitting, training = ("wt82_71", "qsmk", columns), ("re78", "treat", x_nsw)
+of_everyone = lambda gain, p: gain.mean()
+of_the_treated = lambda gain, p: np.average(gain, weights=p)
+
+plans = {"戒烟，所有人": (smokers, quitting, "ATE", 0, of_everyone),
+         "培训，受训者": (men, training, "ATT", 0, of_the_treated),
+         "培训，所有人": (men, training, "ATE", 0, of_everyone),
+         "培训，所有人，截断于 0.01": (men, training, "ATE", 0.01, of_everyone)}
+stage, rehearsals = {}, {}
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    for name, (d, names, estimand, trim, true_effect) in plans.items():
+        analysis = aipw_as(*names, estimand, trim)
+        est_real, se_real = analysis(d)
+        truth_there, r = rehearse(d, *names, analysis, true_effect)
+        rehearsals[name] = (truth_there, r)
+        stage[name] = {"估计值": est_real, "标准误": se_real, "预演中的真值": truth_there,
+                       "估计值的标准差": r.estimate.std(), "标准误的中位数": r.se.median(),
+                       "覆盖率": ((r.estimate - truth_there).abs() <= 1.96 * r.se).mean()}
+    chance = two_models(men, *training)[-1]
+show = lambda v: f"{v:,.2f}" if abs(v) < 100 else f"{v:,.0f}"
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(pd.DataFrame(stage).T.map(show).to_string())
+print(f"培训数据：{len(men):,} 个概率中有 {((chance < 0.01) | (chance > 0.99)).sum():,} 个"
+      f"落在 0.01 到 0.99 之外")
+```
+
+```{python}
+#| label: fig-zh-dr-rehearsal
+#| fig-cap: "对受训男性与 PSID 的两种分析，各取前 60 次预演，按估计值排序，附 95% 区间，以已知的答案为零点。数据由两个拟合模型生成。橙色区间没有包含答案。"
+#| fig-alt: "两个面板，零处有一条水平线，代表已知的答案，纵轴以千美元为单位。左图是对受训者的效应：58 条灰色区间横跨这条线，约为正负 2，两端各有一条橙色区间没有碰到它。右图是截断概率后对所有人的效应：估计值从约负 9.5 到正 9.5，多数区间比左图的短，因此有 48 条是橙色的，完全位于线的下方或上方；中间的 12 条是灰色的。"
+#| fig-height: 3.2
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2), sharey=True)
+for ax, name, title in [(axes[0], "培训，受训者", "对受训者的效应"),
+                        (axes[1], "培训，所有人，截断于 0.01", "对所有人的效应，截断于 0.01")]:
+    truth_there, r = rehearsals[name]
+    r = r.head(60).sort_values("estimate").reset_index(drop=True)
+    for i, (est_i, se_i) in enumerate(zip(r.estimate, r.se)):
+        colour = MUTED if abs(est_i - truth_there) <= 1.96 * se_i else ORANGE
+        ax.plot([i, i], [(est_i - truth_there - 1.96 * se_i) / 1000, (est_i - truth_there + 1.96 * se_i) / 1000],
+                color=colour, lw=1.6)
+        ax.scatter(i, (est_i - truth_there) / 1000, s=6, color=colour, zorder=3)
+    ax.axhline(0, color=INK, lw=1)
+    ax.set_title(title, fontsize=9.5, color=INK, loc="left")
+    ax.set_xticks([])
+    ax.spines["bottom"].set_visible(False)
+    ax.set_xlabel("60 次预演，已排序")
+axes[0].set_ylabel("估计值减真值（千美元）")
+fig.tight_layout()
+plt.show()
+for name in ["培训，受训者", "培训，所有人，截断于 0.01"]:
+    truth_there, r = rehearsals[name]
+    held = (r.estimate.head(60) - truth_there).abs() <= 1.96 * r.se.head(60)
+    print(f"{name}：60 个区间中有 {held.sum()} 个包含真值")
+```
+
+戒烟的分析通过了，对受训者效应的分析也通过了。对所有人的效应没有通过：名义上 95% 的区间，只在 37% 的预演中包含答案，截断之后更降到 19%（@fig-zh-dr-rehearsal 右图）。截断去掉了最离谱的估计值，也缩短了区间，于是区间更常落空。估计值的标准差仍有 4,027 美元，是典型标准误的八倍。原因在于，受训男性的结果直线只用 185 人拟合，却被延伸到 2,490 户收入高得多的住户身上，而得分把这条直线当作已知。
+
+这还是最好的情形。两个模型按构造就是正确的，所以问题只能来自重叠、样本量和截断。通过预演只是过了第一关，说明不了模型的形状是否有错，也说明不了是否遗漏了混杂因素。没有通过，就无从辩解，但预演的结果也不能拿来修正估计值：作者们告诫，不要从真实的估计值中减去在这里发现的偏差。应当先预演，再看估计值；如果区间在预演中不合格，就换一个问题。
+
+### 问一问：再多处理几个人，他们会得到多少 {#sec-zh-dr-nudge}
+
+换问题的一种办法，是不再问人人都接受处理会怎样，而是设想每个人接受处理的比值都乘以 $\delta$。概率 $e$ 就变成
+
+$$
+q = \frac{\delta e}{\delta e + 1 - e} .
+$$
+
+比值加倍时，0.5 变成 0.67，0.1 变成 0.18，0.001 变成 0.002。概率为 0 或 1 的人，概率保持不变，所以不再需要重叠假设。@kennedy2019nonparametric 把这称为增量干预（incremental intervention）。接受处理者的权重是 $\delta/(\delta e + 1 - e)$，未处理者的权重是 $1/(\delta e + 1 - e)$；无论 $e$ 多小，权重都在 $1/\delta$ 与 $\delta$ 之间。用平均结果的变化除以接受处理比例的变化，就得到每多处理一个人的效应。
+
+```{python}
+#| label: nudge
+def nudge(d, y_name, treat, covs, delta=2, details=False):
+    """每个人接受处理的比值都乘以 delta 时，每多处理一个人的效应。"""
+    t, v, f1, f0, p = two_models(d, y_name, treat, covs)
+    under = delta * p + 1 - p
+    w = (delta * t + 1 - t) / under
+
+    def change(value, under_1, under_0):          # `value` 的均值变化的得分
+        return (w * (value - np.where(t == 1, under_1, under_0)) + (delta * p * under_1 + (1 - p) * under_0) / under
+                + delta * (t - p) * (under_1 - under_0) / under ** 2 - value)
+
+    outcome, treated = change(v, f1, f0), change(t, 1, 0)
+    ratio = outcome.mean() / treated.mean()
+    se = (outcome - ratio * treated).std(ddof=1) / np.sqrt(len(d)) / treated.mean()
+    if details:
+        return {"每 100 人多处理几人": 100 * treated.mean(), "每多处理一人的效应": ratio, "标准误": se,
+                "最大权重": w.max(), "最大权重，ATE": (t / p + (1 - t) / (1 - p)).max()}
+    return ratio, se
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    nudged = {f"{name}，比值 x {delta}": nudge(d, *names, delta, details=True)
+              for name, d, names in [("戒烟", smokers, quitting), ("培训", men, training)]
+              for delta in (1.5, 2, 5)}
+    truth_there, r = rehearse(men, *training, lambda d: nudge(d, *training),
+                              lambda gain, p: np.average(gain, weights=2 * p / (1 + p) - p))
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(pd.DataFrame(nudged).T.map(show).to_string())
+print(f"培训，比值 x 2，预演：估计值的标准差 {r.estimate.std():,.0f}，标准误的中位数 {r.se.median():,.0f}，"
+      f"覆盖率 {((r.estimate - truth_there).abs() <= 1.96 * r.se).mean():.2f}")
+moved = 2 * chance / (1 + chance) - chance
+print(f"只用结果直线：比值加倍所带动的男性 {truth_there:,.0f}；"
+      f"受训者 {stage['培训，受训者']['预演中的真值']:,.0f}")
+print(f"1975 年的收入：比值加倍所带动的男性 {np.average(men.re75, weights=moved):,.0f}；"
+      f"受训者 {men.re75[men.treat == 1].mean():,.0f}；PSID {men.re75[men.treat == 0].mean():,.0f}")
+```
+
+把戒烟的比值加倍，每 100 名吸烟者中会多出 14 名戒烟者，每人多增重 3.52 千克；没有一个权重超过 1.9，而 ATE 中有一个权重达到 16.7。对培训数据，最大的权重从 4,261 降到 2，预演中有 96% 的区间包含答案。估计值是 $-297$ 美元，标准误为 960，也就是说，这些数据无法给出答案。
+
+与对受训者的估计值 2,047 美元相比，它还低了约 2,300 美元，尽管这两群人之间的差异，远小于他们各自与 PSID 的差异。单看结果直线，两者的差别小得多：被带动的男性是 429，受训者是 791。其余的差别来自加权修正：它把前者拉低，把后者抬高。问题稍作改动，答案就可能移动这么多，所以报告对被带动者的效应时，应当把对受训者的效应列在旁边。即便如此，$-297$ 配上标准误 960，回答的问题虽然较小，却比 $-8,170$ 配上 1,070 更诚实。
+
+报告这样一个数字时，要同时写明三件事。第一，被带动的是谁。他们是概率居中的人：比值只提高一点点时，每个人的分量与 $e(1-e)$ 成正比，与[第 15 章](15-propensity-score.qmd)的重叠权重一样。比值加倍所带动的男性，1975 年的收入是 2,912 美元，受训者是 1,532 美元，PSID 是 19,063 美元。第二，这是谁的比值。在 NHEFS 这样的队列中，比值加倍可以描述一场宣传活动。如果文件是把受训者与一份调查的受访者堆叠而成，比值就取决于调查访问了多少住户，表中培训那几行只是演示怎样计算。第三，处理模型必须正确。它现在是问题的一部分，而 Kennedy 指出，对这个效应不可能做到双重稳健。
+
+如果要决定的是要不要再多覆盖一些人，一开始就应当这样问。与 ATE 相比，它更接近增加预算之后会发生的事，而且不需要任何截尾规则。
+
 ## 检查清单
 
 在报告双重稳健估计值之前：
@@ -1401,7 +1648,8 @@ Warning: glm.fit: fitted probabilities numerically 0 or 1 occurred
 - [ ] 两个模型都使用处理之前测量的协变量，这些协变量是根据关于混杂的论证选出的（[第 11 章](11-causal-graphs.qmd)），并且两个模型使用同一个列表。
 - [ ] 已按组画出接受处理的估计概率，并报告了其范围以及任何截断，附上个数。
 - [ ] 已检查每个人的得分：它们的范围，以及最大的百分之一承担了多少方差。
-- [ ] 在双重稳健估计值旁边报告了单用回归和单用加权的结果，并解释了两者之间的任何分歧。
+- [ ] 在双重稳健估计值旁边报告了单用回归和单用加权的结果。每个差值都附有自己的标准误，由对人重抽样、每次同时计算所有估计值得到；凡是超过自身标准误两倍的差值，都说明了原因：是模型错误，还是重叠不好。
+- [ ] 如果有估计概率接近 0 或 1，已用这项分析自己的两个模型生成数据，把分析预演一遍，并报告了区间的覆盖率。
 - [ ] 报告说明了模型是否经过交叉拟合（如果是，给出随机种子），并指明了标准误的类型：来自得分，还是三明治估计。
 - [ ] 对于二元或有界的结果，每种处理下的估计均值都落在取值范围之内，或者使用了 TMLE。
 - [ ] 在有安慰剂组或安慰剂结果的情况下，已经运行了安慰剂检验。
@@ -1497,7 +1745,7 @@ Warning: glm.fit: fitted probabilities numerically 0 or 1 occurred
 
 \(d\) 一般而言不一致。两个模型都不正确，偏差是两个误差的乘积在协变量空间上的总和。这里两个误差出现在同一个地方，即那个弯曲的协变量上，所以乘积没有理由是小的。对两个模型使用同一个设定很方便，却使这种情形更容易出现，而不是更不容易：同一个人带着同一个盲点写出的两个模型，并不提供两次相互独立的机会。
 
-\(e\) 这个结论推不出来。两个模型都正确时会看到这种一致，而本章开头的例子显示，两个模型都错误时看到的也是它：回归给出 1.48，加权给出 1.48，真值是 1。两者不一致是有信息的，因为它证明至少有一个模型是错的。一致本身什么也证明不了。@exr-zh-dr-agree 会完整地做一个例子。
+\(e\) 这个结论推不出来。两个模型都正确时会看到这种一致，而本章开头的例子显示，两个模型都错误时看到的也是它：回归给出 1.48，加权给出 1.48，真值是 1。两者不一致是有信息的：排除了偶然和重叠不好之后，至少有一个模型是错的。一致本身什么也证明不了。@exr-zh-dr-agree 会完整地做一个例子。
 
 :::
 
@@ -1632,7 +1880,7 @@ pd.DataFrame(cover).set_index("steep").round(3)
 
 为 3 时，估计值变动的标准差是 0.21。所报告标准误的平均值是 0.13，中位数是 0.09。在一个典型的样本中，分析者报告的不确定性还不到真实不确定性的一半。覆盖率是 92%，听上去问题不大，却掩盖了问题的形状：大多数样本给出一个靠近真值的窄区间，而少数样本中碰巧出现了一个实际所受处理的概率极小的人，给出的估计值就远在别处。
 
-原因在于，得分的方差由那些权重极大的罕见之人主导。一个没有抽到这种人的样本，得分的离散程度很小，报告的标准误也就很小。样本看不见它没有抽到的人。所以，由得分计算的标准误在重叠良好时可信，在重叠差时偏乐观，而估计值本身不提示当前属于哪一种情形。诊断则会提示：估计概率的范围，以及最大的那些得分所承担的方差份额，如 @fig-zh-dr-scores 所示。在这些诊断看起来不好的地方，先像[第 15 章](15-propensity-score.qmd)讨论的那样，把估计目标改为一个有重叠的总体，然后再去信任任何区间。
+原因在于，得分的方差由那些权重极大的罕见之人主导。一个没有抽到这种人的样本，得分的离散程度很小，报告的标准误也就很小。样本看不见它没有抽到的人。所以，由得分计算的标准误在重叠良好时可信，在重叠差时偏乐观，而估计值本身不提示当前属于哪一种情形。诊断则会提示：估计概率的范围，以及最大的那些得分所承担的方差份额，如 @fig-zh-dr-scores 所示。在这些诊断看起来不好的地方，先像[第 15 章](15-propensity-score.qmd)讨论的那样，把估计目标改为一个有重叠的总体，然后再去信任任何区间。[前文关于预演的一节](#sec-zh-dr-rehearsal)在一个真实的样本上做了本题的这种模拟。
 
 :::
 
@@ -1640,7 +1888,7 @@ pd.DataFrame(cover).set_index("steep").round(3)
 
 ## 计算：当回归与加权一致时
 
-本章建议在双重稳健估计值旁边报告单用回归和单用加权的结果，因为“当两者不一致时，至少有一个模型是错的”。@fig-zh-dr-search 的那次搜索，正好提供了检验这项诊断能看到多少的材料。从 `found` 中，对三种设定分别列出回归、加权和不截断的 AIPW 的 ATE 估计值。真实效应为零。(a) 在哪一种设定下，回归与加权最为接近？(b) 那是估计值最好的设定吗？(c) 对一个不知道真相的分析者，这项比较说明了什么？
+本章建议在双重稳健估计值旁边报告单用回归和单用加权的结果，因为两者之差超出偶然所能解释的范围，就是模型错误或重叠不好的迹象。@fig-zh-dr-search 的那次搜索，正好提供了检验这项诊断能看到多少的材料。从 `found` 中，对三种设定分别列出回归、加权和不截断的 AIPW 的 ATE 估计值。真实效应为零。(a) 在哪一种设定下，回归与加权最为接近？(b) 那是估计值最好的设定吗？(c) 对一个不知道真相的分析者，这项比较说明了什么？
 
 :::
 
@@ -1659,7 +1907,7 @@ agree.round(3)
 
 \(b\) 它是最差的。两者离真实效应零都有约 0.7，而 AIPW 为 0.82，比两者偏得都远。两个模型漏掉的是这个世界的同一个特征，即变量 $s$，它们的误差指向同一个方向。两者不一致的那些设定反而更好：用三次多项式时，回归给出 0.06，加权给出 0.21，AIPW 在 0.07，紧挨着碰巧更接近正确的那个模型。
 
-\(c\) 比人们希望的要少。不一致是有模型出错的证据，也是把两个拟合都查看一遍的理由。一致却不是任何一个模型正确的证据。一个运行了这三种设定、并按回归与加权的一致程度来评判它们的分析者，会满怀信心地选中只含 `x` 的那一种。在这里把各行区分开来的，是模型有多灵活，而这正是应当事先决定的事情。本章的那份指示之所以要求在看到任何估计值之前，就为每个连续协变量加入平方项和立方项，原因就在这里。对照数据检查每一个拟合，即按处理组画出残差对每个协变量的图，并查看加权后的平衡，是对模型的直接检验。比较两个估计值，只是让它们相互检验。
+\(c\) 比人们希望的要少。超出偶然范围的不一致，是有模型出错或重叠不好的证据，也是把两个拟合都查看一遍的理由。一致却不是任何一个模型正确的证据。一个运行了这三种设定、并按回归与加权的一致程度来评判它们的分析者，会满怀信心地选中只含 `x` 的那一种。在这里把各行区分开来的，是模型有多灵活，而这正是应当事先决定的事情。本章的那份指示之所以要求在看到任何估计值之前，就为每个连续协变量加入平方项和立方项，原因就在这里。对照数据检查每一个拟合，即按处理组画出残差对每个协变量的图，并查看加权后的平衡，是对模型的直接检验。比较两个估计值，只是让它们相互检验。
 
 :::
 

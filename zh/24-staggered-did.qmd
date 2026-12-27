@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "fa762fb3"
 ---
 
 # 第 24 章　交错处理与事件研究 {#sec-zh-staggered-did .unnumbered}
@@ -171,7 +171,7 @@ d = df.sort_values(["unit", "year"])
 exits = ((d.treated == 0) & (d.groupby("unit").treated.shift() == 1)).sum()
 ```
 
-如果这个数不是零，问题就一分为三：进入处理有什么效应，退出处理有什么效应，以及一个单位实际走过的路径与从未变动相比有什么效应。退出不一定是进入的反号，因为技能在教会它的课程结束之后仍然存在。`sp.did_multiplegt_dyn` 在各单位首次变动时，把它们与起始状态相同、尚未变动的单位相比 [@dechaisemartin2025using]。去掉那些退出的单位并不能补救：它们退出，往往是因为处理对它们没有什么作用，而这就是按结果来选择。
+如果这个数不是零，问题就一分为三：进入处理有什么效应，退出处理有什么效应，以及一个单位实际走过的路径与从未变动相比有什么效应。退出不一定是进入的反号，因为技能在教会它的课程结束之后仍然存在。`sp.did_multiplegt_dyn` 在各单位首次变动时，把它们与起始状态相同、尚未变动的单位相比 [@dechaisemartin2025using]；[后面有一节](#处理有升有降去而复返时)会实际运行它。去掉那些退出的单位并不能补救：它们退出，往往是因为处理对它们没有什么作用，而这就是按结果来选择。
 
 ## 用什么代替随机分配：逐个队列的平行趋势与无预期
 
@@ -604,7 +604,7 @@ print(f"ATT(2004, 2005)，尚未处理对照：   手工计算 {not_yet:.4f}   "
 
 对于 2006 年队列在 2007 年的效应，基期是 2005 年。从 2005 年到 2007 年，该队列的均值下降了 0.0090，从未处理组的均值下降了 0.0001，所以 $ATT(2006, 2007) = -0.0089$。对于 2004 年队列在 2005 年的效应，尚未处理对照把从未处理的县与 2006 年和 2007 年两个队列合在一起，它们在 2005 年时都还没有接受处理。两者都与函数的结果一致。没有协变量时，这个估计量就是四个均值；它的双重稳健机制（[第 16 章](16-doubly-robust.qmd)）只有在通过 `x=` 加入协变量后才起作用。
 
-`cs_mp.detail` 对每个队列和每一年都有一行，包括采用之前的年份。这些行以同样的方式、相对于同一个基期 $g - 1$ 计算；如果平行趋势在采用之前也成立，它们估计的就是零。StatsPAI 默认使用这种固定的基期，即 `base_period="universal"`。R 的 `did` 和第 1 版的 Stata 命令 `csdid` 默认使用移动的基期，把每个处理前时期与其前一期作比较。两种做法下，处理后时期的估计值都相同。`csdid` 第 2 版自 2026 年底起在 SSC 上发布，它改变了默认设置，下文的 Stata 标签页会说明。
+`cs_mp.detail` 对每个队列和每一年都有一行，包括采用之前的年份。这些行以同样的方式、相对于同一个基期 $g - 1$ 计算；如果平行趋势在采用之前也成立，它们估计的就是零。StatsPAI 默认使用这种固定的基期，即 `base_period="universal"`。R 的 `did` 和第 1 版的 Stata 命令 `csdid` 默认使用移动的基期，把每个处理前时期与其前一期作比较。两种做法下，处理后时期的估计值都相同。画出的图却不同，见[同一个漂移，三张图](#同一个漂移三张图)。`csdid` 第 2 版自 2026 年底起在 SSC 上发布，它改变了默认设置，下文的 Stata 标签页会说明。
 
 ### 城堡法，逐个队列
 
@@ -626,6 +626,69 @@ print(f"\nATT(2009, 2002)，蒙大拿州法律生效前七年：{montana.att:.3f
 总体估计值为 0.110，标准误为 0.039：凶杀率比没有这些法律时高约 12%；相比之下，回归用文件中的 `post` 得到 0.069，用我们的 `treated` 得到 0.082。五个队列平均值中有四个介于 0.09 和 0.13 之间。
 
 最后一行是关于两个单州队列的警示。在蒙大拿州有该法律之前七年，函数报告了一个 $-0.64$ 的“效应”，标准误为 0.055，离零将近十二个标准误。蒙大拿州的凶杀率逐年跳动很大，小州通常都是如此。标准误是根据一个队列内各州之间以及各对照之间的变异计算的，而只有一个州的队列，其内部各州之间没有变异。剩下的只是 29 个对照均值中的噪声。单个处理单位的标准误需要另一套论证，这正是[第 25 章](25-synthetic-control.qmd)的主题。在这里，两个单州队列在平均值中只占 95 个处理州-年中的 8 个，我们不去解读它们自己的那些行。
+
+### 加入协变量后，逐个队列数一数对照州
+
+审稿人要求加入控制变量，也就是拿失业率、贫困率、收入、警力和在押人数相近的州来比较。参数 `x=` 用来传入这些变量。估计效应时，函数取它们在基期的值；估计前导项时，取前导项所在年份的值。然后在每个格子中，函数用该队列和 29 个没有该法律的州估计倾向得分，得分为 $p$ 的对照州得到权重 $p/(1-p)$。同一队列的各个效应共用一个基期，因而也共用一组权重。原本有 21 个处理州的设计，就这样变成了五个小问题，其中两个只有一个处理州。
+
+这 29 个州还剩下多少，是可以数出来的。[第 15 章](15-propensity-score.qmd)的有效样本量 $(\sum w)^2/\sum w^2$，说的就是加权后的这些州相当于多少个等权重的州。
+
+```{python}
+#| label: overlap-by-cohort
+covs = ["unemployrt", "poverty", "l_income", "l_police", "l_prisoner"]
+change_in = castle.pivot(index="state", columns="year", values="l_homicide")
+
+def control_weights(g, names):
+    """队列 g 的 29 个对照州的权重 p/(1-p)；若协变量使两组完全分离，返回 None。"""
+    base = castle[(castle.year == g - 1) & castle.g.isin([0, g])].set_index("state")
+    adopts = (base.g == g).to_numpy(float)
+    Z = np.column_stack([np.ones(len(base)), (base[names] - base[names].mean()) / base[names].std()])
+    coef = np.zeros(Z.shape[1])
+    for _ in range(60):                                   # 用牛顿法求解 logit
+        p = 1 / (1 + np.exp(-Z @ coef))
+        if p[adopts == 1].min() > 0.9999:
+            return None
+        coef += np.linalg.lstsq((Z * (p * (1 - p))[:, None]).T @ Z, Z.T @ (adopts - p), rcond=None)[0]
+    w = pd.Series(p / (1 - p), base.index)[adopts == 0]
+    return w / w.sum()
+
+overall, left = {}, {}
+for k in (1, 2, 5):
+    for est in ("ipw", "dr", "reg"):
+        with warnings.catch_warnings(record=True) as caught:             # 只在这里保留警告
+            warnings.simplefilter("always")
+            fit_x = sp.callaway_santanna(castle, x=covs[:k], estimator=est, **castle_args)
+        overall[(f"{k} 个协变量", est)] = f"{fit_x.estimate:.3f} ({fit_x.se:.3f})"
+        if est == "ipw":
+            by_weighting = fit_x
+            alarm = [str(m.message) for m in caught if str(m.message).startswith("callaway_santanna: in")]
+    for g_ in size.index:
+        w = control_weights(g_, covs[:k])
+        left[(f"{k} 个协变量", g_)] = (
+            "完全分离" if w is None else f"{1 / (w ** 2).sum():.1f} ({w.idxmax()} {w.max():.0%})")
+print(f"总体效应（标准误）；不加协变量时为 {cs.estimate:.3f} ({cs.se:.3f})")
+print(pd.Series(overall).unstack()[["ipw", "dr", "reg"]].set_axis(
+    ["加权", "双重稳健（默认）", "回归"], axis=1).to_string())
+print("\n29 个对照州中的有效对照数（最大的权重）")
+print(pd.Series(left).unstack(0).assign(处理州数=size).to_string())
+
+w_06 = control_weights(2006, covs)
+moved = change_in[2006] - change_in[2005]
+adopters_06 = states[states.g == 2006].state
+print(f"\nATT(2006, 2006)，5 个协变量：手工计算 {moved[adopters_06].mean() - (w_06 * moved[w_06.index]).sum():.4f}   "
+      f"sp.callaway_santanna {cell_of(by_weighting, 2006, 2006):.4f}")
+print(f"警告原文：{alarm[0].split(' (typically')[0]}")
+separated = by_weighting.model_info["separated_cells"]
+effects = cs.detail.query("time >= group")
+print(f"其中估计的是效应（法律生效当年或以后）的格子：{sum(t >= g for g, t in separated)} 个，这类格子共 {len(effects)} 个")
+print(f"仍参与平均的队列：{sp.aggte(by_weighting, type='group').detail.group.astype(int).tolist()}")
+```
+
+只读第一张表最后一行的前两个数，加入控制变量似乎让结论更强了：五个协变量时，加权得到 0.124，默认方法得到 0.135，而不加协变量是 0.110。其他格子就没有这么有利。两个协变量给出 0.072 至 0.083，五个协变量的回归给出 0.083，这四个格子的 95% 区间都包含零。第二张表说明了前两个数靠的是什么。与 2006 年的十三个州作比较的，只相当于 2.6 个州，其中 59% 的权重落在阿肯色州（Arkansas）。对 2005、2008 和 2009 年的队列，五个协变量能毫无差错地区分处理州与未处理州，也就是表中的“完全分离”。这时 logit 没有解，函数就把这三个队列从平均值中去掉。于是 0.124 和 0.135 说的是 17 个州，而不是 21 个州：控制变量连问题也一起改了。
+
+标准误不是可靠的警报。它是一种近似，适用于单位很多、又有重叠的情形。用加权法，一个协变量时标准误是 0.038，五个时是 0.043，几乎看不出对照只剩下三四个州的分量。StatsPAI 确实会发出警告：50 个格子中有 26 个被去掉，其中 11 个属于本应参与平均的 20 个效应。警告在这里出现，只是因为这段代码要求显示它。本页的第一段代码关掉了警告，智能体写的代码也常常这样做。
+
+通常的重叠图拿曾经接受处理的州与从未处理的州相比，而没有哪个组别-时期效应作这样的比较。@cunningham2026remix 建议查看每个效应背后的得分。往下有三条路，每条都要放弃一些东西。第一条，在看到任何估计值之前，凭明确的理由选定一两个协变量。第二条是 `estimator="reg"`，它不需要得分，但要靠只用对照州拟合的回归来外推，而且不会告诉你外推了多远。第三条，去掉没有可比对照的队列，并且说明这一点；函数会替你去掉完全分离的队列，说明却要由你来写。无论走哪条路，都要为每个队列打印一行：处理单位数、有效对照数，以及最大的权重落在谁身上。
 
 ### 从二十个效应到一个
 
@@ -1100,6 +1163,68 @@ Effect_5       0.0926 0.0560 -0.0171 0.2023
 
 干净的比较修正了算术，而采用的日期仍然需要辩护。@braghieri2022social 利用了 2004 至 2006 年间 Facebook 在 775 所美国高校的扩张。它先进入录取更严格的高校，所以日期远非随机；这项设计需要的是，各校学生的心理健康原本并没有处在不同的走势上。Facebook 进入一所高校之后，心理状况不佳的指数上升了 0.085 个标准差。作者报告说，较新的估计量给出一致的结果，这回答了本章的问题。走势原本是否会平行，是上一章的问题，换一个估计量并不能触及它。
 
+### 同一个漂移，三张图
+
+事件研究是用眼睛读的，而眼睛寻找的是处理日期上的断裂。@roth2026interpreting 说明，对同一份数据，常见的估计量可以画出没有断裂的图，也可以画出带拐折或带跳跃的图。在下面的模拟中，200 个单位在同一年接受处理，200 个从不接受处理。处理没有任何作用。无论处理前还是处理后，处理组每年都比对照组多上升 0.10。
+
+```{python}
+#| label: fig-zh-stag-three
+#| fig-cap: "同一份模拟数据，三个事件研究。处理没有效应，但处理组每年都比对照组多上升 0.10。左和中：sp.callaway_santanna，分别用固定的基期和移动的基期。右：sp.did_imputation。空心点是基期。"
+#| fig-alt: "三幅小图，横轴为处理后的年数，从负 8 到 7，共用一条纵轴。左：处理前的橙点从负 0.7 上升到负 1 年处位于零的空心点，处理后的蓝点沿同一条直线继续升到 0.8。中：从负 7 年到负 1 年，橙点一直停在 0.1，蓝点从 0.1 升到 0.8。右：橙点从负 7 年的 0.1 升到负 1 年的 0.7，随后蓝点在第 0 年降到 0.45，再升到 1.15。"
+#| fig-height: 2.9
+def drifting(slope, noise, seed, n=200, T0=8, T1=8):
+    """完全没有效应：处理组每年都比对照组多上升 `slope`。"""
+    r = np.random.default_rng(seed)
+    unit, year = np.repeat(np.arange(2 * n), T0 + T1), np.tile(np.arange(-T0, T1), 2 * n)
+    grp = (unit < n).astype(int)
+    out = (r.normal(size=2 * n)[unit] + 0.05 * year + slope * year * grp + noise * r.normal(size=len(unit)))
+    return pd.DataFrame({"unit": unit, "year": year + 20, "y": out, "first": np.where(grp == 1, 20, 0)})
+
+def three_pictures(p):
+    """三种做法下事件研究的各点，以及前两种的前导项联合检验。"""
+    points, joint = {}, {}
+    for name, base in [("固定的基期", "universal"), ("移动的基期", "varying")]:
+        fit = sp.callaway_santanna(p, y="y", g="first", t="year", i="unit", base_period=base)
+        points[name] = sp.aggte(fit, type="dynamic").detail.set_index("relative_time").att
+        joint[name] = fit.model_info["pretrend_test"]["statistic"]
+    points["插补"] = sp.did_imputation(p, y="y", group="unit", time="year", first_treat="first",
+                                             horizon=list(range(8)), pretrends=7
+                                             ).detail.set_index("relative_time").att
+    return pd.DataFrame(points), joint
+
+exact, _ = three_pictures(drifting(0.10, 0.02, seed=24))
+fig, axes = plt.subplots(1, 3, figsize=(7, 2.9), sharey=True)
+for ax, name in zip(axes, exact):
+    pts = exact[name].dropna()
+    ax.axhline(0, color=INK, lw=0.6)
+    ax.axvline(-0.5, color=MUTED, lw=0.8, ls=":")
+    ax.plot(pts[pts.index < 0], "o", color=ORANGE, ms=4.5)
+    ax.plot(pts[pts.index >= 0], "o", color=BLUE, ms=4.5)
+    if -1 not in pts.index:
+        ax.plot(-1, 0, "o", mfc="white", mec=ORANGE, ms=5)
+    ax.set_title(name, fontsize=9.5, color=INK, loc="left")
+    ax.set_xticks([-8, -4, 0, 4])
+    ax.set_xlabel("处理后的年数")
+axes[0].set_ylabel("估计值（真实效应为 0）")
+axes[0].text(-8.2, 1.05, "处理前", color=ORANGE, fontsize=8.5)
+axes[0].text(0, 1.05, "处理后", color=BLUE, fontsize=8.5)
+fig.tight_layout()
+plt.show()
+print(exact.loc[[-8, -7, -2, -1, 0, 1, 7]].round(2).T.to_string())
+
+noisy, joint = three_pictures(drifting(0.06, 0.60, seed=3))
+print("\n漂移 0.06，噪声 0.6\n" + noisy.loc[-8:-1, noisy.columns[:2]].round(2).T.to_string())
+print("前导项的联合检验，卡方统计量：" + "，".join(f"{k} {v:.2f}" for k, v in joint.items()))
+```
+
+@fig-zh-stag-three 的三幅小图，差别只在于每个点从哪一年量起。用*固定的基期*，每个点都是自 $-1$ 年以来的变化，漂移就是一条直线。用*移动的基期*，前导项是一年之间的变化，每次都是 0.10，而滞后项仍是自 $-1$ 年以来的变化。于是图上先是一段平坦的处理前时期，然后是不断增长的效应。*插补*把处理后的各年与此前全部八年的平均值相比，这八年的中点在 4.5 年之前，所以第一个点是 $4.5 \times 0.10 = 0.45$。它的前导项则从最早的一年量起，到处理前一年已经升到 0.70。于是图上在处理时出现一次下降。这幅图也显示了，存在漂移时，较长的基期要付出什么代价：效应本来为零，插补却给出 0.45，而固定的基期给出 0.11。
+
+前两幅小图所含的信息相同。像这里这样只有一个队列时，移动基期的前导项就是固定基期下相邻两个前导项之差，所以对全部前导项的联合检验给出同一个统计量，在噪声较大的那次抽取中是 45.14。有几个队列时，这种相减在每个队列内部成立，对画出来的点却不成立，因为相邻的点可能是对不同的队列取的平均。
+
+读者的眼睛从两幅图中得到的信息却不相同。在噪声较大的那次抽取中，漂移是每年 0.06，无论用哪种基期，一个前导项的标准误都是 $0.6\sqrt{2}\sqrt{2/200} = 0.085$。移动基期的前导项，每一年的期望值都是 0.06，不到一个标准误。固定基期在 $-8$ 处的前导项，期望值是 $-0.42$，相当于五个标准误。
+
+所以，读图之前先找到基期。@cunningham2026remix 给出了辨认的办法：如果 $-1$ 处的点带有区间，$-1$ 就不是基期。应当要求使用固定的基期：在这里和 R 中是 `base_period="universal"`，在 `csdid` 1.81 版中是 `long2`。接下来要讲的 `sp.honest_did` 把前导项当作一条路径来读，如果前导项是用移动的基期算出来的，它会发出警告。像上文 Brynjolfsson、Li 和 Raymond 的图那样，把五种估计量画在同一坐标系中时，只有五种都从同一个基期量起，前导项才能相互比较。效应也取决于基期：插补从此前的所有月份量起，在有漂移时，单凭这一点它就会与其他估计量分开。此外，只有前导项和滞后项都从同一个基期量起，处理日期上的断裂才算得上证据。
+
 ### 平行趋势可能错到什么程度？sp.honest_did
 
 在每个处理后时期 $e$，事件研究估计的是效应，再加上采用州无论如何都会有的差异趋势。把这个趋势记为 $\delta_e$。平行趋势假设说采用后 $\delta_e = 0$。在采用前效应为零，前导项估计的就是 $\delta_e$。@rambachan2023more 把“采用后 $\delta$ 为零”这一假设，替换为用 $\delta$ 在采用前的表现来约束它在采用后的取值，并报告该约束所允许的效应区间。[第 23 章](23-difference-in-differences.qmd)用这一方法做过一次分析，那时的估计值的常规区间已经包含零。这里有一个需要检验的发现，有两种约束可供选择，而且要问的效应不止一个。
@@ -1303,6 +1428,69 @@ html`<div class="book-readout">
 
 0.23 的崩溃值是小的。它并不是说这些法律没有效应，而是说：区间的下端离零太近，两组州之间只要有一种漂移，大小仅为这些州自己在处理前时期所显示的最大漂移的四分之一，就足以让区间包含零。这个估计值之所以脆弱，是因为它不精确，而不是因为所允许的漂移与效应一样大。对这项研究的诚实报告，是把估计值、事件研究和崩溃值放在一起给出。
 
+### 处理有升有降、去而复返时
+
+城堡法只生效一次，此后一直有效。在《美国经济评论》（*American Economic Review*）2015 至 2019 年发表的文章中，取被引次数最多的 100 篇，@dechaisemartin2025treatment 数出 26 篇使用了双向固定效应回归。这 26 篇中，有四篇的处理是 0/1 变量，各单位在不同日期开始接受处理，此后一直保持。另有 18 篇，处理取多个值，或者会退回原状，各单位的处理也可能从第一期起就不相同。这时通常的工具，是把结果对本期处理及其滞后项作回归。
+
+来看一个小到可以手工核对的例子：三个单位，五年。单位 C 从不接受处理。单位 A 在第 5 年接受处理，效应为 1。单位 B 在第 4 年和第 5 年接受处理，两年的效应都是 4。上期处理对谁都没有作用。
+
+```{python}
+#| label: lag-regression
+D_now = np.array([[0, 0, 0, 0, 0], [0, 0, 0, 0, 1], [0, 0, 0, 1, 1]], float)       # C, A, B
+D_lag = np.c_[np.zeros(3), D_now[:, :-1]]
+within = lambda z: (z - z.mean(1, keepdims=True) - z.mean(0) + z.mean()).ravel()
+
+def lag_regression(effect_a, effect_b):
+    outcome = D_now * np.array([[0], [effect_a], [effect_b]])
+    return np.linalg.lstsq(np.c_[within(D_now), within(D_lag)], within(outcome), rcond=None)[0]
+
+pd.DataFrame({"效应 1 和 4": lag_regression(1, 4), "效应 2.5 和 2.5": lag_regression(2.5, 2.5),
+              "效应 4 和 1": lag_regression(4, 1)}, index=["本期处理", "上期处理"]
+             ).round(2) + 0.0
+```
+
+回归却说上期处理有 1.83 的效应。上期处于处理状态的格子只有一个，它属于 B；B 的效应大，于是两个单位之间的差异就记到了滞后项的账上。若两个单位的效应相同，滞后项的系数就是零；把两个效应对调，这个系数就是 $-1.83$。
+
+上述论文所举的例子是日报。@gentzkow2011effect 追踪了美国各县的报纸和选举投票率。这份数据包含 1,195 个县在 1868 至 1928 年历次总统选举中的数据。
+
+```{python}
+#| label: newspapers
+PRESS = ("https://raw.githubusercontent.com/Credible-Answers/did_book/4c3b8ec2b045fcc57d12ff3cbf2f6581d764c452/"
+         "data/gentzkowetal_didtextbook.dta")
+press = pd.read_stata(PRESS).sort_values(["cnty90", "year"])
+step = press.groupby("cnty90").numdailies.diff()
+print(f"{press.cnty90.nunique()} 个县；报纸数上升 {(step > 0).sum()} 次，下降 {(step < 0).sum()} 次；"
+      f"{(step.fillna(0) != 0).groupby(press.cnty90).sum().ge(2).mean():.0%} 的县至少变动两次")
+
+lagged = sp.feols("prestout ~ numdailies + lag_numdailies | cnty90 + year", press, vcov={"CRV1": "cnty90"})
+for v, what in [("numdailies", "本次选举时的报纸数"), ("lag_numdailies", "上次选举时的报纸数")]:
+    print(f"  回归，{what}：{lagged.params[v]:7.4f}  （标准误 {lagged.std_errors[v]:.4f}）")
+
+dyn_args = dict(group="cnty90", time="year", treatment="numdailies", dynamic=3, placebo=4, normalized=True,
+                normalized_weights=True, effects_equal=True, parity="stata")   # Stata 命令所用的样本
+paths = sp.did_multiplegt_dyn(press, "prestout", **dyn_args)
+per_paper = paths.detail[paths.detail.horizon >= 0].reset_index(drop=True)
+share_today = paths.model_info["normalized_weights"].loc[0].to_numpy(float)
+print("\n" + pd.DataFrame({"每份报纸的效应": per_paper.delta_l, "标准误": per_paper.se,
+                          "本次报纸的权重": share_today,
+                          "若只有本次报纸起作用": per_paper.delta_l[0] * share_today,
+                          "县数": per_paper.n_switchers}
+                         ).set_axis(["1 次选举", "2 次选举", "3 次选举", "4 次选举"]).round(4).to_string())
+print(f"\n四个安慰剂估计值，联合检验 p = {paths.model_info['joint_placebo_test']['pvalue']:.2f}；"
+      f"四个效应相等，p = {paths.model_info['effects_equal_test']['pvalue']:.2f}")
+
+same = sp.did_multiplegt_dyn(press, "prestout", same_switchers=True, **dyn_args)      # 各行都是同一批县
+kept = same.detail[same.detail.horizon >= 0]
+print(f"四次选举都能观察到的 {kept.n_switchers.iloc[0]:.0f} 个县：" + "，".join(f"{v:.4f}" for v in kept.delta_l)
+      + f"；四个效应相等，p = {same.model_info['effects_equal_test']['pvalue']:.2f}")
+```
+
+回归说，一份报纸对本次选举的投票率毫无作用，却使下一次选举的投票率提高半个百分点。`sp.did_multiplegt_dyn` 看的是每个县的第一次变动，不论升降，并把它与起始报纸数相同、尚未变动的县相比。如果不要求起点相同，平行趋势就得假定以前的报纸已经不再起作用。第一次变动之后，各县各走各的路，所以每个效应都要除以报纸的增减数，这个增减数是把此后历次选举加总得到的。这样一来，每个效应就是本次报纸的作用与此前各次选举时报纸的作用的平均，各次的权重几乎相等。
+
+假设一份报纸在每个县、每次选举中的作用都相同。如果旧报纸与本次的报纸同样重要，第一列就会停在 0.012。如果只有本次的报纸起作用，第一列就会跟着第四列走。实际的数字介于两者之间，更靠近第四列。正如论文作者所指出的，回归说的恰好相反。数据偏向这一边，但不足以定论。四个效应相等的假设没有被拒绝（$p = 0.17$），而且下降的一部分可能来自县的变化：第一行有 1,119 个县，最后一行有 917 个。在四次选举都能观察到的 907 个县中，这一列仍然下降，从 0.011 降到 0.006，检验给出 $p = 0.37$。
+
+选择方法之前，先数一数变动的次数。处理变动不止一次时，无论是首次处理的日期，还是滞后项的系数，都描述不了它。围绕第一次变动的事件研究可以做到，前提是拿起点相同的单位相比，并把效应折算到每一单位处理。
+
 ## 请智能体来做，以及智能体会在哪里出错：默认使用双向固定效应
 
 请智能体在一个州面板上估计“该法律的效应”，它会写出 `y ~ treated | state + year`。这个回归出现在它训练时读过的每一本教科书中；它在任何面板上运行都不会给出警告，并返回一个带聚类标准误的系数。输出中没有任何信息说明它做了哪些比较。在模拟的地区数据上，对于 3.79 的效应，它返回了 $-0.32$，没有任何提示。
@@ -1490,11 +1678,13 @@ pd.Series({name: sp.breakdown_m(sp.aggte(fit, type="dynamic"), l_vec="average",
 在报告来自交错处理的效应之前：
 
 - [ ] 已列出各队列：首个处理时期、每个队列的单位数、从未处理的单位数。点明了只有一两个单位的队列。
+- [ ] 已数过处理变动的次数。如果处理变动不止一次，或者取多个值，这个设计就不是交错处理。
 - [ ] 首个处理时期完全处于处理状态，基期完全未处理；或者已设置 `anticipation` 并报告了这一选择。
 - [ ] 已运行 `sp.bacon_decomposition`，并说明了以已处理组为对照的比较所占的权重。
 - [ ] 主要结果来自只做干净比较的估计量，并点明了其对照组、基期和加总权重。
 - [ ] 从未处理对照和尚未处理对照都已尝试过。
-- [ ] 事件研究标出了参照期和每个点背后的单位数，并且来自 `sp.callaway_santanna` 或 `sp.sun_abraham`，而不是每个事件时间只有一个系数的回归。
+- [ ] 如果加入了协变量，已为每个队列打印有效对照数和最大的权重。
+- [ ] 事件研究标出了参照期（前导项和滞后项用同一个）和每个点背后的单位数，并且来自 `sp.callaway_santanna` 或 `sp.sun_abraham`，而不是每个事件时间只有一个系数的回归。
 - [ ] 平坦的前导项被报告为“未检测到事前趋势”，并在旁边给出 `sp.honest_did` 和崩溃值。
 - [ ] 当各估计量不一致时，已找出原因：禁止的比较、基期、时点还是权重。
 - [ ] 标准误按单位聚类，并且没有从只有一个单位的队列中得出推断。

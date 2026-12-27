@@ -1,6 +1,6 @@
 ---
 lang: zh
-zh-source: "c09920a"
+zh-source: "5a0588d4"
 ---
 
 # 第 15 章　倾向得分：匹配与加权 {#sec-zh-propensity-score .unnumbered}
@@ -527,6 +527,37 @@ print(tr_table.round({"effective PSID sample": 1}).to_string(index=False))
 
 估计出来的得分，并不只是真实得分的替代品。@hirano2003efficient 证明，用从数据中灵活估计出来的倾向得分加权，会得到平均效应的一个有效估计量，它比用真实得分加权更精确：估计出来的得分，还会修正样本中碰巧出现的不平衡。本章末尾有一道练习在一项实验中检查这一点，那里的真实得分是已知的。
 
+### 给每个人加一万美元
+
+`ipw_att` 除以权重之和，因为 `np.average` 就是这样算的。多数讲义中的公式除以的却是受训者人数：
+
+$$
+\frac{1}{n_1}\sum_i \Big( A_i Y_i - (1 - A_i)\,\frac{e_i}{1 - e_i}\,Y_i \Big).
+$$
+
+拿十个体重都是 70 公斤的人试一试。抛一枚均匀的硬币，其中六人进了处理组，另外四人的权重就是 $0.5/0.5 = 1$。处理组的均值是 70。另外四人的加权总和是 280，除以六得 46.7。公式于是报告：处理让一群体重完全相同的人增加了 23 公斤。权重之和本该是 6，实际只有 4。
+
+使用真实得分时，在许多样本上平均，权重之和等于 $n_1$；在单个样本里则未必。误差等于权重之和短缺的部分占 $n_1$ 的比例，乘以未处理者的加权平均结果。所以，给每个结果都加上一个常数，误差就会现形，因为加常数不可能改变效应。这里给每个人加 10,000 美元。
+
+```{python}
+#| label: add-constant
+def raw_att(d, score, extra=0):
+    """教科书公式：除以受训者人数，而不是权重之和。"""
+    c = d[d.treat == 0]
+    odds = c[score] / (1 - c[score])
+    return (d.re78[d.treat == 1] + extra).mean() - (odds * (c.re78 + extra)).sum() / (d.treat == 1).sum()
+
+for name, score in [("八个协变量", "ps8"), ("更丰富的模型", "ps14")]:
+    plus = obs.assign(re78=obs.re78 + 10_000)
+    print(f"{name:<6}：权重之和 {ipw_att(obs, score)[2].sum():5.1f}（受训者 185 人）   "
+          f"未归一化 {raw_att(obs, score):6,.0f}，加 10,000 后 {raw_att(obs, score, 10_000):6,.0f}   "
+          f"归一化 {ipw_att(obs, score)[0]:6,.0f} 和 {ipw_att(plus, score)[0]:6,.0f}")
+```
+
+使用八个协变量的得分时，权重之和为 184，几乎没有影响。使用更丰富的得分时，需要的是 185，权重之和却是 269：未归一化的公式给出 1,100 美元，归一化的给出 2,745；给每个人送上 10,000 美元，就把 1,100 变成了 $-3,465$。结果的取值离零越远，危害越大，对数工资、体重、考试分数都是如此。`sp.ipw` 默认做归一化，除非指定 `normalize=False`。对整个总体的平均效应，@ding2024first 给出了同样的结论。
+
+由此可以养成两个习惯。第一，把权重之和与有效样本量一起打印出来。权重之和与受训者人数相差很远，说明得分有问题：要么是少数几个接近 1 的得分在支撑估计值，这里就是如此；要么是模型拟合得不好。第二，只要效应以差值表示，计算它的代码就应当在给结果加上一个常数之后再运行一遍，智能体临时写的代码尤其如此。这项检验不需要知道真实效应是多少；正确的估计量在加常数前后，连最后一位数字都不会变。
+
 ### 匹配
 
 匹配用得分为每一名受训者挑选得分最接近的调查受访者，再把每名受训者与其匹配对象相比较。同一名受访者可以被选中不止一次，这就是有放回的匹配。
@@ -681,6 +712,79 @@ print(balance.abs().max().round(2).to_string())
 现在看 `u74` 那一行。一个人 1974 年是否没有收入，并不在八个协变量的模型中。加权之后，它的不平衡达 0.8 个标准差；匹配之后为 1.3：比较组 1974 年的平均收入是对的，但完全没有收入的人所占的比例是错的。得分只平衡放进去的东西。没有人要求实验去平衡这个变量，而它在实验中的差在一个标准误之内。更丰富的模型包含了这些指示变量，把它们的差降到 0.2 或 0.3，代价已在上面看到：有效样本量只有十。
 
 这就是这种方法的工作循环：拟合得分，检查平衡，修改得分模型，再次检查，然后才计算估计值。使这一循环正当的纪律是：结果在其中不起任何作用。
+
+### 小的不平衡会累加
+
+平衡表是一行一行读的，0.1 的规则也是逐行使用的。重叠却取决于所有行合在一起的情况，而且取决于加权之前、未调整那一列的差距。两者的联系，可以在一个协变量的情形下用纸笔推出来。设这个协变量在两组中都服从方差为 1 的正态分布，在比较组中均值为 0，在处理组中均值为 $\delta$。把比较组变成处理组的权重，是两个密度之比 $w = \exp(\delta x - \delta^2/2)$。它在比较组中的均值是 1，平方的均值是 $\exp(\delta^2)$，所以加权之后，有效样本量占比较组人数的比例是 $\exp(-\delta^2)$。
+
+当 $\delta = 0.1$ 时，这一比例是 0.99。差距刚好达标时，比较组只损失百分之一。协变量相互独立时，各自的比例要相乘：一百个协变量，即使个个达标，也只剩下 $0.99^{100} = 0.37$。如果协变量相关，指数就是两组之间马氏距离（Mahalanobis distance）的平方，
+
+$$
+\frac{n_{\text{eff}}}{n_0} \approx \exp(-D^2), \qquad
+D^2 = g^{\top} S^{-1} g,
+$$
+
+其中 $g$ 是均值之差的向量，$S$ 是对两组取平均的协方差矩阵。@fig-zh-ps-addup 用 20,000 人的模拟数据检验这个公式，权重来自拟合的得分。
+
+```{python}
+#| label: fig-zh-ps-addup
+#| fig-cap: "许多小的不平衡要付出多少代价。线：当每个协变量在两组之间的标准化差距都相同、且各协变量相互独立时，加权后的有效样本量占比较组人数的比例 exp(-D²)。点：在 20,000 人的模拟数据中，用估计的得分加权之后的这一比例。"
+#| fig-alt: "纵轴是比较组剩下的比例，从 0 到 1；横轴是协变量个数，从 0 到 200；共三种差距。绿线表示每个协变量相差 0.05，缓慢下降，到 200 个协变量时约为 0.6。蓝线表示相差 0.1，在 50 个时降到 0.61，100 个时降到 0.37，200 个时降到 0.14。橙线表示相差 0.2，在 25 个时降到 0.37，到 100 个时几乎为零。模拟得到的点都落在各自的线上或线的附近。"
+#| fig-height: 3.4
+#| warning: false
+def group_distance(d, covariates):
+    """处理组与比较组之间马氏距离的平方。"""
+    t, c = d.loc[d.treat == 1, covariates], d.loc[d.treat == 0, covariates]
+    g = (t.mean() - c.mean()).to_numpy(float)
+    return g @ np.linalg.solve((t.astype(float).cov() + c.astype(float).cov()).to_numpy() / 2, g)
+
+def share_left(d, covariates):
+    """加权后比较组的有效样本量，占其人数的比例。"""
+    e_fit = np.asarray(sp.propensity_score(d, treatment="treat", covariates=covariates))[(d.treat == 0).to_numpy()]
+    odds = e_fit / (1 - e_fit)
+    return odds.sum() ** 2 / (odds ** 2).sum() / len(odds)
+
+rng_add = np.random.default_rng(1503)
+fig, ax = plt.subplots(figsize=(8, 3.4))
+add_p = np.arange(0, 201)
+for add_gap, add_colour, add_at in [(0.05, GREEN, (128, 0.77)), (0.1, BLUE, (104, 0.40)), (0.2, ORANGE, (29, 0.36))]:
+    ax.plot(add_p, np.exp(-add_p * add_gap ** 2), color=add_colour, lw=2)
+    for add_k in [10, 25, 50, 100, 200]:
+        add_t = np.repeat([0, 1], 10_000)
+        add_x = rng_add.normal(size=(20_000, add_k)) + add_gap * add_t[:, None]
+        add_d = pd.DataFrame(add_x, columns=[f"x{j}" for j in range(add_k)]).assign(treat=add_t)
+        ax.scatter(add_k, share_left(add_d, list(add_d.columns[:-1])), color=add_colour, s=28, zorder=3)
+    ax.text(*add_at, f"每个差距都是 {add_gap:g}", color=add_colour, fontsize=9)
+ax.set_xlim(0, 204)
+ax.set_ylim(0, 1.02)
+ax.set_xlabel("协变量个数")
+ax.set_ylabel("比较组剩下的比例")
+fig.tight_layout()
+plt.show()
+
+nhefs = sp.load_dataset("nhefs").dropna(subset=["wt82_71"]).rename(columns={"qsmk": "treat"})
+x_nhefs = ["sex", "race", "age", "education", "smokeintensity", "smokeyrs", "exercise", "active", "wt71"]
+for name, d, covs in [("戒烟者       ", nhefs, x_nhefs), ("NSW 实验     ", experiment_rows, x8),
+                      ("受训者与 PSID", obs, x8)]:
+    print(f"{name}：D2 {group_distance(d, covs):5.2f}   exp(-D2) {np.exp(-group_distance(d, covs)):.4f}   "
+          f"加权后剩下的比例 {share_left(d, covs):.4f}")
+
+rng_tail, tail_left = np.random.default_rng(1504), []
+for _ in range(200):
+    tail_t = np.repeat([0, 1], [2490, 185])
+    tail_x = rng_tail.normal(size=(2675, 8)) + np.sqrt(group_distance(obs, x8) / 8) * tail_t[:, None]
+    tail_d = pd.DataFrame(tail_x, columns=x8).assign(treat=tail_t)
+    tail_left.append(2490 * share_left(tail_d, x8))
+print(f"受训者与 PSID：按公式剩 {2490 * np.exp(-group_distance(obs, x8)):.1f} 人，按权重剩 {2490 * share_left(obs, x8):.0f} 人")
+print(f"200 份正态协变量的数据，D2 和各组人数相同：剩下人数的中位数为 {np.median(tail_left):.0f}，"
+      f"十份中有九份在 {np.quantile(tail_left, 0.05):.0f} 到 {np.quantile(tail_left, 0.95):.0f} 之间")
+```
+
+在真实数据上，距离不太大时，这个公式可以作为参考。[第 16 章](16-doubly-robust.qmd)的吸烟者调查中，403 人戒了烟，1,163 人没有戒；九个协变量给出 $D^2 = 0.30$，预测的比例是 0.74，实际是 0.75。实验的 $D^2$ 也不是零：有 $p$ 个协变量时，单凭偶然，$D^2$ 就约为 $p(1/n_1 + 1/n_0)$；在这里，0.16 中约有 0.07 来自偶然。
+
+本章的男性，$D^2 = 8$。按公式，PSID 男性只剩不到一人，而按实际的权重计算，剩下 43 人。公式描述的是样本量极大的情形。距离这么远时，最大的权重属于极其罕见的人，2,490 人的样本里往往一个也没有；缺了他们，有效样本量看上去就比实际情况好。用八个正态协变量、同样的 $D^2$ 和同样的各组人数做模拟，剩下人数的中位数是 22，十份数据中有九份在 4 到 54 之间，所以 43 并不反常。所有这些数字都在说：两组没有重叠。
+
+所以，为了让无混杂性更可信而加入一个协变量，代价是损失重叠；而一张平衡表，即使未调整时每一行都达标，也不会显示这个代价。@damour2021overlap 证明了一般的结论：如果所有人的得分都与 0 和 1 保持一定距离，那么随着协变量增多，各协变量的平均不平衡程度必然趋近于零，除非协变量的大部分变异集中在少数几个维度上。应当在平衡表的末尾写上未调整两组的 $D^2$，或者加权后的有效样本量，并把有限的重叠留给能预测结果的协变量。加权之后的 $D^2$ 接近零，这是加权方法本身决定的，说明不了重叠的情况。
 
 ### 同一份数据，六个答案
 
@@ -999,7 +1103,7 @@ pd.DataFrame({"匹配样本，p 值": check_match.table["actual"],
 
 ## 请智能体来做，以及智能体会在哪里出错：用处理后变量做匹配，以及忽视重叠
 
-倾向得分分析是一连串看起来都说得过去的步骤，智能体会把它们全部运行一遍，然后交回一个整洁的估计值。有两个错误足够常见，又足够隐蔽，值得演示一下。
+倾向得分分析是一连串看起来都说得过去的步骤，智能体会把它们全部运行一遍，然后交回一个整洁的估计值。有四个错误足够常见，又足够隐蔽，值得演示一下。前两个出在设计上。后两个出在计算上：代码照常运行，看不出任何异样。
 
 ### 一个在处理之后测量的协变量
 
@@ -1181,6 +1285,140 @@ html`<div class="book-readout">
 ```
 :::
 
+### 打乱各行的次序
+
+如果要求程序做*无放回*的一对一匹配，它会让受训者依次来选，每人选走尚未被选中的比较组男性中得分最近的一个。设两名受训者的得分为 0.80 和 0.84，两名比较组男性的得分为 0.82 和 0.70，卡尺为 0.12。如果 0.80 先选，他选走 0.82，0.84 在允许的距离内找不到人，于是被剔除。如果 0.84 先选，他选走 0.82，0.80 选走 0.70，两人都保留下来。谁与谁配对，谁留在研究里，都由次序决定。
+
+这个次序可能只是文件碰巧的排序，可能是随机排定的，也可能是软件的默认设置：`matchit()` 从得分最高的人开始。那就把次序打乱。下面的代码用 0.01 的卡尺为受训者匹配一千次。数据和得分始终不变，变的只是谁先选。
+
+```{python}
+#| label: fig-zh-ps-order
+#| fig-cap: "同一份数据、同一个得分、同一个 0.01 的卡尺，按受训者的 1,000 种随机次序做无放回匹配。虚线是软件提供的两种固定次序。"
+#| fig-alt: "培训效应的 1,000 个估计值（美元）的直方图，呈一个宽阔的单峰，中心略低于零，范围大约从负 1,300 到 1,400。两条竖直虚线标出两种固定次序的估计值：得分最低者先选，为负 565；得分最高者先选，为负 359。"
+#| fig-height: 3
+sh_t, sh_c = obs[obs.treat == 1], obs[obs.treat == 0]
+sh_gap = np.abs(sh_t.ps8.to_numpy()[:, None] - sh_c.ps8.to_numpy()[None, :])
+sh_yt, sh_yc = sh_t.re78.to_numpy(), sh_c.re78.to_numpy()
+
+def match_in_order(turn, caliper=0.01):
+    """无放回的一对一贪婪匹配：估计值、配对数、配对标准误、保留的受训者。"""
+    free, diffs, kept = np.ones(len(sh_yc), dtype=bool), [], []
+    for i in turn:
+        reach = np.where(free, sh_gap[i], np.inf)
+        j = reach.argmin()
+        if reach[j] <= caliper:
+            free[j] = False
+            diffs.append(sh_yt[i] - sh_yc[j])
+            kept.append(i)
+    return np.mean(diffs), len(diffs), np.std(diffs, ddof=1) / np.sqrt(len(diffs)), frozenset(kept)
+
+rng_turn = np.random.default_rng(1515)
+sh_all = [match_in_order(rng_turn.permutation(185)) for _ in range(1000)]
+sh_runs, sh_groups = np.array([run[:3] for run in sh_all]), {run[3] for run in sh_all}
+sh_low = match_in_order(np.argsort(sh_t.ps8.to_numpy()))[0]
+sh_high = match_in_order(np.argsort(-sh_t.ps8.to_numpy()))[0]
+sh_free = np.array([match_in_order(rng_turn.permutation(185), caliper=1)[0] for _ in range(200)])
+
+fig, ax = plt.subplots(figsize=(8, 3))
+ax.hist(sh_runs[:, 0], bins=30, color=BLUE, alpha=0.8, edgecolor="white", linewidth=0.4)
+for sh_x, sh_label, sh_side in [(sh_low, "得分最低者先选", "right"), (sh_high, "得分最高者先选", "left")]:
+    ax.axvline(sh_x, color=ORANGE, lw=1.6, ls="--")
+    ax.text(sh_x + (25 if sh_side == "left" else -25), 96, sh_label, color=ORANGE, fontsize=8.5, ha=sh_side)
+ax.set_ylim(0, 105)
+ax.set_yticks([])
+ax.spines["left"].set_visible(False)
+ax.set_xlabel("培训效应的估计值（美元）")
+fig.tight_layout()
+plt.show()
+print(f"1,000 种次序：均值 {sh_runs[:, 0].mean():,.0f}，标准差 {sh_runs[:, 0].std():,.0f}，"
+      f"从 {sh_runs[:, 0].min():,.0f} 到 {sh_runs[:, 0].max():,.0f}；"
+      f"保留 {sh_runs[:, 1].min():.0f} 到 {sh_runs[:, 1].max():.0f} 对；配对标准误约 {sh_runs[:, 2].mean():,.0f}")
+print(f"保留下来的受训者组合，互不相同的有：{len(sh_groups):,}")
+print(f"得分最高者先选 {sh_high:,.0f}；得分最低者先选 {sh_low:,.0f}")
+print(f"不用卡尺，200 种次序：从 {sh_free.min():,.0f} 到 {sh_free.max():,.0f}；"
+      f"得分高于 0.1 的：受训者 {(sh_t.ps8 > 0.1).sum()} 人，PSID 男性 {(sh_c.ps8 > 0.1).sum()} 人")
+```
+
+估计值从 $-1,312$ 到 1,390 美元不等。每种次序在 185 名受训者中只保留 80 或 81 人，而有放回的匹配在同样的卡尺下保留了 138 人；一千种次序里，没有两种保留的是同一批人。所以，估计值描述的是哪些人，也随次序而变。估计值在各种次序之间的标准差是 501 美元。它不是标准误，因为每次用的都是同一份数据。答案中的这部分波动，研究里没有任何东西能够决定，而且它还要加在约 1,100 美元的配对标准误之上。
+
+输出的最后一行出人意料，值得停下来想一想。不用卡尺时，200 种次序全都给出 $-113$。每种次序最终用到的都是同样的 185 名 PSID 男性，只是配对不同；而无论怎样配对，配对差值的均值都等于两组均值之差。这是这份数据特有的情形：得分高于 0.1 的有 175 名受训者和 164 名 PSID 男性，所以每种次序都会把这些 PSID 男性全部用完。如果比较组的人没有这么稀缺，不用卡尺时，次序也可能改变谁被选中。配对本身不会改变估计值，改变估计值的是谁被选中；而在无放回的贪婪匹配中，无论用不用卡尺，谁被选中都可能由次序决定。
+
+@austin2014comparison 用模拟比较了十二种匹配算法，没有发现哪种次序明显更好，于是建议在使用卡尺时采用随机次序。就许多研究的平均而言，这是合理的；但单独一项研究报告的，就只是从这幅直方图中抽出的一个数。有放回的匹配（本章其余部分用的就是它）不依赖次序，最优匹配（optimal matching）[@rosenbaum1989optimal] 也不依赖，它通盘考虑所有配对，使总距离最小。如果研究方案规定的就是无放回的贪婪匹配，那就报告一千种次序下估计值的离散程度。如果这一离散程度与标准误相比并不小，说明比较组太单薄，支撑不了这种方法。
+
+### 一个没有算完的得分
+
+智能体常常用 scikit-learn 拟合得分，理由是这“只是一个预测问题”。下一个单元格把更丰富的模型的十四个协变量交给 `LogisticRegression`，收入照文件中的原样以美元计，关掉惩罚，并允许 10,000 次迭代。logit 的似然只有一个最大值，所以每个程序都应当得到同样的得分。
+
+```{python}
+#| label: unfinished-score
+#| warning: false
+import warnings
+from sklearn.linear_model import LogisticRegression
+
+def fourteen(unit):
+    """更丰富的模型的协变量，收入除以 unit。"""
+    d = obs[["age", "educ", "black", "hisp", "married", "nodegree", "u74", "u75"]].astype(float)
+    d["re74"], d["re75"] = obs.re74 / unit, obs.re75 / unit
+    return d.assign(**{v + "_sq": d[v] ** 2 for v in ["age", "educ", "re74", "re75"]})
+
+def distance_from_top(X, a, p):
+    """拟合概率 p 距离似然的最大值有多远，以标准误计。"""
+    Z = np.column_stack([np.ones(len(X)), (X - X.mean()) / X.std()])
+    g, H = Z.T @ (a - p), (Z * (p * (1 - p))[:, None]).T @ Z
+    return np.sqrt(g @ np.linalg.solve(H, g))
+
+fits, a_obs = {}, obs.treat.to_numpy()
+for name, unit, options in [("scikit-learn，美元", 1, dict(C=np.inf, max_iter=10_000)),
+                            ("scikit-learn，千美元", 1000, dict(C=np.inf, max_iter=10_000)),
+                            ("scikit-learn，千美元，默认设置", 1000, dict()),
+                            ("scikit-learn，标准化", None, dict(C=np.inf, max_iter=10_000)),
+                            ("同上，tol=1e-6", None, dict(C=np.inf, max_iter=10_000, tol=1e-6))]:
+    X = fourteen(unit or 1)
+    if unit is None:
+        X = (X - X.mean()) / X.std()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = LogisticRegression(**options).fit(X.to_numpy(), a_obs)
+    fits[name] = (X, model.predict_proba(X.to_numpy())[:, 1], model.n_iter_[0], len(caught))
+X = fourteen(1)
+fits["sp.propensity_score，美元"] = (X, np.asarray(sp.propensity_score(
+    X.assign(treat=a_obs), treatment="treat", covariates=list(X.columns))), np.nan, 0)
+
+report = {}
+for name, (X, p, steps, n_warn) in fits.items():
+    estimate, n_eff, odds = ipw_att(obs.assign(p=p), "p")
+    report[name] = {"ATT": estimate, "PSID 有效样本量": n_eff, "迭代次数": steps, "警告数": n_warn,
+                    "权重之和": odds.sum(), "得分之和": p.sum(), "其中 u74 = 1": p[obs.u74 == 1].sum(),
+                    "到最大值的距离": distance_from_top(X, a_obs, p)}
+with pd.option_context("display.unicode.east_asian_width", True):    # 让中文列名对齐
+    print(pd.DataFrame(report).T.round(2).to_string())
+print(f"受训者 {a_obs.sum()} 人，其中 u74 = 1 的有 {a_obs[obs.u74 == 1].sum()} 人")
+p_dollars = fits["scikit-learn，美元"][1]
+print("用第一行的得分加权后，married 的标准化差值：",
+      round(smd(obs, np.where(obs.treat == 1, 1, p_dollars / (1 - p_dollars)), show)["married"], 2))
+
+rng_rows, X, again = np.random.default_rng(1516), fourteen(1).to_numpy(), []
+for _ in range(20):
+    rows = rng_rows.permutation(len(X))
+    model = LogisticRegression(C=np.inf, max_iter=10_000).fit(X[rows], a_obs[rows])
+    again.append((model.n_iter_[0], ipw_att(obs.assign(p=model.predict_proba(X)[:, 1]), "p")[0]))
+again = np.array(again)
+print(f"第一行的做法，另取 20 种行序：迭代 {again[:, 0].min():.0f} 到 {again[:, 0].max():.0f} 次，"
+      f"ATT 从 {again[:, 1].min():,.0f} 到 {again[:, 1].max():,.0f}")
+```
+
+收入以美元计时，程序在允许的 10,000 次迭代中只走了 139 次就停下，没有任何提示，2,745 美元变成了 $-273$。同一个模型，收入改以千美元计，结果与 2,745 就只差 20 美元。通用的优化程序在一步几乎不再改善拟合时停止。一列是虚拟变量，另一列是以美元计的收入的平方，似然就成了一条又长又几乎平坦的山脊，离山顶还很远，步子就已经变得极小。更糟的是，有效样本量看上去反而更好：368 人，而不是 10 人。一个还没有把两组分开就停下来的得分，显示出的重叠比实际的多。平衡表确实能发现它：婚姻状况仍相差 1.43 个标准差。权重之和只给出一点暗示：108 与 185 相差很远，可算完的得分给出的 269 也一样远。程序停在哪里，本身也是偶然的。换一种行序，它可能报告 $-362$，所以你得到的数字可能不同。
+
+有两项检查，不需要懂任何优化理论。带常数项的 logit 在最大值处，拟合概率之和等于接受处理的人数；对模型中每个虚拟变量所标出的那一组人，也是如此。受训者有 185 人，其中 131 人 1974 年没有收入；第一行的这两个数却是 142 和 86。完整的检查是最后一列。记 $g = \sum_i (A_i - e_i) L_i$，$H = \sum_i e_i (1 - e_i) L_i L_i^{\top}$，那么
+
+$$
+\sqrt{g^{\top} H^{-1} g}
+$$
+
+就是到最大值的距离，以标准误为单位：在最大值附近，任何一个系数或系数的任何线性组合，与其最大似然值之差除以自身的标准误，都不会超过这个数。它不取决于协变量的单位。离最大值很远时，它只是粗略的，但距离大到 16，已经用不着精确了。Stata 在宣布收敛之前，会[检验它的平方](https://www.stata.com/manuals/rmaximize.pdf)是否小于 0.00001，所以 Stata 用户从来不必过问；`sp.propensity_score` 在收入以美元计时也能到达最大值。
+
+第三行是这个函数的默认状态：对系数加了谁也没有要求的惩罚，并把迭代限制在 100 次。它给出 1,051 美元。这一次它确实发出了警告。它的得分之和是 185，所以第一个和对得上，第二个对不上：1974 年没有收入的人，得分之和是 120，而应当是 131。凡是用通用优化程序拟合得分的人，都应当把协变量放到同一尺度上，关掉惩罚，收紧容差，并打印出这个距离。第二行的 0.22 造成了 20 美元的偏离；协变量标准化之后，默认容差仍然停在 0.50，造成 36 美元的偏离。用 `tol=1e-6`，距离小于 0.01，也就是每个系数的误差都不到自身标准误的百分之一，估计值为 2,745。
+
 ### 其他错误，以及能够防范它们的请求
 
 - **为了拟合度而调整得分模型。** 一个几乎完美地预测处理的得分，恰恰是缺乏重叠的信号。目标是平衡，而不是很高的曲线下面积（AUC）；那些能预测处理却不能预测结果的变量会损失精度，还可能放大残留的任何隐藏偏差（[第 12 章](12-bias.qmd)）。
@@ -1193,10 +1431,11 @@ html`<div class="book-readout">
 估计培训对受训男性 1978 年收入的效应（ATT），以 PSID 受访者作为比较组。
 
 第 1 阶段，不要读取 re78 这一列：列出每个变量及其测量年份，只使用
-1976 年之前测量的变量。拟合倾向得分，为两组分别画出它的分布，并报告
-加权后比较组的有效样本量和最大的十个权重。报告调整前后每个协变量的
-标准化差值，包括平方项和零收入指示变量。把得分模型以及匹配或加权后的
-样本保存到磁盘。然后停下来给我看。
+1976 年之前测量的变量。用不带惩罚的 logit 拟合倾向得分，并列出数字，证明
+拟合得分之和等于受训者人数：全体如此，每个指示变量标出的人群也如此。为
+两组分别画出得分的分布，并报告加权后比较组的有效样本量、权重之和以及最大
+的十个权重。报告调整前后每个协变量的标准化差值，包括平方项和零收入指示变量。
+把得分模型以及匹配或加权后的样本保存到磁盘。然后停下来给我看。
 
 第 2 阶段，在我回复之后：用保存的样本计算一次估计值，所用标准误要考虑
 匹配或得分是估计出来的这一点。如果剔除了任何受训者，说明剔除了多少人，
@@ -1298,11 +1537,13 @@ pd.DataFrame({"最大 |差值|": balance[summary_cols].abs().max(),
 
 - [ ] 已经指明估计目标（ATT、ATE 或对重叠总体的效应），而且它是数据能够提供信息的那一个。
 - [ ] 得分中的每个协变量都是在处理之前测量的，而且这份清单是在拟合得分之前写下来的。
-- [ ] 已经为两组画出得分的分布，并报告了有效样本量和最大的权重。
+- [ ] 如果得分来自 logit，拟合时没有加惩罚，而且拟合得分之和等于接受处理的人数：全体如此，模型中每个指示变量标出的人群也如此。
+- [ ] 已经为两组画出得分的分布，并报告了有效样本量、权重之和以及最大的权重。
 - [ ] 平衡以标准化差值的形式报告，不仅针对均值，也针对平方项和关键指示变量，调整前后都有。
 - [ ] 得分模型是根据平衡确定的，确定时没有读取结果，此后也没有再改动。
 - [ ] 如果通过截尾或卡尺剔除了一些人，报告说明了剔除了多少人、他们是谁，以及估计目标已经改变。
 - [ ] 标准误考虑了得分是估计出来的，对匹配而言，还考虑了匹配对象的重复使用。
+- [ ] 给结果加上一个常数，或者打乱各行的次序，估计值都不变。
 - [ ] 已经运行了第二种不同的方法或得分模型，并报告了两个答案。
 - [ ] 在有未处理组可用时，已经把这一方法作为安慰剂检验在其上运行。
 
