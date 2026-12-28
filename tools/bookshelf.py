@@ -25,7 +25,7 @@ DATA = ROOT / "tools" / "bookshelf.tsv"
 LIBRARY = "https://github.com/brycewang-stanford/awesome-econometric-books-with-code"
 FOLDER = LIBRARY + "/tree/main/books/"
 # The English commit the prose of the Chinese page follows.
-ZH_SOURCE = "1307818d"
+ZH_SOURCE = "89be13c5"
 
 # subject: English heading, English introduction, Chinese heading, Chinese introduction
 SUBJECTS = {
