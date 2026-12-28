@@ -51,7 +51,7 @@
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python "statspai==1.66.0" jupyter ipykernel matplotlib pyyaml
+uv pip install --python .venv/bin/python "statspai==1.67.0" jupyter ipykernel matplotlib pyyaml
 .venv/bin/python -m ipykernel install --user --name statspai-book
 quarto render        # 输出在 _book/
 ```
