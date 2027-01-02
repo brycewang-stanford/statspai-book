@@ -13,7 +13,7 @@ experiment, and it teaches you to direct AI agents and to check their work.
 The code is in Python, Stata and R.
 
 **Now on [StatsPAI 2.0](https://github.com/brycewang-stanford/StatsPAI/releases/tag/v2.0.0)**
-(2 January 2027): 1,212 of its 1,355 estimators have been compared with a run of
+(1 January 2027): 1,212 of its 1,355 estimators have been compared with a run of
 R or Stata, each of the other 143 has a recorded reason, and every difference
 above one part in a million is explained. Python is ready for empirical research,
 across disciplines and from raw data to the tables of the paper.

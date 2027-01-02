@@ -12,7 +12,7 @@
 也教你检查它的工作。代码有 Python、Stata 和 R 三种。
 
 **本书已升级到 [StatsPAI 2.0](https://github.com/brycewang-stanford/StatsPAI/releases/tag/v2.0.0)**
-（2027 年 1 月 2 日发布）：1,355 个估计量中，1,212 个与 R 或 Stata 的实际运行结果对照过，
+（2027 年 1 月 1 日发布）：1,355 个估计量中，1,212 个与 R 或 Stata 的实际运行结果对照过，
 其余 143 个逐一记录了原因，每一处超过百万分之一的差异都有解释。用 Python 做实证研究的时机已经成熟，
 可以跨学科，也可以从原始数据一直做到论文中的表格。
 [这个说法覆盖了什么，怎样自己核对](https://brycewang-stanford.github.io/statspai-book/zh/32-tables-replication.html#sec-zh-full-alignment)。
