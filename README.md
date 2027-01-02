@@ -12,6 +12,13 @@ A free online book on causal inference. It starts from the randomized
 experiment, and it teaches you to direct AI agents and to check their work.
 The code is in Python, Stata and R.
 
+**Now on [StatsPAI 2.0](https://github.com/brycewang-stanford/StatsPAI/releases/tag/v2.0.0)**
+(2 January 2027): 1,212 of its 1,355 estimators have been compared with a run of
+R or Stata, each of the other 143 has a recorded reason, and every difference
+above one part in a million is explained. Python is ready for empirical research,
+across disciplines and from raw data to the tables of the paper.
+[What that claim covers, and how to check it](https://brycewang-stanford.github.io/statspai-book/chapters/32-tables-replication.html#sec-full-alignment).
+
 **[Read it online](https://brycewang-stanford.github.io/statspai-book/)** ·
 [PDF](https://brycewang-stanford.github.io/statspai-book/downloads/causal-inference-with-ai-agents.pdf) ·
 [EPUB](https://brycewang-stanford.github.io/statspai-book/downloads/causal-inference-with-ai-agents.epub) ·
@@ -56,7 +63,7 @@ The source of the book, built with [Quarto](https://quarto.org/).
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python "statspai==1.67.0" jupyter ipykernel matplotlib pyyaml
+uv pip install --python .venv/bin/python "statspai==2.0.0" jupyter ipykernel matplotlib pyyaml
 .venv/bin/python -m ipykernel install --user --name statspai-book
 quarto render        # output in _book/
 ```

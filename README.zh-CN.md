@@ -11,6 +11,12 @@
 一本免费的因果推断在线教材。本书从随机实验讲起，教你指挥 AI 智能体做实证分析，
 也教你检查它的工作。代码有 Python、Stata 和 R 三种。
 
+**本书已升级到 [StatsPAI 2.0](https://github.com/brycewang-stanford/StatsPAI/releases/tag/v2.0.0)**
+（2027 年 1 月 2 日发布）：1,355 个估计量中，1,212 个与 R 或 Stata 的实际运行结果对照过，
+其余 143 个逐一记录了原因，每一处超过百万分之一的差异都有解释。用 Python 做实证研究的时机已经成熟，
+可以跨学科，也可以从原始数据一直做到论文中的表格。
+[这个说法覆盖了什么，怎样自己核对](https://brycewang-stanford.github.io/statspai-book/zh/32-tables-replication.html#sec-zh-full-alignment)。
+
 **[在线阅读中文版](https://brycewang-stanford.github.io/statspai-book/zh/)** ·
 [PDF](https://brycewang-stanford.github.io/statspai-book/downloads/causal-inference-with-ai-agents-zh.pdf) ·
 [EPUB](https://brycewang-stanford.github.io/statspai-book/downloads/causal-inference-with-ai-agents-zh.epub) ·
@@ -51,7 +57,7 @@
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python "statspai==1.67.0" jupyter ipykernel matplotlib pyyaml
+uv pip install --python .venv/bin/python "statspai==2.0.0" jupyter ipykernel matplotlib pyyaml
 .venv/bin/python -m ipykernel install --user --name statspai-book
 quarto render        # 输出在 _book/
 ```

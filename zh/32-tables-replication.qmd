@@ -523,8 +523,8 @@ for name in ("feols", "ivreg", "callaway_santanna", "rdrobust", "causal_survival
 
 ```{python}
 #| label: fig-zh-tab-parity
-#| fig-cap: "StatsPAI 1.67.0 的估计量函数及其他已注册名称所附带的证据，按等级划分。只有两条蓝色的条形是与其他软件的比较：几乎都是 Stata 或 R，少数是另一个 Python 程序包。"
-#| fig-alt: "五条水平条形。与参照软件相差不超过百万分之一：844 个函数。在有记录的较宽容差内一致：393 个。只有已知真值：147 个。重现了已发表的数字：7 个。尚无数值证据：887 个。"
+#| fig-cap: "StatsPAI 2.0.0 的估计量函数及其他已注册名称所附带的证据，按等级划分。只有两条蓝色的条形是与其他软件的比较：几乎都是 Stata 或 R，少数是另一个 Python 程序包。"
+#| fig-alt: "五条水平条形。与参照软件相差不超过百万分之一：843 个函数。在有记录的较宽容差内一致：394 个。只有已知真值：147 个。重现了已发表的数字：7 个。尚无数值证据：887 个。"
 summary = sp.parity_summary()
 grades = [("bit-exact", "与参照软件一致，误差 ≤ 1e-6", BLUE), ("aligned", "在有记录的较宽容差内一致", BLUE),
           ("analytical-only", "恢复了已知真值；无参照软件", GREEN),
@@ -545,6 +545,41 @@ print(f"StatsPAI {sp.__version__}：{est['total']:,} 个估计量函数中，有
 ```
 
 就软件文档而言，@fig-zh-tab-parity 不同寻常之处在于，它最长的那一条写的是“尚无”。在 887 个未经验证的名称中，除 2 个以外都根本不是估计量（结果类、绘图辅助函数、数据加载函数），这就是打印出来的那行文字使用较窄计数口径的原因。无论用哪种口径，这张图支持的都是一个具体的句子，仅此而已：十个估计量函数中有九个已经与其他软件核对过，除了少数几个的参照是另一个 Python 程序包以外，其他软件都是 Stata 或 R。它并不支持“StatsPAI 与 Stata 一致”。
+
+### 2.0 版的“全面对齐”是什么意思 {#sec-zh-full-alignment}
+
+对剩下的那一成，软件包通常闭口不谈。2027 年 1 月 2 日发布的 StatsPAI 2.0 没有回避，它的发布说明因此才说，已经与 Stata 和 R *全面对齐*。这个词比它背后的那句话更大，所以要读的是那句话。软件包会把它打印出来。
+
+```{python}
+#| label: alignment-claim
+claim = summary["claim"]
+print(textwrap.fill(claim["statement_zh"], 40), "\n")
+lang, why = summary["estimators_by_reference_language"], summary["no_cross_language_by_kind"]
+print(f"与 R 对照过 {lang['R']:,} 个，与 Stata 对照过 {lang['Stata']:,} 个，与两者都对照过 {lang['both']:,} 个")
+print(f"其余 {est['total'] - lang['R_or_Stata']} 个：没有可比的数字 {why['not_numeric']}，"
+      f"没有找到对应实现 {why['no_reference']}，按设计就是随机的 {why['stochastic']}，\n"
+      f"  只有 Python 或 Octave 代码可比 {why['python_reference_only'] + lang['other_only']}，"
+      f"对应实现算的是另一个量 {why['different_estimand']}")
+```
+
+可见，*全面*并不是说每个估计量都对照过，而是说没有一个既无对照、又无原因。这些原因是审稿人可以核查的那一种：查过哪些软件包，是哪一天查的，最接近的那个为什么不是同一个估计量。而且这句话是可能不成立的。如果某个新函数两者皆无，或者某一处超过百万分之一的差异没有解释，`claim["holds"]` 就是假，也就没有这句话可以打印。
+
+对实际做研究的人来说，这是很大的变化。对本书中的大多数方法，“Stata 会给出同样的结果吗？”这个问题，在你提出之前就已经有人问过并回答了，而回答它的测试在每次发布新版本时都会重新运行。正因为如此，用 Python 完成一整篇论文才成为合理的选择。但这并不能免去对你的主要结果做交叉核验，原因有两条。
+
+第一条就是对照的边界：一次对照覆盖的是它实际用过的数据和选项，而不是所有可能的输入。第二条是，“R”和“Stata”并不是固定不动的参照点。参照实现也是程序，也有版本。下面是[第 21 章](21-regression-discontinuity.qmd)中得票率的跳跃，按同一个 R 包两个版本的规则各算一遍，先用原始记录的票差，再用四舍五入到一位小数的票差。
+
+```{python}
+#| label: reference-version
+votes = sp.load_dataset("lee_2008_senate").dropna()
+for name, rows in (("原始记录", votes), ("一位小数", votes.assign(x=votes.x.round(1)))):
+    for release in ("4.0.0", "4.1.4"):
+        jump = sp.rdrobust(rows, y="y", x="x", rdrobust_version=release).model_info["conventional"]
+        print(f"票差为{name}，rdrobust {release}：{jump['estimate']:.8f}（{jump['se']:.8f}）")
+```
+
+我们在 R 中用这两个版本对同样的两份文件各跑了一遍，R 打印出的正是这八位小数。票差用原始记录时，两个版本有七位数字相同。票差四舍五入之后，许多场选举与相邻选举的距离相等，两个版本对哪些算作并列的规定不同，估计值从第四位数字起分开：7.405 和 7.407。没有谁的结论取决于这点差别。但是，复现者如果看到了它，又不知道这个包在此期间更新过，就会到你的代码里去找错误。说“与 R 一致”要写明 R 包的版本，正如说“与 Stata 一致”要写明命令和它的日期。
+
+### 从函数到你的那次调用
 
 等级属于函数。而你需要的检验属于你所做的那次调用，带着它特定的权重、固定效应和方差选项。`sp.validation_scope` 接收一个拟合结果，读取它的配置，并报告有哪些测试运行过这一配置。
 
